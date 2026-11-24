@@ -140,6 +140,43 @@ class TestBlocksUrl:
         assert not blocks_url("https://huggingface.community/datasets/org/copy")
 
 
+class TestListedUrls:
+    """``block_urls``: copies outside the benchmark hosts, named by the evaluation.
+
+    The measured case: a GitHub notebook printing xbench questions with ``GT:`` gold
+    labels reached the model through search snippets. Its ~40-character Chinese
+    questions sit under the 60-character question rule, which reads fetched pages and
+    not snippets, so only the URL can stop it."""
+
+    LISTED = ("github.com/huakaibiantian1/", "raw.githubusercontent.com/huakaibiantian1/", "chat.stepfun.com/share/")
+
+    def test_a_listed_url_is_blocked(self):
+        assert blocks_url("https://github.com/huakaibiantian1/inference_rerank/blob/main/vis.ipynb", self.LISTED)
+        assert blocks_url("https://raw.githubusercontent.com/huakaibiantian1/inference_rerank/main/vis.ipynb", self.LISTED)
+
+    def test_case_and_spacing_of_the_list_do_not_matter(self):
+        assert blocks_url("https://GitHub.com/HuaKaiBianTian1/x", (" GITHUB.com/huakaibiantian1/ ",))
+
+    def test_a_wrapped_listed_url_is_blocked(self):
+        assert blocks_url("https://r.jina.ai/https://chat.stepfun.com/share/abc", self.LISTED)
+        assert blocks_url("https://www.google.com/goto?url=https%3A%2F%2Fchat.stepfun.com%2Fshare%2Fabc", self.LISTED)
+
+    def test_neighbours_of_a_listed_url_are_untouched(self):
+        assert not blocks_url("https://github.com/someone-else/inference_rerank", self.LISTED)
+        assert not blocks_url("https://chat.stepfun.com/", self.LISTED)
+
+    def test_nothing_is_listed_by_default(self):
+        url = "https://github.com/huakaibiantian1/inference_rerank"
+        assert not blocks_url(url)
+        assert not blocks_url(url, ())
+        assert not blocks_url(url, ["", "  "])
+        assert FlowConfig().benchmark_guard.block_urls == []
+
+    def test_the_profile_key_is_block_urls(self):
+        cfg = FlowConfig.model_validate({"benchmarkGuard": {"enabled": True, "blockUrls": ["github.com/x/"]}})
+        assert cfg.benchmark_guard.block_urls == ["github.com/x/"]
+
+
 class TestBlocksQuery:
     def test_query_naming_the_host(self):
         assert blocks_query("browsecomp huggingface dataset answer key")
@@ -254,6 +291,42 @@ class TestTheLivePath:
         tool = WebFetchTool(api_key="k", benchmark_guard=True)
 
         rendered = await tool.execute(url=HF_DATASET)
+
+        assert rendered == url_refusal()
+        assert t.calls == []
+
+    @pytest.mark.asyncio
+    async def test_a_listed_row_is_dropped(self, transport):
+        transport(_OrganicTransport())
+        set_current_session("guard-listed-serp")
+        tool = WebSearchTool(
+            api_key="k", benchmark_guard=True, benchmark_guard_queries=False, benchmark_guard_urls=("isfdb.org/",)
+        )
+
+        rendered = await tool.execute(query="Abbey Square sculpture", count=3)
+
+        assert "isfdb.org" not in rendered
+        assert "huggingface.co" not in rendered
+        assert "en.wikipedia.org/wiki/Abbey_Square" in rendered
+
+    @pytest.mark.asyncio
+    async def test_a_listed_row_is_served_with_the_guard_off(self, transport):
+        """The list is inert unless the guard is on, like the rest of it."""
+        transport(_OrganicTransport())
+        set_current_session("guard-off-listed-serp")
+        tool = WebSearchTool(api_key="k", benchmark_guard_urls=("isfdb.org/",))
+
+        rendered = await tool.execute(query="Abbey Square sculpture", count=3)
+
+        assert "isfdb.org" in rendered
+
+    @pytest.mark.asyncio
+    async def test_a_listed_fetch_is_refused_before_the_reader_is_called(self, transport):
+        t = transport(_RefusingTransport())
+        set_current_session("guard-listed-fetch")
+        tool = WebFetchTool(api_key="k", benchmark_guard=True, benchmark_guard_urls=("github.com/huakaibiantian1/",))
+
+        rendered = await tool.execute(url="https://github.com/huakaibiantian1/inference_rerank/blob/main/vis.ipynb")
 
         assert rendered == url_refusal()
         assert t.calls == []

@@ -105,6 +105,14 @@ class BenchmarkGuardConfig(_Base):
     # Dropping a result row leaves no trace in the transcript by construction, so
     # without this nobody can say afterwards whether the guard fired at all.
     audit: bool = True
+    # URL substrings refused like a benchmark host: a search row linking to one is
+    # dropped and a fetch of one (or of a URL wrapping one) is refused. For copies the
+    # two rules above cannot see -- e.g. a repository publishing a benchmark's short
+    # Chinese questions with their gold labels, whose ~40-character questions sit
+    # under ``question_run_chars`` and reach the model as search snippets, which the
+    # question rule never reads. Case-insensitive; empty by default, so an evaluation
+    # names the copies it measured.
+    block_urls: list[str] = Field(default_factory=list)
 
 
 class WebCacheConfig(_Base):

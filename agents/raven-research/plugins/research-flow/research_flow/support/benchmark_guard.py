@@ -207,8 +207,12 @@ def _unwrap_once(value: str) -> str:
     return value
 
 
-def blocks_url(value: str) -> bool:
+def blocks_url(value: str, extra: tuple[str, ...] | list[str] = ()) -> bool:
     """Whether this URL -- or a URL it wraps -- is a benchmark copy.
+
+    ``extra`` is ``BenchmarkGuardConfig.block_urls``: substrings refused on top of
+    the benchmark hosts, matched case-insensitively against the URL and the URL it
+    wraps.
 
     The substring test and the host test are both kept, exactly as BigBang-v1
     has them: the substring catches a path-embedded host that ``urlparse`` would
@@ -218,11 +222,14 @@ def blocks_url(value: str) -> bool:
     another (an ``huggingface.co`` path outside ``/datasets``) only because
     neither test looks at the path.
     """
+    listed = tuple(s.strip().lower() for s in extra if s and s.strip())
     for candidate in (value, unwrap_url(value)):
         raw = (candidate or "").strip().lower()
         if not raw:
             continue
         if _HOST_RE.search(raw):
+            return True
+        if listed and any(s in raw for s in listed):
             return True
         try:
             parsed = urlparse(raw if "://" in raw else f"https://{raw}")

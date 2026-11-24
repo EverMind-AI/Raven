@@ -507,6 +507,7 @@ class _Shared:
                 corpus_endpoint=self.corpus_endpoint,
                 benchmark_guard=cfg.benchmark_guard.enabled,
                 benchmark_guard_queries=cfg.benchmark_guard.block_queries,
+                benchmark_guard_urls=tuple(cfg.benchmark_guard.block_urls),
                 web_cache=self.web_cache,
             )
             if tool.corpus_endpoint or tool.api_key:
@@ -604,6 +605,7 @@ class _Shared:
                 benchmark_guard_question=cfg.benchmark_guard.block_question_pages,
                 benchmark_guard_question_chars=cfg.benchmark_guard.question_run_chars,
                 benchmark_guard_question_shadow=cfg.benchmark_guard.question_pages_shadow,
+                benchmark_guard_urls=tuple(cfg.benchmark_guard.block_urls),
                 web_cache=self.web_cache,
                 **kwargs,
             )

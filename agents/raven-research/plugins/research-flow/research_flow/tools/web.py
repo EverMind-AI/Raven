@@ -649,6 +649,7 @@ class WebSearchTool(Tool):
         corpus_endpoint: str | None = None,
         benchmark_guard: bool = False,
         benchmark_guard_queries: bool = True,
+        benchmark_guard_urls: tuple[str, ...] = (),
         web_cache: WebCache | None = None,
     ):
         self._init_api_key = api_key
@@ -682,6 +683,9 @@ class WebSearchTool(Tool):
         # nor the queries that hunt for it are served.
         self.benchmark_guard = benchmark_guard
         self.benchmark_guard_queries = benchmark_guard_queries
+        # ``BenchmarkGuardConfig.block_urls``: rows linking to them are dropped like a
+        # benchmark host's; inert while ``benchmark_guard`` is off.
+        self.benchmark_guard_urls = tuple(benchmark_guard_urls)
         # Vendor responses only; a corpus run reads a local service and is not cached.
         self.web_cache = web_cache if web_cache is not None and web_cache.search and not self.corpus_endpoint else None
         self._sessions: dict[str, _SearchTurnState] = {}
@@ -1172,7 +1176,10 @@ class WebSearchTool(Tool):
             # rendered slot or enter the turn's dedup identity set: the model must
             # see the next real result, not a gap where the dataset page was.
             if self.benchmark_guard:
-                verdicts = [(row, blocks_url(str((row or {}).get("link") or ""))) for row in organic]
+                verdicts = [
+                    (row, blocks_url(str((row or {}).get("link") or ""), self.benchmark_guard_urls))
+                    for row in organic
+                ]
                 dropped = [str((row or {}).get("link") or "") for row, bad in verdicts if bad]
                 # The audit exists for exactly this drop. It leaves no trace in the
                 # transcript -- the model is shown a list, not a list with a hole --
@@ -1726,6 +1733,7 @@ class WebFetchTool(Tool):
         benchmark_guard_question: bool = True,
         benchmark_guard_question_chars: int = QUESTION_RUN_CHARS,
         benchmark_guard_question_shadow: bool = False,
+        benchmark_guard_urls: tuple[str, ...] = (),
         web_cache: WebCache | None = None,
     ):
         self._init_api_key = api_key
@@ -1754,6 +1762,9 @@ class WebFetchTool(Tool):
         # rather than leaving it implicit -- a run configured shadow-on/question-off
         # audits nothing, and that is the intended reading, not an oversight.
         self.benchmark_guard_question_shadow = benchmark_guard_question_shadow
+        # ``BenchmarkGuardConfig.block_urls``, refused like a benchmark host (inert while
+        # ``benchmark_guard`` is off).
+        self.benchmark_guard_urls = tuple(benchmark_guard_urls)
         # Reader pages only (the Jina branch of ``_read_page``).
         self.web_cache = web_cache if web_cache is not None and web_cache.fetch and not self.corpus_endpoint else None
         self._sessions: dict[str, _FetchTurnState] = {}
@@ -2010,8 +2021,9 @@ class WebFetchTool(Tool):
         # ``URL validation failed`` envelope below: a refusal that reads like a
         # transport fault gets retried, and this one has nothing to retry. Both
         # BigBang-v1 and MiroFlow return a sentence here for the same reason.
-        if self.benchmark_guard and blocks_url(url):
-            _guard_audit("fetch_refused", session=_SESSION.get(), url=url, rule="host")
+        if self.benchmark_guard and blocks_url(url, self.benchmark_guard_urls):
+            rule = "host" if blocks_url(url) else "url"
+            _guard_audit("fetch_refused", session=_SESSION.get(), url=url, rule=rule)
             return url_refusal()
         # Not asked of a corpus URL: it names a document in the collection, nothing
         # connects to its host, and a host that does not resolve here must not
@@ -2182,7 +2194,7 @@ class WebFetchTool(Tool):
         for candidate in fetch_fallbacks(url)[:_FALLBACK_LIMIT]:
             # The rewrites are derived URLs, so a guard applied only at ``execute``
             # would let a thin page be recovered from the copy it was meant to refuse.
-            if self.benchmark_guard and blocks_url(candidate):
+            if self.benchmark_guard and blocks_url(candidate, self.benchmark_guard_urls):
                 continue
             is_valid, _error = await asyncio.to_thread(_judge_fetch_target, candidate)
             if not is_valid:
