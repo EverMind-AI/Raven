@@ -792,7 +792,7 @@ def run_task(args: argparse.Namespace) -> int:
     if rc == 1:
         # The only documented non-zero exit: config or credential error.
         log("[run] FAILED: config/credential error")
-        print(f"FAILED: Raven-Code exited 1 (config or credential error). See {_LOG_FILE}", flush=True)
+        print(f"FAILED: Raven-Work exited 1 (config or credential error). See {_LOG_FILE}", flush=True)
         return 1
 
     answer = None
@@ -823,7 +823,7 @@ def run_task(args: argparse.Namespace) -> int:
         log(f"[run] TIMEOUT: killed after {args.timeout}s with nothing committed")
         if not args.keep_going:
             print(
-                f"TIMEOUT: Raven-Code was killed after {args.timeout}s before it committed an answer. See {_LOG_FILE}",
+                f"TIMEOUT: Raven-Work was killed after {args.timeout}s before it committed an answer. See {_LOG_FILE}",
                 flush=True,
             )
             return _EXIT_TIMEOUT
@@ -831,7 +831,7 @@ def run_task(args: argparse.Namespace) -> int:
     elif answer is None:
         log("[run] FAILED: no answer was committed")
         if not args.keep_going:
-            print(f"FAILED: Raven-Code produced no answer (no answer was committed). See {_LOG_FILE}", flush=True)
+            print(f"FAILED: Raven-Work produced no answer (no answer was committed). See {_LOG_FILE}", flush=True)
             return 1
         answer = "(no answer committed)"
 
@@ -849,7 +849,7 @@ def run_task(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run Raven-Code: serve ACP on stdio, or host one CLI turn")
+    parser = argparse.ArgumentParser(description="Run Raven-Work: serve ACP on stdio, or host one CLI turn")
     parser.add_argument("--acp", action="store_true", help="serve ACP on stdio (what the roster row spawns)")
     parser.add_argument("--task", help="the coding task (one-turn CLI hosting)")
     parser.add_argument("--prompt-file", help="file holding the task (alternative to --task)")

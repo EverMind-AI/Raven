@@ -60,11 +60,44 @@ export SERPER_API_KEY=...
 export JINA_API_KEY=...
 export DEEPSEEK_API_KEY=...   # for the digest modelEndpoint
 
+export RAVEN_RESEARCH_HOME=/tmp/raven-research-home
+export RAVEN_RESEARCH_CFG=harnesses/mirothinker2/raven-research/config.eval.json
+
+# 1. Render soul.md and agent.md into $RAVEN_RESEARCH_HOME/agent_memory/profile/
+#    and write a config copy with an absolute plugins.dirs path.
+python - <<'PY'
+import json, os, sys
+from pathlib import Path
+
+repo = Path.cwd().resolve()
+home = Path(os.environ["RAVEN_RESEARCH_HOME"]).resolve()
+cfg_path = repo / os.environ["RAVEN_RESEARCH_CFG"]
+cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+cfg["plugins"]["dirs"] = [str(repo / "agents/raven-research/plugins")]
+
+sys.path.insert(0, str(repo / "agents/raven-research/plugins/research-flow"))
+from research_flow.config import FlowConfig
+from research_flow.prompts import render_identity_and_contract
+
+soul_override = (repo / "harnesses/mirothinker2/raven-research/prompts/soul.md").read_text(encoding="utf-8").rstrip("\n")
+flow_cfg = FlowConfig.from_slice(dict(cfg["plugins"]["config"]["research-flow"], identityOverride=soul_override))
+soul_text, agent_text = render_identity_and_contract(flow_cfg)
+
+profile = home / "agent_memory" / "profile"
+profile.mkdir(parents=True, exist_ok=True)
+(profile / "soul.md").write_text(soul_text, encoding="utf-8")
+(profile / "agent.md").write_text(agent_text, encoding="utf-8")
+(home / "config.rendered.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+PY
+
+# 2. Run one evaluation turn
 raven agent \
-  --home /tmp/raven-research-home \
-  --config harnesses/mirothinker2/raven-research/config.eval.json \
-  --message-file /path/to/question.txt
+  --home "$RAVEN_RESEARCH_HOME" \
+  --config "$RAVEN_RESEARCH_HOME/config.rendered.json" \
+  --message-file /path/to/question.txt \
+  --no-markdown --no-logs
 ```
 
-Note: set `plugins.dirs` in the rendered config to the absolute path of `agents/raven-research/plugins` (the template
-uses the repo-relative path `agents/raven-research/plugins`).
+Note: `raven agent --home <dir>` reads `agent_memory/profile/{soul,agent}.md` directly under `<dir>`, and
+`plugins.dirs` should point to the absolute path of `agents/raven-research/plugins` so the plugin loads regardless of
+working directory.

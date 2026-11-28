@@ -16,8 +16,8 @@
       "temperature": 1.0,
       "contextWindowTokens": 262144,
       "maxToolIterations": 250,
-      "llmCallTimeout": 0,
-      "streamIdleTimeout": 0,
+      "llmCallTimeout": 3600,
+      "streamIdleTimeout": 600,
       "llmFirstByteTimeout": 0,
       "compaction": {
         "enabled": true,
@@ -73,7 +73,8 @@
       "use_skill",
       "read_skill",
       "find_skill",
-      "ops_connection_add"
+      "ops_connection_add",
+      "tool_call"
     ]
   },
   "memory": {

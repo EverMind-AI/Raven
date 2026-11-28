@@ -40,7 +40,11 @@ python agents/raven-work/run.py \
 Settings:
 
 - **Container environment (`env.sh`)**: `RAVEN_WORK_MODE=1` (set automatically by `agents/raven-work/run.py`),
-  `RAVEN_IMAGE_IN_TOOL_RESULT=1`, and `RAVEN_UNLIMITED_COMPACTION=1`.
+  `RAVEN_IMAGE_IN_TOOL_RESULT=1`, `RAVEN_UNLIMITED_COMPACTION=1`, and `RAVEN_WITHHOLD_TOOL_CALL=1` (withholds the
+  `tool_call` meta-tool natively without requiring a stripping proxy).
+- **Timeouts**: `config.eval.json` and `config.sampling.json` set generous standalone defaults (`llmCallTimeout: 3600`,
+  `streamIdleTimeout: 600`, `llmFirstByteTimeout: 0`); container runners that enforce an external wall-clock timeout
+  may unbind Raven's per-call deadlines.
 - **Context**:
   - `contextWindowTokens`: `262144`;
   - compaction enabled with `triggerRatio: 0.7` and `reservedTokens` equal to `max_tokens` (`65536`);
@@ -60,7 +64,9 @@ Endpoint requirements: must accept images inside `role=tool` messages and honour
 ## Teacher Sampling vs Evaluation
 
 Teacher trajectory rollouts use the exact same `agents/raven-work` prompt set, tool surface, and `role=tool` image
-format (`RAVEN_IMAGE_IN_TOOL_RESULT=1`, `RAVEN_UNLIMITED_COMPACTION=1`) as evaluation (`config.sampling.json`).
+format (`RAVEN_IMAGE_IN_TOOL_RESULT=1`, `RAVEN_UNLIMITED_COMPACTION=1`, `RAVEN_WITHHOLD_TOOL_CALL=1`) as evaluation
+(`config.sampling.json`, which keeps `deliver_files` enabled for deliverable-submission rollouts; disable
+`deliver_files` for benchmarks like JobBench that collect files from `/workspace/deliverable_files`).
 For offline task rollouts, disable `web_search` and `web_fetch` and run the container with `--network none`.
 
 ## Per-benchmark evaluation differences

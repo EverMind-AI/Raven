@@ -15,7 +15,7 @@
       "maxToolIterations": 150,
       "maxTokens": 32768,
       "contextWindowTokens": 262144,
-      "requestTimeoutSeconds": 600,
+      "llmCallTimeout": 600,
       "modelOverrides": {
         "teacher-model": {
           "max_tokens": 32768,
