@@ -144,6 +144,7 @@ def build_context_engine(
             list_subagents=list_subagents,
             get_tool_definitions=get_tool_definitions,
             has_memory_backend=backend is not None,
+            keeps_memory="memory" not in frozenset(getattr(config, "drop_segments", None) or ()),
         ),
         BootstrapSegmentBuilder(workspace),
         MemorySegmentBuilder(

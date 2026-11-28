@@ -26,6 +26,7 @@ from typing import Any
 
 from raven.agent.tools import remote_files, tree_walk
 from raven.agent.tools.filesystem import _FsTool
+from raven.agent.work_mode import is_work_mode
 
 # Pseudo / system filesystem roots that must never be tree-walked. A model that
 # runs `grep <pat> /` (or find over /) would otherwise traverse the entire host
@@ -76,16 +77,22 @@ class GrepTool(_FsTool):
 
     @property
     def description(self) -> str:
+        example = "'*.csv'" if is_work_mode() else "'*.py'"
         return (
             "Search file contents by regular expression. Prefer this over running "
             "grep/rg through exec — results are paginated, capped, and .gitignore-aware. "
             "output_mode 'content' returns matching lines with path:line numbers, "
             "'files_with_matches' lists only file paths, 'count' shows match counts per file. "
-            "Use glob to restrict to file types (e.g. '*.py')."
+            f"Use glob to restrict to file types (e.g. {example})."
         )
 
     @property
     def parameters(self) -> dict[str, Any]:
+        glob_desc = (
+            "Only search files matching this glob (e.g. '*.csv', '*.{md,txt}')"
+            if is_work_mode()
+            else "Only search files matching this glob (e.g. '*.py', '*.{ts,tsx}')"
+        )
         return {
             "type": "object",
             "properties": {
@@ -96,7 +103,7 @@ class GrepTool(_FsTool):
                 },
                 "glob": {
                     "type": "string",
-                    "description": "Only search files matching this glob (e.g. '*.py', '*.{ts,tsx}')",
+                    "description": glob_desc,
                 },
                 "output_mode": {
                     "type": "string",

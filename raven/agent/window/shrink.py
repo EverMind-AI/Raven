@@ -16,6 +16,7 @@ what an upstream cache matches.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from loguru import logger
@@ -33,6 +34,10 @@ from raven.utils.tokens import estimate_prompt_tokens
 
 # Max emergency context shrinks per turn before a context overflow is fatal.
 MAX_COMPRESS_RETRIES = 2
+# RAVEN_UNLIMITED_COMPACTION=1: lift the per-turn emergency shrink/summary cap to 1000
+# for long single-turn coding and office tasks. Off by default.
+if os.environ.get("RAVEN_UNLIMITED_COMPACTION") == "1":
+    MAX_COMPRESS_RETRIES = 1000
 
 # Max image demotions per turn. One is enough: a refusal is deterministic for
 # the model, and the first retry also caches the verdict, so a second attempt

@@ -5,6 +5,7 @@ persistence.
 from __future__ import annotations
 
 import contextlib
+import os
 from typing import TYPE_CHECKING
 
 from raven.agent.loop._shared import (
@@ -1958,6 +1959,10 @@ class TurnPathMixin:
                         empty_retry_effort or call_reasoning_effort,
                         _reasoning_wire_keys(self.provider, effective_model),
                     )
+                    # RAVEN_EMPTY_RETRY_AS_IS=1: when the effort ladder has no rung left, retry at
+                    # the current rung so emptyContentMaxRetries is the only bound. Off by default.
+                    if lowered is None and os.environ.get("RAVEN_EMPTY_RETRY_AS_IS") == "1":
+                        lowered = empty_retry_effort or call_reasoning_effort or "minimal"
                     if lowered is None:
                         # The budget is not the only bound: a retry with nothing
                         # left to change is the failure again at full price. Ending

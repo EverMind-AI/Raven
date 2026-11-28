@@ -80,6 +80,16 @@ GATEWAY_TARGETS = frozenset({"openrouter"})
 GATEWAY_IMAGE_TOOL_RESULT_PREFIXES = ("anthropic/claude-", "google/gemini-")
 
 
+def _keep_tool_result_images_on_the_wire() -> None:
+    """Stop LiteLLM (>= 1.105) from moving tool-result images into a synthetic user message."""
+    try:
+        from litellm.llms.openai.chat import gpt_transformation
+    except Exception:
+        return
+    if hasattr(gpt_transformation, "hoist_images_from_tool_messages"):
+        gpt_transformation.hoist_images_from_tool_messages = lambda messages: messages
+
+
 def supports_image_tool_result(provider: Any, model: str, spec: "ProviderSpec | None" = None) -> bool:
     """Whether a tool result sent to ``provider``/``model`` may carry an image.
 
@@ -93,6 +103,14 @@ def supports_image_tool_result(provider: Any, model: str, spec: "ProviderSpec | 
     image at all is separate, and a gateway backend that cannot will reject the
     request rather than pretend.
     """
+    # RAVEN_IMAGE_IN_TOOL_RESULT=1: keep tool-returned images inside role=tool messages
+    # instead of emitting a synthetic user message. Off by default.
+    import os
+
+    if os.environ.get("RAVEN_IMAGE_IN_TOOL_RESULT") == "1":
+        _keep_tool_result_images_on_the_wire()
+        return True
+
     if spec is not None and spec.image_tool_result_override is not None:
         return spec.image_tool_result_override
 

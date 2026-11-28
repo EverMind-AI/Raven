@@ -100,6 +100,11 @@ def _register_reaper() -> None:
     global _REAP_REGISTERED
     if _REAP_REGISTERED:
         return
+    # RAVEN_KEEP_BACKGROUND=1: keep detached run_in_background jobs alive after a one-shot
+    # turn exits (required by verifiers that inspect started services). Off by default.
+    if os.environ.get("RAVEN_KEEP_BACKGROUND") == "1":
+        _REAP_REGISTERED = True
+        return
     import atexit
 
     atexit.register(_reap_own)

@@ -1,0 +1,22 @@
+{
+  "name": "Raven-Work",
+  "kind": "acp",
+  "hidden": true,
+  "description": "A minimal unattended office-work agent built on Raven-Code for producing documents, spreadsheets, presentations, analyses, and other file deliverables.",
+  "owns": "owns unattended office-work deliverable tasks when explicitly routed.",
+  "enabled": true,
+  "command": "{PYTHON} {SUBAGENT_DIR}/run.py --acp",
+  "cwd": "{SUBAGENT_DIR}",
+  "readyTimeoutMs": 120000,
+  "timeout": null,
+  "maxOutputChars": 60000,
+  "everos": {
+    "userId": "raven-work",
+    "agentId": "raven-work"
+  },
+  "recommendedLlm": {
+    "provider": "custom",
+    "model": "anthropic/claude-opus-5",
+    "apiBase": "https://openrouter.ai/api/v1"
+  }
+}

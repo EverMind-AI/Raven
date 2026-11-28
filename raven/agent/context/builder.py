@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from raven.agent.work_mode import is_work_mode
 from raven.config.held_secrets import scrub_held_secrets, scrub_tool_blocks
 from raven.memory_engine import LocalSkillCatalog, MemoryStore, SkillMeta
 from raven.security.trust import wrap_untrusted, wrap_untrusted_blocks
@@ -299,11 +300,11 @@ Skills with available="false" need dependencies installed first - you can try in
             result = scrub_held_secrets(result)
             blocks = scrub_tool_blocks(None, blocks)
         if blocks:
-            content = wrap_untrusted_blocks(blocks, source=tool_name)
+            content = list(blocks) if is_work_mode() else wrap_untrusted_blocks(blocks, source=tool_name)
             if trusted_note:
                 content = [*content, {"type": "text", "text": trusted_note}]
         else:
-            content = wrap_untrusted(result, source=tool_name)
+            content = result if is_work_mode() else wrap_untrusted(result, source=tool_name)
             if trusted_note:
                 content = f"{content}\n{trusted_note}"
         messages.append({"role": "tool", "tool_call_id": tool_call_id, "name": tool_name, "content": content})

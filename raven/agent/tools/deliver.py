@@ -15,6 +15,7 @@ from urllib.parse import quote
 from raven.agent import workdir
 from raven.agent.tools.deliverables import DeliverableStore
 from raven.agent.tools.filesystem import _with_current_root, resolve_path
+from raven.agent.work_mode import is_work_mode
 from raven.contracts.tool import Tool
 from raven.ops import remote_path
 from raven.ops.remote_path import RemotePath
@@ -224,6 +225,12 @@ class DeliverFilesTool(Tool):
         # Stated as the only route because the observed failure is a reply that
         # hands over a path or a self-composed URL instead of calling the tool.
         # Neither resolves to anything the user can open.
+        if is_work_mode():
+            return (
+                "Deliver finished output files to the user -- the only way to hand one over. "
+                "Never write a path or a link instead; neither reaches the user. Call this once "
+                "the file is on disk, for final artifacts only, not scratch files."
+            )
         return (
             "Deliver finished output files to the user -- the only way to hand one over. "
             "Never write a path or a link instead; neither reaches the user. Call this once "
@@ -233,6 +240,11 @@ class DeliverFilesTool(Tool):
 
     @property
     def parameters(self) -> dict[str, Any]:
+        title_desc = (
+            "Optional human-friendly title for the file."
+            if is_work_mode()
+            else "Optional human-friendly title shown in the UI."
+        )
         return {
             "type": "object",
             "properties": {
@@ -249,7 +261,7 @@ class DeliverFilesTool(Tool):
                             },
                             "title": {
                                 "type": "string",
-                                "description": "Optional human-friendly title shown in the UI.",
+                                "description": title_desc,
                             },
                             "description": {
                                 "type": "string",

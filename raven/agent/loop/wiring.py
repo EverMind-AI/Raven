@@ -181,7 +181,13 @@ class WiringMixin:
         # again -- both directions, mid-conversation.
         if not knowledge_scope.selected():
             withheld.add("knowledge_search")
-        return frozenset(withheld - (RESOURCE_TOOL_NAMES | PROMPT_TOOL_NAMES | META_TOOL_NAMES))
+        # RAVEN_WITHHOLD_TOOL_CALL=1: allow disabledTools to withhold tool_call as well.
+        import os
+
+        exempt = META_TOOL_NAMES
+        if os.environ.get("RAVEN_WITHHOLD_TOOL_CALL") == "1":
+            exempt = META_TOOL_NAMES - {"tool_call"}
+        return frozenset(withheld - (RESOURCE_TOOL_NAMES | PROMPT_TOOL_NAMES | exempt))
 
     def _unconfigured_tool_names(self) -> set[str]:
         """Registered tools whose config asks for nothing right now, read live.

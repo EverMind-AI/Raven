@@ -16,6 +16,7 @@ from typing import Any
 
 from raven.agent import workdir
 from raven.agent.tools import command_writes
+from raven.agent.work_mode import is_work_mode
 from raven.contracts.tool import (
     STOP_RETRY_INSTRUCTION,
     Continuation,
@@ -35,6 +36,31 @@ from raven.permissions.shell_policy import (
 )
 from raven.sandbox import DirectExecutor, SandboxExecutor
 from raven.sandbox.compat_bin import with_compat
+
+
+def _background_description() -> str:
+    """The ``run_in_background`` parameter text for default/Coding modes.
+
+    Two env switches, both off by default (yielding trunk's text byte-for-byte):
+    RAVEN_KEEP_BACKGROUND=1 keeps background jobs alive past the agent's exit,
+    and RAVEN_TRIM_ABSENT_TOOL_REFS=1 drops the sentence about 'machine' / ops_submit.
+    """
+    import os
+
+    end = (
+        "until it finishes, and keeps running after you finish."
+        if os.environ.get("RAVEN_KEEP_BACKGROUND") == "1"
+        else "until it finishes or the session ends."
+    )
+    text = (
+        "Run detached on THIS computer instead of holding the turn: for long "
+        "mechanical local work (a download, an rsync, packaging). Returns a task id "
+        "and a log path at once; 'timeout' is not read on this lane, the task runs "
+        f"{end} Read the log with a later exec."
+    )
+    if os.environ.get("RAVEN_TRIM_ABSENT_TOOL_REFS") == "1":
+        return text
+    return text + " Not combinable with 'machine': work on a registered machine is ops_submit's job."
 
 
 class _UnmodelledExpansionError(Exception):
@@ -215,6 +241,28 @@ class ExecTool(Tool):
 
     @property
     def parameters(self) -> dict[str, Any]:
+        from raven.agent.tools.machine_exec import machines_registered
+
+        lane = machines_registered()
+        if is_work_mode() and not lane:
+            timeout_desc = (
+                "Timeout in seconds. Increase for long-running commands like a large download or "
+                "conversion (default 60, max 600)."
+            )
+            background_desc = (
+                "Run detached instead of holding the turn: for long mechanical work (a download, "
+                "an rsync, packaging). Returns a task id and a log path at once; 'timeout' is not "
+                "read on this lane, the task runs until it finishes or the session ends. Read the "
+                "log with a later exec."
+            )
+        else:
+            timeout_desc = (
+                "Timeout in seconds for a command on THIS computer. Increase for long-running "
+                "commands like compilation or installation (default 60, max 600). Not read with "
+                "'machine': a look on a registered machine is capped at 60s whatever this says, and "
+                "anything longer there is a job for the on-call agent's ops_submit."
+            )
+            background_desc = _background_description()
         schema: dict[str, Any] = {
             "type": "object",
             "properties": {
@@ -228,31 +276,18 @@ class ExecTool(Tool):
                 },
                 "timeout": {
                     "type": "integer",
-                    "description": (
-                        "Timeout in seconds for a command on THIS computer. Increase for long-running "
-                        "commands like compilation or installation (default 60, max 600). Not read with "
-                        "'machine': a look on a registered machine is capped at 60s whatever this says, and "
-                        "anything longer there is a job for the on-call agent's ops_submit."
-                    ),
+                    "description": timeout_desc,
                     "minimum": 1,
                     "maximum": 600,
                 },
                 "run_in_background": {
                     "type": "boolean",
-                    "description": (
-                        "Run detached on THIS computer instead of holding the turn: for long "
-                        "mechanical local work (a download, an rsync, packaging). Returns a task id "
-                        "and a log path at once; 'timeout' is not read on this lane, the task runs "
-                        "until it finishes or the session ends. Read the log with a later exec. Not "
-                        "combinable with 'machine': work on a registered machine is ops_submit's job."
-                    ),
+                    "description": background_desc,
                 },
             },
             "required": ["command"],
         }
-        from raven.agent.tools.machine_exec import machines_registered
-
-        if machines_registered():
+        if lane:
             schema["properties"]["machine"] = {
                 "type": "string",
                 "description": "Where to run it: a connection id from the owner's machine "

@@ -8,6 +8,8 @@ from typing import Any
 from raven.context_engine.segments import render
 from raven.contracts.context import AssemblyContext, Segment
 
+SOUL_FILE = "agent_memory/profile/soul.md"
+
 
 def _task_block(ctx: AssemblyContext) -> str:
     """What this dispatch's Charter asked of the turn, as the identity shows it.
@@ -46,11 +48,21 @@ class IdentitySegmentBuilder:
         get_tool_definitions: Any | None = None,
         *,
         has_memory_backend: bool = False,
+        keeps_memory: bool = True,
     ) -> None:
         self._workspace = workspace
         self._list_subagents = list_subagents
         self._get_tool_definitions = get_tool_definitions
         self._has_memory_backend = has_memory_backend
+        self._keeps_memory = keeps_memory
+
+    def _soul(self) -> str | None:
+        """soul.md as the opening of the identity in Raven Work mode."""
+        path = self._workspace / SOUL_FILE
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError:
+            return None
 
     def _specialists(self) -> list[tuple[str, str]]:
         """``(name, owns)`` for every agent that declares what it owns.
@@ -78,14 +90,24 @@ class IdentitySegmentBuilder:
         return [(m.name, m.owns) for m in metas if getattr(m, "owns", "") and getattr(m, "name", "") != GENERIC_AGENT]
 
     async def build(self, ctx: AssemblyContext) -> Segment | None:
+        from raven.agent.work_mode import is_work_mode
+
         # Playbooks are listed in ``load_playbook``'s tool description and
         # nowhere else: one resident surface, where the parameter table lives,
         # where it can be narrowed per turn, and where the model is standing
         # when it has to choose. A second listing here would drift against it.
+        extra: dict[str, Any] = {}
+        if is_work_mode():
+            extra = {
+                "live_tools": render._tool_names(self._get_tool_definitions),
+                "keeps_memory": self._keeps_memory,
+                "identity": self._soul(),
+            }
         text = render.identity_text(
             self._workspace,
             specialists=self._specialists(),
             dispatch_tools=render.live_dispatch_tools(self._get_tool_definitions),
             has_memory_backend=self._has_memory_backend,
+            **extra,
         )
         return Segment(text=text + _task_block(ctx))

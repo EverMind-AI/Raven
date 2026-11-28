@@ -36,6 +36,8 @@ see a retried call exactly as they saw the first.
 
 from __future__ import annotations
 
+import os
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -53,6 +55,32 @@ from raven.utils.tokens import estimate_prompt_tokens
 if TYPE_CHECKING:
     from raven.contracts.assembled import AssembledContext
     from raven.contracts.context import ContextEngine, TurnContext
+
+
+def _clear_thinking_first() -> bool:
+    """RAVEN_OVERFLOW_CLEAR_THINKING=1: clear prior reasoning before elision on overflow."""
+    return os.environ.get("RAVEN_OVERFLOW_CLEAR_THINKING") == "1"
+
+
+def _clear_thinking(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    idx = [
+        i
+        for i, m in enumerate(messages)
+        if m.get("role") == "assistant" and (m.get("reasoning_content") or m.get("thinking_blocks"))
+    ]
+    if not idx:
+        return messages, 0
+    out = list(messages)
+    for i in idx:
+        clean = dict(out[i])
+        clean["reasoning_content"] = None
+        clean.pop("thinking_blocks", None)
+        out[i] = clean
+    return out, len(idx)
+
+
+def _report_cleared(cleared: int, where: str) -> None:
+    print(f"[raven] context {where}: cleared thinking of {cleared} earlier step(s), retrying", file=sys.stderr, flush=True)
 
 
 class DefaultMemory:
@@ -209,6 +237,12 @@ class DefaultMemory:
         reserved = compaction.reserved_tokens(cfg.reserved_tokens, self._output_ceiling(model))
         if not compaction.should_compact(state.last_context_used, limit, reserved, cfg.trigger_ratio):
             return ShrinkResult(messages, False)
+        if _clear_thinking_first():
+            cleared_messages, cleared = _clear_thinking(messages)
+            if cleared:
+                state.last_context_used = 0
+                _report_cleared(cleared, "near window")
+                return ShrinkResult(cleared_messages, True)
         changed = False
         projected = state.last_context_used
         if cfg.prune:
@@ -236,6 +270,9 @@ class DefaultMemory:
         if (
             compaction.should_compact(projected, limit, reserved, cfg.trigger_ratio)
             and state.compress_retries < shrink.MAX_COMPRESS_RETRIES
+            # With RAVEN_UNLIMITED_COMPACTION=1, cap failed summaries at 2 so a broken
+            # summarizer is not paid for on every step; with the switch unset this is a no-op.
+            and state.head_summary_failures < 2
         ):
             summarized, verdict = await self._summarize_head(messages, model, cfg)
             if verdict != "skipped":
@@ -282,6 +319,12 @@ class DefaultMemory:
         accumulated tool output (a smaller window would not help), and when
         nothing is left to elide, summarize the head once per turn. Bounded by
         the shared retry budget."""
+        if _clear_thinking_first():
+            cleared_messages, cleared = _clear_thinking(messages)
+            if cleared:
+                state.last_context_used = 0
+                _report_cleared(cleared, "overflow")
+                return ShrinkResult(cleared_messages, True)
         if state.compress_retries >= shrink.MAX_COMPRESS_RETRIES:
             return ShrinkResult(messages, False)
         shrunk, elided = shrink.emergency_shrink(messages)
@@ -296,7 +339,10 @@ class DefaultMemory:
             )
             return ShrinkResult(shrunk, True)
         cfg = self._compaction()
-        if cfg.enabled and not state.reactive_summary_tried:
+        # With RAVEN_UNLIMITED_COMPACTION=1 (MAX_COMPRESS_RETRIES lifted), reactive summary
+        # may run more than once per turn, still bounded by the shared retry budget above.
+        unlimited = shrink.MAX_COMPRESS_RETRIES > 2
+        if cfg.enabled and (unlimited or not state.reactive_summary_tried):
             state.reactive_summary_tried = True
             summarized, verdict = await self._summarize_head(messages, model, cfg)
             if verdict == "failed":

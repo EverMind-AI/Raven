@@ -26,7 +26,8 @@ from urllib.parse import urljoin, urlparse
 
 from loguru import logger
 
-from raven.security.hosts import Address, may_be_internal, names_this_machine, not_public
+from raven.agent.work_mode import is_work_mode
+from raven.security.hosts import Address, as_ip, is_legacy_ip_form, may_be_internal, names_this_machine, not_public
 
 if TYPE_CHECKING:
     import httpx
@@ -42,15 +43,68 @@ class _Fetcher(Protocol):
     async def get(self, url: str, **kwargs: object) -> "httpx.Response": ...
 
 
-def judge_url_target(url: str) -> tuple[bool, str, tuple[str, ...]]:
+# Names a resolver other than the public DNS answers: a single label is completed
+# with the resolving machine's search domain, and these suffixes are reserved for
+# site-local or link-local naming. Refused only when the proxy resolves the name
+# (``resolve=False``): there the proxy's own network is what such a name reaches.
+_SITE_LOCAL_SUFFIXES = (".local", ".internal", ".localdomain", ".home.arpa", ".intranet", ".lan", ".corp")
+
+
+def _wire_host(url: str, hostname: str) -> str:
+    """The host an HTTP client will connect to, after IDNA/UTS-46 mapping."""
+    try:
+        import httpx
+
+        return (httpx.URL(url).host or hostname).lower().rstrip(".")
+    except Exception:  # noqa: BLE001 -- a URL httpx cannot parse is judged on urlparse's reading
+        return hostname.lower().rstrip(".")
+
+
+def _judge_name_unresolved(host: str) -> str:
+    """Why ``host`` may not be handed to a proxy for remote resolution, or ``""``."""
+    if names_this_machine(host):
+        return f"Blocked: {host} names this machine"
+    if is_legacy_ip_form(host):
+        return f"Blocked: {host} is an address written in a non-canonical form"
+    if "." not in host:
+        return f"Blocked: {host} is a single-label name, resolved on the proxy's own network"
+    if host.endswith(_SITE_LOCAL_SUFFIXES):
+        return f"Blocked: {host} is a site-local name"
+    return ""
+
+
+def _judge_infos(
+    hostname: str, infos: list, refuses: Callable[[Address], bool] = not_public
+) -> tuple[list[str], list[str]]:
+    """Split a resolver answer into allowed addresses and refused ones."""
+    public: list[str] = []
+    refused: list[str] = []
+    for info in infos:
+        try:
+            addr = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        (refused if refuses(addr) else public).append(str(addr))
+    if refused and public:
+        logger.debug("{}: ignoring non-public records {} next to {}", hostname, refused, public)
+    return public, refused
+
+
+def judge_url_target(url: str, *, resolve: bool = True) -> tuple[bool, str, tuple[str, ...]]:
     """Judge a URL and return the addresses the verdict was made on.
 
     Returns ``(ok, error_message, addresses)``. The addresses are what the
     hostname resolved to when it was judged -- the caller that connects to
     one of them is connecting to what was actually checked. Empty when the
-    target needs no pin (a literal-IP URL) or the verdict is a refusal.
+    target needs no pin (a literal-IP URL, or ``resolve=False``) or the
+    verdict is a refusal.
+
+    ``resolve=False`` is for a fetch that goes through an HTTP proxy: the proxy
+    resolves the name, so local DNS is skipped and the hostname is judged by
+    its shape (see :func:`_judge_name_unresolved`) while literal IPs are still
+    judged directly.
     """
-    return _judge_target(url, not_public)
+    return _judge_target(url, not_public, resolve=resolve)
 
 
 def judge_reader_target(url: str) -> tuple[bool, str]:
@@ -72,11 +126,17 @@ def judge_reader_target(url: str) -> tuple[bool, str]:
         return False, str(e)
     if host and names_this_machine(host):
         return False, f"Blocked: {host} names this machine"
-    ok, err, _ = _judge_target(url, may_be_internal)
+    ok, err, _ = _judge_target(url, may_be_internal, resolve=True, allow_mixed=False)
     return ok, err
 
 
-def _judge_target(url: str, refuses: Callable[[Address], bool]) -> tuple[bool, str, tuple[str, ...]]:
+def _judge_target(
+    url: str,
+    refuses: Callable[[Address], bool],
+    *,
+    resolve: bool = True,
+    allow_mixed: bool | None = None,
+) -> tuple[bool, str, tuple[str, ...]]:
     """The checks both judges share; ``refuses`` decides on each address a hostname resolves to."""
     try:
         p = urlparse(url)
@@ -92,19 +152,29 @@ def _judge_target(url: str, refuses: Callable[[Address], bool]) -> tuple[bool, s
     if not hostname:
         return False, "Missing hostname", ()
 
-    try:
-        ipaddress.ip_address(hostname)
-    except ValueError:
-        pass
-    else:
-        if not_public(ipaddress.ip_address(hostname)):
-            return False, f"Blocked: {hostname} is a private/internal address", ()
+    host = _wire_host(url, hostname) if not resolve else hostname
+    literal = as_ip(host)
+    if literal is not None:
+        if not_public(literal):
+            return False, f"Blocked: {host} is a private/internal address", ()
         return True, "", ()
+
+    if not resolve:
+        reason = _judge_name_unresolved(host)
+        return (False, reason, ()) if reason else (True, "", ())
 
     try:
         infos = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
     except socket.gaierror:
         return False, f"Cannot resolve hostname: {hostname}", ()
+
+    if allow_mixed if allow_mixed is not None else is_work_mode():
+        public, refused = _judge_infos(hostname, infos, refuses)
+        if not public:
+            if refused:
+                return False, f"Blocked: {hostname} resolves to private/internal address {refused[0]}", ()
+            return False, f"Cannot resolve hostname: {hostname}", ()
+        return True, "", tuple(public)
 
     addrs: list[str] = []
     for info in infos:
@@ -119,20 +189,23 @@ def _judge_target(url: str, refuses: Callable[[Address], bool]) -> tuple[bool, s
     return True, "", tuple(addrs)
 
 
-def validate_url_target(url: str) -> tuple[bool, str]:
+def validate_url_target(url: str, *, resolve: bool = True) -> tuple[bool, str]:
     """Validate a URL is safe to fetch: scheme, hostname, and resolved IPs.
 
     Returns (ok, error_message). When ok is True, error_message is empty.
+    ``resolve=False``: the fetch goes through a proxy that resolves the name;
+    see :func:`judge_url_target`.
     """
-    ok, err, _ = judge_url_target(url)
+    ok, err, _ = judge_url_target(url, resolve=resolve)
     return ok, err
 
 
-def judge_resolved_url(url: str) -> tuple[bool, str, tuple[str, ...]]:
+def judge_resolved_url(url: str, *, resolve: bool = True) -> tuple[bool, str, tuple[str, ...]]:
     """Judge a redirect target and return the addresses the verdict was made on.
 
     Same tolerances as :func:`validate_resolved_url`; the third element is
-    what :func:`judge_url_target` returns it as.
+    what :func:`judge_url_target` returns it as, and ``resolve`` means what it
+    means there.
     """
     try:
         p = urlparse(url)
@@ -152,24 +225,39 @@ def judge_resolved_url(url: str) -> tuple[bool, str, tuple[str, ...]]:
     if not hostname:
         return True, "", ()
 
-    addrs: list[str] = []
+    host = _wire_host(url, hostname) if not resolve else hostname
+    literal = as_ip(host)
+    if literal is not None:
+        if not_public(literal):
+            return False, f"Redirect target is a private address: {literal}", ()
+        return True, "", ()
+
+    if not resolve:
+        reason = _judge_name_unresolved(host)
+        return (False, f"Redirect target refused: {reason}", ()) if reason else (True, "", ())
+
     try:
-        addr = ipaddress.ip_address(hostname)
-        if not_public(addr):
-            return False, f"Redirect target is a private address: {addr}", ()
-    except ValueError:
-        try:
-            infos = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        except socket.gaierror:
+        infos = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except socket.gaierror:
+        return False, f"Redirect target {hostname!r} did not resolve", ()
+
+    if is_work_mode():
+        public, refused = _judge_infos(hostname, infos)
+        if not public:
+            if refused:
+                return False, f"Redirect target {hostname} resolves to private address {refused[0]}", ()
             return False, f"Redirect target {hostname!r} did not resolve", ()
-        for info in infos:
-            try:
-                addr = ipaddress.ip_address(info[4][0])
-            except ValueError:
-                continue
-            if not_public(addr):
-                return False, f"Redirect target {hostname} resolves to private address {addr}", ()
-            addrs.append(str(addr))
+        return True, "", tuple(public)
+
+    addrs: list[str] = []
+    for info in infos:
+        try:
+            addr = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if not_public(addr):
+            return False, f"Redirect target {hostname} resolves to private address {addr}", ()
+        addrs.append(str(addr))
 
     return True, "", tuple(addrs)
 
@@ -225,6 +313,7 @@ async def guarded_fetch(
     *,
     what: str,
     max_redirects: int = DEFAULT_MAX_REDIRECTS,
+    resolve: bool = True,
 ) -> "httpx.Response | None":
     """GET ``url``, checking the target before every hop of the redirect chain.
 
@@ -249,10 +338,15 @@ async def guarded_fetch(
     Raises whatever the client raises: a transport failure is the caller's to
     classify (it decides what to tell the user), while a refusal is this
     function's verdict and comes back as ``None``.
+
+    ``resolve=False`` is for a client that sends every request through an HTTP
+    proxy: no hop is resolved locally or pinned, the proxy resolves each name,
+    and every hop is still judged by its shape (:func:`judge_url_target`).
     """
     current = url
+    unresolved: dict[str, bool] = {} if resolve else {"resolve": False}
     for hop in range(max_redirects + 1):
-        ok, err, addrs = (judge_url_target if hop == 0 else judge_resolved_url)(current)
+        ok, err, addrs = (judge_url_target if hop == 0 else judge_resolved_url)(current, **unresolved)
         if not ok:
             logger.warning("{}: refusing {} ({})", what, current, err)
             return None

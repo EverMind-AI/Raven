@@ -478,6 +478,11 @@ def register(app: typer.Typer) -> None:
                 # A one-shot spawn rarely finishes before the hard-exit below,
                 # but wire submit for parity with the TUI.
                 agent_loop.subagents.set_submit(scheduler.submit)
+                # One-shot runs have only one turn, so wait for configured MCP
+                # servers to finish handshaking before freezing the turn's tools.
+                connect_mcp = getattr(agent_loop, "_connect_mcp", None)
+                if connect_mcp is not None:
+                    await connect_mcp()
                 with _thinking_ctx():
                     handle = scheduler.submit(
                         TurnRequest(

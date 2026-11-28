@@ -381,6 +381,13 @@ class CodeExecTool(ExecTool):
             "killed and the output it produced so far comes back marked partial. Not read with "
             "'machine' or 'run_in_background'."
         )
+        # RAVEN_TRIM_ABSENT_TOOL_REFS=1: no 'machine' parameter exists until a machine is
+        # registered, and the sampling/eval setup turns ops_connection_add off, so drop the mention.
+        if os.environ.get("RAVEN_TRIM_ABSENT_TOOL_REFS") == "1":
+            timeout["description"] = timeout["description"].replace(
+                "Not read with 'machine' or 'run_in_background'.",
+                "Not read with 'run_in_background'.",
+            )
         return schema
 
     async def execute(

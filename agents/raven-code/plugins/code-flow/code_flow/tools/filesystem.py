@@ -15,6 +15,7 @@ trunk's, inherited unchanged.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,13 @@ class ReadFileTool(_Aliased, trunk.ReadFileTool):
             "explicit marker; use grep to search inside such files. "
             "Do not assume a path exists: locate it with glob or list_dir instead of guessing, "
             "and if a read fails, find the real path rather than retrying a guess."
+        ) + (
+            # RAVEN_READ_FILE_IMAGE_DOC=1: restore trunk's image sentence so the model knows
+            # read_file returns image files directly when understand_media is disabled.
+            " Image files (PNG, JPEG, GIF, WebP, and other common formats) "
+            "return the picture itself, downscaled if needed."
+            if os.environ.get("RAVEN_READ_FILE_IMAGE_DOC") == "1"
+            else ""
         )
 
     @property

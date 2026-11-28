@@ -20,5 +20,11 @@ class BootstrapSegmentBuilder:
         self._bootstrap_files = bootstrap_files
 
     async def build(self, ctx: AssemblyContext) -> Segment | None:
-        text = render.load_bootstrap_files(self._workspace, self._bootstrap_files)
+        from raven.agent.work_mode import is_work_mode
+
+        files = self._bootstrap_files
+        if is_work_mode():
+            # Under Raven Work, soul.md opens the identity segment instead (IdentitySegmentBuilder).
+            files = [f for f in (files or render.BOOTSTRAP_FILES) if Path(f).name != "soul.md"]
+        text = render.load_bootstrap_files(self._workspace, files)
         return Segment(text=text) if text else None
