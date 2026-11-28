@@ -77,7 +77,11 @@ For offline task rollouts, disable `web_search` and `web_fetch` and run the cont
 | Network | Open; web tools via proxy | Open; web tools and `exec` via proxy | None (model endpoint reachable) |
 | Task message | GDPval-AA task template (reference file paths, step budget, `deliver_files` requirement, task) | Official JobBench OpenCode prompt (`/workspace/task_folder`, `/workspace/deliverable_files`) | Upstream Workspace-Bench prompt wrapper (`/workspace/workdir`, `model_output/`, final path list) |
 | Submission | `deliver_files` with summary and absolute paths; harness collects listed files | Every file in `/workspace/deliverable_files` | Upstream collection (`model_output/`, final path list, workspace files) |
-| Budget | 250 steps, no wall clock | 7,200 s per task, no step limit | 7,200 s per task, no step limit; no memory cap |
+| Budget | 250 steps, no wall clock | 7,200 s per task (500-step budget in the technical report's outer runner; unbounded when invoked directly via `run.py`) | 7,200 s per task, no step limit; no memory cap |
 | Remaining-step notices | From 20 steps left, every step (Stirrup wording, persisted in conversation) | None | None |
 | Continue message | `Please continue the task` when stopping without `deliver_files` (replaced by notice once active) | None | None |
 | Sampling | Default (`max_tokens: 65536`, `presence_penalty: 1.5`) | `temperature: 1.0`, `top_p: 0.95`, `top_k: 20`, `max_tokens: 65536`, `preserve_thinking: true` (no presence/frequency/min_p/repetition penalties) | Default |
+
+Note on **Workspace-Bench-Lite**: the main benchmark table in the MiroThinker 2.0 technical report uses the official
+Claude Code runner (offline, 2 CPU cores, 7,200 s per task); the column above documents the equivalent offline 8-tool
+setup for running Workspace-Bench-Lite directly on Raven Work.
