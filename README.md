@@ -1,3 +1,5 @@
+> **Branch `feat/mirothinker2_harness`: MiroThinker 2.0 Agentic Harnesses** (`raven-code`, `raven-work`, `raven-research`), covering both teacher trajectory sampling and benchmark evaluation. See [MIROTHINKER2_HARNESS.md](MIROTHINKER2_HARNESS.md) and [`harnesses/mirothinker2/`](harnesses/mirothinker2/). This branch is not meant to be merged into `main`.
+
 <div align="center" id="readme-top">
 
 ![Raven banner](https://github.com/user-attachments/assets/ae944083-9c61-4218-8372-2c3c0d483d4b?raw=true)

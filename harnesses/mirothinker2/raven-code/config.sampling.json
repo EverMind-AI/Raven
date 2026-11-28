@@ -1,0 +1,117 @@
+{
+  "providers": {
+    "custom": {
+      "apiBase": "http://127.0.0.1:8000/v1",
+      "models": [
+        "teacher-model"
+      ],
+      "protocol": "chat"
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": "teacher-model",
+      "provider": "custom",
+      "reasoningEffort": "high",
+      "temperature": 1.0,
+      "maxTokens": 65536,
+      "contextWindowTokens": 196608,
+      "maxToolIterations": 1000000,
+      "llmCallTimeout": 3600,
+      "compaction": {
+        "enabled": true
+      },
+      "thinkingPrefillMaxRetries": 0,
+      "emptyContentMaxRetries": 100,
+      "modelOverrides": {
+        "teacher-model": {
+          "max_tokens": 65536,
+          "top_p": 0.95,
+          "presence_penalty": 0
+        }
+      }
+    }
+  },
+  "tools": {
+    "restrictToWorkspace": false,
+    "sandbox": {
+      "backend": "none"
+    },
+    "exec": {
+      "timeout": 600
+    },
+    "connectionAdd": false,
+    "web": {
+      "search": {
+        "maxResults": 5
+      }
+    },
+    "disabledTools": [
+      "spawn",
+      "message",
+      "hub",
+      "deep_research",
+      "image_generate",
+      "text_to_speech",
+      "video_generate",
+      "understand_media",
+      "create_playbook",
+      "deliver_files",
+      "load_playbook",
+      "plugin",
+      "raven_config",
+      "run_subagent_dag",
+      "cron",
+      "browser_click",
+      "browser_navigate",
+      "browser_press",
+      "browser_screenshot",
+      "browser_scroll",
+      "browser_snapshot",
+      "browser_tabs",
+      "browser_type",
+      "web_search",
+      "use_skill",
+      "read_skill",
+      "find_skill",
+      "web_fetch",
+      "ask_user",
+      "tool_call"
+    ]
+  },
+  "memory": {
+    "backend": null,
+    "userId": "raven-code",
+    "agentId": "raven-code",
+    "memoryTopK": 5
+  },
+  "plugins": {
+    "config": {
+      "code-flow": {
+        "enabled": true,
+        "tools": {
+          "enabled": true,
+          "pythonSyntaxNote": true,
+          "pythonLint": false,
+          "execPythonDiagnostics": false,
+          "restrictToWorkspace": false,
+          "exec": {
+            "maxTimeout": 1200
+          }
+        },
+        "projectFiles": [
+          "AGENTS.md",
+          "CLAUDE.md",
+          "CONTEXT.md"
+        ]
+      }
+    }
+  },
+  "skillForge": {
+    "blocklist": [
+      "weather",
+      "raven-self-config",
+      "subagent-dag-orchestration"
+    ]
+  }
+}

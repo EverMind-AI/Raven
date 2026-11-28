@@ -1,0 +1,117 @@
+{
+  "providers": {
+    "custom": {
+      "apiBase": "http://127.0.0.1:8000/v1",
+      "models": [
+        "teacher-model"
+      ],
+      "protocol": "chat"
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": "teacher-model",
+      "provider": "custom",
+      "reasoningEffort": null,
+      "temperature": 1.0,
+      "contextWindowTokens": 262144,
+      "maxToolIterations": 250,
+      "llmCallTimeout": 0,
+      "streamIdleTimeout": 0,
+      "llmFirstByteTimeout": 0,
+      "compaction": {
+        "enabled": true,
+        "triggerRatio": 0.7,
+        "reservedTokens": 65536
+      },
+      "modelOverrides": {
+        "teacher-model": {
+          "max_tokens": 65536,
+          "top_p": 0.95
+        }
+      }
+    }
+  },
+  "tools": {
+    "restrictToWorkspace": false,
+    "sandbox": {
+      "backend": "none"
+    },
+    "exec": {
+      "timeout": 600
+    },
+    "connectionAdd": false,
+    "web": {
+      "search": {
+        "maxResults": 5
+      }
+    },
+    "disabledTools": [
+      "spawn",
+      "message",
+      "hub",
+      "deep_research",
+      "image_generate",
+      "text_to_speech",
+      "video_generate",
+      "understand_media",
+      "create_playbook",
+      "load_playbook",
+      "plugin",
+      "raven_config",
+      "run_subagent_dag",
+      "cron",
+      "browser_click",
+      "browser_navigate",
+      "browser_press",
+      "browser_screenshot",
+      "browser_scroll",
+      "browser_snapshot",
+      "browser_tabs",
+      "browser_type",
+      "ask_user",
+      "use_skill",
+      "read_skill",
+      "find_skill",
+      "ops_connection_add"
+    ]
+  },
+  "memory": {
+    "backend": null
+  },
+  "context": {
+    "dropSegments": [
+      "memory"
+    ]
+  },
+  "skillForge": {
+    "enabled": false,
+    "autoInstall": "off"
+  },
+  "sessionTitle": {
+    "enabled": false
+  },
+  "permissions": {
+    "mode": "full"
+  },
+  "plugins": {
+    "disabled": [
+      "everos-memory",
+      "ppt-engine",
+      "design-engine"
+    ],
+    "config": {
+      "code-flow": {
+        "enabled": true,
+        "tools": {
+          "enabled": true,
+          "restrictToWorkspace": false,
+          "exec": {
+            "maxTimeout": 1200
+          }
+        },
+        "projectFiles": []
+      }
+    }
+  }
+}

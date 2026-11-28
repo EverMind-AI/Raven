@@ -1,0 +1,128 @@
+{
+  "providers": {
+    "custom": {
+      "apiBase": "http://127.0.0.1:8000/v1",
+      "models": [
+        "mirothinker-2.0"
+      ],
+      "protocol": "chat"
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": "mirothinker-2.0",
+      "provider": "custom",
+      "reasoningEffort": null,
+      "temperature": 1.0,
+      "contextWindowTokens": 262144,
+      "maxToolIterations": 250,
+      "llmCallTimeout": 0,
+      "streamIdleTimeout": 0,
+      "llmFirstByteTimeout": 0,
+      "compaction": {
+        "enabled": true,
+        "triggerRatio": 0.7,
+        "reservedTokens": 65536
+      },
+      "modelOverrides": {
+        "mirothinker-2.0": {
+          "max_tokens": 65536,
+          "top_p": 0.95,
+          "presence_penalty": 1.5,
+          "extra_body": {
+            "top_k": 20,
+            "min_p": 0.0,
+            "repetition_penalty": 1.0,
+            "chat_template_kwargs": {
+              "enable_thinking": true,
+              "preserve_thinking": true
+            }
+          }
+        }
+      }
+    }
+  },
+  "tools": {
+    "restrictToWorkspace": false,
+    "sandbox": {
+      "backend": "none"
+    },
+    "exec": {
+      "timeout": 600
+    },
+    "connectionAdd": false,
+    "web": {
+      "search": {
+        "maxResults": 5
+      }
+    },
+    "disabledTools": [
+      "spawn",
+      "message",
+      "hub",
+      "deep_research",
+      "image_generate",
+      "text_to_speech",
+      "video_generate",
+      "understand_media",
+      "create_playbook",
+      "deliver_files",
+      "load_playbook",
+      "plugin",
+      "raven_config",
+      "run_subagent_dag",
+      "cron",
+      "browser_click",
+      "browser_navigate",
+      "browser_press",
+      "browser_screenshot",
+      "browser_scroll",
+      "browser_snapshot",
+      "browser_tabs",
+      "browser_type",
+      "ask_user",
+      "use_skill",
+      "read_skill",
+      "find_skill",
+      "ops_connection_add"
+    ]
+  },
+  "memory": {
+    "backend": null
+  },
+  "context": {
+    "dropSegments": [
+      "memory"
+    ]
+  },
+  "skillForge": {
+    "enabled": false,
+    "autoInstall": "off"
+  },
+  "sessionTitle": {
+    "enabled": false
+  },
+  "permissions": {
+    "mode": "full"
+  },
+  "plugins": {
+    "disabled": [
+      "everos-memory",
+      "ppt-engine",
+      "design-engine"
+    ],
+    "config": {
+      "code-flow": {
+        "enabled": true,
+        "tools": {
+          "enabled": true,
+          "restrictToWorkspace": false,
+          "exec": {
+            "maxTimeout": 1200
+          }
+        },
+        "projectFiles": []
+      }
+    }
+  }
+}

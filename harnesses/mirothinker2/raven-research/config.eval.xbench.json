@@ -1,0 +1,224 @@
+{
+  "providers": {
+    "custom": {
+      "apiBase": "http://127.0.0.1:8000/v1",
+      "apiKey": "EMPTY",
+      "protocol": "chat"
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": "mirothinker-2.0",
+      "provider": "custom",
+      "reasoningEffort": "high",
+      "temperature": 1.0,
+      "maxToolIterations": 300,
+      "maxTokens": 32768,
+      "contextWindowTokens": 262144,
+      "requestTimeoutSeconds": 600,
+      "modelOverrides": {
+        "mirothinker-2.0": {
+          "max_tokens": 32768,
+          "top_p": 0.95,
+          "top_k": 20,
+          "presence_penalty": 1.5,
+          "thinking_token_budget": 8192
+        }
+      }
+    }
+  },
+  "memory": {
+    "backend": null
+  },
+  "plugins": {
+    "dirs": [
+      "agents/raven-research/plugins"
+    ],
+    "config": {
+      "research-flow": {
+        "enabled": true,
+        "thinkClosingTagRequired": false,
+        "measuredGuidance": false,
+        "maxIterations": 300,
+        "contextWindowTokens": 262144,
+        "wallClockSeconds": 3600,
+        "deadEndRetry": {
+          "enabled": true,
+          "maxRetries": 1,
+          "reasons": []
+        },
+        "budgetNote": {
+          "enabled": true,
+          "warnRatio": 0.8
+        },
+        "forceFinalize": {
+          "enabled": true
+        },
+        "spinBreaker": {
+          "enabled": true
+        },
+        "fetchFloor": {
+          "enabled": true
+        },
+        "fetchGate": {
+          "enabled": true,
+          "k": 15
+        },
+        "sufficiency": {
+          "enabled": false,
+          "minSearches": 1,
+          "minFetches": 2,
+          "judgeListing": true,
+          "timeoutSeconds": 60,
+          "attemptTimeoutSeconds": 30,
+          "maxTokens": 4096
+        },
+        "modelEndpoints": [
+          {
+            "model": "deepseek-flash",
+            "apiBase": "https://api.deepseek.com/v1",
+            "apiKeyEnv": "DEEPSEEK_API_KEY"
+          }
+        ],
+        "digest": {
+          "verbatimHeadChars": 800,
+          "model": "deepseek-flash",
+          "sourceCapChars": 200000,
+          "mapReduce": true,
+          "chunkChars": 100000,
+          "maxChunks": 12,
+          "totalTimeoutSeconds": 420
+        },
+        "verify": {
+          "constraintRubric": true,
+          "strictRejectOnly": true,
+          "reasoningEffort": "low",
+          "maxRevisions": 3,
+          "reviewFinalDraft": true,
+          "evidenceRound": true,
+          "evidenceRoundSearches": 12,
+          "timeoutSeconds": 360,
+          "attemptTimeoutSeconds": 360,
+          "maxTokens": 16384,
+          "evidenceSelect": "coverage",
+          "evidenceItems": 16,
+          "evidenceItemChars": 4000,
+          "evidenceKeepTail": 6
+        },
+        "verifyRestart": {
+          "enabled": true,
+          "maxAttempts": 5,
+          "contextResetTokens": 131072
+        },
+        "bestGuess": {
+          "enabled": true
+        },
+        "benchmarkGuard": {
+          "enabled": true,
+          "blockQueries": true,
+          "blockQuestionPages": true,
+          "questionRunChars": 60,
+          "questionPagesShadow": false,
+          "audit": true,
+          "blockUrls": [
+            "github.com/huakaibiantian1/",
+            "raw.githubusercontent.com/huakaibiantian1/",
+            "chat.stepfun.com/share/",
+            "wps.cn/learning/search"
+          ]
+        },
+        "webCache": {
+          "enabled": false
+        },
+        "search": {
+          "includeSnippets": true,
+          "snippetDedupByDocid": true,
+          "saturation": {
+            "enabled": true,
+            "k": 5,
+            "onSaturate": "widen"
+          }
+        },
+        "evidenceFloor": {
+          "enabled": false
+        },
+        "finalShape": {
+          "record": true,
+          "requireMarker": true,
+          "reportStructure": false,
+          "reportFormatOverride": false,
+          "reportDepth": false,
+          "reportLayout": "reader",
+          "reportReminder": false,
+          "reportBounce": false,
+          "processAppendix": false
+        },
+        "askUser": {
+          "enabled": false
+        },
+        "conversation": {
+          "enabled": false
+        },
+        "plainFirst": {
+          "enabled": false
+        },
+        "version": "dr@3.7-filetools-askuser-derive-numeric-cite-rank-tiers-plain-high-reader"
+      }
+    }
+  },
+  "tools": {
+    "web": {
+      "search": {
+        "maxResults": 5
+      }
+    },
+    "disabledTools": [
+      "ask_user",
+      "browser_click",
+      "browser_navigate",
+      "browser_press",
+      "browser_screenshot",
+      "browser_scroll",
+      "browser_snapshot",
+      "browser_tabs",
+      "browser_type",
+      "cancel_dag",
+      "create_playbook",
+      "cron",
+      "dag_status",
+      "deep_research",
+      "deliver_files",
+      "edit_file",
+      "exec",
+      "find",
+      "find_skill",
+      "grep",
+      "image_generate",
+      "image_search",
+      "knowledge_search",
+      "list_dir",
+      "load_playbook",
+      "message",
+      "plugin",
+      "raven_config",
+      "read_file",
+      "read_skill",
+      "resolve_dag_node",
+      "run_subagent_dag",
+      "spawn",
+      "text_to_speech",
+      "understand_media",
+      "use_skill",
+      "video_generate",
+      "write_file"
+    ]
+  },
+  "context": {
+    "dropSegments": [
+      "identity",
+      "memory",
+      "active_skills",
+      "skills"
+    ]
+  }
+}
