@@ -660,6 +660,14 @@ describe('resolveTheme', () => {
 
     expect(resolveTheme('dark', 1).color.primary).toBe('ansi:yellowBright')
     expect(resolveTheme('dark', 1).color.accent).toBe('ansi:yellowBright')
+
+    const expected = 'ansi:yellowBright'
+    for (const scheme of ['dark', 'light'] as const) {
+      const c = resolveTheme(scheme, 1).color
+      expect([c.completionCurrentBg, c.completionMetaCurrentBg]).toEqual([expected, expected])
+      expect(c.completionCurrentBg).not.toBe(c.label)
+      expect(c.completionMetaCurrentBg).not.toBe(c.muted)
+    }
   })
 
   it('gives the prompt block a shade the plain transcript ground does not have', async () => {

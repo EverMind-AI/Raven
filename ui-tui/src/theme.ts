@@ -382,8 +382,7 @@ const LIGHT_256_COLORS: ThemeColors = {
 // ── Tier 1: 16-color (per design tokens, docs/tui-color-problem/tokens.md) ──
 //
 // Three caveats vs the token spec, which a single color string can't encode:
-//   - `reverse` highlights (completionCurrentBg/completionMetaCurrentBg)
-//     fall back to brightBlack — the spec's stated alternative.
+//   - completion current rows use brightYellow: `label`/`muted` already occupy brightBlack.
 //   - the selection is a saturated background plus a selectionFg drawn on
 //     top of it, instead of a background that merely differs from the text
 //     color. The tier has no shade between the ground and brightBlack, so a
@@ -407,9 +406,9 @@ const DARK_16_COLORS: ThemeColors = {
   muted: 'ansi:blackBright',
   completionBg: 'ansi:black',
   userBg: 'ansi:blackBright',
-  completionCurrentBg: 'ansi:blackBright',
+  completionCurrentBg: 'ansi:yellowBright',
   completionMetaBg: 'ansi:black',
-  completionMetaCurrentBg: 'ansi:blackBright',
+  completionMetaCurrentBg: 'ansi:yellowBright',
   label: 'ansi:blackBright',
   ok: 'ansi:greenBright',
   error: 'ansi:redBright',
@@ -441,9 +440,9 @@ const LIGHT_16_COLORS: ThemeColors = {
   muted: 'ansi:blackBright',
   completionBg: 'ansi:white',
   userBg: 'ansi:white',
-  completionCurrentBg: 'ansi:blackBright',
+  completionCurrentBg: 'ansi:yellowBright',
   completionMetaBg: 'ansi:white',
-  completionMetaCurrentBg: 'ansi:blackBright',
+  completionMetaCurrentBg: 'ansi:yellowBright',
   label: 'ansi:blackBright',
   ok: 'ansi:green',
   error: 'ansi:red',
