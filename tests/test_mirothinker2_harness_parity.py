@@ -127,7 +127,7 @@ def test_coding_prompt_and_tool_surface_parity(tmp_path: Path, monkeypatch: pyte
         assert flow_cfg.tools.python_lint is False
         assert flow_cfg.tools.exec_python_diagnostics is False
 
-    # Check absent-tool regex parity (matches evalmatrix check_request.py).
+    # Check absent-tool regex parity against the coding evaluation harness check.
     absent = [
         "ask_user",
         "web_fetch",
