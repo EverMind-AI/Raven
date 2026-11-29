@@ -1657,6 +1657,135 @@ async def test_the_next_turn_resends_the_attachment_message(tmp_path: Path) -> N
     assert nxt[reply : len(last)] == last[reply:]
 
 
+@pytest.mark.asyncio
+async def test_the_history_a_turn_opens_with_is_not_marked_for_replay(tmp_path: Path) -> None:
+    """The replay-only rows are read off the turn's list, not written into it.
+
+    The history a turn opens with is a projection the provider call shares, so
+    a ``wire_after`` written onto its tool row went out with every request of
+    the next turn, archived picture and all, beside the carrier the projection
+    had already put back."""
+    from raven.agent.loop import AgentLoop
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    img = _write_image(tmp_path / "a.png", (40, 40))
+    (tmp_path / "b.txt").write_text("plain\n")
+    provider = _RecordingTwoTools(str(img), str(tmp_path / "b.txt"))
+    agent = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="stub",
+        policy=TurnPolicy(max_iterations=6),
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+    agent._image_tool_result_ok = {"stub": False}
+    source = Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM)
+
+    for text in ("look at a.png and b.txt", "thanks"):
+        await agent._process_message(
+            TurnRequest(origin=Origin.USER, source=source, text=text),
+            session_key="s1",
+        )
+
+    assert len(provider.seen) == 3
+    marked = [(n, m["role"]) for n, request in enumerate(provider.seen) for m in request if "wire_after" in m]
+    assert marked == [], "a request carried a replay-only mark"
+
+
+class _OverflowAfterFourReads(LLMProvider):
+    """Reads a picture and three text files, then hits the context window once.
+
+    The overflow shrink keeps the three newest tool results whole and replaces
+    the oldest with a stand-in -- the one whose picture rode a carrier."""
+
+    def __init__(self, image_path: str, text_paths: list[str]):
+        super().__init__(api_key="test")
+        from raven.providers.base import LLMResponse, ToolCallRequest
+
+        reads = [image_path, *text_paths]
+        self.steps = [
+            LLMResponse(
+                content="",
+                tool_calls=[ToolCallRequest(id=f"c{n}", name="read_file", arguments={"path": path})],
+                finish_reason="tool_calls",
+            )
+            for n, path in enumerate(reads, 1)
+        ]
+        self.steps.append(
+            LLMResponse(
+                content=None,
+                finish_reason="length",
+                truncated=True,
+                truncation_reason="context_window",
+                max_tokens=4096,
+            )
+        )
+        self.steps.append(LLMResponse(content="done", finish_reason="stop"))
+        self.seen: list[list[dict]] = []
+
+    async def chat(self, messages, tools=None, **kwargs):
+        from raven.providers.base import LLMResponse
+
+        if not tools:
+            return LLMResponse(content="side", finish_reason="stop")
+        self.seen.append([dict(m) for m in messages])
+        return self.steps.pop(0)
+
+    def get_default_model(self) -> str:
+        return "stub"
+
+
+@pytest.mark.asyncio
+async def test_a_tool_row_the_overflow_elided_keeps_its_attachment_message(tmp_path: Path) -> None:
+    """The closing write files the turn's record, not the last window.
+
+    The shrink sends a stand-in in place of the oldest tool row, so the window's
+    copy of that row is not the row the closing write files. The attachment
+    message after it is read off the record too, or the original was filed
+    again without it and the next turn replayed no picture where the model was
+    shown one."""
+    from raven.agent.loop import AgentLoop
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    img = _write_image(tmp_path / "a.png", (40, 40))
+    texts = []
+    for name in ("b", "c", "d"):
+        (tmp_path / f"{name}.txt").write_text(f"{name} body\n" * 20)
+        texts.append(str(tmp_path / f"{name}.txt"))
+    provider = _OverflowAfterFourReads(str(img), texts)
+    agent = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="stub",
+        policy=TurnPolicy(max_iterations=10),
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+    agent._image_tool_result_ok = {"stub": False}
+
+    await agent._process_message(
+        TurnRequest(
+            origin=Origin.USER,
+            source=Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM),
+            text="read them",
+        ),
+        session_key="s1",
+    )
+
+    last = provider.seen[-1]
+    [elided] = [m for m in last if m.get("role") == "tool" and m.get("tool_call_id") == "c1"]
+    assert elided["content"] == shrink.ELIDED_TOOL_OUTPUT, "the oldest tool row was not elided"
+    rows = [
+        json.loads(line)
+        for path in (tmp_path / "sessions").rglob("*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    [filed] = [row for row in rows if row.get("tool_call_id") == "c1"]
+    assert [wire.get("attached_image") for wire in filed.get("wire_after", [])] == [True]
+
+
 # --------------------------------------------------------------------------
 # vision capability — can the model see a picture at all
 # --------------------------------------------------------------------------

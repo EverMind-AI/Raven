@@ -131,7 +131,7 @@ from raven.agent.turn_report import REPORT_INSTRUCTION
 from raven.agent.window import shrink
 from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY, filed_image_note, image_sources
 from raven.agent.window.parts import ATTACHMENT_NOTES_KEY, measure_parts
-from raven.agent.window.turn_log import OPENING_KEY, STAND_IN_KEY, TURN_LOG_KEY, TurnLog
+from raven.agent.window.turn_log import OPENING_KEY, ROW_ID_KEY, STAND_IN_KEY, TURN_LOG_KEY, TurnLog
 from raven.contracts.harness import (
     ActionRequest,
     CapabilityRequest,
@@ -390,36 +390,125 @@ def _attached_wire_row(message: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _attach_wire_after(messages: list[dict[str, Any]]) -> None:
-    """Attach the rows a turn sent but does not keep to the kept row they followed, for replay only.
+def _dropped_on_save(message: dict[str, Any]) -> bool:
+    """Whether ``_save_turn`` files no row for ``message``: an empty reply that is not scaffolding."""
+    return (
+        message.get("role") == "assistant"
+        and not message.get("content")
+        and not message.get("tool_calls")
+        and not message.get("_recovery_synthetic")
+    )
+
+
+def _meets_an_assistant(messages: list[dict[str, Any]], index: int, before: dict[str, Any]) -> bool:
+    """Whether the assistant scaffolding row at ``index`` would replay against another assistant row.
+
+    ``before`` is the row the replay puts in front of it. The assembler merges
+    two adjacent plain assistant rows (``_coalesce_assistant``) and leaves two
+    that carry reasoning side by side, so such a row cannot come back as it was
+    sent: a thinking-only prefill would either be folded into the answer that
+    followed it, or replay as a second assistant message beside it. A row with
+    nothing after it yet counts as meeting one: what is filed after it is the
+    answer, or a broken turn's marker.
+    """
+    if before.get("role") == "assistant":
+        return True
+    for later in messages[index + 1 :]:
+        if _dropped_on_save(later):
+            continue
+        return later.get("role") == "assistant"
+    return True
+
+
+def _wire_after_rows(messages: list[dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
+    """The replay-only rows each kept row of ``messages`` is followed by, keyed by ``id()`` of that row.
 
     The model was shown the placeholder and the nudge, and the user message that
     carried a tool result's pictures; the next turn has to see them again. They
     never become display rows: ``history_from_ids`` inserts them after the row
-    they followed.
+    they followed. An assistant scaffolding row that would replay against
+    another assistant row is left out (see ``_meets_an_assistant``): the request
+    could not carry it as sent, so the next turn replays the turn as if it had
+    not been there, as it did before the wire forms were filed.
     """
-    from raven.context_engine.runtime_context import WIRE_AFTER_FIELD, provider_row
+    from raven.context_engine.runtime_context import provider_row
 
     previous: dict[str, Any] | None = None
     after: dict[int, list[dict[str, Any]]] = {}
-    for message in messages:
+    for index, message in enumerate(messages):
         if message.get("_recovery_synthetic"):
             if previous is not None:
                 row = provider_row(message)
-                if row.get("role"):
+                rows = after.get(id(previous), [])
+                before = rows[-1] if rows else previous
+                if row.get("role") and not (
+                    row["role"] == "assistant" and _meets_an_assistant(messages, index, before)
+                ):
                     after.setdefault(id(previous), []).append(row)
             continue
-        if message.get("role") == "assistant" and not message.get("content") and not message.get("tool_calls"):
+        if _dropped_on_save(message):
             continue
         if message.get(ATTACHED_IMAGE_KEY):
             if previous is not None:
                 after.setdefault(id(previous), []).append(_attached_wire_row(message))
             continue
         previous = message
-    for message in messages:
+    return after
+
+
+def _attach_wire_after(messages: list[dict[str, Any]], *, start: int = 0) -> None:
+    """Attach the rows a turn sent but does not keep to the kept row they followed, for replay only.
+
+    Only rows from ``start`` on are written to. The rows before it are history
+    the turn opened with: a projection made for this request, which files
+    nothing, so a mark left there would reach the provider call and nothing
+    else.
+    """
+    from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
+
+    after = _wire_after_rows(messages)
+    for message in messages[max(start, 0) :]:
         rows = after.get(id(message))
         if rows:
             message[WIRE_AFTER_FIELD] = rows
+
+
+def _with_wire_after(message: dict[str, Any], after: dict[int, list[dict[str, Any]]]) -> dict[str, Any]:
+    """A copy of ``message`` carrying the replay-only rows ``after`` names for it, if any."""
+    from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
+
+    entry = dict(message)
+    if rows := after.get(id(message)):
+        entry[WIRE_AFTER_FIELD] = rows
+    return entry
+
+
+def _carry_wire_after(rows: list[dict[str, Any]], record: list[dict[str, Any]]) -> None:
+    """Give each of ``rows`` the replay-only rows ``record`` shows after it, matched by ``_row_id``.
+
+    ``rows`` is the turn as the closing write files it, scaffolding left out;
+    ``record`` is the same turn with the scaffolding still in. Read off the
+    record rather than the last window, because a window pass may have replaced
+    a row with a copy -- an elided body's stand-in -- and the closing write
+    files the original. A row without an identifier is history the turn opened
+    with and is left alone.
+    """
+    from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
+
+    after = _wire_after_rows(record)
+    by_row = {
+        str(message[ROW_ID_KEY]): after[id(message)]
+        for message in record
+        if message.get(ROW_ID_KEY) and id(message) in after
+    }
+    for row in rows:
+        row_id = str(row.get(ROW_ID_KEY) or "")
+        if not row_id:
+            continue
+        if row_id in by_row:
+            row[WIRE_AFTER_FIELD] = by_row[row_id]
+        else:
+            row.pop(WIRE_AFTER_FIELD, None)
 
 
 def _is_runtime_context_block(part: Any) -> bool:
@@ -3344,9 +3433,6 @@ class TurnPathMixin:
                 error_full = None
                 no_output = False
 
-        # The scaffolding leaves the display rows here; what the model saw rides
-        # the kept row it followed, so replay can put it back in place.
-        _attach_wire_after(messages)
         if any(any(m.get(k) for k in _TURN_TRANSIENT_KEYS) for m in messages):
             messages = [m for m in messages if not any(m.get(k) for k in _TURN_TRANSIENT_KEYS)]
 
@@ -4202,6 +4288,9 @@ class TurnPathMixin:
         # body or a dropped stretch of the turn is the window's business, and
         # filing it would replay it to every later turn as what happened.
         turn_msgs = live["log"].messages(_TURN_TRANSIENT_KEYS)
+        # The rows the turn sent but does not keep ride the kept row before them
+        # (``wire_after``); the record still holds them, the list above does not.
+        _carry_wire_after(turn_msgs, live["log"].messages())
         # The log hands back what it kept of the turn, which can be shorter than
         # the run of rows already filed: the count is clamped to this list so the
         # stamps below read and restate only rows that are here.
@@ -4581,7 +4670,7 @@ class TurnPathMixin:
             from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
             from raven.session.manager import repair_dangling_tool_calls
 
-            _attach_wire_after(messages)
+            _attach_wire_after(messages, start=skip - 1)
             start = skip - 1 if 0 < skip <= len(messages) and messages[skip - 1].get(WIRE_AFTER_FIELD) else skip
             tail: list[dict] = [dict(m) for m in messages[start:]]
             tail = repair_dangling_tool_calls(tail)
@@ -4808,17 +4897,25 @@ class TurnPathMixin:
         # after its marker would outlive the take-back as an orphan.
         if final and not _taken_back_whole(messages, skip):
             _file_unanswered(messages)
-        _attach_wire_after(messages)
+        # Read off the list rather than written into it: the rows before ``skip``
+        # include the history this turn opened with, which the live window
+        # shares with the provider call.
+        wire_after = _wire_after_rows(messages)
         written_ids: list[str] = []
         already_filed, batch = _filing_batch(session, messages, skip)
         filed_contents = getattr(session, "_filed_contents", None)
         inbound_filed = getattr(session, "_inbound_filed", None)
         first_user_pending = received_at is not None
-        # The turn's first user entry is the inbound message; hooks may have
-        # rewritten what the model saw (a memo prepended, a reminder appended),
-        # and persisting that view would compound it into every later window.
-        # Same rule as the runtime-context strip below: history keeps the words
-        # the user sent. Block-shaped inbounds pass through as built.
+        # The turn's first user entry is the inbound message; hooks and
+        # participants may have rewritten what the model saw (a memo prepended,
+        # a reminder or a staging block appended). The display form keeps the
+        # words the user sent, and the rewritten body is filed beside it as the
+        # wire form, which every later turn replays. That is deliberate: the
+        # next request opens with the bytes this one sent, so the provider's
+        # cached prefix runs past this question. The cost is that each turn's
+        # rewrite stays in the history for good -- the history grows by one
+        # rewrite a turn, and text written for one turn is read again in every
+        # turn after it. Block-shaped inbounds pass through as built.
         inbound_rewrite_pending = inbound_original is not None
         for m in batch:
             # The identifier a later turn_meta names this row by. Kept on the
@@ -4828,7 +4925,7 @@ class TurnPathMixin:
                 m["_row_id"] = uuid4().hex[:16]
             row_id = str(m["_row_id"])
             stored = already_filed.get(row_id)
-            entry = dict(m)
+            entry = _with_wire_after(m, wire_after)
             role, content = entry.get("role"), entry.get("content")
             # This row was filed in the user's words before a hook's view was
             # stripped. Preparing it again must strip the same view, not file

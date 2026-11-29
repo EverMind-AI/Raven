@@ -1754,9 +1754,11 @@ keeps what a reader sees (the user's words, the filed picture note); `wire_conte
 the body the model received (an attachment note, a hook rewrite, the live wording of a
 withdrawn-picture note). `wire_after` keeps the rows sent after a kept row that are not
 display rows: the scaffolding a recovery appended (the empty placeholder, the nudge, the
-continuation), and the user message carrying a tool result's pictures on a transport that
-cannot put one in `role="tool"` -- marked `attached_image`, its pictures archived as Image
-Refs, replayed only to a model that can see one and with the window's live mark back on it.
+continuation; not a thinking-only prefill, or any assistant scaffolding row that would replay
+beside another assistant row, which the request could not carry as sent), and the user
+message carrying a tool result's pictures on a transport that cannot put one in
+`role="tool"` -- marked `attached_image`, its pictures archived as Image Refs, replayed only
+to a model that can see one and with the window's live mark back on it.
 `HistoryTrimmer.history_from_ids` replays them in place without filing them as display
 rows, the after-turn view leaves them out, and the token estimator counts both fields. The
 provider payload never carries either field directly: the history projection puts the

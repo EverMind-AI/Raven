@@ -988,3 +988,123 @@ def test_a_replayed_attachment_keeps_its_provenance(tmp_path):
     assert replayed[1][IMAGE_SOURCES_KEY] == sources
     withdrawn = without_pictures(replayed[1])
     assert "[image: a.png] | 40x40px" in withdrawn["content"][0]["text"]
+
+
+class _RecordingProvider:
+    """Plays its replies to the loop's own calls and keeps each request it was sent.
+
+    A call without tools is not the loop's: it gets a fixed reply and leaves the
+    script where it was."""
+
+    def __init__(self, responses: list[LLMResponse]) -> None:
+        self._responses = list(responses)
+        self.requests: list[list[dict]] = []
+
+    async def chat_with_retry(self, **kwargs) -> LLMResponse:
+        import copy
+
+        if not kwargs.get("tools"):
+            return _text("side")
+        self.requests.append(copy.deepcopy(kwargs.get("messages") or []))
+        return self._responses.pop(0)
+
+    def get_default_model(self) -> str:
+        return "fake/model"
+
+
+def _adjacent_assistants(request: list[dict]) -> list[int]:
+    roles = [message.get("role") for message in request]
+    return [n for n in range(1, len(roles)) if roles[n] == roles[n - 1] == "assistant"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("continued_with_reasoning", [False, True])
+async def test_a_prefill_is_not_replayed_against_the_answer_it_led_to(tmp_path, continued_with_reasoning):
+    """A thinking-only reply is fed back as an assistant prefill and the model
+    answers after it. The next turn cannot send that pair as it was sent: the
+    assembler folds a plain answer into the prefill, and leaves an answer that
+    carries reasoning beside it as a second assistant message. So the prefill
+    is not filed for replay, and the answer comes back as it was filed.
+    """
+    reasoning = "the rest of the thought" if continued_with_reasoning else None
+    provider = _RecordingProvider(
+        [
+            LLMResponse(content="", reasoning_content="let me think", finish_reason="stop"),
+            LLMResponse(content="the answer", reasoning_content=reasoning, finish_reason="stop"),
+            _text("second answer"),
+        ]
+    )
+    loop = _loop(tmp_path, provider)
+
+    await loop._process_message(_req())
+    assert provider.requests[1][-1].get("reasoning_content") == "let me think", "no prefill was sent"
+    await loop._process_message(_req())
+
+    rows = _filed(loop.sessions.session_path("cli:c"))
+    assert not any(row.get("wire_after") for row in rows), "the prefill was filed for replay"
+    nxt = provider.requests[-1]
+    assert _adjacent_assistants(nxt) == []
+    [answer] = [m for m in nxt if m.get("role") == "assistant"]
+    assert answer["content"] == "the answer"
+    assert answer.get("reasoning_content") == reasoning
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+async def test_a_broken_turn_that_ended_on_a_prefill_replays_its_marker_as_filed(tmp_path, status):
+    """The marker a broken turn files is an assistant row too, so a prefill the
+    attempt ended on would replay folded into it."""
+    provider = _RecordingProvider([_text("next answer")])
+    loop = _loop(tmp_path, provider)
+    session = loop.sessions.get_or_create("cli:c")
+    question = {"role": "user", "content": "hi"}
+    prefill = {"role": "assistant", "content": "", "reasoning_content": "let me think", "_recovery_synthetic": True}
+
+    loop._save_turn(session, [question], 0, received_at="2026-01-01T00:00:00", inbound_original="hi")
+    loop._save_broken_turn(
+        session,
+        [question, prefill],
+        1,
+        None,
+        {"text": ""},
+        status=status,
+        reason="boom" if status == "failed" else None,
+    )
+    loop.sessions.save(session)
+    rows = _filed(loop.sessions.session_path("cli:c"))
+    assert not any(row.get("wire_after") for row in rows)
+    marker = rows[-1]["content"]
+
+    await loop._process_message(_req())
+
+    [request] = provider.requests
+    assert _adjacent_assistants(request) == []
+    [replayed] = [m for m in request if m.get("role") == "assistant"]
+    assert replayed["content"] == marker
+    assert "reasoning_content" not in replayed
+
+
+def test_a_placeholder_after_the_question_is_still_replayed(tmp_path):
+    """Only an assistant scaffolding row that would meet another assistant row is
+    left out: the prefill goes, and the placeholder after it, which the nudge
+    follows, replays as before."""
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+    question = {"role": "user", "content": "hi"}
+    prefill = {"role": "assistant", "content": "", "reasoning_content": "hmm", "_recovery_synthetic": True}
+    placeholder = {"role": "assistant", "content": "(empty)", "_recovery_synthetic": True}
+    nudge = {"role": "user", "content": "nudge", "_recovery_synthetic": True}
+    answer = {"role": "assistant", "content": "done"}
+
+    loop._save_turn(session, [question, prefill, placeholder, nudge, answer], 0)
+    loop.sessions.save(session)
+
+    rows = _filed(loop.sessions.session_path("cli:c"))
+    assert rows[0]["wire_after"] == [
+        {"role": "assistant", "content": "(empty)"},
+        {"role": "user", "content": "nudge"},
+    ]
+    replayed = HistoryTrimmer.history_from_ids(rows, list(range(len(rows))))
+    assert [m["content"] for m in replayed] == ["hi", "(empty)", "nudge", "done"]
