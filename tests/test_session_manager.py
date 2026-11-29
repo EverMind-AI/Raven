@@ -679,6 +679,48 @@ def test_a_rewrite_that_keeps_the_size_and_the_count_is_refused_when_the_log_mov
         first.save(session)
 
 
+def test_a_rewrite_writes_the_rows_with_the_endings_the_append_wrote(tmp_path: Path, monkeypatch) -> None:
+    """One transcript is written by two paths, and they must agree on bytes.
+
+    Rows reach a new file through an append, which writes their newline as the
+    LF byte. A rewrite -- undoing a turn, cutting rows back -- replaces the
+    whole file, and a text-mode write there translates that LF to the
+    platform's newline on Windows: the same rows come out a different number of
+    bytes, a file that started LF-only ends up mixed, and the size the stamp
+    compares stops telling the two paths apart.
+    """
+    key = "tui:20260610_100000_endings"
+    asked: dict[str, object] = {}
+    real_replace = manager_mod.atomic_replace
+
+    def _record(path, data, **kwargs):
+        asked.update(kwargs)
+        return real_replace(path, data, **kwargs)
+
+    monkeypatch.setattr(manager_mod, "atomic_replace", _record)
+
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create(key)
+    session.add_message("user", "q1")
+    session.add_message("assistant", "a1")
+    manager.save(session)
+    path = manager.session_path(key)
+    appended = path.read_bytes()
+    assert b"\r" not in appended, "the append path already writes the platform's newline"
+
+    assert session.undo_last_turn() == 2
+    session.add_message("user", "q2")
+    session.add_message("assistant", "a2")
+    manager.save(session)
+
+    assert asked.get("newline") == "", "the rewrite asked for the platform's newline"
+    written = path.read_bytes()
+    assert b"\r" not in written, "the rewrite translated the newline to the platform's"
+    assert len(written) == len(appended), (
+        "the rewrite wrote rows of the same length a different number of bytes"
+    )
+
+
 def _a_saved_turn(tmp_path: Path, key: str) -> tuple[SessionManager, Session, Path]:
     manager = SessionManager(tmp_path)
     session = manager.get_or_create(key)

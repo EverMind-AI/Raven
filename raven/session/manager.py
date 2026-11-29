@@ -1468,7 +1468,12 @@ class SessionManager:
             if rewrite:
                 lines = [metadata_line]
                 lines += [json.dumps(m, ensure_ascii=False) for m in messages]
-                atomic_replace(path, "".join(line + "\n" for line in lines))
+                # Rows reach this file through an append, which writes their LF
+                # as a byte, so the rewrite that replaces the whole file writes
+                # them byte for byte: a text-mode write would translate them to
+                # the platform's newline on Windows and the same rows would land
+                # a different number of bytes than the append wrote.
+                atomic_replace(path, "".join(line + "\n" for line in lines), newline="")
                 # The file now holds these rows, so this copy's list holds them
                 # too; otherwise the next append would be written past a prefix
                 # it never read. The repair is applied once, after a call still
