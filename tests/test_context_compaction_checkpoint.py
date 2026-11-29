@@ -645,6 +645,34 @@ class TestReusePrefix:
         assert prefix.messages[0]["content"] == "T"
         assert prefix.whole is False
 
+    def test_a_scaffolding_row_is_not_taken_from_another_row_with_its_key(self) -> None:
+        """A message and the rows replayed from it share a key but not bytes.
+
+        Taking the recorded nudge here would send a row the current history no
+        longer holds under the parent's name.
+        """
+        keys = (("system", ""), ("session", 0), ("session", 0))
+        record = RequestRecord(
+            messages=(
+                {"role": "system", "content": "S"},
+                {"role": "tool", "content": "result"},
+                {"role": "user", "content": "old nudge"},
+            ),
+            keys=keys,
+        )
+        prefix = reuse_prefix(
+            keys,
+            (
+                {"role": "system", "content": "S"},
+                {"role": "tool", "content": "result"},
+                {"role": "user", "content": "new nudge"},
+            ),
+            record,
+        )
+
+        assert prefix.messages[2]["content"] == "new nudge"
+        assert (prefix.reused, prefix.whole) == (2, False)
+
 
 # ---------------------------------------------------------------------------
 # The template

@@ -1457,13 +1457,8 @@ class TestRecoveryScaffolding:
             "continue",
             session[1]["content"],
         ]
-        assert keys[1:4] == (
-            session_message_key(0, 0),
-            session_message_key(0, 1),
-            session_message_key(0, 2),
-        )
+        assert keys[1:4] == (session_message_key(0), session_message_key(0), session_message_key(0))
         assert keys[4] == session_message_key(1)
-        assert len(set(keys)) == len(keys), "a row replayed from one message needs its own key"
 
     def test_the_key_list_has_one_entry_per_shipped_row(self) -> None:
         from raven.context_engine.history.compacting.writer import SYSTEM_KEY, USER_KEY, session_message_key
@@ -1483,9 +1478,9 @@ class TestRecoveryScaffolding:
 
         assert CompactingHistoryBuilder._keys(outcome, None, 0) == (
             SYSTEM_KEY,
-            session_message_key(0, 0),
-            session_message_key(0, 1),
-            session_message_key(0, 2),
+            session_message_key(0),
+            session_message_key(0),
+            session_message_key(0),
             session_message_key(1),
             USER_KEY,
         )

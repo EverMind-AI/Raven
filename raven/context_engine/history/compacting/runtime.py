@@ -851,7 +851,7 @@ class CompactingHistoryBuilder:
         )
         if len(set(sources)) != len(ordinals):
             return ((), ())
-        keys: list[MessageKey] = _message_keys_for_rows(ordinals, sources)
+        keys: list[MessageKey] = [session_message_key(ordinals[source]) for source in sources]
         if previous is not None and previous_message is not None and retired:
             first_retired = min(retired)
             at = sum(1 for source in sources if ordinals[source] < first_retired)
@@ -882,7 +882,7 @@ class CompactingHistoryBuilder:
         """
         if not outcome.rows_aligned:
             return ()
-        keys: list[MessageKey] = _message_keys_for_rows(outcome.included_ids, outcome.row_sources)
+        keys: list[MessageKey] = [session_message_key(outcome.included_ids[source]) for source in outcome.row_sources]
         if checkpoint is not None:
             keys = _splice(keys, checkpoint_key(checkpoint.checkpoint_id), checkpoint_at)
         return (SYSTEM_KEY, *keys, USER_KEY)
@@ -1052,23 +1052,6 @@ class CompactingHistoryBuilder:
                 "exceed it, so this window cannot host the configured retention policy",
                 plan.target_tokens,
             )
-
-
-def _message_keys_for_rows(included: Sequence[int], sources: Sequence[int]) -> list[MessageKey]:
-    """One key per shipped row, unique even when a message replayed scaffolding.
-
-    The parent row keeps the plain session key; each row replayed from its
-    ``wire_after`` gets the next offset. ``reuse_prefix`` compares keys for
-    byte identity, so two rows of one message must not share a key.
-    """
-    seen: dict[int, int] = {}
-    keys: list[MessageKey] = []
-    for source in sources:
-        ordinal = included[source]
-        row = seen.get(ordinal, 0)
-        keys.append(session_message_key(ordinal, row))
-        seen[ordinal] = row + 1
-    return keys
 
 
 def _shipped_row_total(session: Sequence[dict[str, Any]]) -> int:

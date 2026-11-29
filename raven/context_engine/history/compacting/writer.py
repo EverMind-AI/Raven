@@ -58,6 +58,7 @@ also knows which ordinals the checkpoint ends up retiring -- persists it.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -90,8 +91,7 @@ if TYPE_CHECKING:
 
 MessageKey = tuple[str, Any]
 """What a message in an assembled request is: ``("system", "")``,
-``("session", <ordinal>)`` (or ``("session", (<ordinal>, <row>))`` for a
-scaffolding row), ``("checkpoint", <id>)`` or ``("user", "")``.
+``("session", <ordinal>)``, ``("checkpoint", <id>)`` or ``("user", "")``.
 
 The pairing is what makes reuse checkable. Two requests agree on a prefix when
 their keys agree position by position, and a key names the thing a message came
@@ -103,14 +103,8 @@ SYSTEM_KEY: MessageKey = ("system", "")
 USER_KEY: MessageKey = ("user", "")
 
 
-def session_message_key(ordinal: int, row: int = 0) -> MessageKey:
-    """The key for one shipped row of a session message.
-
-    ``row`` is 0 for the message itself and 1, 2, ... for the replay-only rows
-    filed after it, so each of those still names the message it rode without
-    sharing its key.
-    """
-    return ("session", ordinal) if row == 0 else ("session", (ordinal, row))
+def session_message_key(ordinal: int) -> MessageKey:
+    return ("session", ordinal)
 
 
 def checkpoint_key(checkpoint_id: str) -> MessageKey:
@@ -325,21 +319,38 @@ def reuse_prefix(
     fresh: Sequence[dict[str, Any]],
     record: "RequestRecord | None",
 ) -> ReusedPrefix:
-    """Take the recorded bytes wherever the recorded request agrees on position.
+    """Take the recorded bytes while the recorded request agrees on position.
 
     Positional rather than by lookup, because a positional match is exactly the
     property a cache needs: when every message comes from the record at its own
     index, the result *is* a prefix of the record, and no further check is
     needed to say so.
+
+    A key that appears more than once names a message and the rows replayed from
+    its ``wire_after``. Those rows share the key but not the bytes, so one is
+    only taken when it is byte-identical to the fresh row. Reuse also stops at
+    the first position it cannot take: a later match after a fresh row would no
+    longer be a prefix, and taking it would put recorded bytes under a position
+    the current history fills with something else.
     """
     usable = record if record is not None and record.usable else None
+    duplicated = {key for key, count in Counter(keys).items() if count > 1}
     out: list[dict[str, Any]] = []
     reused = 0
+    taking = True
     for index, (key, message) in enumerate(zip(keys, fresh)):
-        if usable is not None and index < len(usable.keys) and usable.keys[index] == key:
+        same = (
+            taking
+            and usable is not None
+            and index < len(usable.keys)
+            and usable.keys[index] == key
+            and (key not in duplicated or usable.messages[index] == message)
+        )
+        if same:
             out.append(usable.messages[index])
             reused += 1
         else:
+            taking = False
             out.append(message)
     return ReusedPrefix(messages=tuple(out), reused=reused)
 
