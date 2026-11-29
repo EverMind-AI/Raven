@@ -353,6 +353,79 @@ def test_a_junction_tool_output_directory_is_refused(tmp_path: Path) -> None:
     assert not tool_output_dir(workspace).exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory junction")
+def test_a_real_junction_tool_output_directory_is_refused(tmp_path: Path) -> None:
+    """A junction made by mklink /J is recognized and refused, not followed."""
+    import subprocess
+
+    workspace = tmp_path / "workspace"
+    target = tmp_path / "elsewhere"
+    workspace.mkdir()
+    target.mkdir()
+    link = tool_output_dir(workspace)
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        check=True,
+        capture_output=True,
+    )
+    assert link.is_junction()
+
+    bounded = bound_tool_result(wrap_untrusted(LONG_BODY, source="exec"), workspace, limits=BYTES)
+
+    assert is_truncated(bounded)
+    assert "Full output saved to:" not in bounded
+    assert list(target.iterdir()) == []
+
+
+def test_a_regular_file_at_the_tool_output_path_is_refused_not_tightened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-directory at the tool-output path is refused, never DACL-tightened."""
+    from loguru import logger
+
+    import raven.session.tool_output as store
+
+    occupied = tool_output_dir(tmp_path)
+    occupied.write_text("unrelated file", encoding="utf-8")
+    before_mode = occupied.stat().st_mode & 0o777
+
+    class _WindowsOS:
+        name = "nt"
+
+        def __getattr__(self, item: str) -> object:
+            return getattr(os, item)
+
+    tightened: list[Path] = []
+
+    def fake_mkdir(directory: Path) -> None:
+        pass
+
+    def record_protect(directory: Path) -> None:
+        tightened.append(directory)
+
+    def fake_create(path: Path) -> int:
+        return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+    monkeypatch.setattr(store, "os", _WindowsOS())
+    monkeypatch.setattr(store, "_mkdir_owner_only_windows", fake_mkdir)
+    monkeypatch.setattr(store, "_protect_owner_only_windows", record_protect)
+    monkeypatch.setattr(store, "_create_owner_only_windows", fake_create)
+
+    messages: list[str] = []
+    handler = logger.add(messages.append, format="{message}", level="WARNING")
+    try:
+        bounded = bound_tool_result(wrap_untrusted(LONG_BODY, source="exec"), tmp_path, limits=BYTES)
+    finally:
+        logger.remove(handler)
+
+    assert tightened == []
+    assert occupied.read_text(encoding="utf-8") == "unrelated file"
+    assert occupied.stat().st_mode & 0o777 == before_mode
+    assert is_truncated(bounded)
+    assert "Full output saved to:" not in bounded
+    assert any("not a directory" in message for message in messages)
+
+
 def test_blank_lines_before_an_over_budget_line_keep_that_line(tmp_path: Path) -> None:
     """With the line limit off, the budget stop can itself be a blank line."""
     body = "\n" * (60 * 1024) + "x" * 100

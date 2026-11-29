@@ -437,22 +437,42 @@ def _file_full_output(workspace: Path, body: str, *, now: datetime | None) -> Pa
         root = workspace.resolve()
         if directory.is_symlink() or directory.is_junction() or not directory.resolve().is_relative_to(root):
             raise OSError(f"tool-output directory escapes the workspace or is a link: {directory}")
+        # CreateDirectoryW reports ERROR_ALREADY_EXISTS for anything at the
+        # path, so a regular file named tool-output reaches here. Tightening it
+        # would rewrite an unrelated file's DACL before the create below fails;
+        # refuse it rather than touch what is not a directory.
+        if not directory.is_dir():
+            raise OSError(f"tool-output path is not a directory: {directory}")
         try:
             if is_windows:
                 _protect_owner_only_windows(directory)
             else:
                 directory.chmod(0o700)
         except OSError as exc:
-            if is_windows:
-                logger.warning(
-                    "Could not tighten the tool-output directory {} to owner-only; it keeps its wider ACL: {}",
-                    directory,
-                    exc,
-                )
+            # Deliberately fail-open. On an upgraded install whose workspace
+            # ACL denies WRITE_DAC the directory keeps its wider ACL: legacy
+            # tool_*.txt written before this protection stay readable, while
+            # every new file below is still created owner-only. Each write
+            # retries the tighten, so it self-heals once the ACL allows it.
+            logger.warning(
+                "Could not tighten the tool-output directory {} to owner-only; it keeps its wider {}: {}",
+                directory,
+                "ACL" if is_windows else "permissions",
+                exc,
+            )
         path = directory / f"{TOOL_OUTPUT_PREFIX}{uuid.uuid4().hex}.txt"
         # O_EXCL / CREATE_NEW refuses an existing path (including a symlink),
         # and the mode / protected owner-only DACL is applied at creation:
         # there is no window where the file is wider than owner-only.
+        #
+        # Known TOCTOU: the link and is_dir checks above run before this
+        # create, so a writer with access to the workspace can swap the
+        # directory for a junction in between and redirect where the file
+        # lands. It stays an integrity nit, not a disclosure -- the file keeps
+        # its own protected DACL -- and closing it needs handle-relative
+        # creation (openat / FILE_FLAG_OPEN_REPARSE_POINT), which would add a
+        # more fragile race than it removes, so the window is documented here
+        # rather than half-fixed.
         if is_windows:
             descriptor = _create_owner_only_windows(path)
         else:
