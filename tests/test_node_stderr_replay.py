@@ -6,6 +6,12 @@ never held the task -- reads all of it, as a cli entry's reply, failure and sess
 link went reads what was written while it was down. The tests cover the daemon, the host's endpoint and pool, and
 the ways a cli run meets it end to end: picked up after this computer stopped, its reason or the session id a
 CLI such as hermes names only on stderr read off the record, and watched across a lost link.
+
+POSIX-only, and the module skip says why: the daemon these tests exercise imports ``fcntl`` and listens on a
+unix socket (``raven/node/server.py``), the stand-in ssh hands its line to ``/bin/sh``, the agents are ``sh -c``
+commands, and a link is killed with ``SIGKILL``. None of that has a Windows counterpart, and a cross-platform
+daemon is a product change, not something a test can paper over -- so the module skips rather than running a
+weaker version there.
 """
 
 from __future__ import annotations
@@ -351,19 +357,61 @@ async def test_a_reason_written_on_stderr_while_the_link_was_down_reaches_the_ru
     monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "home"))
     box.nodes._heartbeat_s = 0.1
     box.nodes._lost_after_s = 1.0
-    # Long enough that the line is written well before the link is back.
-    box.nodes._backoff_s = (1.0,)
     command = "sh -c 'echo $$ > pid.txt; while [ ! -f go ]; do sleep 0.05; done; echo token expired >&2; exit 3'"
     turn = asyncio.ensure_future(_run(cli_config(command), "hi", tmp_path, instance="down"))
     workdir = box.home / "raven-work" / "down"
+    # The daemon's cold start over the stand-in ssh -- link, daemon, agent --
+    # is what this waits for, and ten seconds is the shared default. A machine
+    # loaded past that times out here on startup alone, before any link is
+    # killed; the wait is deliberately not widened, because a wider window
+    # would hide a slow start instead of reporting it.
     await _until((workdir / "pid.txt").exists)
     node = box.nodes._nodes["box"]
     (endpoint,) = node.channels.values()
+    # The launch has to have answered before the link is killed. The endpoint is
+    # registered with the pool before the daemon answers, and a launch that
+    # dies with the link takes its endpoint out of the pool instead of parking
+    # it: nothing is detached, and the next link has nothing to bring the
+    # agent back on.
+    await _until(lambda: endpoint.pid is not None, timeout=protocol.AGENT_LAUNCH_TIMEOUT_S)
+    # The detach is recorded rather than read off the endpoint, which carries
+    # it only until the next link brings the endpoint back. This overlaps the
+    # door below -- ``_reattach`` is the only path that clears the flag today
+    # -- and both stay on purpose: the door is what keeps the replay from
+    # landing before the zero-stderr assertion, while the latch is the edge
+    # recorded inside ``detach`` (the flag's sole setter), so a recovery path
+    # that ever clears it outside ``_reattach`` still cannot make this wait
+    # hang on a window that is gone.
+    detached: list[str] = []
+    detach = endpoint.detach
 
-    os.kill(node.client._proc.pid, signal.SIGKILL)
-    await _until(lambda: endpoint.detached is not None)
-    (workdir / "go").touch()
+    def record_detach(reason: str) -> None:
+        detached.append(reason)
+        detach(reason)
+
+    monkeypatch.setattr(endpoint, "detach", record_detach)
+
+    # The next link is held at the door: the attach waits until the daemon has
+    # the line and the agent is gone, so the write cannot land after the link
+    # is back and take the live path while the stderr count says the same.
+    link_back = asyncio.Event()
+    reattach = box.nodes._reattach
+
+    async def hold_reattach(machine_id: str) -> None:
+        await link_back.wait()
+        await reattach(machine_id)
+
+    monkeypatch.setattr(box.nodes, "_reattach", hold_reattach)
+    record = server.task_record_dir(box.home / ".raven-node", endpoint.task)
+    try:
+        os.kill(node.client._proc.pid, signal.SIGKILL)
+        await _until(lambda: detached)
+        (workdir / "go").touch()
+        await _until(lambda: json.loads((record / "task.json").read_text(encoding="utf-8"))["state"] == "exited")
+        assert endpoint.stderr_received == 0, "no line was read off a link before the attach"
+    finally:
+        link_back.set()
 
     with pytest.raises(RuntimeError, match=r"CLI agent 'where@box' exited 3: token expired$"):
         await asyncio.wait_for(turn, timeout=30)
-    assert endpoint.stderr_received == 1
+    assert endpoint.stderr_received == 1, "the attach replayed the line"
