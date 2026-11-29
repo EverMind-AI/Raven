@@ -673,6 +673,25 @@ class TestReusePrefix:
         assert prefix.messages[2]["content"] == "new nudge"
         assert (prefix.reused, prefix.whole) == (2, False)
 
+    def test_the_row_scaffolding_rides_keeps_its_recorded_bytes(self) -> None:
+        """The first row under a repeated key is the message itself, not a
+        scaffold, and is taken like any row: the pruner may have rewritten its
+        body since, and the recorded bytes are the ones the provider cached."""
+        keys = (SYSTEM_KEY, session_message_key(0), session_message_key(0), session_message_key(1), ("user", ""))
+        recorded = (
+            {"role": "system", "content": "S"},
+            {"role": "tool", "content": "the whole result the provider cached"},
+            {"role": "user", "content": "nudge"},
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "now"},
+        )
+        fresh = (recorded[0], {"role": "tool", "content": "[a pruned record line]"}, *recorded[2:])
+
+        prefix = reuse_prefix(keys, fresh, RequestRecord(messages=recorded, keys=keys))
+
+        assert prefix.messages[1]["content"] == "the whole result the provider cached"
+        assert (prefix.reused, prefix.whole) == (5, True)
+
     def test_reuse_stops_at_the_first_position_it_cannot_take(self) -> None:
         """A longer match after a fresh row is not a prefix.
 

@@ -58,7 +58,6 @@ also knows which ordinals the checkpoint ends up retiring -- persists it.
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -327,24 +326,28 @@ def reuse_prefix(
     needed to say so.
 
     A key that appears more than once names a message and the rows replayed from
-    its ``wire_after``. Those rows share the key but not the bytes, so one is
-    only taken when it is byte-identical to the fresh row. Reuse also stops at
+    its ``wire_after``, in that order. The first occurrence is the message itself
+    and is taken like any other -- recorded bytes over fresh ones is what the
+    record is for. The rows after it share its key but not its bytes, so one of
+    those is only taken when it is byte-identical to the fresh row. Reuse also stops at
     the first position it cannot take: a later match after a fresh row would no
     longer be a prefix, and taking it would put recorded bytes under a position
     the current history fills with something else.
     """
     usable = record if record is not None and record.usable else None
-    duplicated = {key for key, count in Counter(keys).items() if count > 1}
+    seen: set[MessageKey] = set()
     out: list[dict[str, Any]] = []
     reused = 0
     taking = True
     for index, (key, message) in enumerate(zip(keys, fresh)):
+        replayed_row = key in seen
+        seen.add(key)
         same = (
             taking
             and usable is not None
             and index < len(usable.keys)
             and usable.keys[index] == key
-            and (key not in duplicated or usable.messages[index] == message)
+            and (not replayed_row or usable.messages[index] == message)
         )
         if same:
             out.append(usable.messages[index])
