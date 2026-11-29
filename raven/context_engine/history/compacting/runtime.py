@@ -94,6 +94,7 @@ from raven.providers.binding import ModelBinding, active_window, resolve
 from raven.providers.capabilities import replay_gates
 from raven.session.refs import session_ref
 from raven.utils.tokens import estimate_message_tokens, estimate_prompt_tokens
+from raven.utils.wire import WIRE_AFTER_FIELD
 
 if TYPE_CHECKING:
     from raven.config.raven import ContextConfig
@@ -457,7 +458,8 @@ class CompactingHistoryBuilder:
                 outcome,
                 pruned,
                 ranges,
-                total=len(session),
+                total=_shipped_row_total(session),
+                session_total=len(session),
                 pruned_total=len(state.pruned | pruned.ordinals),
             ),
         )
@@ -849,7 +851,7 @@ class CompactingHistoryBuilder:
         )
         if len(set(sources)) != len(ordinals):
             return ((), ())
-        keys: list[MessageKey] = [session_message_key(ordinals[source]) for source in sources]
+        keys: list[MessageKey] = _message_keys_for_rows(ordinals, sources)
         if previous is not None and previous_message is not None and retired:
             first_retired = min(retired)
             at = sum(1 for source in sources if ordinals[source] < first_retired)
@@ -880,7 +882,7 @@ class CompactingHistoryBuilder:
         """
         if not outcome.rows_aligned:
             return ()
-        keys: list[MessageKey] = [session_message_key(outcome.included_ids[source]) for source in outcome.row_sources]
+        keys: list[MessageKey] = _message_keys_for_rows(outcome.included_ids, outcome.row_sources)
         if checkpoint is not None:
             keys = _splice(keys, checkpoint_key(checkpoint.checkpoint_id), checkpoint_at)
         return (SYSTEM_KEY, *keys, USER_KEY)
@@ -966,7 +968,8 @@ class CompactingHistoryBuilder:
                 "compaction_action": "unscoped",
                 HISTORY_COMPACTED_META: len(outcome.included_ids) < len(session),
                 "history_kept": len(outcome.history),
-                "history_total": len(session),
+                "history_total": _shipped_row_total(session),
+                "history_session_total": len(session),
                 "history_tokens": outcome.estimated_tokens,
                 "budget_trimmed": len(outcome.warnings),
             },
@@ -983,6 +986,7 @@ class CompactingHistoryBuilder:
         ranges: Ranges,
         *,
         total: int,
+        session_total: int,
         pruned_total: int,
     ) -> dict[str, Any]:
         return {
@@ -997,6 +1001,7 @@ class CompactingHistoryBuilder:
             "headroom_clamped": plan.headroom_clamped,
             "history_kept": len(outcome.history),
             "history_total": total,
+            "history_session_total": session_total,
             "history_tokens": outcome.estimated_tokens,
             "pruned_messages": pruned.pruned_count,
             "pruned_total": pruned_total,
@@ -1047,6 +1052,37 @@ class CompactingHistoryBuilder:
                 "exceed it, so this window cannot host the configured retention policy",
                 plan.target_tokens,
             )
+
+
+def _message_keys_for_rows(included: Sequence[int], sources: Sequence[int]) -> list[MessageKey]:
+    """One key per shipped row, unique even when a message replayed scaffolding.
+
+    The parent row keeps the plain session key; each row replayed from its
+    ``wire_after`` gets the next offset. ``reuse_prefix`` compares keys for
+    byte identity, so two rows of one message must not share a key.
+    """
+    seen: dict[int, int] = {}
+    keys: list[MessageKey] = []
+    for source in sources:
+        ordinal = included[source]
+        row = seen.get(ordinal, 0)
+        keys.append(session_message_key(ordinal, row))
+        seen[ordinal] = row + 1
+    return keys
+
+
+def _shipped_row_total(session: Sequence[dict[str, Any]]) -> int:
+    """How many rows the session record holds, replay-only rows included.
+
+    The unit ``history_kept`` counts in: one for each session message plus one
+    for each row filed beside it. ``history_session_total`` keeps the plain
+    message count for a reader that needs that instead.
+    """
+    total = 0
+    for message in session:
+        wire_after = message.get(WIRE_AFTER_FIELD)
+        total += 1 + (len(wire_after) if isinstance(wire_after, list) else 0)
+    return total
 
 
 def _anchor(checkpoint: CompactionCheckpoint | None) -> int | None:

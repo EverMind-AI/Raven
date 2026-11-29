@@ -374,15 +374,19 @@ def _attached_wire_row(message: dict[str, Any]) -> dict[str, Any]:
 
     Its pictures are archived the way an inline one's are -- a placeholder in the
     content, the data URI in the private refs -- so the replay can rebuild the
-    exact blocks the model was sent, and only for a model that can see them.
+    exact blocks the model was sent, and only for a model that can see them. The
+    provenance travels with them, so a later withdrawal still names the tool and
+    the round the picture came from.
     """
     from raven.utils.image_store import IMAGE_REFS_KEY, capture_images
-    from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD
+    from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD, WIRE_IMAGE_PROVENANCE_FIELD
 
     pictures, image_refs = capture_images(message.get("content"))
     row: dict[str, Any] = {"role": "user", "content": pictures, WIRE_ATTACHED_IMAGE_FIELD: True}
     if image_refs:
         row[IMAGE_REFS_KEY] = image_refs
+    if isinstance(sources := message.get(IMAGE_SOURCES_KEY), list):
+        row[WIRE_IMAGE_PROVENANCE_FIELD] = list(sources)
     return row
 
 
@@ -432,15 +436,19 @@ def _wire_content_for_row(role: str, content: Any) -> Any:
     """The body a user or tool row was sent with, before the save rewrites it.
 
     The runtime block and the scratch are not part of it; both have their own
-    replay fields. Pictures are archived, so the wire form stores the same
-    placeholders the display form does and ``_image_refs`` restores them. A
-    string tool body gets none: the only rewrite this save makes to it is the
-    cap, and the capped form is what the row files.
+    replay fields. A user string comes back whole, and ``_save_turn`` replaces it
+    with the body after the runtime block when the envelope is present. Pictures
+    are archived, so the wire form stores the same placeholders the display form
+    does and ``_image_refs`` restores them. A string tool body gets none: the
+    only rewrite this save makes to it is the cap, and the capped form is what
+    the row files.
     """
     from raven.utils.image_store import capture_images
 
-    if role == "user" and isinstance(content, list):
-        return capture_images([part for part in content if not _is_runtime_context_block(part)])[0]
+    if role == "user":
+        if isinstance(content, list):
+            return capture_images([part for part in content if not _is_runtime_context_block(part)])[0]
+        return content
     if role == "tool":
         if isinstance(content, list):
             return capture_images(content)[0]
@@ -4561,13 +4569,21 @@ class TurnPathMixin:
         cancelled turn must not be the door through which the rewritten
         envelope enters the persisted history.
 
+        The row just before ``skip`` rides the save when it now holds replay-only
+        rows: the attempt's scaffolding after the question has to reach the row
+        the question was filed as, or the next turn replays bytes the model never
+        received.
+
         Never raises: this runs on the way out of a dying turn, and a rescue
         that throws replaces one loss with another.
         """
         try:
-            tail: list[dict] = [dict(m) for m in messages[skip:]]
+            from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
             from raven.session.manager import repair_dangling_tool_calls
 
+            _attach_wire_after(messages)
+            start = skip - 1 if 0 < skip <= len(messages) and messages[skip - 1].get(WIRE_AFTER_FIELD) else skip
+            tail: list[dict] = [dict(m) for m in messages[start:]]
             tail = repair_dangling_tool_calls(tail)
             text = (streamed.get("text") or "").strip()
             # A recovery row does not count as committed: it is scaffolding that is

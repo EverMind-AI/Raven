@@ -32,9 +32,12 @@ ATTACHED_IMAGE_KEY = "_attached_image"
 #: order: ``{"tool", "iteration", "caption"}``. Stamped when the picture enters the
 #: transcript and read when it leaves it, so the note that stands in for a withdrawn
 #: picture can say which tool showed which page in which round. Not sent (the
-#: provider allow-list drops it) and not filed in the session (``_save_turn`` pops
-#: it): the provenance lives for the turn only, while the picture itself is
-#: archived in the message's private refs and replayed from them. The tracing
+#: provider allow-list drops it) and not filed in the session under this name
+#: (``_save_turn`` pops it): the provenance lives for the turn only, while the
+#: picture itself is archived in the message's private refs and replayed from
+#: them. A replayable carrier keeps the same entries under
+#: ``WIRE_IMAGE_PROVENANCE_FIELD`` so its later withdrawal can still name them.
+#: The tracing
 #: ``llm.input`` artifact
 #: records the request as handed to the provider,
 #: before the allow-list, so on a stock install the entries do appear there,

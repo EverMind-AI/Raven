@@ -90,7 +90,8 @@ if TYPE_CHECKING:
 
 MessageKey = tuple[str, Any]
 """What a message in an assembled request is: ``("system", "")``,
-``("session", <ordinal>)``, ``("checkpoint", <id>)`` or ``("user", "")``.
+``("session", <ordinal>)`` (or ``("session", (<ordinal>, <row>))`` for a
+scaffolding row), ``("checkpoint", <id>)`` or ``("user", "")``.
 
 The pairing is what makes reuse checkable. Two requests agree on a prefix when
 their keys agree position by position, and a key names the thing a message came
@@ -102,8 +103,14 @@ SYSTEM_KEY: MessageKey = ("system", "")
 USER_KEY: MessageKey = ("user", "")
 
 
-def session_message_key(ordinal: int) -> MessageKey:
-    return ("session", ordinal)
+def session_message_key(ordinal: int, row: int = 0) -> MessageKey:
+    """The key for one shipped row of a session message.
+
+    ``row`` is 0 for the message itself and 1, 2, ... for the replay-only rows
+    filed after it, so each of those still names the message it rode without
+    sharing its key.
+    """
+    return ("session", ordinal) if row == 0 else ("session", (ordinal, row))
 
 
 def checkpoint_key(checkpoint_id: str) -> MessageKey:

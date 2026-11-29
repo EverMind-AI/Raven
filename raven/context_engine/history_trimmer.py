@@ -25,13 +25,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from raven.agent.window.images import ATTACHED_IMAGE_KEY
+from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY
 from raven.context_engine.runtime_context import PROVIDER_MESSAGE_KEYS, WIRE_AFTER_FIELD, replayed_content
 from raven.contracts.llm_provider import LLMProvider
 from raven.providers.binding import ModelBinding, active_window, resolve
 from raven.providers.capabilities import replay_gates
 from raven.utils.tokens import estimate_prompt_tokens_chain, reuse_prompt_tokenization
-from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD
+from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD, WIRE_IMAGE_PROVENANCE_FIELD
 
 # Provider-safe message keys. Anything else on a session message
 # (timestamps, internal ids, manifest annotations) is dropped before
@@ -63,7 +63,8 @@ def _replayed_wire_row(
     holding only a placeholder would read as something the user said. The live
     mark comes back with it: the image window tells a tool's picture from the
     user's own by that mark and withdraws the user's first, and compaction
-    tells the reader's question from a picture carrier by it.
+    tells the reader's question from a picture carrier by it. Its provenance
+    comes back too, so a later withdrawal can still name the tool and the round.
     """
     if not isinstance(extra, dict) or not extra.get("role"):
         return None
@@ -73,6 +74,8 @@ def _replayed_wire_row(
             return None
         row["content"] = replayed_content(extra, can_see_images=can_see_images, tool_images_ok=tool_images_ok)
         row[ATTACHED_IMAGE_KEY] = True
+        if isinstance(sources := extra.get(WIRE_IMAGE_PROVENANCE_FIELD), list):
+            row[IMAGE_SOURCES_KEY] = list(sources)
     return row
 
 

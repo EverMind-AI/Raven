@@ -33,4 +33,17 @@ the replay rebuilds them only for a model that can see one, and puts back the
 live mark the image window tells a tool's picture from the user's own by.
 """
 
-__all__ = ["WIRE_AFTER_FIELD", "WIRE_ATTACHED_IMAGE_FIELD", "WIRE_CONTENT_FIELD"]
+WIRE_IMAGE_PROVENANCE_FIELD = "image_provenance"
+"""Where a carrier's pictures came from, kept beside the archived bytes.
+
+The live mark is turn-only; a replayable carrier keeps the same entries under
+this key so a later withdrawal note can still name the tool and the round. The
+reader puts them back on ``_image_sources``.
+"""
+
+__all__ = [
+    "WIRE_AFTER_FIELD",
+    "WIRE_ATTACHED_IMAGE_FIELD",
+    "WIRE_CONTENT_FIELD",
+    "WIRE_IMAGE_PROVENANCE_FIELD",
+]

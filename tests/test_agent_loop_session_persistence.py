@@ -912,3 +912,79 @@ def test_a_list_shaped_question_round_trips_through_the_replay(tmp_path):
     assert rows[0]["runtime_context"] == lines
     [replayed] = HistoryTrimmer.history_from_ids(rows, [0])
     assert replayed["content"] == question["content"]
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+def test_a_broken_turn_keeps_the_scaffolding_after_the_question(tmp_path, status):
+    """A failed or cancelled attempt still sent the recovery rows it appended.
+
+    The question is filed before the attempt starts, so the broken-turn save
+    starts after it. The row the scaffolding followed has to ride that save, or
+    the next turn replays a question the model did not end on.
+    """
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+    question = {"role": "user", "content": "hi"}
+    placeholder = {"role": "assistant", "content": "(empty)", "_recovery_synthetic": True}
+    nudge = {"role": "user", "content": "nudge", "_recovery_synthetic": True}
+
+    loop._save_turn(session, [question], 0, received_at="2026-01-01T00:00:00", inbound_original="hi")
+    loop._save_broken_turn(
+        session,
+        [question, placeholder, nudge],
+        1,
+        None,
+        {"text": ""},
+        status=status,
+        reason="boom" if status == "failed" else None,
+    )
+    loop.sessions.save(session)
+
+    rows = _filed(loop.sessions.session_path("cli:c"))
+    assert rows[0]["wire_after"] == [
+        {"role": "assistant", "content": "(empty)"},
+        {"role": "user", "content": "nudge"},
+    ]
+    replayed = HistoryTrimmer.history_from_ids(rows, list(range(len(rows))))
+    assert [message["content"] for message in replayed[:3]] == ["hi", "(empty)", "nudge"]
+
+
+def test_a_string_user_row_outside_the_runtime_envelope_keeps_its_wire_form(tmp_path):
+    """A caller that files the sent body without the envelope still keeps it."""
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+    sent = "a memo the hook added\n\nhi"
+
+    loop._save_turn(session, [{"role": "user", "content": sent}], 0, inbound_original="hi")
+    loop.sessions.save(session)
+
+    [row] = _filed(loop.sessions.session_path("cli:c"))
+    assert row["content"] == "hi"
+    assert row["wire_content"] == sent
+    [replayed] = HistoryTrimmer.history_from_ids([row], [0])
+    assert replayed["content"] == sent
+
+
+def test_a_replayed_attachment_keeps_its_provenance(tmp_path):
+    """A later withdrawal still names the tool and the round the picture came from."""
+    from raven.agent.window.images import IMAGE_SOURCES_KEY, without_pictures
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+    tool, carrier, answer = _attached_turn()
+    sources = [{"tool": "read_file", "iteration": 1, "caption": "[image: a.png] | 40x40px"}]
+    carrier[IMAGE_SOURCES_KEY] = sources
+
+    loop._save_turn(session, [tool, carrier, answer], 0)
+    loop.sessions.save(session)
+
+    rows = _filed(loop.sessions.session_path("cli:c"))
+    replayed = HistoryTrimmer.history_from_ids(rows, [0, 1], can_see_images=True, tool_images_ok=False)
+    assert replayed[1][IMAGE_SOURCES_KEY] == sources
+    withdrawn = without_pictures(replayed[1])
+    assert "[image: a.png] | 40x40px" in withdrawn["content"][0]["text"]
