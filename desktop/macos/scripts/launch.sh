@@ -41,9 +41,17 @@ fi
 # the agent home, contains it, or sits inside one of its protected trees. The
 # paths below cover the launch directories this can actually see; anything
 # else is left alone, so a launch from a real project directory stays put.
+#
+# Compare in the physical form `pwd -P` reports: a home reached through a
+# symlink (RAVEN_HOME=/tmp/x, where /tmp is /private/tmp on macOS) would
+# otherwise never match and the move would be skipped for exactly the
+# directory serve refuses.
+physical() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
 raven_home="${RAVEN_HOME:-$HOME/.raven}"
+home_phys="$(physical "$HOME")"
+raven_home_phys="$(physical "$raven_home")"
 case "$(pwd -P)" in
-    /|"$HOME"|"$raven_home"|"$raven_home/workspace")
+    /|"$home_phys"|"$raven_home_phys"|"$raven_home_phys/workspace")
         launch_dir="$raven_home/tmp"
         mkdir -p "$launch_dir" 2>/dev/null || launch_dir="${TMPDIR:-/tmp}"
         cd "$launch_dir" 2>/dev/null || cd "${TMPDIR:-/tmp}" 2>/dev/null || true
