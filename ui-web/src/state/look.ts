@@ -16,11 +16,13 @@ type NativeWindow = Window & {
 }
 
 function tellNativeTheme(): void {
-  const value = document.documentElement.dataset.theme
-    || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+  /* The stored preference, not the scheme it currently resolves to: "system"
+     is what lets the native window follow the OS again. Posting the effective
+     theme pinned the app to whatever it was showing, so System was unreachable
+     and later OS appearance changes were ignored. */
   try {
     const native = window as NativeWindow
-    native.webkit?.messageHandlers?.raven?.postMessage({ type: 'theme', value })
+    native.webkit?.messageHandlers?.raven?.postMessage({ type: 'theme', value: state.theme })
   } catch {
     /* The browser host may expose a partial native bridge. */
   }

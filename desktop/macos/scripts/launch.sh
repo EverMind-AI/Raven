@@ -12,8 +12,25 @@
 
 set -u
 
-# Finder-launched apps get a minimal PATH. Make sure ~/.local/bin is visible.
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${PATH:+:$PATH}"
+# Finder-launched apps get a minimal PATH, so the conventional install
+# directories are appended as a fallback. They go after the inherited PATH:
+# prepending them let a stale ~/.local/bin/raven shadow the CLI the caller had
+# actually selected.
+export PATH="${PATH:+$PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+# A Finder/Dock launch starts in `/`. `raven web` runs a standalone serve when
+# a gateway already holds the lock, and serve refuses a session root that is
+# the agent home, contains it, or sits inside one of its protected trees. The
+# paths below cover the launch directories this can actually see; anything
+# else is left alone, so a launch from a real project directory stays put.
+raven_home="${RAVEN_HOME:-$HOME/.raven}"
+case "$(pwd -P)" in
+    /|"$HOME"|"$raven_home"|"$raven_home/workspace")
+        launch_dir="$raven_home/tmp"
+        mkdir -p "$launch_dir" 2>/dev/null || launch_dir="${TMPDIR:-/tmp}"
+        cd "$launch_dir" 2>/dev/null || cd "${TMPDIR:-/tmp}" 2>/dev/null || true
+        ;;
+esac
 
 # Resolve the `raven` CLI. Prefer PATH, then the conventional uv location.
 if command -v raven >/dev/null 2>&1; then

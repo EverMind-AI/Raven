@@ -45,7 +45,7 @@ describe('the appearance owner', () => {
     expect(nativeCalls.at(-1)).toEqual({ type: 'theme', value: 'light' })
   })
 
-  it('loads the stored preference and reports the effective system theme', () => {
+  it('loads the stored preference and reports it, not the resolved scheme', () => {
     prefersDark(true)
     localStorage.setItem('raven.gui.look', JSON.stringify({ theme: 'system', codeFont: 'jet', motion: 'off' }))
     load()
@@ -54,7 +54,17 @@ describe('the appearance owner', () => {
     expect(document.documentElement.dataset.theme).toBeUndefined()
     expect(document.documentElement.dataset.font).toBe('jet')
     expect(document.documentElement.dataset.motion).toBe('off')
+    expect(nativeCalls.at(-1)).toEqual({ type: 'theme', value: 'system' })
+  })
+
+  it('reports system again when the reader leaves a forced theme', () => {
+    set({ theme: 'dark' })
     expect(nativeCalls.at(-1)).toEqual({ type: 'theme', value: 'dark' })
+
+    set({ theme: 'system' })
+
+    expect(document.documentElement.dataset.theme).toBeUndefined()
+    expect(nativeCalls.at(-1)).toEqual({ type: 'theme', value: 'system' })
   })
 
   it('applies and persists every appearance field together', () => {
