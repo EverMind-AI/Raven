@@ -18,6 +18,24 @@ set -u
 # actually selected.
 export PATH="${PATH:+$PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# Resolve the `raven` CLI. Prefer PATH, then the conventional uv location.
+# Resolve to an absolute path before the cwd change below: a relative PATH
+# entry would otherwise name a different file once the launcher moves.
+if command -v raven >/dev/null 2>&1; then
+    RAVEN="$(command -v raven)"
+    case "$RAVEN" in
+        /*) ;;
+        *) RAVEN="$(cd "$(dirname "$RAVEN")" && pwd)/$(basename "$RAVEN")" ;;
+    esac
+else
+    RAVEN="$HOME/.local/bin/raven"
+fi
+
+if [ ! -x "$RAVEN" ]; then
+    echo "raven CLI not found on PATH or at ~/.local/bin/raven" >&2
+    exit 1
+fi
+
 # A Finder/Dock launch starts in `/`. `raven web` runs a standalone serve when
 # a gateway already holds the lock, and serve refuses a session root that is
 # the agent home, contains it, or sits inside one of its protected trees. The
@@ -31,17 +49,5 @@ case "$(pwd -P)" in
         cd "$launch_dir" 2>/dev/null || cd "${TMPDIR:-/tmp}" 2>/dev/null || true
         ;;
 esac
-
-# Resolve the `raven` CLI. Prefer PATH, then the conventional uv location.
-if command -v raven >/dev/null 2>&1; then
-    RAVEN="$(command -v raven)"
-else
-    RAVEN="$HOME/.local/bin/raven"
-fi
-
-if [ ! -x "$RAVEN" ]; then
-    echo "raven CLI not found on PATH or at ~/.local/bin/raven" >&2
-    exit 1
-fi
 
 exec "$RAVEN" web --print-url

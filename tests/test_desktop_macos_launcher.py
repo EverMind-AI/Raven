@@ -43,7 +43,11 @@ def _fake_raven(
 
 
 def _run(
-    tmp_path: Path, *, path: str = "/usr/bin:/bin", cwd: str | None = None
+    tmp_path: Path,
+    *,
+    path: str = "/usr/bin:/bin",
+    cwd: str | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
@@ -51,6 +55,8 @@ def _run(
         "HOME": str(home),
         "PATH": path,
     }
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         ["/bin/sh", str(LAUNCHER)],
         capture_output=True,
@@ -134,3 +140,39 @@ def test_a_launch_from_an_unusable_directory_moves_to_the_scratch_root(
     seen = (tmp_path / "home" / "raven-cwd").read_text(encoding="utf-8").strip()
     expected = (tmp_path / "home" / ".raven" / "tmp").resolve()
     assert Path(seen).resolve() == expected, f"{cwd} was kept as an unusable session root"
+
+
+def test_a_project_launch_directory_is_left_alone(tmp_path: Path) -> None:
+    """Sessions opened from a real project belong in that project, not the scratch root."""
+    _fake_raven(tmp_path / "home", stdout="http://127.0.0.1:18792/auth#nonce")
+    project = tmp_path / "project"
+    project.mkdir()
+
+    result = _run(tmp_path, cwd=str(project))
+
+    assert result.returncode == 0
+    seen = (tmp_path / "home" / "raven-cwd").read_text(encoding="utf-8").strip()
+    assert Path(seen).resolve() == project.resolve()
+
+
+def test_raven_home_outranks_the_default_instance_directory(tmp_path: Path) -> None:
+    """An explicit RAVEN_HOME keeps its scratch root beside that instance."""
+    _fake_raven(tmp_path / "home", stdout="http://127.0.0.1:18792/auth#nonce")
+    custom = tmp_path / "custom-home"
+
+    result = _run(tmp_path, cwd="/", extra_env={"RAVEN_HOME": str(custom)})
+
+    assert result.returncode == 0
+    seen = (tmp_path / "home" / "raven-cwd").read_text(encoding="utf-8").strip()
+    assert Path(seen).resolve() == (custom / "tmp").resolve()
+
+
+def test_a_relative_path_entry_survives_the_working_directory_change(tmp_path: Path) -> None:
+    """The CLI is resolved to an absolute path before the launcher moves."""
+    home = tmp_path / "home"
+    _fake_raven(home, stdout="http://127.0.0.1:18792/auth#nonce", bin_dir=home / "bin")
+
+    result = _run(tmp_path, path="bin:/usr/bin:/bin", cwd=str(home))
+
+    assert result.returncode == 0
+    assert result.stdout == "http://127.0.0.1:18792/auth#nonce"

@@ -96,6 +96,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     /// not is a window created for a `window.open`, and may turn out to be a
     /// download rather than a page.
     private var committedPreviews = Set<ObjectIdentifier>()
+    /// Downloads started by an uncommitted preview window, keyed by download.
+    /// The window is closed when the download ends rather than when it starts.
+    private var previewDownloads: [ObjectIdentifier: WKWebView] = [:]
     private var splashWatchdog: DispatchWorkItem?
 
     private let policy = NavigationPolicy(localHosts: ["127.0.0.1", "localhost", "::1"])
@@ -536,12 +539,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         download.delegate = self
-        closeUncommittedPreview(webView)
+        rememberPreviewDownload(download, in: webView)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         download.delegate = self
-        closeUncommittedPreview(webView)
+        rememberPreviewDownload(download, in: webView)
     }
 
     // MARK: - WKDownloadDelegate
@@ -552,11 +555,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        closePreviewDownload(download)
         let alert = NSAlert()
         alert.messageText = "The download failed"
         alert.informativeText = error.localizedDescription
         alert.addButton(withTitle: "OK")
         alert.runModal()
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        closePreviewDownload(download)
     }
 
     /// Where a download lands: the reader's Downloads folder, under a name that
@@ -704,10 +712,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     /// A `window.open` that turns out to be a file download never shows a page.
-    /// Close the panel it created rather than leaving an empty window behind.
-    private func closeUncommittedPreview(_ webView: WKWebView) {
+    /// Remember the panel so it can be closed when the transfer ends: closing
+    /// it while the download is in flight can take the WKDownload with it.
+    private func rememberPreviewDownload(_ download: WKDownload, in webView: WKWebView) {
         guard webView !== self.webView,
               !committedPreviews.contains(ObjectIdentifier(webView)) else { return }
+        previewDownloads[ObjectIdentifier(download)] = webView
+    }
+
+    private func closePreviewDownload(_ download: WKDownload) {
+        guard let webView = previewDownloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
         DispatchQueue.main.async { [weak self] in
             self?.webViewDidClose(webView)
         }
@@ -722,11 +736,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             for panel in previewWindows { panel.close() }
             previewWindows.removeAll()
             committedPreviews.removeAll()
+            previewDownloads.removeAll()
             return
         }
         previewWindows.removeAll { $0 === closed }
         if let child = closed.contentView as? WKWebView {
             committedPreviews.remove(ObjectIdentifier(child))
+            previewDownloads = previewDownloads.filter { $0.value !== child }
         }
     }
 
