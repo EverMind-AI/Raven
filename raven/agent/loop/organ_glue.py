@@ -373,16 +373,22 @@ class OrganGlueMixin:
         backend may drop a single message larger than it accepts (the cloud one
         skips anything over 250,000 bytes and still reports success), so it
         is handed what main always filed.
+
+        The replay-only wire forms are left in the local session record and
+        never handed over: a backend indexes what a reader saw, and their
+        archived pictures are bytes that used to stay on this machine. Rows are
+        rebuilt rather than edited in place, because the list can share its
+        dicts with the session record.
         """
-        self._store_pipeline.enqueue(
-            session_key,
-            [
-                {**m, "content": tool_result_view(m["content"])}
-                if m.get("role") == "tool" and isinstance(m.get("content"), str)
-                else m
-                for m in messages_slice
-            ],
-        )
+        from raven.utils.wire import WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD
+
+        rows: list[dict] = []
+        for message in messages_slice:
+            row = {key: value for key, value in message.items() if key not in (WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD)}
+            if row.get("role") == "tool" and isinstance(row.get("content"), str):
+                row["content"] = tool_result_view(row["content"])
+            rows.append(row)
+        self._store_pipeline.enqueue(session_key, rows)
 
     async def drain_backend_stores(self, timeout: float = _STORE_DRAIN_BUDGET_S) -> DrainOutcome:
         """Let queued writes finish before the process goes away and return what

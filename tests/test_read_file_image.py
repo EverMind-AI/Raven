@@ -1490,8 +1490,12 @@ def test_save_turn_drops_the_attachment_message(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_the_attachment_message_never_reaches_extraction(tmp_path: Path) -> None:
     """The persistence guard alone is not enough: the returned message list also
-    feeds ``context_engine.after_turn`` and ``backend.store``, so the base64 has
-    to be filtered upstream of all three, not just before the JSONL write."""
+    feeds ``context_engine.after_turn``, so the base64 has to be filtered
+    upstream of the JSONL write and the after-turn pipeline alike.
+
+    This covers the after-turn view only; the plugin ``backend.store`` path is
+    the sibling test below, since the two read the slice through separate
+    exits."""
     from raven.agent.loop import AgentLoop
     from raven.spine.message import ChatType, Source
     from raven.spine.turn import Origin, TurnRequest
@@ -1530,6 +1534,73 @@ async def test_the_attachment_message_never_reaches_extraction(tmp_path: Path) -
     seen = captured[-1]["messages"]
     assert not any(m.get("_attached_image") for m in seen)
     assert "base64" not in json.dumps(seen)
+
+
+class _RecordingBackend:
+    """A ``MemoryBackend`` that keeps each slice it is handed."""
+
+    def __init__(self) -> None:
+        self.slices: list[list[dict]] = []
+
+    async def store(self, session_id, messages, *, metadata=None):
+        self.slices.append(json.loads(json.dumps(messages)))
+        return True
+
+    async def recall(self, *args, **kwargs):
+        return []
+
+
+@pytest.mark.asyncio
+async def test_the_wire_forms_stay_out_of_the_memory_backend(tmp_path: Path) -> None:
+    """The plugin backend indexes what a reader saw, not what the model was sent.
+
+    ``wire_after`` / ``wire_content`` are replay-only and kept in the local
+    session record. A backend is not the provider and has no cached prefix to
+    keep, so it is handed neither -- and with them no archived picture bytes,
+    which used to stay on this machine. The local record still carries them.
+    """
+    from raven.agent.loop import AgentLoop
+    from raven.agent.loop.bundles import EngineWiring
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    img = _write_image(tmp_path / "a.png", (40, 40))
+    (tmp_path / "b.txt").write_text("plain\n")
+    provider = _TwoToolsThenAnswer(str(img), str(tmp_path / "b.txt"))
+    backend = _RecordingBackend()
+    agent = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="stub",
+        policy=TurnPolicy(max_iterations=6),
+        tools=ToolWiring(restrict_to_workspace=True),
+        engine=EngineWiring(backend=backend),
+    )
+    agent._image_tool_result_ok = {"stub": False}
+
+    await agent._process_message(
+        TurnRequest(
+            origin=Origin.USER,
+            source=Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM),
+            text="look at a.png",
+        ),
+        session_key="s1",
+    )
+    await agent.drain_backend_stores(5.0)
+
+    assert backend.slices, "backend.store was not called"
+    handed = [row for slice_ in backend.slices for row in slice_]
+    assert not any("wire_after" in row or "wire_content" in row for row in handed)
+    assert "base64" not in json.dumps(handed)
+
+    rows = [
+        json.loads(line)
+        for path in (tmp_path / "sessions").rglob("*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    rows = [row for row in rows if row.get("_type") != "metadata"]
+    assert any(row.get("wire_after") for row in rows), "the local record lost the replay form"
 
 
 class _RecordingTwoTools(_TwoToolsThenAnswer):
