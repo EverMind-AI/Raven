@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from importlib.metadata import PackageNotFoundError, distribution
 from typing import Any
 
@@ -48,6 +48,13 @@ def missing_dep_hint() -> str:
     if sys.platform == "win32":
         return "Re-run the installer to add channels: irm https://raw.githubusercontent.com/EverMind-AI/Raven/refs/heads/main/install.ps1 | iex"
     return "Re-run the installer to add channels: curl -fsSL https://raven.evermind.ai/install.sh | bash"
+
+
+def needs_channel_sdk_hint(reasons: Iterable[str | None]) -> bool:
+    """Whether a missing dependency still needs the generic SDK install hint."""
+    from raven.channels.adapters.matrix.spec import MISSING_E2EE_BACKEND_REASON
+
+    return any(reason != MISSING_E2EE_BACKEND_REASON for reason in reasons)
 
 
 def missing_dependency_channels(config: Config) -> list[str]:

@@ -952,12 +952,16 @@ def _render_human_output(report: DoctorReport) -> None:
         else:
             console.print("  Channels:    [dim]none enabled[/dim]")
         if features.channels_missing_deps:
-            from raven.gateway.manager import missing_dep_hint
+            from raven.gateway.manager import missing_dep_hint, needs_channel_sdk_hint
 
             names = ", ".join(features.channels_missing_deps)
-            console.print(f"               [yellow]⚠ SDK missing: {names}[/yellow]  [dim]{missing_dep_hint()}[/dim]")
+            console.print(f"               [yellow]⚠ Cannot start: {names}[/yellow]")
             for name, reason in features.channels_missing_dep_reasons.items():
                 console.print(f"               {name}: {escape(reason)}", soft_wrap=True)
+            if needs_channel_sdk_hint(
+                features.channels_missing_dep_reasons.get(name) for name in features.channels_missing_deps
+            ):
+                console.print(f"               [dim]{missing_dep_hint()}[/dim]")
         sf_label = "enabled" if features.skill_forge_enabled else "[dim]disabled[/dim]"
         console.print(f"  Skill forge: {sf_label}")
         _render_permission_and_sandbox(features)

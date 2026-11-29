@@ -491,7 +491,7 @@ def channels_status():
     """Show channel status."""
     from raven.channels.registry import discover_channel_names
     from raven.config.loader import load_config
-    from raven.gateway.manager import missing_dep_hint, missing_dependency_reasons
+    from raven.gateway.manager import missing_dep_hint, missing_dependency_reasons, needs_channel_sdk_hint
 
     config = load_config()
     missing = missing_dependency_reasons(config)
@@ -506,7 +506,7 @@ def channels_status():
         display = _display_name(modname)
         state = "[green]✓[/green]" if enabled else "[dim]✗[/dim]"
         if modname in missing:
-            state = "[yellow]⚠ SDK missing[/yellow]"
+            state = "[yellow]⚠ Cannot start[/yellow]"
         table.add_row(display, state)
 
     console.print(table)
@@ -518,7 +518,8 @@ def channels_status():
         )
         for name in sorted(missing):
             console.print(f"  {name}: {escape(missing[name])}", soft_wrap=True)
-        console.print(f"  {missing_dep_hint()}")
+        if needs_channel_sdk_hint(missing.values()):
+            console.print(f"  {missing_dep_hint()}")
 
 
 @channels_app.command("login")

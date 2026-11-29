@@ -5,6 +5,11 @@ from __future__ import annotations
 
 from raven.channels.contract import Capabilities, ChannelSpec
 
+MISSING_E2EE_BACKEND_REASON = (
+    "end-to-end encryption is on but matrix-nio[e2e] is not installed; "
+    "install it, or set e2eeEnabled to false to send unencrypted"
+)
+
 
 def _make(config):
     from raven.channels.adapters.matrix.channel import MatrixChannel
@@ -15,10 +20,7 @@ def _make(config):
     # matrix-nio only raises for this once the client is built in start(), and
     # as an ImportWarning, which the missing-dependency probe cannot see.
     if channel.config.e2ee_enabled and not ENCRYPTION_ENABLED:
-        raise ImportError(
-            "end-to-end encryption is on but matrix-nio[e2e] is not installed; "
-            "install it, or set e2eeEnabled to false to send unencrypted"
-        )
+        raise ImportError(MISSING_E2EE_BACKEND_REASON)
     return channel
 
 

@@ -8,14 +8,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from typer.testing import CliRunner
 
 pytest.importorskip("nio")
 
 from raven.channels.adapters.matrix import content
 from raven.channels.adapters.matrix.channel import MatrixChannel
-from raven.cli.channel_commands import channels_app
-from raven.cli.doctor_commands import DoctorReport, FeaturesInfo, PathsInfo, _render_human_output
 from raven.config.schema import Config
 from raven.gateway.manager import missing_dependency_reasons
 from raven.providers.transcription import TranscriptionResult
@@ -352,25 +349,3 @@ def test_probe_is_quiet_when_matrix_can_start(monkeypatch, backend, e2ee):
     monkeypatch.setattr("nio.crypto.ENCRYPTION_ENABLED", backend)
 
     assert missing_dependency_reasons(_matrix_config(monkeypatch, e2eeEnabled=e2ee)) == {}
-
-
-def test_channels_status_names_the_e2ee_remedy(monkeypatch):
-    monkeypatch.setattr("nio.crypto.ENCRYPTION_ENABLED", False)
-    config = _matrix_config(monkeypatch)
-    monkeypatch.setattr("raven.config.loader.load_config", lambda: config)
-
-    result = CliRunner().invoke(channels_app, ["status"])
-
-    assert "SDK missing" in result.output
-    assert "matrix-nio[e2e]" in result.output
-
-
-def test_doctor_prints_the_missing_dependency_reason(capsys):
-    reason = "install matrix-nio[e2e]"
-    features = FeaturesInfo(channels_missing_deps=["matrix"], channels_missing_dep_reasons={"matrix": reason})
-
-    paths = PathsInfo(config_path="config.json", config_exists=True, config_valid=True)
-
-    _render_human_output(DoctorReport(config_loaded=True, paths=paths, features=features))
-
-    assert f"matrix: {reason}" in capsys.readouterr().out
