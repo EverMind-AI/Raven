@@ -716,9 +716,7 @@ def test_a_rewrite_writes_the_rows_with_the_endings_the_append_wrote(tmp_path: P
     assert asked.get("newline") == "", "the rewrite asked for the platform's newline"
     written = path.read_bytes()
     assert b"\r" not in written, "the rewrite translated the newline to the platform's"
-    assert len(written) == len(appended), (
-        "the rewrite wrote rows of the same length a different number of bytes"
-    )
+    assert len(written) == len(appended), "the rewrite wrote rows of the same length a different number of bytes"
 
 
 def _a_saved_turn(tmp_path: Path, key: str) -> tuple[SessionManager, Session, Path]:
