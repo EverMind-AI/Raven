@@ -1519,11 +1519,31 @@ _SHIM_COMMANDS: dict[str, str] = {
     "pi": "npx -y pi-acp@0.0.35",
 }
 
+# The builds measured reopening a session an earlier build wrote, by preset key.
+# A floor's destination is ``_SHIM_COMMANDS[preset]``, so raising a pin retargets
+# every floor at once: a bump whose new build is not measured here would carry
+# floor 11, 15 and 19 rows onto a build nobody checked opens the sessions they
+# already hold. tests/test_config_loader.py holds every floor's destination to
+# this set, which is what makes a bump say it ran the reopen.
+#
+# Measured 2026-11-29 through ``session/load``: claude-agent-acp 0.113.0 loaded a
+# session 0.94.0 wrote and one 0.108.0 wrote, codex-acp 2.12.1 loaded a thread
+# codex 0.144.5 wrote and one 0.156.1 wrote, and pi-acp 0.0.35 loaded a session
+# written 2026-09-07, before 0.0.34 shipped.
+_SHIM_REOPENS_MEASURED: dict[str, frozenset[str]] = {
+    "claude_code": frozenset({"npx -y @agentclientprotocol/claude-agent-acp@0.113.0"}),
+    "codex": frozenset({"npx -y @agentclientprotocol/codex-acp@2.12.1"}),
+    "pi": frozenset({"npx -y pi-acp@0.0.35"}),
+}
+
 # The stock commands each floor retired, by preset key -- each for a pin whose
 # new build reopens the old one's sessions, the property the migration below
 # rests on, so not every pin that ever moved. A floor carries only the pins it
 # retired itself: a config already past an earlier floor had those moved once,
-# and an older stock pin on it now is one its owner put back.
+# and an older stock pin on it now is one its owner put back. The destination is
+# ``_SHIM_COMMANDS``, so it moves with every bump; ``_SHIM_REOPENS_MEASURED``
+# records the builds that have the reopen measurement, and a test holds every
+# floor's destination to it.
 _RETIRED_SHIM_COMMANDS: dict[int, dict[str, frozenset[str]]] = {
     _SHIM_PIN_MIGRATION: {
         "claude_code": frozenset(
@@ -1693,7 +1713,10 @@ def _migrate_retired_shim_pins(
     claude-agent-acp 0.94.0, codex-acp 2.2.2 and pi-acp 0.0.34 reopen what the
     pins before them created (confirmed 2026-10-23), and claude-agent-acp 0.108.0
     and codex-acp 2.7.0 reopen what 0.94.0 and 2.2.2 created (measured
-    2026-11-18). The new command is also a
+    2026-11-18), and claude-agent-acp 0.113.0 and codex-acp 2.12.1 reopen what
+    older builds wrote -- a session 0.94.0 created and one 0.108.0 created, a
+    thread codex 0.144.5 created -- and pi-acp 0.0.35 one written before 0.0.34
+    shipped (measured 2026-11-29). The new command is also a
     new snapshot fingerprint, so the boot backfill re-measures the menu instead
     of serving the old build's.
 

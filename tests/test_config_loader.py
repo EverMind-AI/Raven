@@ -1634,6 +1634,27 @@ def test_the_retired_pin_table_leads_to_the_command_its_preset_ships_now() -> No
             assert commands and loader._SHIM_COMMANDS[preset] not in commands, (floor, preset)
 
 
+def test_every_retired_pin_floor_migrates_only_to_a_build_measured_reopening_it() -> None:
+    """A floor's destination is ``_SHIM_COMMANDS``, so a pin bump retargets every
+    floor, not just the one the bump adds. The property the migration rests on is
+    that the destination build reopens the sessions the retired pin wrote
+    (``_migrate_retired_shim_pins``); ``_SHIM_REOPENS_MEASURED`` writes that
+    measurement down. Held here so a pin raised without running the reopen --
+    which would carry floor 11, 15 and 19 rows onto a build nobody checked --
+    fails instead of shipping, since the bump has no other place to say so."""
+    from raven.config import loader
+
+    assert loader._SHIM_REOPENS_MEASURED, "nothing measured: drop the ledger rather than this test"
+    for floor, retired in loader._RETIRED_SHIM_COMMANDS.items():
+        for preset in retired:
+            destination = loader._SHIM_COMMANDS[preset]
+            assert destination in loader._SHIM_REOPENS_MEASURED.get(preset, frozenset()), (
+                f"floor {floor}'s {preset} rows move to {destination!r}, which no measurement records "
+                "reopening the sessions those rows held. Load one of them with the new build and add "
+                "it to _SHIM_REOPENS_MEASURED before raising the pin."
+            )
+
+
 def test_a_config_past_the_first_pin_floor_moves_only_the_pins_the_next_floor_retired(tmp_path: Path) -> None:
     """A config through floor 11 has had its rows moved once. A later floor moves
     the pins it retired itself and no others: an older stock pin on such a config is
