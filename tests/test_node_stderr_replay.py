@@ -6,6 +6,12 @@ never held the task -- reads all of it, as a cli entry's reply, failure and sess
 link went reads what was written while it was down. The tests cover the daemon, the host's endpoint and pool, and
 the ways a cli run meets it end to end: picked up after this computer stopped, its reason or the session id a
 CLI such as hermes names only on stderr read off the record, and watched across a lost link.
+
+POSIX-only, and the module skip says why: the daemon these tests exercise imports ``fcntl`` and listens on a
+unix socket (``raven/node/server.py``), the stand-in ssh hands its line to ``/bin/sh``, the agents are ``sh -c``
+commands, and a link is killed with ``SIGKILL``. None of that has a Windows counterpart, and a cross-platform
+daemon is a product change, not something a test can paper over -- so the module skips rather than running a
+weaker version there.
 """
 
 from __future__ import annotations
@@ -354,6 +360,11 @@ async def test_a_reason_written_on_stderr_while_the_link_was_down_reaches_the_ru
     command = "sh -c 'echo $$ > pid.txt; while [ ! -f go ]; do sleep 0.05; done; echo token expired >&2; exit 3'"
     turn = asyncio.ensure_future(_run(cli_config(command), "hi", tmp_path, instance="down"))
     workdir = box.home / "raven-work" / "down"
+    # The daemon's cold start over the stand-in ssh -- link, daemon, agent --
+    # is what this waits for, and ten seconds is the shared default. A machine
+    # loaded past that times out here on startup alone, before any link is
+    # killed; the wait is deliberately not widened, because a wider window
+    # would hide a slow start instead of reporting it.
     await _until((workdir / "pid.txt").exists)
     node = box.nodes._nodes["box"]
     (endpoint,) = node.channels.values()
@@ -364,7 +375,13 @@ async def test_a_reason_written_on_stderr_while_the_link_was_down_reaches_the_ru
     # agent back on.
     await _until(lambda: endpoint.pid is not None, timeout=protocol.AGENT_LAUNCH_TIMEOUT_S)
     # The detach is recorded rather than read off the endpoint, which carries
-    # it only until the next link brings the endpoint back.
+    # it only until the next link brings the endpoint back. This overlaps the
+    # door below -- ``_reattach`` is the only path that clears the flag today
+    # -- and both stay on purpose: the door is what keeps the replay from
+    # landing before the zero-stderr assertion, while the latch is the edge
+    # recorded inside ``detach`` (the flag's sole setter), so a recovery path
+    # that ever clears it outside ``_reattach`` still cannot make this wait
+    # hang on a window that is gone.
     detached: list[str] = []
     detach = endpoint.detach
 
