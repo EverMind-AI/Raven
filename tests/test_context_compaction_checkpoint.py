@@ -673,6 +673,36 @@ class TestReusePrefix:
         assert prefix.messages[2]["content"] == "new nudge"
         assert (prefix.reused, prefix.whole) == (2, False)
 
+    def test_reuse_stops_at_the_first_position_it_cannot_take(self) -> None:
+        """A longer match after a fresh row is not a prefix.
+
+        The recorded bytes at a later position would land where the current
+        history fills with something else, so reuse ends at the first row whose
+        key the record does not carry rather than resuming after it.
+        """
+        record = RequestRecord(
+            messages=(
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": "recorded earlier"},
+                {"role": "assistant", "content": "recorded answer"},
+            ),
+            keys=(("system", ""), ("session", 0), ("session", 1)),
+        )
+        prefix = reuse_prefix(
+            (("system", ""), ("session", 9), ("session", 1)),
+            (
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": "a fresh question"},
+                {"role": "assistant", "content": "a fresh answer"},
+            ),
+            record,
+        )
+
+        assert prefix.messages[1]["content"] == "a fresh question"
+        assert prefix.messages[2]["content"] == "a fresh answer"
+        assert (prefix.reused, prefix.whole) == (1, False)
+
+
 # ---------------------------------------------------------------------------
 # The template
 # ---------------------------------------------------------------------------
