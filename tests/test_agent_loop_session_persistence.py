@@ -789,6 +789,97 @@ def test_recovery_scaffolding_replays_after_the_row_it_followed(tmp_path):
     assert [m["content"] for m in replayed] == ["result", "(empty)", "nudge", "done"]
 
 
+_PICTURE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg"}}
+
+
+def _attached_turn() -> tuple[dict, dict, dict]:
+    """A tool result whose picture rode a user message, the way a transport that
+    cannot carry one in ``role="tool"`` is sent it, and the answer after it."""
+    tool = {"role": "tool", "tool_call_id": "c1", "name": "read_file", "content": "[image: a.png] | 40x40px"}
+    carrier = {"role": "user", "content": [dict(_PICTURE)], "_attached_image": True}
+    answer = {"role": "assistant", "content": "a green square"}
+    return tool, carrier, answer
+
+
+def test_an_attached_picture_replays_after_the_tool_row_it_followed(tmp_path):
+    """The model was sent the picture in a user message after the tool result;
+    the next turn has to send the same message there again, or the prefix the
+    provider cached ends at that tool result.
+
+    It is no display row -- a reader would see a user turn saying ``[image]``
+    that nobody sent -- so it rides the tool row, its bytes archived the way an
+    inline picture's are, and keeps the mark the window reads it by.
+    """
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+    from raven.utils.tokens import estimate_message_tokens
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+    tool, carrier, answer = _attached_turn()
+
+    loop._save_turn(session, [tool, carrier, answer], 0)
+    loop.sessions.save(session)
+    rows = _filed(loop.sessions.session_path("cli:c"))
+
+    assert [r["role"] for r in rows] == ["tool", "assistant"]
+    assert rows[0]["content"] == tool["content"]
+    assert "base64" not in json.dumps([r.get("content") for r in rows])
+    [filed] = rows[0]["wire_after"]
+    assert filed["attached_image"] is True
+    assert "base64" not in json.dumps(filed["content"]), "the picture was filed inline, not archived"
+
+    replayed = HistoryTrimmer.history_from_ids(session.messages, [0, 1], can_see_images=True, tool_images_ok=False)
+    assert [m["role"] for m in replayed] == ["tool", "user", "assistant"]
+    assert replayed[1]["content"] == carrier["content"]
+    assert replayed[1]["_attached_image"] is True, "the window would read the replayed picture as the user's own"
+
+    alone = {k: v for k, v in session.messages[0].items() if k != "wire_after"}
+    assert estimate_message_tokens(session.messages[0]) > estimate_message_tokens(alone) + 50
+
+
+def test_an_attached_picture_is_not_replayed_to_a_model_that_cannot_see(tmp_path):
+    """A blind model is never sent the attachment message live, so a replay to
+    one must not invent a user turn holding only a placeholder."""
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+
+    loop._save_turn(session, list(_attached_turn()), 0)
+
+    replayed = HistoryTrimmer.history_from_ids(session.messages, [0, 1], can_see_images=False)
+    assert [m["role"] for m in replayed] == ["tool", "assistant"]
+
+
+def test_a_withdrawn_attached_picture_replays_its_note(tmp_path):
+    """The window withdraws an attached picture in place, after the tool row it
+    rides was filed; the latest form the model was sent is what replays."""
+    from raven.agent.window.images import withdrawn_image_note
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+    tool, carrier, answer = _attached_turn()
+    loop._save_turn(session, [tool, carrier], 0, final=False)
+    loop.sessions.save(session)
+
+    note = withdrawn_image_note(
+        {"caption": "[image: a.png] | 40x40px", "tool": "read_file", "iteration": 1},
+        index=1,
+        total=1,
+        reason="budget",
+        keep=0,
+    )
+    carrier["content"] = [{"type": "text", "text": note}]
+    loop._save_turn(session, [tool, carrier, answer], len(session.messages), final=True)
+    loop.sessions.save(session)
+
+    rows = _filed(loop.sessions.session_path("cli:c"))
+    assert [r["role"] for r in rows] == ["tool", "assistant"]
+    replayed = HistoryTrimmer.history_from_ids(rows, [0, 1], can_see_images=True)
+    assert replayed[1]["content"] == [{"type": "text", "text": note}]
+
+
 def test_a_list_shaped_question_round_trips_through_the_replay(tmp_path):
     """The words and the runtime block are filed apart and replayed as blocks.
 

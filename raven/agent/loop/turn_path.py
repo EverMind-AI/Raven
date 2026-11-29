@@ -331,15 +331,21 @@ def _turns_a_person_opened(messages: list[dict[str, Any]]) -> list[dict[str, Any
     return out
 
 
-def _without_scratch(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _after_turn_view(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The turn as the after-turn pipeline should read it: its envelope without
-    the recall the assembler appended, which is this turn's input, not its record."""
+    the recall the assembler appended, and its rows without what they keep for
+    replay alone (``wire_after``: recovery scaffolding, and the archived pictures
+    a tool result's attachment message carried). Both are this turn's input, not
+    its record."""
+    from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
     from raven.context_engine.scratch import TURN_SCRATCH_KEY, strip_turn_scratch
 
     out = []
     for m in messages:
         if m.get(TURN_SCRATCH_KEY):
             m = {k: v for k, v in m.items() if k != TURN_SCRATCH_KEY} | {"content": strip_turn_scratch(m) or ""}
+        if WIRE_AFTER_FIELD in m:
+            m = {k: v for k, v in m.items() if k != WIRE_AFTER_FIELD}
         out.append(m)
     return out
 
@@ -363,12 +369,30 @@ def _row_digest(entry: dict[str, Any]) -> str:
     return _content_digest([entry.get("content"), entry.get(WIRE_CONTENT_FIELD), entry.get(WIRE_AFTER_FIELD)])
 
 
-def _attach_wire_after(messages: list[dict[str, Any]]) -> None:
-    """Attach recovery scaffolding to the kept row it followed, for replay only.
+def _attached_wire_row(message: dict[str, Any]) -> dict[str, Any]:
+    """The message carrying a tool result's pictures, as a ``wire_after`` row files it.
 
-    The model was shown the placeholder and the nudge; the next turn has to
-    see them again. They never become display rows: ``history_from_ids``
-    inserts them after the row they followed.
+    Its pictures are archived the way an inline one's are -- a placeholder in the
+    content, the data URI in the private refs -- so the replay can rebuild the
+    exact blocks the model was sent, and only for a model that can see them.
+    """
+    from raven.utils.image_store import IMAGE_REFS_KEY, capture_images
+    from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD
+
+    pictures, image_refs = capture_images(message.get("content"))
+    row: dict[str, Any] = {"role": "user", "content": pictures, WIRE_ATTACHED_IMAGE_FIELD: True}
+    if image_refs:
+        row[IMAGE_REFS_KEY] = image_refs
+    return row
+
+
+def _attach_wire_after(messages: list[dict[str, Any]]) -> None:
+    """Attach the rows a turn sent but does not keep to the kept row they followed, for replay only.
+
+    The model was shown the placeholder and the nudge, and the user message that
+    carried a tool result's pictures; the next turn has to see them again. They
+    never become display rows: ``history_from_ids`` inserts them after the row
+    they followed.
     """
     from raven.context_engine.runtime_context import WIRE_AFTER_FIELD, provider_row
 
@@ -384,6 +408,8 @@ def _attach_wire_after(messages: list[dict[str, Any]]) -> None:
         if message.get("role") == "assistant" and not message.get("content") and not message.get("tool_calls"):
             continue
         if message.get(ATTACHED_IMAGE_KEY):
+            if previous is not None:
+                after.setdefault(id(previous), []).append(_attached_wire_row(message))
             continue
         previous = message
     for message in messages:
@@ -3248,15 +3274,16 @@ class TurnPathMixin:
                 if silent:
                     messages[-1][_SILENT_KEY] = True
 
-        # Drop transient empty-recovery scaffolding before persistence /
-        # extraction / return: empty recovery marks synthetic nudge/prefill
-        # messages with ``_recovery_synthetic``; strip them so they never
-        # persist. The after-turn pipeline (``context_engine.after_turn`` +
+        # Drop transient empty-recovery scaffolding from the rows before
+        # persistence / extraction / return: empty recovery marks synthetic
+        # nudge/prefill messages with ``_recovery_synthetic``, and none becomes
+        # a row. The after-turn pipeline (``context_engine.after_turn`` +
         # ``backend.store`` in ``_process_message``) owns extraction.
-        # Attached-image messages are dropped here for the same reason and at the
+        # Attached-image messages leave the rows for the same reason and at the
         # same point: the returned list feeds persistence, ``after_turn``
-        # extraction and ``backend.store`` alike, so filtering once upstream of
-        # all three is the only place that covers them.
+        # extraction and ``backend.store`` alike. What the model was sent of
+        # either rides the kept row before it as replay-only ``wire_after``,
+        # which the after-turn view leaves out.
         # The terminal seam: a turn that ended with nothing a reader can see --
         # a provider error, or an exhausted budget whose wrap-up came back
         # empty -- gets one last chance to commit an answer.
@@ -4251,7 +4278,7 @@ class TurnPathMixin:
             key,
             {
                 "final_content": final_content,
-                "messages": _without_scratch(turn_msgs[turn_start_idx:]),
+                "messages": _after_turn_view(turn_msgs[turn_start_idx:]),
             },
         )
         # Plugin-side indexing (third peer step in the after-turn pipeline).

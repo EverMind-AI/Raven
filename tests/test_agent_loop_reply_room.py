@@ -336,13 +336,13 @@ async def test_the_wrap_up_on_an_exhausted_turn_is_sized_like_any_call(workspace
 
 
 def test_the_after_turn_pipeline_reads_the_envelope_without_its_recall():
-    from raven.agent.loop.turn_path import _without_scratch
+    from raven.agent.loop.turn_path import _after_turn_view
     from raven.context_engine.scratch import TURN_SCRATCH_KEY
 
     scratch = "[Turn Scratch — recalled for this turn only, not conversation history]\n\n# Memory\n\n- a recalled fact"
     envelope = {"role": "user", "content": f"the question\n\n{scratch}", TURN_SCRATCH_KEY: scratch}
 
-    out = _without_scratch([envelope, {"role": "assistant", "content": "answer"}])
+    out = _after_turn_view([envelope, {"role": "assistant", "content": "answer"}])
 
     assert out[0]["content"] == "the question"
     assert TURN_SCRATCH_KEY not in out[0]

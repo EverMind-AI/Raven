@@ -18,12 +18,15 @@ from raven.utils.image_store import IMAGE_REFS_KEY
 from raven.utils.images import is_image_part, is_inline_image
 
 # Marks the synthetic user message that carries images a transport cannot put in
-# a tool result. Not persisted: the tool result above it already names the file
-# path, so the only thing this message would add to the transcript is a user turn
-# saying "[image]" that the user never sent -- misleading on resume and in
-# session export. Deliberately a different key from ``_recovery_synthetic``:
-# that one marks empty-response recovery scaffolding, and collapsing the two
-# would make either meaning impossible to reason about separately.
+# a tool result. Never a display row: the tool result above it already names the
+# file path, so the only thing this message would add to the transcript is a user
+# turn saying "[image]" that the user never sent -- misleading on resume and in
+# session export. It rides that tool row as replay-only ``wire_after`` instead,
+# its pictures archived, and the replay puts this mark back on it so the window
+# still reads its pictures as a tool's. Deliberately a different key from
+# ``_recovery_synthetic``: that one marks empty-response recovery scaffolding,
+# and collapsing the two would make either meaning impossible to reason about
+# separately.
 ATTACHED_IMAGE_KEY = "_attached_image"
 #: Where each picture in a message came from, one entry per image part in content
 #: order: ``{"tool", "iteration", "caption"}``. Stamped when the picture enters the

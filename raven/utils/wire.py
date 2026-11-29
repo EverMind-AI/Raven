@@ -11,16 +11,26 @@ WIRE_CONTENT_FIELD = "wire_content"
 
 ``content`` keeps what a reader sees (the user's words, the filed image note);
 this keeps the body the model received (an attachment note, a hook rewrite, the
-live withdrawn-picture note, a tool body the save cap would shorten). The
-history projection replays it instead of ``content``.
+live withdrawn-picture note). The history projection replays it instead of
+``content``.
 """
 
 WIRE_AFTER_FIELD = "wire_after"
-"""Provider-safe rows a recovery appended after a kept row.
+"""Rows the model was sent after a kept row that never become display rows.
 
-The empty placeholder, the nudge, the continuation: the model was shown them,
-but they are scaffolding and never become display rows. They ride the kept row
-they followed and the history projection inserts them back in place.
+The empty placeholder, the nudge, the continuation a recovery appended, and the
+user message that carries a tool result's pictures on a transport that cannot
+put one in ``role="tool"``: the model was shown them, but they are scaffolding.
+They ride the kept row they followed and the history projection inserts them
+back in place.
 """
 
-__all__ = ["WIRE_AFTER_FIELD", "WIRE_CONTENT_FIELD"]
+WIRE_ATTACHED_IMAGE_FIELD = "attached_image"
+"""Marks a ``wire_after`` row as the message carrying a tool result's pictures.
+
+Its pictures are archived the way an inline picture's are (``_image_refs``), so
+the replay rebuilds them only for a model that can see one, and puts back the
+live mark the image window tells a tool's picture from the user's own by.
+"""
+
+__all__ = ["WIRE_AFTER_FIELD", "WIRE_ATTACHED_IMAGE_FIELD", "WIRE_CONTENT_FIELD"]

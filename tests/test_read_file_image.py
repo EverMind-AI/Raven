@@ -1532,6 +1532,60 @@ async def test_the_attachment_message_never_reaches_extraction(tmp_path: Path) -
     assert "base64" not in json.dumps(seen)
 
 
+class _RecordingTwoTools(_TwoToolsThenAnswer):
+    """``_TwoToolsThenAnswer`` keeping each request whole, not a shallow copy a
+    later in-place rewrite could reach."""
+
+    async def chat(self, messages, **kwargs):
+        import copy
+
+        response = await super().chat(messages, **kwargs)
+        self.seen[-1] = copy.deepcopy(messages)
+        return response
+
+
+@pytest.mark.asyncio
+async def test_the_next_turn_resends_the_attachment_message(tmp_path: Path) -> None:
+    """A provider's prefix cache holds when the next request opens with the
+    last one. The attachment message is part of what the last one sent, so the
+    next turn has to send it again, after the same tool results.
+
+    Compared from the reply to the question on: the question's envelope also
+    carries the turn's skill menu, which is not filed, and is not this test's
+    subject."""
+    from raven.agent.loop import AgentLoop
+    from raven.providers.litellm_provider import _ALLOWED_MSG_KEYS
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    img = _write_image(tmp_path / "a.png", (40, 40))
+    (tmp_path / "b.txt").write_text("plain\n")
+    provider = _RecordingTwoTools(str(img), str(tmp_path / "b.txt"))
+    agent = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="stub",
+        policy=TurnPolicy(max_iterations=6),
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+    agent._image_tool_result_ok = {"stub": False}
+    source = Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM)
+
+    for text in ("look at a.png and b.txt", "thanks"):
+        await agent._process_message(
+            TurnRequest(origin=Origin.USER, source=source, text=text),
+            session_key="s1",
+        )
+
+    def wire(request: list[dict]) -> list[dict]:
+        return [{k: v for k, v in m.items() if k in _ALLOWED_MSG_KEYS} for m in request]
+
+    last, nxt = wire(provider.seen[-2]), wire(provider.seen[-1])
+    reply = next(i for i, m in enumerate(last) if m.get("tool_calls"))
+    assert any(m["role"] == "user" and "image_url" in json.dumps(m["content"]) for m in last[reply:])
+    assert nxt[reply : len(last)] == last[reply:]
+
+
 # --------------------------------------------------------------------------
 # vision capability — can the model see a picture at all
 # --------------------------------------------------------------------------

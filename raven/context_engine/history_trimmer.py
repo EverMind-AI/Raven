@@ -25,11 +25,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from raven.agent.window.images import ATTACHED_IMAGE_KEY
 from raven.context_engine.runtime_context import PROVIDER_MESSAGE_KEYS, WIRE_AFTER_FIELD, replayed_content
 from raven.contracts.llm_provider import LLMProvider
 from raven.providers.binding import ModelBinding, active_window, resolve
 from raven.providers.capabilities import replay_gates
 from raven.utils.tokens import estimate_prompt_tokens_chain, reuse_prompt_tokenization
+from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD
 
 # Provider-safe message keys. Anything else on a session message
 # (timestamps, internal ids, manifest annotations) is dropped before
@@ -45,6 +47,33 @@ Spelled here rather than imported because a history strategy must not load the
 loop (``raven.agent.loop._shared`` owns the private spelling); the merge test
 pins the two against each other.
 """
+
+
+def _replayed_wire_row(
+    extra: Any,
+    *,
+    can_see_images: bool,
+    tool_images_ok: bool,
+) -> dict[str, Any] | None:
+    """One ``wire_after`` row as the request carries it, or ``None`` when it is not sent.
+
+    The message that carried a tool result's pictures is rebuilt from its
+    archived refs under the receiving model's gates. A model that cannot see
+    a picture was never sent one, so it gets no such message: a user turn
+    holding only a placeholder would read as something the user said. The live
+    mark comes back with it: the image window tells a tool's picture from the
+    user's own by that mark and withdraws the user's first, and compaction
+    tells the reader's question from a picture carrier by it.
+    """
+    if not isinstance(extra, dict) or not extra.get("role"):
+        return None
+    row = {key: value for key, value in extra.items() if key in _ALLOWED_KEYS}
+    if extra.get(WIRE_ATTACHED_IMAGE_FIELD):
+        if not can_see_images:
+            return None
+        row["content"] = replayed_content(extra, can_see_images=can_see_images, tool_images_ok=tool_images_ok)
+        row[ATTACHED_IMAGE_KEY] = True
+    return row
 
 
 def _tool_parents(messages: list[dict[str, Any]]) -> dict[int, int]:
@@ -232,8 +261,9 @@ class HistoryTrimmer:
                 history.append(clean)
                 row_sources.append(position)
                 for extra in messages[mid].get(WIRE_AFTER_FIELD) or ():
-                    if isinstance(extra, dict) and extra.get("role"):
-                        history.append({key: value for key, value in extra.items() if key in _ALLOWED_KEYS})
+                    row = _replayed_wire_row(extra, can_see_images=can_see_images, tool_images_ok=tool_images_ok)
+                    if row is not None:
+                        history.append(row)
                         row_sources.append(position)
         return history, row_sources
 

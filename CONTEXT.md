@@ -1752,12 +1752,15 @@ question's block.
 The form a row was sent in, filed beside the display form when the two differ. `content`
 keeps what a reader sees (the user's words, the filed picture note); `wire_content` keeps
 the body the model received (an attachment note, a hook rewrite, the live wording of a
-withdrawn-picture note, a tool body the save cap would shorten). `wire_after` keeps the
-scaffolding a recovery appended after a kept row (the empty placeholder, the nudge, the
-continuation), so `HistoryTrimmer.history_from_ids` replays it in place without filing it
-as a display row; the token estimator counts both fields. The provider payload never
-carries either field directly: the history projection puts the wire form back into
-`content`.
+withdrawn-picture note). `wire_after` keeps the rows sent after a kept row that are not
+display rows: the scaffolding a recovery appended (the empty placeholder, the nudge, the
+continuation), and the user message carrying a tool result's pictures on a transport that
+cannot put one in `role="tool"` -- marked `attached_image`, its pictures archived as Image
+Refs, replayed only to a model that can see one and with the window's live mark back on it.
+`HistoryTrimmer.history_from_ids` replays them in place without filing them as display
+rows, the after-turn view leaves them out, and the token estimator counts both fields. The
+provider payload never carries either field directly: the history projection puts the
+wire form back into `content`.
 _Avoid_: folding the wire form into `content` — readers would show assembly prose or
 recovery scaffolding as the user's words, and the replay would lose the bytes the model
 was sent.
