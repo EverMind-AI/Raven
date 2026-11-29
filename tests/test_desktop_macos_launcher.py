@@ -23,9 +23,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _fake_raven(
-    home: Path, *, stdout: str = "", stderr: str = "", code: int = 0, bin_dir: Path | None = None
-) -> None:
+def _fake_raven(home: Path, *, stdout: str = "", stderr: str = "", code: int = 0, bin_dir: Path | None = None) -> None:
     """A `raven` on the launcher's search path, recording its arguments and cwd."""
     bin_dir = bin_dir or home / ".local" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -126,9 +124,7 @@ def test_the_caller_path_wins_over_the_fallback_directory(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize("launch_cwd", ["/", "home"])
-def test_a_launch_from_an_unusable_directory_moves_to_the_scratch_root(
-    tmp_path: Path, launch_cwd: str
-) -> None:
+def test_a_launch_from_an_unusable_directory_moves_to_the_scratch_root(tmp_path: Path, launch_cwd: str) -> None:
     """`/` and `$HOME` are refused as serve session roots, so the launcher moves."""
     _fake_raven(tmp_path / "home", stdout="http://127.0.0.1:18792/auth#nonce")
     cwd = "/" if launch_cwd == "/" else str(tmp_path / launch_cwd)
