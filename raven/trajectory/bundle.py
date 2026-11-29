@@ -260,6 +260,11 @@ def write_bundle_tree(
         "".join(json.dumps(asdict(v), ensure_ascii=False) + "\n" for v in verdicts), encoding="utf-8"
     )
     key = session_key if session_key is not None else derived_key
+    # Copied whole, replay-only wire fields included. A bundle is a local
+    # diagnostic artifact: v1's only uploader is the local one that returns the
+    # tarball path (report.py), and export packages are served by the gateway's
+    # download route. The sent forms are part of the record a replay needs; a
+    # remote uploader would have to decide this boundary again.
     session_included = write_session(dest / "session.jsonl", key)
 
     manifest = {

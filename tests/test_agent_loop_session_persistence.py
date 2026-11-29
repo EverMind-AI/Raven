@@ -1108,3 +1108,105 @@ def test_a_placeholder_after_the_question_is_still_replayed(tmp_path):
     ]
     replayed = HistoryTrimmer.history_from_ids(rows, list(range(len(rows))))
     assert [m["content"] for m in replayed] == ["hi", "(empty)", "nudge", "done"]
+
+
+class _PrependEnvelope(AgentHook):
+    """Prepend a memo to the assembled question, before the runtime envelope."""
+
+    async def before_iteration(self, ctx):
+        for message in reversed(ctx.messages or []):
+            if message.get("role") == "user" and message.get("_runtime_context"):
+                content = str(message.get("content") or "")
+                if not content.startswith("a memo before the envelope"):
+                    message["content"] = "a memo before the envelope\n\n" + content
+                break
+        return HookDecision()
+
+
+class _DropEnvelope(AgentHook):
+    """Remove the runtime lines the assembler put in front of the question."""
+
+    async def before_iteration(self, ctx):
+        for message in reversed(ctx.messages or []):
+            if message.get("role") == "user" and message.get("_runtime_context"):
+                lines = str(message["_runtime_context"])
+                content = str(message.get("content") or "")
+                if lines in content:
+                    message["content"] = "a memo before the call\n\n" + content.replace(lines, "", 1).lstrip("\n")
+                break
+        return HookDecision()
+
+
+@pytest.mark.asyncio
+async def test_a_memo_before_the_envelope_is_replayed_once(tmp_path):
+    """The save files the whole sent body when the envelope is no longer a
+    prefix; the replay must not open it a second time."""
+    from raven.agent.context import ContextBuilder
+
+    tag = ContextBuilder._RUNTIME_CONTEXT_TAG
+    provider = _RecordingProvider([_text("answer one"), _text("answer two")])
+    loop = _loop(tmp_path, provider, [_PrependEnvelope()])
+
+    await loop._process_message(_req(), session_key="cli:c")
+    await loop._process_message(_req(), session_key="cli:c")
+
+    rows = _filed(loop.sessions.session_path("cli:c"))
+    question = next(row for row in rows if row.get("role") == "user")
+    assert question["content"] == "hi"
+    assert question["wire_content"].count(tag) == 1
+    assert "runtime_context" not in question, "the wire form already carries the envelope"
+
+    replayed = next(message for message in provider.requests[-1] if message.get("role") == "user")
+    assert replayed["content"].count(tag) == 1
+    assert "a memo before the envelope" in replayed["content"]
+
+
+@pytest.mark.asyncio
+async def test_an_envelope_a_hook_removed_is_not_invented_on_replay(tmp_path):
+    """The model never saw a runtime block this turn; the next turn must not
+    add one just because the display row is stored without it."""
+    from raven.agent.context import ContextBuilder
+
+    tag = ContextBuilder._RUNTIME_CONTEXT_TAG
+    provider = _RecordingProvider([_text("answer one"), _text("answer two")])
+    loop = _loop(tmp_path, provider, [_DropEnvelope()])
+
+    await loop._process_message(_req(), session_key="cli:c")
+    await loop._process_message(_req(), session_key="cli:c")
+
+    rows = _filed(loop.sessions.session_path("cli:c"))
+    question = next(row for row in rows if row.get("role") == "user")
+    assert question["content"] == "hi"
+    assert tag not in question.get("wire_content", "")
+    assert "runtime_context" not in question
+
+    replayed = next(message for message in provider.requests[-1] if message.get("role") == "user")
+    assert tag not in replayed["content"]
+    assert "a memo before the call" in replayed["content"]
+
+
+def test_a_blind_replay_drops_the_carrier_and_its_pointer(tmp_path):
+    """The tool text must not name a following message the blind model is not sent."""
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+    tool = {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "name": "read_file",
+        "content": (
+            "[image: a.png] | 40x40px\n"
+            "[1 image attached to the following message - this endpoint cannot carry images in a tool result]"
+        ),
+    }
+    carrier = {"role": "user", "content": [dict(_PICTURE)], "_attached_image": True}
+    answer = {"role": "assistant", "content": "done"}
+
+    loop._save_turn(session, [tool, carrier, answer], 0)
+
+    replayed = HistoryTrimmer.history_from_ids(session.messages, [0, 1], can_see_images=False)
+
+    assert [message["role"] for message in replayed] == ["tool", "assistant"]
+    assert "attached to the following message" not in replayed[0]["content"]
+    assert "not shown: this model cannot see images" in replayed[0]["content"]

@@ -205,10 +205,26 @@ def project(messages: list[dict[str, Any]], kept: "tuple[int, ...] | list[int]")
 
     Not one message per kept index: a kept row that carries scaffolding the
     model was shown (``wire_after``) replays it in place, so the result can
-    hold more messages than ``kept``. Callers that pair messages with indices
-    by position use :meth:`HistoryTrimmer.history_from_ids_with_sources`.
+    hold more messages than ``kept``. This is a one-to-many projection; a
+    caller that pairs messages with the ordinals it asked for must not use
+    positions. Use :func:`project_with_sources` for that, or call
+    :meth:`HistoryTrimmer.history_from_ids_with_sources` directly.
     """
     return HistoryTrimmer.history_from_ids(messages, HistoryTrimmer.canonical_ids(messages, list(kept)))
 
 
-__all__ = ["Ranges", "RetentionPlanner", "Selection", "project"]
+def project_with_sources(
+    messages: list[dict[str, Any]], kept: "tuple[int, ...] | list[int]"
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """``project`` plus the index in the canonical ids each shipped row came from.
+
+    ``row_sources[i]`` names the position in the adjacency-closed selection
+    that produced ``rows[i]``. A ``wire_after`` row shares its parent's
+    position, so every position still occurs at least once while the shipped
+    list may be longer than the selection.
+    """
+    ids = HistoryTrimmer.canonical_ids(messages, list(kept))
+    return HistoryTrimmer.history_from_ids_with_sources(messages, ids)
+
+
+__all__ = ["Ranges", "RetentionPlanner", "Selection", "project", "project_with_sources"]

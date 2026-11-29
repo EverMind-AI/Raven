@@ -4885,6 +4885,7 @@ class TurnPathMixin:
         from raven.context_engine.runtime_context import (
             RUNTIME_CONTEXT_FIELD,
             RUNTIME_CONTEXT_KEY,
+            WIRE_CONTENT_FIELD,
             carries_runtime_context,
         )
         from raven.context_engine.scratch import TURN_SCRATCH_KEY, cut_turn_scratch
@@ -4915,7 +4916,11 @@ class TurnPathMixin:
         # cached prefix runs past this question. The cost is that each turn's
         # rewrite stays in the history for good -- the history grows by one
         # rewrite a turn, and text written for one turn is read again in every
-        # turn after it. Block-shaped inbounds pass through as built.
+        # turn after it. Block-shaped inbounds pass through as built: a list
+        # keeps its hook text and attachment notes in the display row, because
+        # replacing it with the string inbound would lose the image placeholders
+        # and their refs. Only a string inbound's display is restored to the
+        # user's words.
         inbound_rewrite_pending = inbound_original is not None
         for m in batch:
             # The identifier a later turn_meta names this row by. Kept on the
@@ -4950,6 +4955,10 @@ class TurnPathMixin:
             entry.pop(TURN_LOG_KEY, None)
             entry.pop(OPENING_KEY, None)
             runtime_lines = entry.pop(RUNTIME_CONTEXT_KEY, None)
+            # Whether the model's own view carried the envelope. A hook can
+            # rewrite the assembled question past it (or remove it), so this is
+            # read from the live body, not from the display form the save keeps.
+            saw_runtime = bool(runtime_lines) and carries_runtime_context(content, runtime_lines)
             if (scratch := entry.pop(TURN_SCRATCH_KEY, None)) and role == "user":
                 # The turn scratch (recalled memory, routed skills) is rebuilt
                 # from the query every turn. Recording it would turn the log
@@ -5093,12 +5102,21 @@ class TurnPathMixin:
                 entry["content"] = restored
                 entry.pop(ATTACHMENT_NOTES_KEY, None)
             _file_wire_content(entry, wire_content)
-            if role == "user" and runtime_lines and not carries_runtime_context(entry.get("content"), runtime_lines):
-                # Filed beside the user's words, which ``content`` keeps alone, so
-                # the history projection replays the block this turn sent. Lines
-                # the strip above left in place are not filed, or they would be
-                # sent twice.
+            # Filed beside the user's words only when the model saw the block
+            # and the form that will replay does not already carry it. A hook
+            # that rewrote the envelope away must not get one invented on the
+            # next turn, and a hook that moved it into the wire body already
+            # has it.
+            replayed_form = entry[WIRE_CONTENT_FIELD] if WIRE_CONTENT_FIELD in entry else entry.get("content")
+            if (
+                role == "user"
+                and runtime_lines
+                and saw_runtime
+                and not carries_runtime_context(replayed_form, runtime_lines)
+            ):
                 entry[RUNTIME_CONTEXT_FIELD] = runtime_lines
+            else:
+                entry.pop(RUNTIME_CONTEXT_FIELD, None)
             if stored is not None:
                 self._refile_stored_row(session, row_id, entry, stored)
                 continue

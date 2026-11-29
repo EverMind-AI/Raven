@@ -78,13 +78,13 @@ from raven.context_engine.history.compacting.writer import (
     MessageKey,
     RequestRecord,
     checkpoint_key,
+    comparable,
     session_message_key,
 )
 from raven.context_engine.history.markers import (
     HISTORY_CHECKPOINT_KEY,
     HISTORY_COMPACTED_META,
     HISTORY_PINNED_KEY,
-    HISTORY_PRIVATE_KEYS,
 )
 from raven.context_engine.history_trimmer import HistoryTrimmer, TrimOutcome
 from raven.context_engine.runtime_context import retell_notices
@@ -131,7 +131,7 @@ class _Memo:
     the system message, every history message, the user message."""
 
     view: tuple[dict[str, Any], ...] = ()
-    """The history this turn produced, normalised the way :func:`_comparable`
+    """The history this turn produced, normalised the way :func:`comparable`
     reads a sent message, so :meth:`CompactingHistoryBuilder.note_request` can
     tell a request that carried it unchanged from one that did not."""
 
@@ -253,7 +253,7 @@ class CompactingHistoryBuilder:
         if head[0].get("role") != "system" or head[-1].get("role") != "user":
             return
         for sent, built in zip(head[1:-1], memo.view):
-            if sent != built and _comparable(sent) != built:
+            if sent != built and comparable(sent) != built:
                 return
         memo.record = RequestRecord(
             messages=tuple(head),
@@ -419,7 +419,7 @@ class CompactingHistoryBuilder:
         memo.generation = generation
         memo.checkpoint_message = checkpoint_message
         memo.keys = self._keys(outcome, checkpoint, checkpoint_at)
-        memo.view = tuple(_comparable(message) for message in plain) if memo.keys else ()
+        memo.view = tuple(comparable(message) for message in plain) if memo.keys else ()
         history = self._marked(outcome, checkpoint_message, checkpoint_at, pinned)
         if memo.keys and not removed and self.config.cache.compaction_breakpoint:
             # Gated on the keys: without them no request of this turn is kept,
@@ -971,9 +971,9 @@ class CompactingHistoryBuilder:
                 "compaction_action": "unscoped",
                 HISTORY_COMPACTED_META: len(outcome.included_ids) < len(session),
                 "history_kept": len(outcome.history),
-                # The compacting path's unit: what ships, plus one per message
-                # left out -- here the trimmer's drops -- so kept and total
-                # differ exactly when the trimmer took something.
+                # This path counts what ships plus one per message the trimmer
+                # left out. The scoped _meta below counts one per retired id;
+                # history_session_total is the session record's length on both.
                 "history_total": len(outcome.history) + len(session) - len(outcome.included_ids),
                 "history_session_total": len(session),
                 "history_tokens": outcome.estimated_tokens,
@@ -995,6 +995,15 @@ class CompactingHistoryBuilder:
         session_total: int,
         pruned_total: int,
     ) -> dict[str, Any]:
+        """The segment's counters.
+
+        ``history_kept`` counts shipped rows. ``history_total`` is in the same
+        row unit but its composition is path-dependent: here it is shipped rows
+        plus one per retired id, while the unscoped path counts one per message
+        the trimmer dropped. ``history_session_total`` is always the session
+        record's length. A consumer showing a ratio should use the session total
+        as its denominator and branch on ``compaction_action``.
+        """
         return {
             "path": SEGMENT_PATH,
             "compaction_action": plan.action,
@@ -1191,16 +1200,6 @@ def _splice(items: Sequence[Any], item: Any, at: int) -> list[Any]:
         return listed
     position = max(0, min(at, len(listed)))
     return [*listed[:position], item, *listed[position:]]
-
-
-def _comparable(message: dict[str, Any]) -> dict[str, Any]:
-    """A message as the provider-facing request carries it.
-
-    Cache breakpoints and the history markers are both added or removed on
-    the way out, so neither is evidence that a message changed.
-    """
-    stripped, _tools = prompt_cache.strip([message], None)
-    return {key: value for key, value in stripped[0].items() if key not in HISTORY_PRIVATE_KEYS}
 
 
 def _wire_model(provider: Any, model: str) -> str:

@@ -835,6 +835,26 @@ class TestTheWireForm:
 
         assert replayed["content"] == with_runtime_context(_LINES, "the user's words\n\n[Attachment: notes.txt]")
 
+    def test_a_wire_form_that_carries_the_block_is_not_opened_again(self) -> None:
+        """A rewrite that moved the envelope into the body is replayed once.
+
+        The save files the whole sent body when the live string does not start
+        with the tag; the replay must not prepend a second copy of the lines.
+        """
+        stored = [
+            {
+                "role": "user",
+                "content": "the user's words",
+                "wire_content": f"a memo\n\n{_LINES}\n\nthe user's words",
+                RUNTIME_CONTEXT_FIELD: _LINES,
+            }
+        ]
+
+        [replayed] = HistoryTrimmer.history_from_ids(stored, [0])
+
+        assert replayed["content"].count(_LINES) == 1
+        assert replayed["content"].startswith("a memo")
+
     def test_wire_after_rows_follow_the_row_that_carried_them(self) -> None:
         stored = [
             {

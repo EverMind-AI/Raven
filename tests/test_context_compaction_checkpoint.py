@@ -63,11 +63,12 @@ from raven.context_engine.history.compacting.writer import (
     session_message_key,
     shrink_prefix,
 )
-from raven.context_engine.history.markers import HISTORY_PRIVATE_KEYS
+from raven.context_engine.history.markers import HISTORY_PINNED_KEY, HISTORY_PRIVATE_KEYS
 from raven.context_engine.history_trimmer import HistoryTrimmer
 from raven.contracts.assembled import TokenBudget
 from raven.contracts.context import AssembledPrefix, AssemblyContext, SessionRevision
 from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
+from raven.providers.prompt_cache import COMPACTION_BOUNDARY_KEY
 from raven.session.refs import belongs_to
 from raven.token_wise.cache_optimizer import CacheOptimizer
 from raven.utils.refs import SourceRef
@@ -691,6 +692,29 @@ class TestReusePrefix:
 
         assert prefix.messages[1]["content"] == "the whole result the provider cached"
         assert (prefix.reused, prefix.whole) == (5, True)
+
+    @pytest.mark.parametrize("mark", [HISTORY_PINNED_KEY, COMPACTION_BOUNDARY_KEY])
+    def test_a_private_mark_on_a_replayed_row_does_not_stop_reuse(self, mark: str) -> None:
+        """The record and the fresh row agree once the provider-facing marks are off.
+
+        The pinned key and the compaction boundary are added on the way out, so
+        a repeated-key row that differs only by one of them is still the same
+        message for cache purposes.
+        """
+        keys = (SYSTEM_KEY, session_message_key(0), session_message_key(0), ("user", ""))
+        recorded = (
+            {"role": "system", "content": "S"},
+            {"role": "tool", "content": "result"},
+            {"role": "user", "content": "nudge", mark: True},
+            {"role": "user", "content": "now"},
+        )
+        fresh = (recorded[0], recorded[1], {"role": "user", "content": "nudge"}, recorded[3])
+
+        prefix = reuse_prefix(keys, fresh, RequestRecord(messages=recorded, keys=keys))
+
+        assert prefix.reused == len(keys) == 4
+        assert prefix.whole is True
+        assert prefix.messages[2].get(mark) is True
 
     def test_reuse_stops_at_the_first_position_it_cannot_take(self) -> None:
         """A longer match after a fresh row is not a prefix.
@@ -1677,6 +1701,26 @@ class TestShrinking:
             shorter, _ = shrink_prefix(prefix, budget_tokens=prefix_tokens(prefix, []) // divisor)
             assert HistoryTrimmer.structural_errors(list(shorter.messages)) == []
             assert shorter.messages[1]["role"] != "tool", "a result without its call"
+
+    def test_it_does_not_start_the_shortened_prefix_on_a_replayed_wire_row(self) -> None:
+        """A wire_after row rides its parent; a cut that drops the parent must
+        drop the scaffolding too, or the summary request opens mid-turn."""
+        from raven.utils.tokens import estimate_message_tokens
+
+        messages = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "p" * 400},
+            {"role": "user", "content": "w" * 400},
+            {"role": "user", "content": "n" * 400},
+        ]
+        prefix = ReusedPrefix(messages=tuple(messages), reused=0, wire_rows=frozenset({2}))
+        allowance = estimate_message_tokens(messages[2]) + estimate_message_tokens(messages[3])
+        budget = estimate_message_tokens(messages[0]) + allowance
+
+        shorter, dropped = shrink_prefix(prefix, budget_tokens=budget)
+
+        assert dropped == 2
+        assert shorter.messages == (messages[0], messages[3])
 
     def test_it_reports_nothing_dropped_when_there_is_nothing_to_drop(self) -> None:
         """One message cannot be made shorter by removing messages, and the

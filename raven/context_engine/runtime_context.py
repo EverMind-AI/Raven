@@ -93,6 +93,12 @@ def replayed_content(
     display content. Archived pictures are expanded only when the receiving
     model and transport can take them, which is the same verdict the live
     assembly applied to the message they came from.
+
+    The runtime block is joined only when the replayed form does not already
+    carry it. A hook can rewrite the assembled question so the block is no
+    longer at the front (or remove it); filing the wire form whole then means
+    the envelope is already in the bytes, and opening it again would send it
+    twice.
     """
     wire = message.get(WIRE_CONTENT_FIELD)
     content = expand_images(
@@ -103,6 +109,8 @@ def replayed_content(
     )
     lines = message.get(RUNTIME_CONTEXT_FIELD)
     if message.get("role") != "user" or not isinstance(lines, str) or not lines:
+        return content
+    if carries_runtime_context(content, lines):
         return content
     return with_runtime_context(lines, content)
 

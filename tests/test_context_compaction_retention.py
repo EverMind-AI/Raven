@@ -21,7 +21,7 @@ import pytest
 
 from raven.config.raven import ContextCompactionConfig
 from raven.context_engine.history.compacting.ledger import MessageLedger
-from raven.context_engine.history.compacting.retention import RetentionPlanner, project
+from raven.context_engine.history.compacting.retention import RetentionPlanner, project, project_with_sources
 from raven.context_engine.history.compacting.trigger import TriggerPolicy
 from raven.context_engine.history_trimmer import HistoryTrimmer
 
@@ -428,6 +428,22 @@ class TestKeepWithin:
 
         assert len(projected) == len(kept) + 1
         assert [message.get("content") for message in projected[:2]] == [messages[0]["content"], "nudge"]
+
+    def test_project_with_sources_names_the_row_each_shipped_message_came_from(self) -> None:
+        """The one-to-many projection has a companion for callers that need ids.
+
+        A replayed scaffolding row shares its parent's position, so every kept
+        position still occurs at least once while the shipped list is longer.
+        """
+        messages = _conversation(10)
+        kept = [0, 1, 2, 3]
+        messages[0]["wire_after"] = [{"role": "user", "content": "nudge"}]
+
+        projected, sources = project_with_sources(messages, kept)
+
+        assert projected == project(messages, kept)
+        assert len(projected) == len(sources) == len(kept) + 1
+        assert sources == [0, 0, 1, 2, 3]
 
 
 # ---------------------------------------------------------------------------

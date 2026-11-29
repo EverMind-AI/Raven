@@ -79,6 +79,32 @@ def _replayed_wire_row(
     return row
 
 
+def _has_attached_carrier(extra: Any) -> bool:
+    """Whether this row's ``wire_after`` holds a picture carrier."""
+    return isinstance(extra, list) and any(
+        isinstance(row, dict) and row.get(WIRE_ATTACHED_IMAGE_FIELD) for row in extra
+    )
+
+
+def _blind_carrier_text(text: str) -> str:
+    """A tool body whose carrier will not be sent, with the pointer to it removed.
+
+    The live text names a picture that follows in a user message because the
+    receiving transport could not put one in ``role="tool"``. A blind model is
+    not sent that message, so leaving the pointer would have it look for
+    something that is not there. The picture's own line keeps its count.
+    """
+    marker = " attached to the following message"
+    if marker not in text:
+        return text
+    parts = text.split(marker)
+    out = parts[0]
+    for tail in parts[1:]:
+        end = tail.find("]")
+        out += " not shown: this model cannot see images" + (tail[end:] if end >= 0 else marker + tail)
+    return out
+
+
 def _tool_parents(messages: list[dict[str, Any]]) -> dict[int, int]:
     """Each tool result's index mapped to the index of the call it answers.
 
@@ -225,8 +251,11 @@ class HistoryTrimmer:
 
         The result is not one row per id: a row carrying scaffolding the model
         was shown (``wire_after``) replays it in place, so one id can project
-        more rows than itself. Callers that pair rows with ids by position use
-        :meth:`history_from_ids_with_sources`.
+        more rows than itself. This is a public one-to-many projection; a caller
+        outside this package must not pair the result with ``ids`` by position.
+        Use :meth:`history_from_ids_with_sources` for the id each shipped row
+        came from, or :func:`retention.project_with_sources` for the
+        adjacency-closed form.
         """
         return HistoryTrimmer.history_from_ids_with_sources(
             messages,
@@ -259,6 +288,12 @@ class HistoryTrimmer:
                         can_see_images=can_see_images,
                         tool_images_ok=tool_images_ok,
                     )
+                    if (
+                        not can_see_images
+                        and isinstance(clean["content"], str)
+                        and _has_attached_carrier(messages[mid].get(WIRE_AFTER_FIELD))
+                    ):
+                        clean["content"] = _blind_carrier_text(clean["content"])
                 if messages[mid].get(STORED_MID_TURN_KEY):
                     clean[STORED_MID_TURN_KEY] = True
                 history.append(clean)
