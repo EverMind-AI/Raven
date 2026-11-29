@@ -706,14 +706,14 @@ def test_a_rewrite_writes_the_rows_with_the_endings_the_append_wrote(tmp_path: P
     manager.save(session)
     path = manager.session_path(key)
     appended = path.read_bytes()
-    assert b"\r" not in appended, "the append path already writes the platform's newline"
+    assert b"\r" not in appended, "the append path wrote the platform's newline"
 
     assert session.undo_last_turn() == 2
     session.add_message("user", "q2")
     session.add_message("assistant", "a2")
     manager.save(session)
 
-    assert asked.get("newline") == "", "the rewrite asked for the platform's newline"
+    assert asked.get("newline") == "", "the rewrite did not ask for its rows byte for byte"
     written = path.read_bytes()
     assert b"\r" not in written, "the rewrite translated the newline to the platform's"
     assert len(written) == len(appended), "the rewrite wrote rows of the same length a different number of bytes"
