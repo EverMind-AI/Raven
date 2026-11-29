@@ -673,7 +673,6 @@ class TestReusePrefix:
         assert prefix.messages[2]["content"] == "new nudge"
         assert (prefix.reused, prefix.whole) == (2, False)
 
-
 # ---------------------------------------------------------------------------
 # The template
 # ---------------------------------------------------------------------------
@@ -1890,4 +1889,26 @@ class TestTheStoredState:
 
         assert loaded.retired
         assert len(loaded.retired) == segment.meta["history_total"] - segment.meta["history_kept"]
+        assert max(loaded.retired) < len(session)
+
+    async def test_the_difference_holds_when_a_retired_row_replays_scaffolding(self, tmp_path: Path) -> None:
+        """``history_total`` counts in ``history_kept``'s unit, not the record's.
+
+        A retired row's replay-only scaffolding never ships -- it is summarised
+        away with the row -- so counting it would make the difference larger
+        than the retired set. Every row here carries some, so whichever the
+        planner retires puts the accounting to the test.
+        """
+        session = _session(OVER)
+        for message in session:
+            message["wire_after"] = [{"role": "user", "content": "nudge"}]
+        segment = await _builder(tmp_path, _RecordingProvider(), config=_summary_config(mode="off")).build(
+            _ctx(session)
+        )
+        loaded = CheckpointStore(tmp_path / CHECKPOINT_DIR).load("s1", _revision(session), message_count=len(session))
+
+        assert loaded.retired
+        assert len(loaded.retired) == segment.meta["history_total"] - segment.meta["history_kept"]
+        assert segment.meta["history_session_total"] == len(session)
+        assert segment.meta["history_kept"] == len(segment.history) - 1  # the checkpoint rides beside it
         assert max(loaded.retired) < len(session)

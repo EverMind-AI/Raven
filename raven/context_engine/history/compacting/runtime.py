@@ -94,7 +94,6 @@ from raven.providers.binding import ModelBinding, active_window, resolve
 from raven.providers.capabilities import replay_gates
 from raven.session.refs import session_ref
 from raven.utils.tokens import estimate_message_tokens, estimate_prompt_tokens
-from raven.utils.wire import WIRE_AFTER_FIELD
 
 if TYPE_CHECKING:
     from raven.config.raven import ContextConfig
@@ -458,7 +457,11 @@ class CompactingHistoryBuilder:
                 outcome,
                 pruned,
                 ranges,
-                total=_shipped_row_total(session),
+                # Same unit as ``history_kept``: what ships now plus one per
+                # retired message. A retired row's replay-only scaffolding never
+                # ships, so counting it would make the total outrun the kept
+                # rows by more than the retired set.
+                total=len(outcome.history) + len(selection.dropped),
                 session_total=len(session),
                 pruned_total=len(state.pruned | pruned.ordinals),
             ),
@@ -968,7 +971,7 @@ class CompactingHistoryBuilder:
                 "compaction_action": "unscoped",
                 HISTORY_COMPACTED_META: len(outcome.included_ids) < len(session),
                 "history_kept": len(outcome.history),
-                "history_total": _shipped_row_total(session),
+                "history_total": len(outcome.history),
                 "history_session_total": len(session),
                 "history_tokens": outcome.estimated_tokens,
                 "budget_trimmed": len(outcome.warnings),
@@ -1052,20 +1055,6 @@ class CompactingHistoryBuilder:
                 "exceed it, so this window cannot host the configured retention policy",
                 plan.target_tokens,
             )
-
-
-def _shipped_row_total(session: Sequence[dict[str, Any]]) -> int:
-    """How many rows the session record holds, replay-only rows included.
-
-    The unit ``history_kept`` counts in: one for each session message plus one
-    for each row filed beside it. ``history_session_total`` keeps the plain
-    message count for a reader that needs that instead.
-    """
-    total = 0
-    for message in session:
-        wire_after = message.get(WIRE_AFTER_FIELD)
-        total += 1 + (len(wire_after) if isinstance(wire_after, list) else 0)
-    return total
 
 
 def _anchor(checkpoint: CompactionCheckpoint | None) -> int | None:
