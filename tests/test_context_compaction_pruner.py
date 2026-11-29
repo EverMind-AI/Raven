@@ -107,6 +107,38 @@ class TestTheReplacement:
             "nudge",
         ]
 
+    def test_a_prune_keeps_a_tool_rows_pictures_on_either_transport(self) -> None:
+        """Pictures are not what the pruner reclaims, wherever they rode.
+
+        On a transport that carries them in ``role="tool"`` the row's content is
+        a block list, which the pruner never selects. On one that cannot, the
+        row is text and may be replaced by its record line, while the pictures
+        ride it as an attachment message; that message stays, so the two
+        transports keep the same pictures after a prune."""
+        from raven.utils.image_store import capture_images
+
+        picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 400}}
+        placeholders, refs = capture_images([picture])
+        carrier = {"role": "user", "content": placeholders, "attached_image": True, "_image_refs": refs}
+        on_carrier = _session(("c1", "read_file", BIG))
+        on_carrier[2]["wire_after"] = [carrier]
+        in_tool = _session(("c1", "read_file", BIG))
+        in_tool[2]["content"] = [{"type": "text", "text": BIG}, *placeholders]
+        in_tool[2]["_image_refs"] = [dict(ref, at=1) for ref in refs]
+
+        def pictures(messages: list[dict], *, tool_images_ok: bool) -> int:
+            replayed = HistoryTrimmer.history_from_ids(
+                messages, list(range(len(messages))), can_see_images=True, tool_images_ok=tool_images_ok
+            )
+            return json.dumps(replayed).count("data:image")
+
+        pruned_carrier = _prune(on_carrier)
+        pruned_in_tool = _prune(in_tool)
+
+        assert pruned_carrier.pruned_count == 1 and pruned_in_tool.pruned_count == 0
+        assert pictures(pruned_carrier.messages, tool_images_ok=False) == 1
+        assert pictures(pruned_in_tool.messages, tool_images_ok=True) == 1
+
     def test_the_line_names_the_tool_and_the_size_of_what_it_replaced(self) -> None:
         out = _prune(_session(("c1", "grep", BIG), arguments={"pattern": "refreshToken"}))
 
