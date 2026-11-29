@@ -205,7 +205,7 @@ Raven 采用模块化架构，专为 harness 自进化与子 Agent 创建而设�
 
 ## ❯❯ 连接第三方 Agent
 
-Raven 可以通过 ACP、CLI 或兼容 OpenAI 的 API 接入并编排 Agent，并内置 16 个**第三方 Agent** 预设和 9 个经 **Mirasim** 路由的预设，简化接入配置、任务委派以及在共享工作流中的协作。欢迎在 Raven 的统一界面中体验这些 Agent！
+Raven 可以通过 ACP、CLI 或兼容 OpenAI 的 API 接入并编排 Agent，并内置 17 个**第三方 Agent** 预设和 9 个经 **Mirasim** 路由的预设，简化接入配置、任务委派以及在共享工作流中的协作。欢迎在 Raven 的统一界面中体验这些 Agent！
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/d5c7224a-2b95-4093-8412-a70e3239a0d3" width="80%" alt="Third-party agents in Raven's Agent Hub">

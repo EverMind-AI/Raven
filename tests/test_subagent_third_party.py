@@ -5373,6 +5373,49 @@ def test_antigravity_login_is_the_acp_flag(monkeypatch: pytest.MonkeyPatch) -> N
     assert said in text
 
 
+def test_kiro_cli_is_a_native_row_with_its_own_device_flow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kiro CLI names the executable its own installer puts on PATH.
+
+    The registry entry carries a platform binary, not an npm package, so the
+    row names the user's ``kiro-cli``. Its vendor publishes one one-liner per
+    platform family, so the install hint names both. Sign-in is Kiro's own
+    device flow, measured on 3.5.0: ``kiro-cli login --use-device-flow`` is the
+    spelling a headless host can complete, and ``kiro-cli whoami`` is the check
+    beside it.
+    """
+    from types import SimpleNamespace
+
+    from raven.agent.subagent import probe as probe_mod
+    from raven.agent.subagent.acp_registry_presets import ACP_REGISTRY_PRESETS, ACP_REGISTRY_SHIM_PRESETS
+    from raven.agent.subagent.presets import SIGN_IN_HINTS, SignIn, install_hint_for, third_party_subagent_presets
+    from raven.agent.subagent.probe_state import Remedy
+
+    row = ACP_REGISTRY_PRESETS["kiro"]
+    assert row["name"] == "Kiro CLI"
+    assert row["kind"] == "acp"
+    assert row["command"] == "kiro-cli acp --agent-engine=v3"
+    assert row["readyTimeoutMs"] == 60000
+    assert "kiro" not in ACP_REGISTRY_SHIM_PRESETS
+    assert "Kiro CLI" in {preset["name"] for preset in third_party_subagent_presets()}
+
+    install_hint = install_hint_for(SimpleNamespace(preset="kiro"))
+    assert install_hint is not None
+    assert "curl -fsSL https://cli.kiro.dev/install | bash" in install_hint
+    assert "irm https://cli.kiro.dev/install.ps1 | iex" in install_hint
+    assert "install with the Kiro CLI installer" in probe_mod._missing_exe_detail(
+        SimpleNamespace(preset="kiro"), "kiro-cli"
+    )
+
+    sign_in = SignIn(exe="kiro-cli", local="kiro-cli login --use-device-flow", check="kiro-cli whoami")
+    assert SIGN_IN_HINTS["kiro"] == sign_in
+
+    cfg = SimpleNamespace(preset="kiro", kind="acp")
+    monkeypatch.setattr(probe_mod.shutil, "which", lambda exe, path=None: None)
+    text, remedy = probe_mod._refusal(cfg, "request failed: [-32000] Authentication required")
+    assert remedy == Remedy("sign_in", "kiro-cli login --use-device-flow")
+    assert "sign in with `kiro-cli login --use-device-flow`" in text
+
+
 def test_each_agent_s_fix_is_named_as_data_from_the_one_decision(monkeypatch: pytest.MonkeyPatch) -> None:
     """The page's fix and the terminal's sentence come out of the same call.
 

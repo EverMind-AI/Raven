@@ -534,6 +534,15 @@ SIGN_IN_HINTS: dict[str, SignIn] = {
     # Code 2.1.0). Its own installer puts `kimi` on PATH, so the local spelling
     # is the only one.
     "kimi_code": SignIn(exe="kimi", local="kimi login"),
+    # `kiro-cli login --use-device-flow` is what `kiro-cli login --help` lists:
+    # "--use-device-flow Always use the OAuth device flow for authentication.
+    # Useful for instances where browser redirects cannot be handled" (measured
+    # 2026-11-22, Kiro CLI 3.5.0). The bare `login` is the desktop spelling;
+    # this is the one a headless host can complete. `kiro-cli whoami` is the
+    # check beside it: it prints the Builder ID or IAM Identity Center account,
+    # and `--format json` makes that machine-readable. Its own installer puts
+    # `kiro-cli` on PATH, so the local spelling is the only one.
+    "kiro": SignIn(exe="kiro-cli", local="kiro-cli login --use-device-flow", check="kiro-cli whoami"),
     # `agy acp --login` is the flag's own help text: "Log in with Google
     # interactively, then exit (ACP terminal auth)" (measured 2026-11-25,
     # Antigravity CLI 1.5.17). It prints the URL and waits for the pasted
