@@ -971,7 +971,10 @@ class CompactingHistoryBuilder:
                 "compaction_action": "unscoped",
                 HISTORY_COMPACTED_META: len(outcome.included_ids) < len(session),
                 "history_kept": len(outcome.history),
-                "history_total": len(outcome.history),
+                # The compacting path's unit: what ships, plus one per message
+                # left out -- here the trimmer's drops -- so kept and total
+                # differ exactly when the trimmer took something.
+                "history_total": len(outcome.history) + len(session) - len(outcome.included_ids),
                 "history_session_total": len(session),
                 "history_tokens": outcome.estimated_tokens,
                 "budget_trimmed": len(outcome.warnings),

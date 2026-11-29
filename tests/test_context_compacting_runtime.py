@@ -276,6 +276,24 @@ class TestATurn:
         assert segment.meta["history_total"] == len(segment.history)
         assert segment.meta["history_session_total"] == len(session)
 
+    async def test_history_total_shows_what_the_unscoped_trimmer_dropped(self, tmp_path: Path) -> None:
+        """Without a revision the trimmer alone bounds the history; the count of
+        what it left out is the gap between the two numbers, in the unit the
+        compacting path counts in -- one per message not shipped."""
+        session = _session(80)
+        session[-2]["wire_after"] = [{"role": "user", "content": "nudge"}]
+        segment = await _builder(tmp_path).build(_ctx(session, scoped=False))
+
+        assert segment.meta["compaction_action"] == "unscoped"
+        assert segment.meta[HISTORY_COMPACTED_META] is True
+        assert segment.history[-2:] == [
+            {"role": "user", "content": "nudge"},
+            {k: v for k, v in session[-1].items() if k in ("role", "content")},
+        ], "the newest rows, scaffolding included, were not the ones kept"
+        shipped_ids = len(segment.history) - 1
+        assert segment.meta["history_kept"] == len(segment.history)
+        assert segment.meta["history_total"] - segment.meta["history_kept"] == len(session) - shipped_ids > 0
+
     async def test_a_model_switch_reaches_its_trimmer(self, tmp_path: Path) -> None:
         builder = _builder(tmp_path)
         builder.set_context_window(4_096)
