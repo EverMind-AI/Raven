@@ -394,9 +394,11 @@ def _home_config() -> re.Pattern[str]:
       fingerprint differs from the shipped source. Until that rebuild, an edit
       survives and every read returns the same broken line: nothing rewrites
       the copy in between.
-      A credential-shaped value in the same tree still loses its value. Its
+      A labelled credential in the same tree still loses its value. Its
       credentials are not in there: the bridge token and the Baileys auth state
-      are siblings, under ``whatsapp-auth``.
+      are siblings, under ``whatsapp-auth``, where this pass finds nothing to
+      take -- the minted token in ``bridge-token`` carries no label or vendor
+      prefix, so no rule matches it and a read returns it verbatim.
     * ``traces`` (``raven/tracing/config.py``) and ``telemetry``
       (``raven/token_wise/usage_tracker.py``) -- written by the tracing and usage
       code, never read back as source.
