@@ -11,11 +11,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { onConnectionState } from './connection'
+import * as updates from './updates'
 
 vi.mock('./updates', () => ({
   distMoved: vi.fn(async () => false),
-  upgradeKind: () => null,
+  upgradeKind: vi.fn(() => null),
   upMarkClear: vi.fn(),
+  upMarkRead: vi.fn(() => null),
 }))
 
 const post = vi.fn()
@@ -34,6 +36,8 @@ beforeEach(() => {
   vi.useFakeTimers()
   post.mockReset()
   ua = ''
+  vi.mocked(updates.upgradeKind).mockReturnValue(null)
+  vi.mocked(updates.upMarkRead).mockReturnValue(null)
 })
 
 afterEach(async () => {
@@ -88,6 +92,36 @@ describe('a shell page whose gateway stays gone', () => {
 
     await onConnectionState('reconnecting', { attempt: 1 })
     await onConnectionState('reconnected')
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  /* An advertised update is a rail notice, not a running upgrade: the reader
+     may still stop the gateway, and the relaunch must not be skipped for it. */
+  it('still relaunches when an update is only advertised', async () => {
+    const fetchMock = vi.fn(() => Promise.reject(new Error('refused')))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(updates.upgradeKind).mockReturnValue('ver')
+    asShell(true)
+
+    await onConnectionState('reconnecting', { attempt: 1 })
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(fetchMock).toHaveBeenCalled()
+    expect(post).toHaveBeenCalledWith({ type: 'reauth' })
+  })
+
+  /* A started upgrade leaves the marker and owns its own reload; the timer
+     must not race that watcher. */
+  it('leaves a running upgrade to its watcher', async () => {
+    const fetchMock = vi.fn(() => Promise.reject(new Error('refused')))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(updates.upMarkRead).mockReturnValue({ to: '1.2.3', t0: Date.now() })
+    asShell(true)
+
+    await onConnectionState('reconnecting', { attempt: 1 })
     await vi.advanceTimersByTimeAsync(60_000)
 
     expect(fetchMock).not.toHaveBeenCalled()
