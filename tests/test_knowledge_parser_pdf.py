@@ -10,6 +10,7 @@ from raven.knowledge._naive_chunker import NaiveChunker
 from raven.knowledge._notes import collecting
 from raven.knowledge.parser import ELEMENTS, LAYOUT_TYPE, PAGE_NUMBER, LayoutType
 from raven.knowledge.parser import pdf_parser as pdf_module
+from raven.knowledge.parser.deepdoc import _pipeline
 from raven.knowledge.parser.pdf_parser import PdfParser
 
 
@@ -246,6 +247,31 @@ def test_no_vision_model_leaves_a_note_rather_than_a_silent_gap(monkeypatch) -> 
 
     assert sections == []
     assert any("no vision model is configured" in n for n in notes)
+
+
+def test_the_default_path_says_when_the_layout_model_is_missing(monkeypatch) -> None:
+    """An install that skipped the weights still reads every PDF geometrically;
+    only an explicit ``layout=True`` was told, so the default path read in
+    silence."""
+    monkeypatch.setattr(_pipeline, "usable", lambda: False)
+
+    with collecting() as notes:
+        _parse(_pdf(lambda d, m: _prose(d, m, heading="Report", body=["Body."])))
+
+    assert any("deepdoc layout model is not installed" in n and "raven resources" in n for n in notes)
+
+
+def test_a_scan_with_no_reader_left_names_the_recognizer_too(monkeypatch) -> None:
+    """The no-vision warning names the vision model; the recognizer is the
+    other reader that could have taken the page, and its absence is named too."""
+    monkeypatch.setattr("raven.knowledge._vision.load_vision_model", lambda: None)
+    monkeypatch.setattr(_pipeline, "usable", lambda: False)
+    monkeypatch.setattr(_pipeline, "readable", lambda: False)
+
+    with collecting() as notes:
+        _parse(_pdf(_scanned))
+
+    assert any("text recognizer is not installed" in n and "raven resources" in n for n in notes)
 
 
 @pytest.mark.slow(reason="Rasterises a page with no text through PDFium; a first render cold-imports PIL and numpy.")
