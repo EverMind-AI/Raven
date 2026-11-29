@@ -427,7 +427,7 @@
 /* What it is good at: a white box as tall as its text, with a line under it
    saying who reads it. */
 .extAgents-sheet-agent .extAgents-fld > textarea {
-  height: auto; max-height: 168px; padding: 10px 13px; border-color: var(--line-soft); border-radius: 12px;
+  height: auto; max-height: 168px; padding: 10px 13px; border-color: var(--extAgents-edge); border-radius: 12px;
   font-size: 13px; line-height: 1.6;
 }
 .extAgents-sheet-agent .extAgents-ro { background: var(--paper); border: 1px solid var(--line-soft); border-radius: 12px; padding: 10px 13px; font-size: 13px; line-height: 1.6; }
@@ -688,6 +688,8 @@
 :where(.extAgents-sheet-list) .extAgents-pill:where(:not(.extAgents-pill-fixed)):hover { border-color: var(--extAgents-edge-hi); }
 :where(.extAgents-sheet-list) .extAgents-pill-busy:hover { border-color: var(--extAgents-edge); }
 :where(.extAgents-grp) > .extAgents-fld > .extAgents-in { border-color: var(--extAgents-edge); }
+:where(.extAgents-sheet-list) .extAgents-fld .keyfield input { border-color: var(--extAgents-edge); }
+:where(.extAgents-sheet-list) .extAgents-fld .keyfield input:hover { border-color: var(--extAgents-edge-hi); }
 
 @media (max-width: 560px) {
   .extAgents-pickrow { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; row-gap: 8px; }

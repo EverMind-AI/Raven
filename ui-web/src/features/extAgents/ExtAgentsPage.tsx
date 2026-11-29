@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -71,15 +71,33 @@ const canTest = (row: ExtAgentRow): boolean => !row.builtin
 function GoodAt({ row, saved, readOnly }: { row: ExtAgentRow; saved: string; readOnly: boolean }): JSX.Element {
   const [draft, setDraft] = useState(saved)
   const box = useRef<HTMLTextAreaElement>(null)
+  /* One hint per sheet, named after the row: a generated id would churn the
+     sheet's rendered-shape golden every time the tree around it moved. */
+  const hint = `extAgents-hint-${row.name.replace(/[^\w-]/g, '-')}`
   useEffect(() => setDraft(saved), [saved])
   /* As tall as its text, up to the stylesheet's ceiling: a one-line
      description in a fixed five-line box read as a form left empty. */
-  useLayoutEffect(() => {
+  const fit = useCallback((): void => {
     const el = box.current
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`
-  }, [draft])
+  }, [])
+  useLayoutEffect(fit, [draft, fit])
+  /* That height is a px reading of one width. When the panel narrows the text
+     wraps, so a width change refits; the height this writes is no reason to. */
+  useEffect(() => {
+    const el = box.current
+    if (!el || typeof ResizeObserver !== 'function') return
+    let width = el.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return
+      width = el.clientWidth
+      fit()
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [fit])
   const commit = (): void => {
     const next = draft.trim()
     if (!next) {
@@ -100,6 +118,7 @@ function GoodAt({ row, saved, readOnly }: { row: ExtAgentRow; saved: string; rea
     <label className="extAgents-fld">
       <span className="extAgents-k">{t('gui.agent.good_at')}</span>
       <textarea
+        aria-describedby={hint}
         aria-label={t('gui.agent.good_at')}
         onBlur={commit}
         onChange={(e) => setDraft(e.target.value)}
@@ -107,7 +126,7 @@ function GoodAt({ row, saved, readOnly }: { row: ExtAgentRow; saved: string; rea
         rows={1}
         value={draft}
       />
-      <span className="extAgents-hint">{t('gui.agent.good_at_hint', { agent: row.name })}</span>
+      <span className="extAgents-hint" id={hint}>{t('gui.agent.good_at_hint', { agent: row.name })}</span>
     </label>
   )
 }
@@ -274,18 +293,20 @@ function ChevronGlyph(): JSX.Element {
 }
 
 /* The effort ladder as one segmented control, or null where it would not read
-   as one: more rungs than fit a line beside the label, a rung long enough to
-   be cut, a rung the agent itself calls "default" (it would stand beside the
-   segment that clears to the agent's own default under the same word), or a
-   stored rung the menu no longer offers, which only the select can still
-   draw. The select carries every one of those. */
-const RUNGS_MAX = 4
+   as one: more offered rungs than fit a line beside the label, a rung long
+   enough to be cut, a rung the agent itself calls "default" (it would stand
+   beside the segment that clears to the agent's own default under the same
+   word), or a stored rung the menu no longer offers, which only the select can
+   still draw. The cap counts the agent's own rungs; the synthetic Default
+   segment is added on top, so a line holds up to five buttons. The select
+   carries every case that does not fit. */
+const RUNGS_MAX_CHOICES = 4
 const RUNG_CHARS = 12
 
 function rungsOf(row: ExtAgentRow): Array<{ value: string; label: string; title: string }> | null {
   const choices = (row.effort_choices || []).map((c) => ({ value: c.value, label: c.name || c.value, title: c.name || c.value }))
   const own = t('gui.agent.effort_default_short')
-  if (choices.length > RUNGS_MAX) return null
+  if (choices.length > RUNGS_MAX_CHOICES) return null
   if (row.effort && !choices.some((c) => c.value === row.effort)) return null
   const clash = (word: string): boolean => {
     const w = word.trim().toLowerCase()
@@ -679,7 +700,7 @@ function Note({
   onPress,
 }: NoteSpec & { actions?: JSX.Element | null; rootRef?: RefObject<HTMLDivElement | null>; onPress?: () => void }): JSX.Element {
   return (
-    <div ref={rootRef} className={warn ? 'extAgents-note extAgents-note-warn' : 'extAgents-note'}>
+    <div ref={rootRef} className={warn ? 'extAgents-note extAgents-note-warn' : 'extAgents-note'} role="status">
       <div className="extAgents-note-h">
         <div className="extAgents-note-t">
           {title}
@@ -747,6 +768,7 @@ function StatusStrip({
   press: RefObject<string | null>
 }): JSX.Element {
   const noteRef = useRef<HTMLDivElement>(null)
+  const stripRef = useRef<HTMLDivElement>(null)
   /* A test runs through `run`, not the per-row `joining` map, so both marks of
      a write in flight count. A re-check starts none: it is a read. */
   const busy = s.joining[row.name] !== undefined || s.testing.includes(row.name)
@@ -754,31 +776,35 @@ function StatusStrip({
     press.current = row.name
   }
   useEffect(() => {
-    /* A note answers a press in the strip and stands where it stood, and the
-       sheet remounts around it, so the button the keyboard was on is gone.
-       Hand focus to the note's own press -- unless the reader has since put it
-       somewhere else, and never on an opening sheet, which had the note before
-       it had a reader. The note can arrive a render before the write lets go of
-       the row, while that press is still held disabled; the intent waits for
-       the write to end. One that lands without a note leaves no intent behind. */
+    /* A press in the strip is answered by a remount -- the sheet is keyed by
+       epoch -- so the button the keyboard was on is gone. Hand focus to the
+       note's own press, or back to the strip's press when the write landed
+       without a note (a test that passed, a connect that succeeded), unless
+       the reader has since put it somewhere else, and never on an opening
+       sheet, which had neither before it had a reader. The note can arrive a
+       render before the write lets go of the row, while that press is still
+       held disabled; the intent waits for the write to end. One that lands
+       with no note and no enabled press leaves no intent behind. */
     if (press.current !== row.name) return
     if (busy) return
-    if (note === null) {
-      press.current = null
-      return
-    }
     press.current = null
     const active = document.activeElement
     if (active !== null && active !== document.body && document.documentElement.contains(active)) return
-    const main = noteRef.current?.querySelector<HTMLButtonElement>('.extAgents-act button')
-    if (main && !main.disabled) main.focus()
+    if (note !== null) {
+      const main = noteRef.current?.querySelector<HTMLButtonElement>('.extAgents-act button')
+      if (main && !main.disabled) main.focus()
+      return
+    }
+    const next =
+      stripRef.current?.querySelector<HTMLButtonElement>('.extAgents-act button:not(:disabled)') ?? stripRef.current
+    next?.focus()
   }, [busy, note, press, row.name, s])
   if (note) return <Note {...note} actions={actions} onPress={mark} rootRef={noteRef} />
   const say = sayOf(row, shown, s)
   /* `ledClass` draws no dot for `none`; the strip still wants one, in grey. */
   const led = say.tone === 'none' ? 'extAgents-led extAgents-led-none' : ledClass(say.tone)
   return (
-    <div className={`extAgents-stat extAgents-stat-${say.tone}`}>
+    <div className={`extAgents-stat extAgents-stat-${say.tone}`} ref={stripRef} tabIndex={-1}>
       <div className="extAgents-say">
         {say.spin ? <Spin /> : <span aria-hidden="true" className={led} />}
         <span className="extAgents-say-t">

@@ -1144,6 +1144,7 @@ describe('the sheet', () => {
        only reason away, with the retest at its foot. */
     expect(sheet()!.querySelector('.extAgents-stat')).toBeNull()
     const note = sheet()!.querySelector('.extAgents-note')!
+    expect(note.getAttribute('role')).toBe('status')
     expect(note.querySelector('.extAgents-act')!.textContent).toBe('gui.agent.test_again')
     expect(note.querySelector('.extAgents-note-t')!.firstChild!.textContent).toBe('gui.agent.st_test_bad')
     expect(note.querySelector('.extAgents-note-when')!.textContent).toContain('gui.time.ago_d')
@@ -1206,6 +1207,60 @@ describe('the sheet', () => {
     expect(document.activeElement).toBe(again)
   })
 
+  /* The same remount with nothing to explain: the press that started the test
+     is gone, so the strip has to take the keyboard back or the reader is left
+     on the document. */
+  it('returns the keyboard to the strip when a test passes', async () => {
+    const r = row({ name: 'claude_code' })
+    install([r], {
+      act: async (op, rr) => {
+        if (op === 'test') {
+          rr.last_test_ok = true
+          rr.last_test_at_ms = Date.now()
+          rr.last_test_detail = ''
+        }
+        return [r]
+      },
+    })
+    await mount()
+    await openSheet('claude_code')
+    const test = sheet()!.querySelector<HTMLButtonElement>('.extAgents-act button')!
+    expect(test.textContent).toBe('gui.agent.test_label')
+    test.focus()
+    await click(test)
+    const again = sheet()!.querySelector<HTMLButtonElement>('.extAgents-stat .extAgents-act button')!
+    expect(again.textContent).toBe('gui.agent.test_label')
+    expect(sheetWhen()).toContain('gui.agent.st_tested_ago')
+    expect(document.activeElement).toBe(again)
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  /* A connect is the other write whose remount used to drop the keyboard. */
+  it('returns the keyboard to the strip when a connect succeeds', async () => {
+    const rows = [row({ name: 'off_one', enabled: false })]
+    install(rows, {
+      act: async (op, r, args) => {
+        if (op === 'toggle') r.enabled = !!(args as { enabled?: boolean } | undefined)?.enabled
+        if (op === 'connect') {
+          r.configured = true
+          r.enabled = true
+        }
+        return rows
+      },
+    })
+    await mount()
+    await openSheet('off_one')
+    const go = sheet()!.querySelector<HTMLButtonElement>('.extAgents-act button')!
+    expect(go.textContent).toBe('gui.agent.connect')
+    go.focus()
+    await click(go)
+    await act(async () => {})
+    expect(sheetStatus()).toBe('gui.agent.g_on')
+    const next = sheet()!.querySelector<HTMLButtonElement>('.extAgents-stat .extAgents-act button')!
+    expect(next.textContent).toBe('gui.agent.test_label')
+    expect(document.activeElement).toBe(next)
+  })
+
   /* Opening on a note is not a replacement: the sheet was mounted with it and
      took no focus away, so it must not take any now. */
   it('leaves focus alone when the sheet opens on a note that was already there', async () => {
@@ -1258,6 +1313,9 @@ describe('the sheet', () => {
     await typeInto(sheetTextarea(), 'Fixes the failing test')
     await blur(sheetTextarea())
     expect(sheet()!.querySelector('.extAgents-hint')!.textContent).toBe('gui.agent.good_at_hint {"agent":"claude_code"}')
+    const hint = sheet()!.querySelector('.extAgents-hint')!
+    expect(hint.id).toBeTruthy()
+    expect(sheetTextarea()!.getAttribute('aria-describedby')).toBe(hint.id)
     expect(acts).toEqual([['update', 'claude_code', { description: 'Fixes the failing test' }]])
     await typeInto(sheetTextarea(), '   ')
     await blur(sheetTextarea())
@@ -2442,6 +2500,31 @@ describe('the model pill', () => {
       ['effort', 'claude_code', { effort: 'max' }],
       ['effort', 'claude_code', { clear_effort: true }],
     ])
+  })
+
+  /* The cap counts the agent's own rungs; the Default segment rides on top.
+     Four offered rungs are the last that fit, and draw as five buttons. */
+  it('draws four offered rungs plus the Default segment at the boundary', async () => {
+    install([
+      row({
+        model_source: 'agent',
+        model_choices: choices,
+        effort: 'low',
+        effort_choices: ['low', 'medium', 'high', 'max'].map((value) => ({ value, name: value })),
+      }),
+    ])
+    await mount()
+    await openSheet('claude_code')
+    expect(sheet()!.querySelector('.extAgents-effort')).toBeNull()
+    const rungs = [...sheet()!.querySelectorAll<HTMLButtonElement>('.extAgents-rungs button')]
+    expect(rungs.map((b) => b.textContent)).toEqual([
+      'gui.agent.effort_default_short',
+      'low',
+      'medium',
+      'high',
+      'max',
+    ])
+    expect(rungs.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false', 'false', 'false'])
   })
 
   it('keeps the select for a ladder with more rungs than one row holds', async () => {

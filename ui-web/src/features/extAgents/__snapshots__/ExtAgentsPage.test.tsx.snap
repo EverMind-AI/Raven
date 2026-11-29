@@ -102,7 +102,7 @@ exports[`the sheet > keeps its rendered shape, sheet 1`] = `
       label.extAgents-fld
         span.extAgents-k
         textarea
-        span.extAgents-hint
+        span#extAgents-hint-claude_code.extAgents-hint
       div.extAgents-grp
       button.extAgents-out"
 `;
