@@ -1189,10 +1189,11 @@ def test_a_blind_replay_drops_the_carrier_and_its_pointer(tmp_path):
     """The tool text must not name a following message the blind model is not sent.
 
     The row is marked where the loop writes the notice (``attached_notice_mark``),
-    which is what the replay rewrites by."""
+    which is what the replay rewrites by; the whole replayed body is pinned, so a
+    rewrite that left the brackets or the count wrong does not pass."""
     from raven.agent.window.images import ATTACHED_NOTICE_KEY, attached_notice_mark
     from raven.context_engine.history_trimmer import HistoryTrimmer
-    from raven.providers.capabilities import ATTACHED_IMAGE_POINTER, image_placeholder_text
+    from raven.providers.capabilities import ATTACHED_IMAGE_POINTER, blind_image_note, image_placeholder_text
 
     loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
     session = loop.sessions.get_or_create("cli:c")
@@ -1217,6 +1218,7 @@ def test_a_blind_replay_drops_the_carrier_and_its_pointer(tmp_path):
     assert [message["role"] for message in replayed] == ["tool", "assistant"]
     assert ATTACHED_IMAGE_POINTER not in replayed[0]["content"]
     assert "not shown — you cannot see images directly" in replayed[0]["content"]
+    assert replayed[0]["content"] == "[image: a.png] | 40x40px\n" + blind_image_note(1)
 
 
 def test_a_replay_leaves_a_tool_body_that_merely_mentions_the_pointer_alone(tmp_path):
@@ -1256,7 +1258,7 @@ def test_a_blind_replay_rewrites_the_pointer_row_not_the_carrier_row(tmp_path):
     """
     from raven.agent.window.images import ATTACHED_NOTICE_KEY, attached_notice_mark
     from raven.context_engine.history_trimmer import HistoryTrimmer
-    from raven.providers.capabilities import ATTACHED_IMAGE_POINTER, image_placeholder_text
+    from raven.providers.capabilities import ATTACHED_IMAGE_POINTER, blind_image_note, image_placeholder_text
 
     loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
     session = loop.sessions.get_or_create("cli:c")
@@ -1286,6 +1288,7 @@ def test_a_blind_replay_rewrites_the_pointer_row_not_the_carrier_row(tmp_path):
     assert [message["role"] for message in replayed] == ["tool", "tool", "assistant"]
     assert ATTACHED_IMAGE_POINTER not in replayed[0]["content"]
     assert "not shown — you cannot see images directly" in replayed[0]["content"]
+    assert replayed[0]["content"] == "picture z.png\n" + blind_image_note(1)
     assert replayed[1]["content"] == plain_body, "the carrier row's own text was cut"
 
 
