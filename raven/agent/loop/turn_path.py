@@ -347,10 +347,16 @@ def _turns_a_person_opened(messages: list[dict[str, Any]]) -> list[dict[str, Any
 
 def _after_turn_view(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The turn as the after-turn pipeline should read it: its envelope without
-    the recall the assembler appended, and its rows without what they keep for
-    replay alone (``wire_after``: recovery scaffolding, and the archived pictures
-    a tool result's attachment message carried). Both are this turn's input, not
-    its record."""
+    the recall the assembler appended, and its rows without the scaffolding the
+    model was sent after them (``wire_after``: the recovery placeholder, nudge
+    and continuation, and the archived pictures a tool result's attachment
+    message carried). Both are this turn's input, not its record.
+
+    ``wire_content`` is deliberately left in place: it belongs to the row
+    itself, the pipeline reads ``content``, and stripping it would rewrite a
+    record for a reader that never looks at the key. What must not reach the
+    pipeline -- separate messages and archived bytes -- rides ``wire_after``.
+    """
     from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
     from raven.context_engine.scratch import TURN_SCRATCH_KEY, strip_turn_scratch
 
@@ -521,8 +527,6 @@ def _carry_wire_after(rows: list[dict[str, Any]], record: list[dict[str, Any]]) 
             continue
         if row_id in by_row:
             row[WIRE_AFTER_FIELD] = by_row[row_id]
-        else:
-            row.pop(WIRE_AFTER_FIELD, None)
 
 
 def _is_runtime_context_block(part: Any) -> bool:
@@ -5077,6 +5081,13 @@ class TurnPathMixin:
             elif role == "user":
                 if isinstance(content, str) and content.startswith(ContextBuilder._RUNTIME_CONTEXT_TAG):
                     # Strip the runtime-context prefix, keep only the user text.
+                    # The filed wire form starts at the body after the envelope,
+                    # not at the envelope: assembly rebuilds it every turn and the
+                    # scent menu inside it is never filed, so storing the sent
+                    # envelope would replay a stale one. A rewrite a hook makes
+                    # *inside* the envelope, or a whole duplicated envelope, is
+                    # therefore outside what this form captures -- a known limit,
+                    # accepted because the alternative files the rebuilt envelope.
                     parts = content.split("\n\n", 1)
                     if len(parts) > 1 and parts[1].strip():
                         entry["content"] = parts[1]
