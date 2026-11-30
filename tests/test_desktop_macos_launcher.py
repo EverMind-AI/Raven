@@ -177,6 +177,18 @@ def test_a_relative_raven_home_survives_the_working_directory_change(tmp_path: P
     assert Path(seen) == custom.resolve()
 
 
+def test_a_tilde_raven_home_is_expanded_before_the_working_directory_change(tmp_path: Path) -> None:
+    """A literal `~/` becomes `$HOME/`, not a directory named `~` under it."""
+    home = tmp_path / "home"
+    _fake_raven(home, stdout="http://127.0.0.1:18792/auth#nonce")
+
+    result = _run(tmp_path, cwd=str(home), extra_env={"RAVEN_HOME": "~/custom-home"})
+
+    assert result.returncode == 0
+    seen = (home / "raven-home").read_text(encoding="utf-8")
+    assert Path(seen).resolve() == (home / "custom-home").resolve()
+
+
 def test_a_symlinked_home_is_resolved_before_the_unusable_directory_check(tmp_path: Path) -> None:
     """`pwd -P` is physical, so a home reached through a symlink must match too."""
     real = tmp_path / "real-home"

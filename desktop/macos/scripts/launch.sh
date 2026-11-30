@@ -59,7 +59,10 @@ if [ -n "${RAVEN_HOME:-}" ]; then
             raven_home="$RAVEN_HOME"
             case "$raven_home" in
                 "~") raven_home="$HOME" ;;
-                "~/"*) raven_home="$HOME/${raven_home#~/}" ;;
+                # Quote the tilde in the pattern: unquoted, the shell expands
+                # it to $HOME/ before matching, nothing matches, and the
+                # prefix is never stripped.
+                "~/"*) raven_home="$HOME/${raven_home#"~/"}" ;;
             esac
             raven_home="$(absolute "$raven_home")"
             export RAVEN_HOME="$raven_home"
