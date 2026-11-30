@@ -614,6 +614,75 @@ async def test_a_machine_full_of_agents_refuses_the_next_in_one_sentence(tmp_pat
     assert pool.live() == ["box"] and pool._nodes["box"].channels == {}
 
 
+@pytest.mark.parametrize(
+    "lost",
+    [
+        AcpTimeoutError("no answer", method=protocol.AGENT_LAUNCH),
+        AcpConnectionError("the ssh ended", returncode=255, stderr=""),
+    ],
+    ids=["no-answer", "link-ended"],
+)
+async def test_a_launch_answer_lost_on_the_link_parks_its_endpoint_and_the_next_link_ends_it(tmp_path, lost):
+    """The daemon starts the agent before answering: a lost answer is not a launch that did not happen."""
+    pool = NodePool(backoff_s=())
+    _live(pool, tmp_path, raises=lost)
+
+    with pytest.raises(NodeError):
+        await pool.open_channel("box", name="a@box", command="agent", cwd="~", env={})
+
+    (endpoint,) = pool._parked["box"]
+    assert endpoint.detached is not None and endpoint.returncode is None, "the agent may run: it waits, not ends"
+    assert endpoint._cancel_wanted, "the caller never holds the endpoint, so the pool asks for its end"
+    assert "box" not in pool._nodes
+
+    again = _live(pool, tmp_path)
+    await pool._reattach("box")
+
+    (attach, params, _), (cancel, ended, _) = again.asked
+    assert (attach, cancel) == (protocol.AGENT_ATTACH, protocol.AGENT_CANCEL)
+    assert params["task"] == endpoint.task and ended == {"channel": params["channel"]}
+    assert not endpoint._cancel_wanted and endpoint.detached is None and endpoint.returncode is None
+    assert pool.waiting("box") == 0
+    await pool.close_all()
+
+
+async def test_a_launch_whose_endpoint_was_already_parked_is_parked_once_and_its_cancel_is_wanted(tmp_path):
+    """Another path dropped the link first; the launch's own failure still asks for the agent's end."""
+    pool = NodePool(backoff_s=())
+    client = _live(pool, tmp_path)
+    node = pool._nodes["box"]
+    endpoint = ChannelEndpoint(client, 1, target=node.target, agent="a@box")  # type: ignore[arg-type]
+    node.channels[1] = endpoint
+    await pool._drop("box", "the link went")
+    assert pool._parked["box"] == [endpoint] and endpoint.detached == "the link went"
+
+    await pool._lost_launch("box", node, 1, endpoint, "the launch did not answer")
+
+    assert pool._parked["box"] == [endpoint], "already waiting for the next link: not queued twice"
+    assert endpoint._cancel_wanted and endpoint.returncode is None
+    await pool.close_all()
+
+
+async def test_a_launch_whose_endpoint_already_reached_the_next_link_ends_it_there(tmp_path):
+    """The link came back and claimed the endpoint before the launch's failure ran: the end goes out on it."""
+    pool = NodePool(backoff_s=())
+    old = _live(pool, tmp_path, raises=AcpTimeoutError("no answer", method=protocol.AGENT_LAUNCH))
+    node = pool._nodes.pop("box")
+    again = _live(pool, tmp_path)
+    endpoint = ChannelEndpoint(old, 1, target=node.target, agent="a@box")  # type: ignore[arg-type]
+    endpoint.detach("the link went")
+    await endpoint.reattach(again, 5)
+    pool._nodes["box"].channels[5] = endpoint
+
+    await pool._lost_launch("box", node, 1, endpoint, "the launch did not answer")
+
+    assert [(method, params) for method, params, _ in again.asked] == [(protocol.AGENT_CANCEL, {"channel": 5})], (
+        "ended on the link it reached, not parked for another"
+    )
+    assert pool._parked.get("box", []) == [] and not endpoint._cancel_wanted and endpoint.detached is None
+    await pool.close_all()
+
+
 async def test_a_cancel_while_the_launch_is_answered_still_ends_what_it_started(tmp_path):
     pool = NodePool()
     client = _live(pool, tmp_path, client=_HeldLaunch(result={"pid": 4242}))
