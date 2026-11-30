@@ -195,6 +195,31 @@ class TestLedger:
 
         assert anchored == {0, 5, 6, 7}
 
+    def test_a_kept_run_that_opens_on_a_user_row_is_returned_as_it_stands(self) -> None:
+        """When the first kept row is a user row, the mark is not consulted.
+
+        That early return is the one branch that does not read
+        :data:`WIRE_REPLAYED_MARK`, and its shape cannot come out of the keep
+        loop: a replayed row is grouped with the row it rode, whole groups are
+        kept or dropped, so a replayed row is never first without its parent.
+        A selection that opened on one anyway fails ``structural_errors`` and
+        the reclaim declines it. Pinned here so the branch keeps returning the
+        selection unchanged -- re-anchoring above a replayed first row would
+        leave the hole its parent's group was dropped into.
+        """
+        from raven.utils.wire import WIRE_REPLAYED_MARK
+
+        messages = [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "nudge", WIRE_REPLAYED_MARK: True},
+            {"role": "assistant", "content": "answer 2"},
+        ]
+
+        anchored = RetentionPlanner._anchored(MessageLedger(messages), {2, 3})
+
+        assert anchored == {2, 3}
+
 
 # ---------------------------------------------------------------------------
 # Splitting into ranges
