@@ -1211,7 +1211,7 @@ class WiringMixin:
             cfg is None
             or not cfg.enabled
             or getattr(cfg, "agent_harness", "default") != "generate"
-            or self._harness_generation_broken
+            or self._harness_catalogue_broken
         ):
             return HarnessResolution()
         asked = getattr(req, "playbook_mode", None)
@@ -2171,20 +2171,21 @@ class WiringMixin:
         # the path both tools already unregister themselves down.
         if cfg is None or not cfg.enabled or is_subagent_process():
             return
-        if getattr(cfg, "agent_harness", "default") == "generate":
-            # The catalogue gates only what generation may emit, so the check
-            # belongs to that mode alone -- and it runs once, here, not inside
-            # every turn's resolution try. A broken file is a setup fault: say
-            # so as such, and the turn's own try never has to re-pay it.
-            try:
-                from raven.agent import harness_capabilities
+        # Asked once, here, rather than inside every turn's try. A broken file is
+        # a setup fault, and the catalogue is not generation's alone -- the
+        # runtime charter parser and the load-time spec validator read the same
+        # switches -- so the check belongs to the feature rather than to one mode.
+        try:
+            from raven.agent import harness_capabilities
 
-                harness_capabilities.validate()
-            except RuntimeError as exc:
-                self._harness_generation_broken = True
-                logger.opt(exception=True).error(
-                    "agent playbook: harness capability catalogue is unusable; generation disabled ({})", exc
-                )
+            harness_capabilities.validate()
+        except RuntimeError as exc:
+            self._harness_catalogue_broken = True
+            logger.opt(exception=True).error(
+                "agent playbook: harness capability catalogue is unusable;"
+                " generated harnesses are disabled and stored ones may fail to load ({})",
+                exc,
+            )
         try:
             self._playbooks = self._build_playbook_runtime(cfg)
         except Exception:

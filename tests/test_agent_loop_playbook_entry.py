@@ -502,7 +502,12 @@ async def test_a_broken_capability_catalogue_latches_generation_off(tmp_path, mo
     monkeypatch.setattr(harness_capabilities, "_PATH", bad)
 
     said: list[str] = []
-    sink = logger.add(lambda message: said.append(message.record["message"]), level="ERROR")
+    warned: list[str] = []
+
+    def collect(message) -> None:
+        (said if message.record["level"].name == "ERROR" else warned).append(message.record["message"])
+
+    sink = logger.add(collect, level="WARNING")
     try:
         provider = _Provider()
         loop = AgentLoop(
@@ -511,25 +516,31 @@ async def test_a_broken_capability_catalogue_latches_generation_off(tmp_path, mo
             model="fake/default",
             engine=EngineWiring(playbook_config=PlaybookConfig(enabled=True, agentHarness="generate")),
         )
+        assert loop._harness_catalogue_broken
+        assert loop._playbooks is not None, "the catalogue gates harnesses, not the library runtime"
+
+        binding = SimpleNamespace(provider=provider, model="fake/default")
+        for _ in range(2):
+            resolution = await loop._resolve_playbook_turn(
+                _req("organize this task", conversation="web:abc"),
+                "web:abc",
+                binding,
+            )
+            assert not resolution.active and provider.calls == 0, "a turn never re-pays the failure"
     finally:
         logger.remove(sink)
 
-    assert loop._harness_generation_broken
-    assert loop._playbooks is not None, "the catalogue gates generation, not the library runtime"
     assert sum("capability catalogue" in line for line in said) == 1, "named once, as an error, at startup"
-
-    resolution = await loop._resolve_playbook_turn(
-        _req("organize this task", conversation="web:abc"),
-        "web:abc",
-        SimpleNamespace(provider=provider, model="fake/default"),
-    )
-    assert not resolution.active and provider.calls == 0, "a turn never re-pays the failure"
+    assert not any("resolution failed" in line for line in warned), "the latch short-circuits the per-turn try"
 
 
-def test_a_broken_capability_catalogue_leaves_a_library_install_alone(tmp_path, monkeypatch) -> None:
-    """Generation reads the catalogue; loading a stored playbook does not. An
-    install whose mode is not ``generate`` keeps its runtime even with a broken
-    file: the catalogue gates what a model may emit, not what the library runs."""
+def test_a_broken_capability_catalogue_is_named_in_a_library_install_too(tmp_path, monkeypatch) -> None:
+    """The catalogue is not generation's alone. The runtime charter parser and
+    the load-time spec validator ask the same switches, so a stored harness
+    cannot load past a broken file either -- but the feature still keeps its
+    runtime, and the fault is said once, by name, at startup."""
+    from loguru import logger
+
     from raven.agent import harness_capabilities
     from raven.config.schema import PlaybookConfig
 
@@ -537,15 +548,21 @@ def test_a_broken_capability_catalogue_leaves_a_library_install_alone(tmp_path, 
     bad.write_text("{", encoding="utf-8")
     monkeypatch.setattr(harness_capabilities, "_PATH", bad)
 
-    loop = AgentLoop(
-        provider=_Provider(),
-        workspace=tmp_path,
-        model="fake/default",
-        engine=EngineWiring(playbook_config=PlaybookConfig(enabled=True)),
-    )
+    said: list[str] = []
+    sink = logger.add(lambda message: said.append(message.record["message"]), level="ERROR")
+    try:
+        loop = AgentLoop(
+            provider=_Provider(),
+            workspace=tmp_path,
+            model="fake/default",
+            engine=EngineWiring(playbook_config=PlaybookConfig(enabled=True)),
+        )
+    finally:
+        logger.remove(sink)
 
-    assert loop._playbooks is not None
-    assert not loop._harness_generation_broken
+    assert loop._playbooks is not None, "a broken catalogue does not cost the library its runtime"
+    assert loop._harness_catalogue_broken
+    assert sum("capability catalogue" in line for line in said) == 1, "named once, as an error, at startup"
 
 
 def test_both_graph_tools_are_handed_the_answer_route_predicate(tmp_path):

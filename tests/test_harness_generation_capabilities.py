@@ -793,7 +793,7 @@ def _scan(node: ast.AST, env: dict[str, object], parameters: set, functions: set
 
 
 def _query_sites() -> tuple[set[tuple[str, str]], set[tuple[str, str, str]]]:
-    """The switches the generation surface reads, read out of its source."""
+    """The switches the catalogue readers ask for, read out of their source."""
     parameters: set[tuple[str, str]] = set()
     functions: set[tuple[str, str, str]] = set()
     for path in _QUERY_SOURCES:
@@ -801,17 +801,21 @@ def _query_sites() -> tuple[set[tuple[str, str]], set[tuple[str, str, str]]]:
     return parameters, functions
 
 
-def test_the_validated_switches_are_the_ones_the_generation_surface_reads() -> None:
+def test_the_validated_switches_are_the_ones_the_catalogue_readers_ask_for() -> None:
     """The list ``validate()`` checks is hand-written; the query sites are not.
 
     A switch a new call site reads has to be added to that list by hand, or
-    the up-front check misses the very thing it is there to catch.
+    the up-front check misses the very thing it is there to catch. The scan
+    resolves literal arguments, lookups in literal tables, and loop and
+    comprehension targets -- a query whose arguments come from data it cannot
+    resolve is not seen, which is why the comparison is by switch rather than
+    by call site, and why the list stays hand-written.
     """
     parameters, functions = _query_sites()
 
     assert parameters and functions, "the scan found no query sites; it has stopped reading them"
-    assert parameters == set(harness_capabilities._GENERATION_PARAMETERS)
-    assert functions == set(harness_capabilities._GENERATION_FUNCTIONS)
+    assert parameters == set(harness_capabilities._VALIDATED_PARAMETERS)
+    assert functions == set(harness_capabilities._VALIDATED_FUNCTIONS)
 
 
 _COMPREHENSION_QUERIES = """
@@ -851,3 +855,31 @@ def test_the_scan_reads_a_query_point_written_in_a_comprehension() -> None:
         ("memory", "participant", "intake"),
         ("planning", "participant", "advise"),
     }
+
+
+_LOOP_QUERIES = """
+def _seat_schema(properties):
+    for module, name, field in (
+        ("memory", "systemPrompt", "systemPrompt"),
+        ("capability", "tools", "tools"),
+    ):
+        if not _parameter_enabled(module, name):
+            properties.pop(field, None)
+"""
+
+
+def test_the_scan_reads_a_query_point_written_in_a_loop() -> None:
+    """A ``for`` over a table of constants binds its own names, one row at a time.
+
+    The surface drops disabled seat fields by walking such a table, so a query
+    in the loop body is read with names the scan never bound unless it binds
+    the loop target. Without that, every switch read only here goes unseen and
+    the up-front check stops covering it.
+    """
+    parameters: set[tuple[str, str]] = set()
+    functions: set[tuple[str, str, str]] = set()
+
+    _scan(ast.parse(_LOOP_QUERIES), {}, parameters, functions)
+
+    assert parameters == {("memory", "systemPrompt"), ("capability", "tools")}
+    assert not functions

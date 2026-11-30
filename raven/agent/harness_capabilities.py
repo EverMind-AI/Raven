@@ -27,26 +27,28 @@ _CONNECTED_FUNCTIONS = frozenset(
         ("action", "participant", "salvage"),
     }
 )
-_GENERATION_PARAMETERS = (
+_VALIDATED_PARAMETERS = (
     ("memory", "systemPrompt"),
     ("memory", "stopWhen"),
     ("capability", "tools"),
     ("action", "checks"),
     ("action", "checksImpl"),
 )
-"""The parameter switches the generation surface reads.
+"""Every parameter switch a catalogue reader asks for.
 
 Hand-written, so it can drift from the call sites that read them: the
-check that a switch is declared is only as good as this list. A test reads
-the query sites out of the source and holds the two equal.
+check that a switch is declared is only as good as this list. The readers
+span more than the generation surface -- the runtime charter parser and the
+load-time spec validator ask the same switches -- and a test reads their
+query sites out of the source and holds the two equal.
 """
-_GENERATION_FUNCTIONS = (
+_VALIDATED_FUNCTIONS = (
     ("memory", "participant", "intake"),
     ("planning", "participant", "advise"),
     ("action", "participant", "judge"),
     ("action", "participant", "salvage"),
 )
-"""The participant function switches the generation surface reads."""
+"""Every participant function switch a catalogue reader asks for."""
 _CACHE_KEY: tuple[Path, int, int] | None = None
 _CACHE_ROOT: dict[str, Any] | None = None
 
@@ -124,13 +126,13 @@ def _root() -> dict[str, Any]:
 def validate() -> None:
     """Load the catalogue and run its checks, raising what the loader raises.
 
-    For the caller that wants to know once, up front, whether generation can
-    run at all: a broken file surfaces as the ``RuntimeError`` the loader
+    For the caller that wants to know once, up front, whether the catalogue is
+    usable at all: a broken file surfaces as the ``RuntimeError`` the loader
     names rather than inside whichever query a turn happens to make first.
     """
-    for module, name in _GENERATION_PARAMETERS:
+    for module, name in _VALIDATED_PARAMETERS:
         parameter_enabled(module, name)
-    for module, kind, name in _GENERATION_FUNCTIONS:
+    for module, kind, name in _VALIDATED_FUNCTIONS:
         function_enabled(module, kind, name)
 
 
