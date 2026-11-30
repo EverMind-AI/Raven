@@ -20,12 +20,18 @@ from raven.config.raven import ContextConfig
 from raven.context_engine import ContextAssembler, TurnContext, headroom
 from raven.context_engine.history.compacting import CompactingHistoryBuilder
 from raven.context_engine.history_trimmer import HistoryTrimmer
-from raven.context_engine.runtime_context import RUNTIME_CONTEXT_FIELD, RUNTIME_CONTEXT_KEY, with_runtime_context
+from raven.context_engine.runtime_context import (
+    PROVIDER_MESSAGE_KEYS,
+    RUNTIME_CONTEXT_FIELD,
+    RUNTIME_CONTEXT_KEY,
+    with_runtime_context,
+)
 from raven.context_engine.segments import IdentitySegmentBuilder, render
 from raven.contracts.assembled import TokenBudget
 from raven.providers.litellm_provider import LiteLLMProvider
 from raven.session.manager import SessionManager
 from raven.utils.tokens import estimate_message_tokens
+from raven.utils.wire import WIRE_REPLAYED_MARK
 
 WINDOW = 32_768
 _TAG = ContextBuilder._RUNTIME_CONTEXT_TAG
@@ -884,3 +890,65 @@ class TestTheWireForm:
         wire = {**plain, "wire_after": [{"role": "user", "content": "nudge " * 50}]}
 
         assert estimate_message_tokens(wire) > estimate_message_tokens(plain)
+
+    def test_a_replayed_scaffolding_row_carries_only_provider_keys(self) -> None:
+        from raven.context_engine.history_trimmer import _replayed_wire_row
+
+        stored = [
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "name": "t",
+                "content": "result",
+                "wire_after": [
+                    {"role": "assistant", "content": "(empty)", "_recovery_synthetic": True},
+                ],
+            }
+        ]
+
+        history, _ = HistoryTrimmer.history_from_ids_with_sources(stored, [0])
+        replayed = history[1]
+
+        assert set(replayed) <= set(PROVIDER_MESSAGE_KEYS) | {WIRE_REPLAYED_MARK}
+        assert "_recovery_synthetic" not in replayed
+        filtered = _replayed_wire_row(
+            {"role": "assistant", "content": "(empty)", "_recovery_synthetic": True},
+            can_see_images=True,
+            tool_images_ok=True,
+        )
+        assert filtered is not None and set(filtered) <= set(PROVIDER_MESSAGE_KEYS)
+
+    def test_a_replayed_carrier_keeps_no_archived_bytes_or_provenance(self) -> None:
+        from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY
+
+        extra = {
+            "role": "user",
+            "content": [{"type": "text", "text": "[image]"}],
+            "attached_image": True,
+            "_image_refs": [{"url": "data:image/png;base64,AAAA", "tokens": 1, "at": 0}],
+            "image_provenance": [{"tool": "read_file", "iteration": 1, "caption": "a.png"}],
+        }
+        stored = [
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "name": "t",
+                "content": "result",
+                "wire_after": [extra],
+            }
+        ]
+
+        history, _ = HistoryTrimmer.history_from_ids_with_sources(
+            stored, [0], can_see_images=True, tool_images_ok=False
+        )
+        replayed = history[1]
+
+        assert replayed[ATTACHED_IMAGE_KEY] is True
+        assert "_image_refs" not in replayed
+        assert "attached_image" not in replayed
+        assert "image_provenance" not in replayed
+        assert set(replayed) <= set(PROVIDER_MESSAGE_KEYS) | {
+            ATTACHED_IMAGE_KEY,
+            IMAGE_SOURCES_KEY,
+            WIRE_REPLAYED_MARK,
+        }
