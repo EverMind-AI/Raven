@@ -208,7 +208,7 @@ Raven 采用模块化架构，专为 harness 自进化与子 Agent 创建而设�
 Raven 可以通过 ACP、CLI 或兼容 OpenAI 的 API 接入并编排 Agent，并内置 17 个**第三方 Agent** 预设和 9 个经 **Mirasim** 路由的预设，简化接入配置、任务委派以及在共享工作流中的协作。欢迎在 Raven 的统一界面中体验这些 Agent！
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/d5c7224a-2b95-4093-8412-a70e3239a0d3" width="80%" alt="Third-party agents in Raven's Agent Hub">
+  <img src="https://github.com/user-attachments/assets/27c76750-7ad0-4e76-91ad-d5c985761021" width="80%" alt="Third-party agents in Raven's Agent Hub">
 </p>
 
 名册还包含通过原生 ACP server 接入的 **MiniMax Code**（`mcode acp`）、通过自带 ACP profile 接入的 **DSH**（DeepSeek Harness，`dsh --profile acp`），以及 9 个经 **Mirasim** 路由的预设（如 `Claude Code-Mirasim`），它们让同一个 Agent 跑在 Mirasim 的账号和模型路由上。
