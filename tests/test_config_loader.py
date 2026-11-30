@@ -1499,7 +1499,21 @@ def _pi_install(prefix: Path, version: str | None) -> str:
         cli = package / "dist" / "cli.js"
         cli.write_text("#!/usr/bin/env node\n")
         cli.chmod(0o755)
-        (bin_dir / "pi").symlink_to(os.path.relpath(cli, bin_dir))
+        try:
+            (bin_dir / "pi").symlink_to(os.path.relpath(cli, bin_dir))
+        except OSError:
+            # A non-elevated Windows account has no symlink privilege; npm's own
+            # layout there is a shim in bin beside a per-prefix node_modules,
+            # which the version read checks the same way.
+            shim_package = bin_dir / "node_modules" / _PI_PACKAGE
+            shim_package.mkdir(parents=True)
+            (shim_package / "package.json").write_text(
+                json.dumps({"name": _PI_PACKAGE, "version": version}), encoding="utf-8"
+            )
+            shim = bin_dir / "pi"
+            shim.write_text("#!/bin/sh\n", encoding="utf-8")
+            shim.chmod(0o755)
+            (bin_dir / "pi.cmd").write_text("@echo off\n", encoding="utf-8")
     return str(bin_dir)
 
 
@@ -1879,6 +1893,28 @@ def test_a_pi_installed_beside_an_npm_shim_is_read_too(tmp_path: Path) -> None:
     loader._migrate_config(data, from_version=14)
 
     assert data == {"subagents": {"agents": [_pi_row(loader._SHIM_MIGRATION_COMMANDS[15]["pi"])]}}
+
+
+def test_a_pi_install_is_still_read_where_a_symlink_needs_a_privilege(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A non-elevated Windows account has no ``SeCreateSymbolicLinkPrivilege``, so
+    the npm-style link raises ``OSError`` (WinError 1314) at setup. The helper
+    then lays out the shim npm writes on Windows instead, and the read the
+    migration makes of it must come out the same."""
+    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
+    from raven.config import loader
+
+    def denied(self: Path, target: object, *args: object, **kwargs: object) -> None:
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "symlink_to", denied)
+
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    data = {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}}
+    loader._migrate_config(data, from_version=14)
+
+    assert data == {"subagents": {"agents": [_pi_row(THIRD_PARTY_SUBAGENT_PRESETS["pi"]["command"])]}}
 
 
 @pytest.mark.parametrize(
