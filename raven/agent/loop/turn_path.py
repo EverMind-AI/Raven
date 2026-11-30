@@ -418,16 +418,6 @@ def _attached_wire_row(message: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _dropped_on_save(message: dict[str, Any]) -> bool:
-    """Whether ``_save_turn`` files no row for ``message``: an empty reply that is not scaffolding."""
-    return (
-        message.get("role") == "assistant"
-        and not message.get("content")
-        and not message.get("tool_calls")
-        and not message.get("_recovery_synthetic")
-    )
-
-
 def _meets_an_assistant(messages: list[dict[str, Any]], index: int, before: dict[str, Any]) -> bool:
     """Whether the assistant scaffolding row at ``index`` would replay against another assistant row.
 
@@ -441,11 +431,7 @@ def _meets_an_assistant(messages: list[dict[str, Any]], index: int, before: dict
     """
     if before.get("role") == "assistant":
         return True
-    for later in messages[index + 1 :]:
-        if _dropped_on_save(later):
-            continue
-        return later.get("role") == "assistant"
-    return True
+    return index + 1 >= len(messages) or messages[index + 1].get("role") == "assistant"
 
 
 def _wire_after_rows(messages: list[dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
@@ -473,8 +459,6 @@ def _wire_after_rows(messages: list[dict[str, Any]]) -> dict[int, list[dict[str,
                     row["role"] == "assistant" and _meets_an_assistant(messages, index, before)
                 ):
                     after.setdefault(id(previous), []).append(row)
-            continue
-        if _dropped_on_save(message):
             continue
         if message.get(ATTACHED_IMAGE_KEY):
             if previous is not None:
