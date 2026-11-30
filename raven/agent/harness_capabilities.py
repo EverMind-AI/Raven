@@ -106,6 +106,9 @@ def _validate_connected(root: dict[str, Any]) -> None:
 
 def _root() -> dict[str, Any]:
     global _CACHE_KEY, _CACHE_ROOT
+    # Everything this try raises means the document cannot be read: ValueError
+    # covers JSONDecodeError, undecodable text and the integer digit limit;
+    # RecursionError, a RuntimeError, covers nesting past the stack.
     try:
         stat = _PATH.stat()
         cache_key = (_PATH, stat.st_mtime_ns, stat.st_size)
@@ -113,7 +116,7 @@ def _root() -> dict[str, Any]:
             return _CACHE_ROOT
         document = json.loads(_PATH.read_text(encoding="utf-8"))
         root = document["harnessGeneration"]
-    except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, RecursionError, KeyError, TypeError) as exc:
         raise RuntimeError(f"invalid harness generation capability file: {exc}") from exc
     if not isinstance(root, dict):
         raise RuntimeError("invalid harness generation capability file: harnessGeneration must be an object")

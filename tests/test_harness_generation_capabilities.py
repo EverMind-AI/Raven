@@ -684,6 +684,8 @@ def _bound(node: ast.AST, env: dict[str, object]) -> object | None:
     A string, a table of strings, or a lookup in one -- the three shapes a
     capability query can take its arguments from.
     """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
     if isinstance(node, ast.Dict):
         table: dict[str, str] = {}
         for key, item in zip(node.keys, node.values):
@@ -793,7 +795,11 @@ def _scan(node: ast.AST, env: dict[str, object], parameters: set, functions: set
 
 
 def _query_sites() -> tuple[set[tuple[str, str]], set[tuple[str, str, str]]]:
-    """The switches the catalogue readers ask for, read out of their source."""
+    """The switches the catalogue readers ask for, read out of their source.
+
+    Best effort: the modules are hand-listed and an unresolved query is
+    skipped; see the equality test below for the shapes that are read.
+    """
     parameters: set[tuple[str, str]] = set()
     functions: set[tuple[str, str, str]] = set()
     for path in _QUERY_SOURCES:
@@ -804,12 +810,17 @@ def _query_sites() -> tuple[set[tuple[str, str]], set[tuple[str, str, str]]]:
 def test_the_validated_switches_are_the_ones_the_catalogue_readers_ask_for() -> None:
     """The list ``validate()`` checks is hand-written; the query sites are not.
 
-    A switch a new call site reads has to be added to that list by hand, or
-    the up-front check misses the very thing it is there to catch. The scan
-    resolves literal arguments, lookups in literal tables, and loop and
-    comprehension targets -- a query whose arguments come from data it cannot
-    resolve is not seen, which is why the comparison is by switch rather than
-    by call site, and why the list stays hand-written.
+    Best effort by design. The scan reads three hand-listed modules and only
+    the shapes it can resolve: literal arguments, names bound to a string,
+    literal tables and lookups in them, and ``for`` and comprehension targets
+    over literal rows. A query written another way -- an attribute or aliased
+    call, keyword arguments, a conditional or lambda, a table held in a
+    module-level name, a nested tuple target -- is skipped silently. The
+    equality below therefore guards the common shapes; a miss is a gap in
+    this test, not a production fault, because the startup check itself is
+    driven by the hand-written list. Closing the gap would mean discovering
+    the reader modules by import and rejecting every unresolved query call,
+    a larger change than this fix.
     """
     parameters, functions = _query_sites()
 
@@ -882,4 +893,26 @@ def test_the_scan_reads_a_query_point_written_in_a_loop() -> None:
     _scan(ast.parse(_LOOP_QUERIES), {}, parameters, functions)
 
     assert parameters == {("memory", "systemPrompt"), ("capability", "tools")}
+    assert not functions
+
+
+_STRING_BINDING_QUERIES = """
+def _schema():
+    switch = "systemPrompt"
+    return _parameter_enabled("memory", switch)
+"""
+
+
+def test_the_scan_reads_a_query_point_bound_to_a_string() -> None:
+    """A name can hold one switch name as well as a table row.
+
+    ``_bound`` promises this shape in its docstring; without the constant
+    branch the name stayed unresolved and the switch went unseen.
+    """
+    parameters: set[tuple[str, str]] = set()
+    functions: set[tuple[str, str, str]] = set()
+
+    _scan(ast.parse(_STRING_BINDING_QUERIES), {}, parameters, functions)
+
+    assert parameters == {("memory", "systemPrompt")}
     assert not functions

@@ -651,7 +651,12 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
         self.router = router
         self._playbooks = None
         self._playbook_config = playbook_config
-        self._harness_catalogue_broken = False
+        # Set once at construction and never cleared: a catalogue fixed while
+        # the process runs recovers every other reader on the next mtime/size
+        # change, but generation stays off until restart. A catalogue that
+        # breaks after a clean start is not latched; its generation turns
+        # keep failing per use, as on base.
+        self._harness_generation_off = False
         self.enable_personalization = False  # Set via configure_personalization()
         self._running = False
         self._mcp_servers = mcp_servers or {}

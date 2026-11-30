@@ -1211,7 +1211,7 @@ class WiringMixin:
             cfg is None
             or not cfg.enabled
             or getattr(cfg, "agent_harness", "default") != "generate"
-            or self._harness_catalogue_broken
+            or self._harness_generation_off
         ):
             return HarnessResolution()
         asked = getattr(req, "playbook_mode", None)
@@ -2180,7 +2180,7 @@ class WiringMixin:
 
             harness_capabilities.validate()
         except RuntimeError as exc:
-            self._harness_catalogue_broken = True
+            self._harness_generation_off = True
             logger.opt(exception=True).error(
                 "agent playbook: harness capability catalogue is unusable;"
                 " generated harnesses are disabled and stored ones may fail to load ({})",
