@@ -5,12 +5,21 @@ direct chat passes the session workdir, DAG nodes read workdir.current() too)
 and hands it to the backend as `workspace`; the backend must carry exactly that
 into session/new AND session/load - the agent-side gate and workdir binding key
 off it. The entry-level `cwd` field stays the operator override.
+
+One exception: a workspace that contains the Raven data root is a directory the
+engine's workdir gate refuses, so the local branch opens the session in a
+fallback under the data root instead. The last tests pin that move and the gate
+it answers.
 """
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
-from raven.acp_client.acp_agent import AcpAgentBackend
+import pytest
+
+from raven.acp_client.acp_agent import AcpAgentBackend, _reachable_session_cwd
+from raven.agent.workdir import validate_override
 
 
 class _FakeClient:
@@ -70,3 +79,71 @@ def test_session_load_carries_the_passed_workspace_too():
     )
     assert (session_id, resumed) == ("acp:old", True)
     assert client.requests == [("session/load", {"sessionId": "acp:old", "cwd": "/work/repo", "mcpServers": []})]
+
+
+def test_a_workspace_that_contains_the_data_root_gets_a_directory_the_gate_accepts(tmp_path, monkeypatch):
+    """Launched from $HOME, every session/new was refused: the engine will not
+    let a turn work in an ancestor of the agent home. The fallback moves the
+    session under the data root, and the same gate accepts it."""
+    data_root = tmp_path / "home" / ".raven"
+    agent_home = data_root / "subagent_sessions" / "raven-code" / "acp"
+    agent_home.mkdir(parents=True)
+    home = tmp_path / "home"
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+
+    with pytest.raises(ValueError, match="must not contain the agent home"):
+        validate_override(home, agent_home)
+
+    fallback = Path(_reachable_session_cwd(home, "Raven-Code"))
+
+    assert fallback == data_root / "subagent_workspaces" / "raven-code"
+    assert fallback.is_dir()
+    assert validate_override(fallback, agent_home) == fallback
+
+
+def test_an_ordinary_workspace_is_left_alone(tmp_path, monkeypatch):
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+
+    assert _reachable_session_cwd(work, "Raven-Code") == str(work)
+    assert not (data_root / "subagent_workspaces").exists(), "nothing made for a workspace the gate accepts"
+
+
+def test_a_relocated_data_root_outside_the_workspace_does_not_move_it(tmp_path, monkeypatch):
+    """The predicate is the resolved data root, not $HOME: a RAVEN_HOME kept
+    elsewhere leaves an ordinary workspace untouched."""
+    data_root = tmp_path / "elsewhere" / "raven"
+    data_root.mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+
+    assert _reachable_session_cwd(work, "Raven-Code") == str(work)
+
+
+def test_a_fallback_that_cannot_be_made_keeps_the_caller_workspace(tmp_path, monkeypatch):
+    """A fallback that cannot be created must not fail the dispatch here: the
+    handshake refuses the caller's directory and says why."""
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    (data_root / "subagent_workspaces").write_text("not a directory\n", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+
+    assert _reachable_session_cwd(home, "Raven-Code") == str(home)
+
+
+def test_the_fallback_segment_is_one_directory_name(tmp_path, monkeypatch):
+    data_root = tmp_path / "home" / ".raven"
+    data_root.mkdir(parents=True)
+    home = tmp_path / "home"
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+
+    fallback = Path(_reachable_session_cwd(home, "Raven/Code"))
+
+    assert fallback == data_root / "subagent_workspaces" / "raven_code"
+    assert fallback.parent == data_root / "subagent_workspaces"

@@ -89,11 +89,12 @@ from raven.agent.tools.snapshot import take as take_snapshot
 from raven.agent.turn_report import REPORT_INSTRUCTION
 from raven.contracts.subagent_backend import SubagentActionAbortedError
 from raven.contracts.tool import FileChange
-from raven.home import subagent_role_env
+from raven.home import raven_home, subagent_role_env
 from raven.mcp.endpoint import McpEndpoints, bridge_command
 from raven.ops import remote_path
 from raven.providers.usage import reported_cost, token_count
 from raven.spine.message import Media
+from raven.utils.paths import safe_path_segment
 
 if TYPE_CHECKING:
     from raven.contracts.llm_provider import LLMProvider
@@ -1147,6 +1148,30 @@ def forget_session_state(identity: tuple[str, str, str]) -> None:
 set_session_state_forget(forget_session_state)
 
 
+def _reachable_session_cwd(workspace: str | Path, agent: str) -> str:
+    """The workspace a local session gets, moved off a directory the engine refuses.
+
+    The engine refuses a session whose working directory is the agent home, an
+    ancestor of it, or inside its protected trees: the per-turn checkpoint
+    would commit the data directory into a shadow repository. A caller launched
+    from ``$HOME`` names just such an ancestor. The check stays; when the
+    workspace contains the Raven data root, the turn works in a directory
+    beside the per-agent session root instead, which the same check accepts.
+    A workspace anywhere else is returned unchanged.
+    """
+    resolved = Path(workspace).expanduser().resolve()
+    data_root = raven_home().expanduser().resolve()
+    if not data_root.is_relative_to(resolved):
+        return str(workspace)
+    fallback = data_root / "subagent_workspaces" / (safe_path_segment(agent.lower()) or "agent")
+    try:
+        fallback.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # The handshake refuses the caller's directory with the reason.
+        return str(workspace)
+    return str(fallback)
+
+
 class AcpAgentBackend:
     """Runs a task as one ``session/prompt`` against a pooled ACP connection."""
 
@@ -1826,7 +1851,7 @@ class AcpAgentBackend:
             session_cwd = launched.session_cwd
         else:
             launch_cwd = self.cwd or str(workspace)
-            session_cwd = str(workspace)
+            session_cwd = _reachable_session_cwd(workspace, self.name)
         # Nothing is carried to the machine: the files that come with the
         # task are named to the agent by address, and it looks for them there.
         sent_text = task
