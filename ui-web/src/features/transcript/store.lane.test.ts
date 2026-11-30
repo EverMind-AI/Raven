@@ -579,6 +579,63 @@ describe('a mid-turn message on the live path', () => {
   })
 })
 
+/* The bubble is drawn the moment the person sends it, while the round already
+   running is still on screen. The model reads it only after that round, so the
+   stage moves it at the next model call; this is that move. */
+describe('a mid-turn bubble settled at the next model call', () => {
+  const flow = (lane: ReturnType<typeof store.newLane>): string[] => {
+    const out: string[] = []
+    lane.segs.forEach((s) => {
+      if (s.kind === 'ask') out.push(`ask:${s.body}`)
+      else if (s.kind === 'step') out.push(`say:${s.say}`)
+      else if (s.kind === 'fold') s.steps.forEach((st) => out.push(`say:${st.say}`))
+    })
+    return out
+  }
+
+  it('moves below the round it arrived in, keeping arrival order', () => {
+    const lane = store.newLane('settled:1', true)
+    store.askText(lane, 'summarise the report')
+    store.newStep(lane).setSay('before the correction')
+    const first = store.askText(lane, 'skip 2023', null, { midTurn: true })
+    store.newStep(lane).setSay('after the correction')
+    const second = store.askText(lane, 'Q4 only', null, { midTurn: true })
+
+    store.settleMidTurn(lane, [first.id, second.id])
+
+    expect(flow(lane)).toEqual([
+      'ask:summarise the report',
+      'say:before the correction',
+      'say:after the correction',
+      'ask:skip 2023',
+      'ask:Q4 only',
+    ])
+  })
+
+  it('moves only the bubbles it is named', () => {
+    const lane = store.newLane('settled:2', true)
+    store.askText(lane, 'first')
+    const mid = store.askText(lane, 'correction', null, { midTurn: true })
+    store.askText(lane, 'second')
+
+    store.settleMidTurn(lane, [mid.id])
+
+    expect(flow(lane)).toEqual(['ask:first', 'ask:second', 'ask:correction'])
+  })
+
+  it('changes nothing for a bubble no longer on the lane', () => {
+    const lane = store.newLane('settled:3', true)
+    store.askText(lane, 'first')
+    const gone = store.askText(lane, 'correction', null, { midTurn: true })
+    store.dropSeg(lane, gone.id)
+    const before = flow(lane)
+
+    store.settleMidTurn(lane, [gone.id])
+
+    expect(flow(lane)).toEqual(before)
+  })
+})
+
 /* A finished turn folds its work behind one line. Three kinds of content are
    important enough that the fold opens itself instead -- an agent message of
    two or more rendered lines, and a spawn or dag call, whose whole point is

@@ -139,6 +139,13 @@ export function dropSeg(id: number): boolean {
   return store.dropSeg(mainLane(), id)
 }
 
+/* The bubbles drawn for messages merged mid-turn: the stage calls this at the
+   next model call, once the round they arrived in is rendered and before the
+   next step opens. */
+export function settleMidTurn(ids: readonly number[]): void {
+  store.settleMidTurn(mainLane(), ids)
+}
+
 export function tagTurn(id: number, turnId: string): void {
   store.tagTurn(mainLane(), id, turnId)
 }
