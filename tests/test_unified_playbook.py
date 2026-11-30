@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from raven.agent import harness_capabilities
 from raven.agent.subagent.dag_graph import DagNodeSpec, SubAgentDagSpec
 from raven.agent.subagent.dag_runner import DagRunResult
 from raven.agent.subagent.dag_tool import _successful_result
@@ -248,6 +249,76 @@ async def test_harness_only_load_binds_workers_for_the_rest_of_the_turn(tmp_path
         assert table is not None
         assert table.get("analyst").brief == "Collect evidence only"
     assert current_delegate() is None
+
+
+def _stored_harness_store(tmp_path: Path) -> PlaybookStore:
+    store = PlaybookStore(tmp_path / "user", builtin_root=tmp_path / "builtin")
+    store.save(
+        UnifiedPlaybookSpec(
+            name="research-team",
+            description="Reusable evidence workers",
+            match=PlaybookMatch(summary="Evidence research", keywords=["evidence research"]),
+            harness=_harness(),
+        )
+    )
+    return store
+
+
+def _point_at(tmp_path: Path, text: str, monkeypatch) -> Path:
+    catalogue = tmp_path / "harness_generation.json"
+    catalogue.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(harness_capabilities, "_PATH", catalogue)
+    monkeypatch.setattr(harness_capabilities, "_CACHE_KEY", None)
+    monkeypatch.setattr(harness_capabilities, "_CACHE_ROOT", None)
+    return catalogue
+
+
+@pytest.mark.asyncio
+async def test_a_stored_harness_is_skipped_when_the_catalogue_is_broken_before_the_first_read(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A library first read with the catalogue already broken skips the playbook.
+
+    ``_refresh`` catches every ``store.load`` failure and keeps the playbook out,
+    so ``load`` answers ``None`` rather than raising. The startup check names the
+    catalogue; this pins what the stored-harness read does without it.
+    """
+    store = _stored_harness_store(tmp_path)
+    _point_at(tmp_path, "{", monkeypatch)
+
+    class _Executor:
+        dag_tool = None
+
+    runtime = PlaybookRuntime(store=store, executor=_Executor(), known_agents=lambda: ["Raven"])
+
+    assert "research-team" not in runtime._specs
+    assert await runtime.load("research-team") is None
+
+
+@pytest.mark.asyncio
+async def test_a_stored_harness_load_raises_when_the_catalogue_breaks_after_the_spec_is_cached(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A spec cached while the catalogue was good is rebuilt on every load.
+
+    ``_refresh`` sees unchanged bytes and keeps the parsed spec, so ``load``
+    reaches ``build_table`` and the loader's ``RuntimeError`` escapes it. This is
+    the only ``load`` path that raises; a first read skips the playbook instead.
+    """
+    good = Path(harness_capabilities._PATH).read_text(encoding="utf-8")
+    catalogue = _point_at(tmp_path, good, monkeypatch)
+    store = _stored_harness_store(tmp_path)
+
+    class _Executor:
+        dag_tool = None
+
+    runtime = PlaybookRuntime(store=store, executor=_Executor(), known_agents=lambda: ["Raven"])
+    assert "research-team" in runtime._specs
+
+    catalogue.write_text("{", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="invalid harness generation capability file"):
+        await runtime.load("research-team")
 
 
 @pytest.mark.asyncio

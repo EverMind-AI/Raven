@@ -10,6 +10,8 @@ itself.
 
 from __future__ import annotations
 
+import pytest
+
 from raven.agent.loop import AgentLoop
 from raven.agent.loop.bundles import EngineWiring, ToolWiring, TurnPolicy
 from raven.contracts.llm_provider import LLMResponse
@@ -474,6 +476,147 @@ def test_a_runtime_that_cannot_build_leaves_the_feature_off(tmp_path, monkeypatc
     assert loop._playbooks is None
     assert not loop.tools.has("load_playbook") and not loop.tools.has("create_playbook")
     assert loop.dag_tools() == [loop.tools.get("run_subagent_dag")], "only the registered one is left"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"{", id="not-json"),
+        pytest.param(b'{"harnessGeneration": {"memory": "\xff\xfe"}}', id="not-text"),
+        pytest.param(b'{"harnessGeneration": {}, "n": ' + b"1" * 5000 + b"}", id="int-too-long"),
+        pytest.param(b"[" * 200000, id="deeply-nested"),
+        pytest.param(b'{"other": 1}', id="missing-root-key"),
+    ],
+)
+async def test_a_broken_capability_catalogue_latches_generation_off(tmp_path, monkeypatch, body) -> None:
+    """A broken catalogue is a setup fault, said once at build as an error --
+    not a warning repaid by a resolution failure on every turn the install
+    stays broken. Every shape the loader cannot read -- malformed JSON,
+    undecodable text, an integer literal past the digit limit, nesting past
+    the stack, a document without the harnessGeneration key -- is a broken
+    catalogue: the agent still starts, and the fault is still the loader's
+    named one."""
+    from types import SimpleNamespace
+
+    from loguru import logger
+
+    from raven.agent import harness_capabilities
+    from raven.config.schema import PlaybookConfig
+
+    bad = tmp_path / "harness_generation.json"
+    bad.write_bytes(body)
+    monkeypatch.setattr(harness_capabilities, "_PATH", bad)
+
+    said: list[str] = []
+    warned: list[str] = []
+
+    def collect(message) -> None:
+        (said if message.record["level"].name == "ERROR" else warned).append(message.record["message"])
+
+    sink = logger.add(collect, level="WARNING")
+    try:
+        provider = _Provider()
+        loop = AgentLoop(
+            provider=provider,
+            workspace=tmp_path,
+            model="fake/default",
+            engine=EngineWiring(playbook_config=PlaybookConfig(enabled=True, agentHarness="generate")),
+        )
+        assert loop._playbooks is not None, "the catalogue gates harnesses, not the library runtime"
+
+        binding = SimpleNamespace(provider=provider, model="fake/default")
+        for _ in range(2):
+            resolution = await loop._resolve_playbook_turn(
+                _req("organize this task", conversation="web:abc"),
+                "web:abc",
+                binding,
+            )
+            assert not resolution.active and provider.calls == 0, "a turn never re-pays the failure"
+    finally:
+        logger.remove(sink)
+
+    assert sum("capability catalogue" in line for line in said) == 1, "named once, as an error, at startup"
+    assert any("invalid harness generation capability file" in line for line in said), "the loader's named error"
+    assert not any("resolution failed" in line for line in warned), "the latch short-circuits the per-turn try"
+
+
+def test_a_broken_capability_catalogue_is_named_in_a_library_install_too(tmp_path, monkeypatch) -> None:
+    """The catalogue is not generation's alone. The runtime charter parser and
+    the load-time spec validator ask the same switches, so a stored harness that
+    uses any of them cannot load past a broken file either -- but a library whose
+    entries carry no stored harness keeps its runtime, and the fault is said
+    once, by name, at startup.
+
+    This test asserts the startup report only: it builds no stored harness. Where
+    a stored-harness read fails is covered by
+    ``test_a_stored_harness_is_skipped_when_the_catalogue_is_broken_before_the_first_read``
+    and
+    ``test_a_stored_harness_load_raises_when_the_catalogue_breaks_after_the_spec_is_cached``
+    in ``tests/test_unified_playbook.py``: the first read skips the playbook and
+    ``load`` returns ``None``; a spec cached before the break raises the loader's
+    ``RuntimeError`` out of ``load``."""
+    from loguru import logger
+
+    from raven.agent import harness_capabilities
+    from raven.config.schema import PlaybookConfig
+
+    bad = tmp_path / "harness_generation.json"
+    bad.write_text("{", encoding="utf-8")
+    monkeypatch.setattr(harness_capabilities, "_PATH", bad)
+
+    said: list[str] = []
+    sink = logger.add(lambda message: said.append(message.record["message"]), level="ERROR")
+    try:
+        loop = AgentLoop(
+            provider=_Provider(),
+            workspace=tmp_path,
+            model="fake/default",
+            engine=EngineWiring(playbook_config=PlaybookConfig(enabled=True)),
+        )
+    finally:
+        logger.remove(sink)
+
+    assert loop._playbooks is not None, "a broken catalogue does not cost the library its runtime"
+    assert sum("capability catalogue" in line for line in said) == 1, "named once, as an error, at startup"
+
+
+def test_the_startup_check_runs_only_where_the_feature_can_read_the_catalogue(tmp_path, monkeypatch) -> None:
+    """The check is skipped when playbooks are off and in a sub-agent process.
+
+    The ordinary disabled path builds no generator or charter that reads the
+    catalogue, so there is nothing to report. A session Harness pinned while
+    the feature was on is the exception: ``session_persona`` rebuilds it every
+    turn with no ``enabled`` guard, so a broken catalogue keeps warning there
+    as it did before this check. A sub-agent process is a worker of a host
+    that already reported the same install, and its own reads fail per use as
+    they always did; a second startup line would only repeat the host's. Both
+    boundaries are deliberate.
+    """
+    from raven.agent import harness_capabilities
+    from raven.agent.loop import wiring
+    from raven.config.schema import PlaybookConfig
+
+    calls: list[bool] = []
+    monkeypatch.setattr(harness_capabilities, "validate", lambda: calls.append(True))
+
+    def build(config: PlaybookConfig) -> None:
+        AgentLoop(
+            provider=_Provider(),
+            workspace=tmp_path,
+            model="fake/default",
+            engine=EngineWiring(playbook_config=config),
+        )
+
+    build(PlaybookConfig(enabled=False))
+    assert calls == [], "a disabled feature never reads the catalogue"
+
+    monkeypatch.setattr(wiring, "is_subagent_process", lambda: True)
+    build(PlaybookConfig(enabled=True))
+    assert calls == [], "a sub-agent process leaves the report to its host"
+
+    monkeypatch.setattr(wiring, "is_subagent_process", lambda: False)
+    build(PlaybookConfig(enabled=True))
+    assert calls == [True], "the control: an enabled host does run the check"
 
 
 def test_both_graph_tools_are_handed_the_answer_route_predicate(tmp_path):

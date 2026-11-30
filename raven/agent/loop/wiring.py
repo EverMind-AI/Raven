@@ -1207,7 +1207,12 @@ class WiringMixin:
         from raven.playbook.agent_generator import HarnessResolution
 
         cfg = self._playbook_config
-        if cfg is None or not cfg.enabled or getattr(cfg, "agent_harness", "default") != "generate":
+        if (
+            cfg is None
+            or not cfg.enabled
+            or getattr(cfg, "agent_harness", "default") != "generate"
+            or self._harness_generation_off
+        ):
             return HarnessResolution()
         asked = getattr(req, "playbook_mode", None)
         mode = asked or getattr(cfg, "default_generation_mode", "task")
@@ -2166,6 +2171,21 @@ class WiringMixin:
         # the path both tools already unregister themselves down.
         if cfg is None or not cfg.enabled or is_subagent_process():
             return
+        # Asked once, here, rather than inside every turn's try. A broken file is
+        # a setup fault, and the catalogue is not generation's alone -- the
+        # runtime charter parser and the load-time spec validator read the same
+        # switches -- so the check belongs to the feature rather than to one mode.
+        try:
+            from raven.agent import harness_capabilities
+
+            harness_capabilities.validate()
+        except RuntimeError as exc:
+            self._harness_generation_off = True
+            logger.opt(exception=True).error(
+                "agent playbook: harness capability catalogue is unusable;"
+                " generated harnesses are disabled and stored ones may fail to load ({})",
+                exc,
+            )
         try:
             self._playbooks = self._build_playbook_runtime(cfg)
         except Exception:

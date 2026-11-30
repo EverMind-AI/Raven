@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 from loguru import logger
 from pydantic import ValidationError
 
 from raven.agent import harness_capabilities
+from raven.agent.subagent import charter
 from raven.agent.subagent.charter import parse
+from raven.playbook import agent_generator, agent_spec
 from raven.playbook.agent_generator import (
     _choice_profile,
     _persona_spec_from_args,
@@ -343,6 +347,21 @@ def test_a_non_boolean_switch_is_refused(tmp_path, monkeypatch) -> None:
         persona_tool(["worker"], ["read_file"])
 
 
+def test_capability_loader_refuses_a_catalogue_that_is_not_text(tmp_path, monkeypatch) -> None:
+    """A catalogue in another encoding is a broken file, not a crash.
+
+    ``UnicodeDecodeError`` is a ``ValueError`` and not one of the errors the
+    loader wraps, so it used to escape the loader's own contract: the caller
+    that catches the ``RuntimeError`` never saw it.
+    """
+    path = tmp_path / "not-text.json"
+    path.write_bytes(b'{"harnessGeneration": {"memory": "\xff\xfe"}}')
+    monkeypatch.setattr(harness_capabilities, "_PATH", path)
+
+    with pytest.raises(RuntimeError, match="invalid harness generation capability file"):
+        harness_capabilities.parameter_enabled("memory", "systemPrompt")
+
+
 def test_capability_loader_refuses_broken_and_undeclared_catalog_entries(tmp_path, monkeypatch) -> None:
     checked_in = json.loads(harness_capabilities._PATH.read_text(encoding="utf-8"))
 
@@ -377,6 +396,39 @@ def test_capability_loader_refuses_broken_and_undeclared_catalog_entries(tmp_pat
     point_at("unwired-parameter.json", unwired_parameter)
     with pytest.raises(RuntimeError, match="enabled but not wired: memory.parameters.temperature"):
         harness_capabilities.parameter_enabled("memory", "systemPrompt")
+
+
+def test_validate_loads_the_document_and_its_checks(tmp_path, monkeypatch) -> None:
+    """The up-front check is the same load the queries do, failures included."""
+    harness_capabilities.validate()
+
+    bad = tmp_path / "harness_generation.json"
+    bad.write_text("{", encoding="utf-8")
+    monkeypatch.setattr(harness_capabilities, "_PATH", bad)
+    with pytest.raises(RuntimeError, match="invalid harness generation capability file"):
+        harness_capabilities.validate()
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (("memory", "parameters", "items", "systemPrompt"), "memory.parameters.systemPrompt"),
+        (("action", "parameters", "items", "checksImpl"), "action.parameters.checksImpl"),
+        (("planning", "functions", "participant", "items", "advise"), "planning.functions.participant.advise"),
+    ],
+)
+def test_validate_refuses_missing_switches_at_startup(tmp_path, monkeypatch, path, expected) -> None:
+    document = json.loads(harness_capabilities._PATH.read_text(encoding="utf-8"))
+    section = document["harnessGeneration"]
+    for key in path[:-1]:
+        section = section[key]
+    del section[path[-1]]
+    catalogue = tmp_path / "harness_generation.json"
+    catalogue.write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.setattr(harness_capabilities, "_PATH", catalogue)
+
+    with pytest.raises(RuntimeError, match=re.escape(f"not declared: {expected}")):
+        harness_capabilities.validate()
 
 
 def test_enabling_an_unwired_catalog_item_fails_loudly(tmp_path, monkeypatch) -> None:
@@ -583,3 +635,399 @@ def test_disabling_one_function_removes_rejects_and_drops_only_that_function(tmp
     )
     assert charter is not None
     assert set(dict(charter.functions)) == {"intake", "salvage"}
+
+
+_QUERY_SOURCES = (
+    Path(agent_generator.__file__),
+    Path(agent_spec.__file__),
+    Path(charter.__file__),
+)
+_PARAMETER_QUERIES = {"parameter_enabled", "_parameter_enabled"}
+_FUNCTION_QUERIES = {"function_enabled", "_function_enabled"}
+
+
+def _literal_rows(node: ast.AST) -> list[tuple[str, ...]] | None:
+    """The rows of a table of string constants, or ``None`` if this is not one."""
+    if not isinstance(node, (ast.Tuple, ast.List)):
+        return None
+    rows: list[tuple[str, ...]] = []
+    for element in node.elts:
+        if not isinstance(element, (ast.Tuple, ast.List)):
+            return None
+        row: list[str] = []
+        for item in element.elts:
+            if not isinstance(item, ast.Constant) or not isinstance(item.value, str):
+                return None
+            row.append(item.value)
+        rows.append(tuple(row))
+    return rows
+
+
+def _clause_rows(node: ast.AST) -> list[tuple[str, ...]] | None:
+    """The rows a comprehension clause iterates over, or ``None`` if it is not a table of strings."""
+    rows = _literal_rows(node)
+    if rows is not None:
+        return rows
+    if not isinstance(node, (ast.Tuple, ast.List)):
+        return None
+    flat: list[tuple[str, ...]] = []
+    for element in node.elts:
+        if not isinstance(element, ast.Constant) or not isinstance(element.value, str):
+            return None
+        flat.append((element.value,))
+    return flat
+
+
+def _bound(node: ast.AST, env: dict[str, object]) -> object | None:
+    """What a name bound by this expression can be.
+
+    A string, a table of strings, or a lookup in one -- the three shapes a
+    capability query can take its arguments from.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Dict):
+        table: dict[str, str] = {}
+        for key, item in zip(node.keys, node.values):
+            if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                return None
+            if not (isinstance(item, ast.Constant) and isinstance(item.value, str)):
+                return None
+            table[key.value] = item.value
+        return table
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
+        source = env.get(node.func.value.id) if isinstance(node.func.value, ast.Name) else None
+        if isinstance(source, dict):
+            return ("get", source)
+    return None
+
+
+def _values(node: ast.AST, env: dict[str, object]) -> set[str] | None:
+    """The strings this argument can be, if it is one the scan can resolve."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, ast.Name):
+        bound = env.get(node.id)
+        if isinstance(bound, str):
+            return {bound}
+    return None
+
+
+def _table(node: ast.AST, env: dict[str, object]) -> dict[str, str] | None:
+    """The table this argument is looked up in, if it is looked up in one."""
+    if isinstance(node, ast.Name):
+        bound = env.get(node.id)
+        if isinstance(bound, tuple) and bound and bound[0] == "get":
+            return bound[1]
+    return None
+
+
+def _record(call: ast.Call, env: dict[str, object], parameters: set, functions: set) -> None:
+    """Read one capability query and write down what it asks for."""
+    name = call.func.id if isinstance(call.func, ast.Name) else ""
+    if name in _PARAMETER_QUERIES and len(call.args) == 2:
+        modules = _values(call.args[0], env)
+        switches = _values(call.args[1], env)
+        if modules and switches:
+            parameters.update((module, switch) for module in modules for switch in switches)
+        return
+    if name in _FUNCTION_QUERIES and len(call.args) == 3:
+        kinds = _values(call.args[1], env)
+        if not kinds:
+            return
+        table = _table(call.args[0], env)
+        if table is not None:
+            functions.update((module, kind, switch) for switch, module in table.items() for kind in kinds)
+            return
+        modules = _values(call.args[0], env)
+        switches = _values(call.args[2], env)
+        if modules and switches:
+            functions.update((module, kind, switch) for module in modules for kind in kinds for switch in switches)
+
+
+def _comprehension_bindings(
+    generators: list[ast.comprehension], env: dict[str, object], parameters: set, functions: set
+) -> list[dict[str, object]]:
+    """The environments a comprehension's element is read in, one per literal row.
+
+    Clauses are read in order, so a later iterable sees what an earlier target
+    bound. An iterable the scan cannot resolve leaves the environment it was
+    given, and the element then resolves only what came before it.
+    """
+    envs = [env]
+    for generator in generators:
+        targets = generator.target.elts if isinstance(generator.target, ast.Tuple) else [generator.target]
+        bound: list[dict[str, object]] = []
+        for current in envs:
+            _scan(generator.iter, current, parameters, functions)
+            rows = _clause_rows(generator.iter)
+            if rows is not None and all(isinstance(target, ast.Name) for target in targets):
+                for row in rows:
+                    inner = dict(current)
+                    for target, value in zip(targets, row):
+                        inner[target.id] = value
+                    _scan(generator.ifs, inner, parameters, functions)
+                    bound.append(inner)
+            else:
+                _scan(generator.ifs, current, parameters, functions)
+                bound.append(current)
+        envs = bound
+    return envs
+
+
+def _scan(node: ast.AST, env: dict[str, object], parameters: set, functions: set) -> None:
+    """Walk the source, resolving the capability queries it makes.
+
+    A loop or comprehension over a table of constants is walked once per row,
+    so a query in the body, element or ``if`` clauses is read with that row's
+    names; a query whose arguments come from data the scan cannot resolve is
+    left alone rather than guessed at.
+    """
+    if isinstance(node, list):
+        for item in node:
+            _scan(item, env, parameters, functions)
+        return
+    if isinstance(node, ast.For):
+        rows = _literal_rows(node.iter)
+        targets = node.target.elts if isinstance(node.target, ast.Tuple) else [node.target]
+        if rows is not None and all(isinstance(target, ast.Name) for target in targets):
+            for row in rows:
+                inner = dict(env)
+                for target, value in zip(targets, row):
+                    inner[target.id] = value
+                _scan(node.body, inner, parameters, functions)
+        else:
+            _scan(node.body, env, parameters, functions)
+        return
+    if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+        for inner in _comprehension_bindings(node.generators, env, parameters, functions):
+            _scan(node.elt, inner, parameters, functions)
+        return
+    if isinstance(node, ast.DictComp):
+        for inner in _comprehension_bindings(node.generators, env, parameters, functions):
+            _scan(node.key, inner, parameters, functions)
+            _scan(node.value, inner, parameters, functions)
+        return
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        _scan(node.body, dict(env), parameters, functions)
+        return
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+        bound = _bound(node.value, env)
+        if bound is not None:
+            env[node.targets[0].id] = bound
+    if isinstance(node, ast.Call):
+        _record(node, env, parameters, functions)
+    for child in ast.iter_child_nodes(node):
+        _scan(child, env, parameters, functions)
+
+
+def _query_sites() -> tuple[set[tuple[str, str]], set[tuple[str, str, str]]]:
+    """The switches the catalogue readers ask for, read out of their source.
+
+    Best effort: the modules are hand-listed and an unresolved query is
+    skipped; see the equality test below for the shapes that are read.
+    """
+    parameters: set[tuple[str, str]] = set()
+    functions: set[tuple[str, str, str]] = set()
+    for path in _QUERY_SOURCES:
+        _scan(ast.parse(path.read_text(encoding="utf-8")), {}, parameters, functions)
+    return parameters, functions
+
+
+def test_the_validated_switches_are_the_ones_the_catalogue_readers_ask_for() -> None:
+    """The list ``validate()`` checks is hand-written; the query sites are not.
+
+    Best effort by design. The scan reads three hand-listed modules and only
+    the shapes it can resolve: literal arguments, names bound to a string,
+    literal tables and lookups in them, ``for`` bodies, and comprehension
+    ``if`` clauses and elements over literal rows -- each clause bound in
+    order, the element read once per combination of bound rows. A query
+    written another way -- an attribute or aliased call, keyword arguments, a
+    conditional expression, a subscript of a table rather than a ``.get(...)``
+    lookup, a nested tuple or starred target, ``for``/``else``, an ``async
+    for``, a walrus binding, an annotated assignment, an iterable built by
+    ``enumerate(...)`` or another call rather than written as a literal
+    table, or any element or clause that depends on names such a shape binds
+    -- is skipped silently. Two shapes the walk reaches into are read rather
+    than skipped: a lambda body whose query arguments are written inline, and a
+    module-level table looked up through
+    ``.get(...)`` and bound to a name that then supplies the module argument
+    of a function query (``module = _TABLE.get(name); function_enabled(module,
+    "participant", name)``). The same lookup bound to a name that supplies a
+    *parameter* name is still skipped, because only a string resolves there.
+
+    One real query site is skipped today: ``agent_spec.py:183`` asks
+    ``function_enabled(module, "participant", name)`` while walking a tuple
+    whose rows carry ``set`` values (``_SeatPlaybook._enabled_fields_only``),
+    so the scan cannot bind ``module``/``name``. Its switches (``intake``,
+    ``advise``, ``salvage``) are also asked at sites the scan does resolve, so
+    the union below still equals the hand list; a switch added only in that
+    shape would escape this equality check and ``validate()`` would miss it.
+    The equality below therefore guards the common shapes; a miss is a gap in
+    this test, not a production fault, because the startup check itself is
+    driven by the hand-written list. Closing the gap would mean discovering
+    the reader modules by import and rejecting every unresolved query call, a
+    larger change than this fix.
+    """
+    parameters, functions = _query_sites()
+
+    assert parameters and functions, "the scan found no query sites; it has stopped reading them"
+    assert parameters == set(harness_capabilities._VALIDATED_PARAMETERS)
+    assert functions == set(harness_capabilities._VALIDATED_FUNCTIONS)
+
+
+_COMPREHENSION_QUERIES = """
+def _functions():
+    return {
+        name: {"type": "string"}
+        for module, name in (
+            ("memory", "intake"),
+            ("planning", "advise"),
+        )
+        if _function_enabled(module, "participant", name)
+    }
+
+
+def _parameters():
+    return {
+        name: {"type": "boolean"}
+        for name in ("systemPrompt", "stopWhen")
+        if _parameter_enabled("memory", name)
+    }
+"""
+
+
+def test_the_scan_reads_a_query_point_written_in_a_comprehension() -> None:
+    """A comprehension binds its own names; the scan has to bind them too.
+
+    The surface builds its schema with a dict comprehension, so a query in one
+    is read with names the scan never bound unless it binds the clause target.
+    """
+    parameters: set[tuple[str, str]] = set()
+    functions: set[tuple[str, str, str]] = set()
+
+    _scan(ast.parse(_COMPREHENSION_QUERIES), {}, parameters, functions)
+
+    assert parameters == {("memory", "systemPrompt"), ("memory", "stopWhen")}
+    assert functions == {
+        ("memory", "participant", "intake"),
+        ("planning", "participant", "advise"),
+    }
+
+
+_COMPREHENSION_ELEMENT_QUERIES = """
+def _parameters():
+    return [
+        _parameter_enabled(module, name)
+        for module, name in (
+            ("memory", "systemPrompt"),
+            ("capability", "tools"),
+        )
+    ]
+
+
+def _functions():
+    return {
+        name: _function_enabled(module, "participant", name)
+        for module, name in (
+            ("memory", "intake"),
+            ("planning", "advise"),
+        )
+    }
+"""
+
+
+def test_the_scan_reads_a_query_point_written_in_a_comprehension_element() -> None:
+    """The element is visited before the clause that binds the names it uses.
+
+    A list or dict built from the catalogue asks the same question whether the
+    query sits in the element or in the ``if`` clause; read with the outer
+    environment the element's names do not resolve and the switch goes unseen.
+    """
+    parameters: set[tuple[str, str]] = set()
+    functions: set[tuple[str, str, str]] = set()
+
+    _scan(ast.parse(_COMPREHENSION_ELEMENT_QUERIES), {}, parameters, functions)
+
+    assert parameters == {("memory", "systemPrompt"), ("capability", "tools")}
+    assert functions == {
+        ("memory", "participant", "intake"),
+        ("planning", "participant", "advise"),
+    }
+
+
+_LOOP_QUERIES = """
+def _seat_schema(properties):
+    for module, name, field in (
+        ("memory", "systemPrompt", "systemPrompt"),
+        ("capability", "tools", "tools"),
+    ):
+        if not _parameter_enabled(module, name):
+            properties.pop(field, None)
+"""
+
+
+def test_the_scan_reads_a_query_point_written_in_a_loop() -> None:
+    """A ``for`` over a table of constants binds its own names, one row at a time.
+
+    The surface drops disabled seat fields by walking such a table, so a query
+    in the loop body is read with names the scan never bound unless it binds
+    the loop target. Without that, every switch read only here goes unseen and
+    the up-front check stops covering it.
+    """
+    parameters: set[tuple[str, str]] = set()
+    functions: set[tuple[str, str, str]] = set()
+
+    _scan(ast.parse(_LOOP_QUERIES), {}, parameters, functions)
+
+    assert parameters == {("memory", "systemPrompt"), ("capability", "tools")}
+    assert not functions
+
+
+_STRING_BINDING_QUERIES = """
+def _schema():
+    switch = "systemPrompt"
+    return _parameter_enabled("memory", switch)
+"""
+
+
+def test_the_scan_reads_a_query_point_bound_to_a_string() -> None:
+    """A name can hold one switch name as well as a table row.
+
+    ``_bound`` promises this shape in its docstring; without the constant
+    branch the name stayed unresolved and the switch went unseen.
+    """
+    parameters: set[tuple[str, str]] = set()
+    functions: set[tuple[str, str, str]] = set()
+
+    _scan(ast.parse(_STRING_BINDING_QUERIES), {}, parameters, functions)
+
+    assert parameters == {("memory", "systemPrompt")}
+    assert not functions
+
+
+_TABLE_LOOKUP_QUERIES = """
+_MODULES = {"intake": "memory", "advise": "planning"}
+
+
+def _functions(function_name):
+    module = _MODULES.get(function_name)
+    return _function_enabled(module, "participant", function_name)
+"""
+
+
+def test_the_scan_reads_a_module_table_looked_up_through_get() -> None:
+    """A module-level table supplies the module argument of a function query.
+
+    ``_table`` resolves a name bound to a ``.get(...)`` lookup, which is the
+    shape the generated surface uses to pick a participant function's module.
+    The same lookup is not read when it supplies a parameter name instead: only
+    a string is resolved there, which the equality test above records.
+    """
+    parameters: set[tuple[str, str]] = set()
+    functions: set[tuple[str, str, str]] = set()
+
+    _scan(ast.parse(_TABLE_LOOKUP_QUERIES), {}, parameters, functions)
+
+    assert not parameters
+    assert functions == {("memory", "participant", "intake"), ("planning", "participant", "advise")}

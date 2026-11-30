@@ -231,6 +231,28 @@ def test_run_executes_by_name_with_kv_params(library, monkeypatch):
     assert _FakeRuntime.last.kwargs["executor"]._compose_prompt_mode is True
 
 
+def test_run_names_a_broken_capability_catalogue(library, monkeypatch):
+    """This path builds its own runtime and never enters the loop's startup check.
+
+    Without the check the fault would read only as "did not load; see the log
+    for the parse error", which names neither the catalogue nor the setup. The
+    command still runs: a playbook with no stored harness does not read it.
+    """
+    _write_md(library["user"], "mine", "the user one")
+    broken = library["user"].parent / "harness_generation.json"
+    broken.write_text("{", encoding="utf-8")
+    monkeypatch.setattr("raven.agent.harness_capabilities._PATH", broken)
+    monkeypatch.setattr("raven.agent.harness_capabilities._CACHE_KEY", None)
+    monkeypatch.setattr("raven.agent.harness_capabilities._CACHE_ROOT", None)
+    monkeypatch.setattr("raven.providers.factory.make_provider", lambda config: _FakeProvider())
+    monkeypatch.setattr("raven.playbook.PlaybookRuntime", _FakeRuntime)
+
+    r = runner.invoke(app, ["playbook", "run", "mine"])
+    assert r.exit_code == 0, r.output
+    assert "capability catalogue is unusable" in r.output
+    assert "invalid harness generation capability file" in r.output
+
+
 def test_run_takes_fills_for_a_field_the_playbook_left_blank(library, monkeypatch):
     """The CLI's answer to a playbook that expects values at run time.
 
