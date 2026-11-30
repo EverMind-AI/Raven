@@ -32,7 +32,8 @@ struct NavigationPolicy {
     }
 
     /// A click or redirect about to happen.
-    func action(for url: URL?, targetFrameIsNil: Bool, shouldPerformDownload: Bool) -> NavigationIntent {
+    func action(for url: URL?, targetFrameIsNil: Bool, targetFrameIsMainFrame: Bool,
+                shouldPerformDownload: Bool) -> NavigationIntent {
         guard let url else { return .allow }
         if url.scheme == "raven" {
             return url.host == "retry" ? .retry : .cancel
@@ -49,6 +50,10 @@ struct NavigationPolicy {
             if url.scheme == "http" || url.scheme == "https" { return .external }
             return .allow
         }
+        // A subframe is the page's own business. Treating its load like a
+        // main-frame navigation sent every embedded iframe to the system
+        // browser and left the frame itself blank.
+        if !targetFrameIsMainFrame { return .allow }
         if isLocal(url) { return .allow }
         if url.scheme == "http" || url.scheme == "https" { return .external }
         return .allow
@@ -87,6 +92,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var loadedPage = false
     private var lastReauth = Date.distantPast
     private var previewWindows: [NSWindow] = []
+    /// Preview web views that have finished a load of their own. One that has
+    /// not is a window created for a `window.open`, and may turn out to be a
+    /// download rather than a page.
+    private var committedPreviews = Set<ObjectIdentifier>()
+    /// Downloads started by an uncommitted preview window, keyed by download.
+    /// The window is closed when the download ends rather than when it starts.
+    private var previewDownloads: [ObjectIdentifier: WKWebView] = [:]
+    private var splashWatchdog: DispatchWorkItem?
 
     private let policy = NavigationPolicy(localHosts: ["127.0.0.1", "localhost", "::1"])
 
@@ -100,6 +113,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// A Dock click with no window up brings the main one back instead of
+    /// leaving the app alive with no way in.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { window.makeKeyAndOrderFront(nil) }
+        return true
+    }
 
     // MARK: - UI
 
@@ -143,8 +163,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
         for (title, action, key) in [
-            ("Undo", #selector(UndoManager.undo), "z"),
-            ("Redo", #selector(UndoManager.redo), "Z"),
+            // AppKit dispatches undo:/redo: down the responder chain; the
+            // UndoManager is not a responder, so the colon-less selectors
+            // these used to name left both items permanently disabled.
+            ("Undo", Selector(("undo:")), "z"),
+            ("Redo", Selector(("redo:")), "Z"),
             ("Cut", #selector(NSText.cut(_:)), "x"),
             ("Copy", #selector(NSText.copy(_:)), "c"),
             ("Paste", #selector(NSText.paste(_:)), "v"),
@@ -172,7 +195,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             defer: false
         )
         window.title = "Raven"
-        window.setFrameAutosaveName("RavenDesktopMainWindow")
+        // Restore first, then centre only a window that had no saved frame:
+        // an unconditional centre overwrote the restored origin and saved it
+        // back, so only the size survived a relaunch.
+        let autosave = "RavenDesktopMainWindow"
+        if !window.setFrameUsingName(autosave) { window.center() }
+        window.setFrameAutosaveName(autosave)
+        window.delegate = self
         window.minSize = NSSize(width: 880, height: 560)
         // The page's header band is the title bar in this window: it measures
         // the traffic-light row and drags the window (see page.css and
@@ -180,7 +209,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = false
-        window.center()
         window.isReleasedWhenClosed = false
 
         let config = WKWebViewConfiguration()
@@ -215,16 +243,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @objc private func reconnectAction() { reconnect() }
 
+    /// The web view the reader is looking at: a preview child when it is the
+    /// key window, the main page otherwise. Cmd-[ / Cmd-] used to navigate the
+    /// main page while the reader was inside a child.
+    private var activeWebView: WKWebView {
+        guard let key = NSApp.keyWindow, key !== window,
+              let child = key.contentView as? WKWebView else { return webView }
+        return child
+    }
+
     @objc private func goBack() {
-        if webView.canGoBack { webView.goBack() }
+        let active = activeWebView
+        if active.canGoBack { active.goBack() }
     }
 
     @objc private func goForward() {
-        if webView.canGoForward { webView.goForward() }
+        let active = activeWebView
+        if active.canGoForward { active.goForward() }
     }
 
     @objc private func reloadAction() {
-        if loadedPage { webView.reload() } else { reconnect() }
+        let active = activeWebView
+        if active !== webView {
+            active.reload()
+        } else if loadedPage {
+            active.reload()
+        } else {
+            reconnect()
+        }
     }
 
     private func reconnect() {
@@ -244,6 +290,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 }
             }
         }
+    }
+
+    /// The one URL a launcher printed, ignoring anything before it on stdout.
+    ///
+    /// stdout is the URL slot, but the CLI can emit a diagnostic there first
+    /// (a stale serve record is removed on the same path). Reading the whole
+    /// output as one URL turned a working launch into "did not start (exit 0)".
+    static func authURL(from output: String) -> URL? {
+        let lines = output.split(whereSeparator: { $0.isNewline })
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let line = lines.last,
+              let url = URL(string: line),
+              url.scheme == "http" || url.scheme == "https" else { return nil }
+        return url
     }
 
     private static func bootstrap() -> (url: URL?, error: String?) {
@@ -278,13 +339,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         task.waitUntilExit()
         try? errorHandle.close()
 
-        let text = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = String(data: data, encoding: .utf8) ?? ""
         let failure = (try? String(contentsOf: errorLog, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard task.terminationStatus == 0,
-              let url = URL(string: text),
-              url.scheme == "http" || url.scheme == "https" else {
+              let url = AppDelegate.authURL(from: text) else {
             let reason = failure.isEmpty
                 ? "The gateway did not start (exit \(task.terminationStatus)). See ~/.raven/web.log."
                 : failure
@@ -346,6 +405,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // MARK: - Splash
 
     private func showSplash(_ message: String) {
+        splashWatchdog?.cancel()
+        splashWatchdog = nil
         guard splash == nil, let content = window.contentView else { return }
         let view = NSVisualEffectView(frame: content.bounds)
         view.material = .windowBackground
@@ -379,8 +440,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func hideSplash() {
+        splashWatchdog?.cancel()
+        splashWatchdog = nil
         splash?.removeFromSuperview()
         splash = nil
+    }
+
+    /// A page that finishes loading but never posts `ready` is not the shell
+    /// page -- the gateway's `/auth` page is one. Keeping the opaque splash up
+    /// hides the page's own error, so lift it once the page has had its chance.
+    private func scheduleSplashWatchdog(after seconds: TimeInterval) {
+        guard splash != nil else { return }
+        // A later document replaces an earlier one's grace period: the sign-in
+        // page's short timer must not lift the splash while the page it
+        // redirected to is still booting.
+        splashWatchdog?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.hideSplash() }
+        splashWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     // MARK: - Status page
@@ -421,6 +498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let intent = policy.action(
             for: navigationAction.request.url,
             targetFrameIsNil: navigationAction.targetFrame == nil,
+            targetFrameIsMainFrame: navigationAction.targetFrame?.isMainFrame ?? false,
             shouldPerformDownload: navigationAction.shouldPerformDownload)
         switch intent {
         case .allow:
@@ -436,7 +514,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             // here would drop a request that delegate is about to answer.
             decisionHandler(.allow)
         case .retry:
-            reconnect()
+            // Only the main frame of the app's own window may restart it. An
+            // artifact in a preview frame must not drive the splash or the
+            // launcher just because it can navigate to a raven: URL.
+            if webView === self.webView, navigationAction.targetFrame?.isMainFrame == true {
+                reconnect()
+            }
             decisionHandler(.cancel)
         case .cancel:
             decisionHandler(.cancel)
@@ -456,10 +539,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         download.delegate = self
+        rememberPreviewDownload(download, in: webView)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         download.delegate = self
+        rememberPreviewDownload(download, in: webView)
     }
 
     // MARK: - WKDownloadDelegate
@@ -470,11 +555,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        closePreviewDownload(download)
         let alert = NSAlert()
         alert.messageText = "The download failed"
         alert.informativeText = error.localizedDescription
         alert.addButton(withTitle: "OK")
         alert.runModal()
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        closePreviewDownload(download)
     }
 
     /// Where a download lands: the reader's Downloads folder, under a name that
@@ -500,11 +590,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // A child window loading its file must not retitle the main one, and
         // must not count as "the page is up" for the reload shortcut.
-        guard webView === self.webView else { return }
+        guard webView === self.webView else {
+            committedPreviews.insert(ObjectIdentifier(webView))
+            return
+        }
         if let t = webView.title, !t.isEmpty, isLocal(webView.url) {
             window.title = t
             loadedPage = true
         }
+        // The sign-in handoff never posts `ready`; the shell page does.
+        let grace: TimeInterval = webView.url?.path == "/auth" ? 2.5 : 10
+        scheduleSplashWatchdog(after: grace)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -554,7 +650,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping ([URL]?) -> Void) {
         let panel = NSOpenPanel()
-        panel.canChooseFiles = true
+        // A `webkitdirectory` input asks for a directory; offering files too
+        // let the reader pick one, which WebKit then handed over as if it
+        // were the folder's contents.
+        panel.canChooseFiles = !parameters.allowsDirectories
         panel.canChooseDirectories = parameters.allowsDirectories
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         let attachTo = webView.window ?? window
@@ -578,10 +677,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             if url.scheme == "http" || url.scheme == "https" { NSWorkspace.shared.open(url) }
             return nil
         }
+        // A child is not the app's window. Without this it inherited the
+        // RavenShell token and the page applied shell-only splash/title band
+        // behaviour in a normal window, where nothing answers its messages.
+        configuration.applicationNameForUserAgent = "RavenPreview/1.0"
         let child = WKWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 720), configuration: configuration)
         child.navigationDelegate = self
         child.uiDelegate = self
         child.allowsMagnification = true
+        child.allowsBackForwardNavigationGestures = true
         child.autoresizingMask = [.width, .height]
 
         let panel = NSWindow(
@@ -607,10 +711,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    /// A child window the reader closed with its own button.
+    /// A `window.open` that turns out to be a file download never shows a page.
+    /// Remember the panel so it can be closed when the transfer ends: closing
+    /// it while the download is in flight can take the WKDownload with it.
+    private func rememberPreviewDownload(_ download: WKDownload, in webView: WKWebView) {
+        guard webView !== self.webView,
+              !committedPreviews.contains(ObjectIdentifier(webView)) else { return }
+        previewDownloads[ObjectIdentifier(download)] = webView
+    }
+
+    private func closePreviewDownload(_ download: WKDownload) {
+        guard let webView = previewDownloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.webViewDidClose(webView)
+        }
+    }
+
+    /// A child window the reader closed with its own button, or the main
+    /// window closing. The main window takes its previews with it: otherwise
+    /// one surviving preview keeps the app alive with no way back to the page.
     func windowWillClose(_ notification: Notification) {
-        guard let closed = notification.object as? NSWindow, closed !== window else { return }
+        guard let closed = notification.object as? NSWindow else { return }
+        if closed === window {
+            for panel in previewWindows { panel.close() }
+            previewWindows.removeAll()
+            committedPreviews.removeAll()
+            previewDownloads.removeAll()
+            return
+        }
         previewWindows.removeAll { $0 === closed }
+        if let child = closed.contentView as? WKWebView {
+            committedPreviews.remove(ObjectIdentifier(child))
+            previewDownloads = previewDownloads.filter { $0.value !== child }
+        }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
@@ -654,14 +787,28 @@ private func runSelfTest() -> Int32 {
 
     // A download click must never be a page navigation; that is the defect this
     // matrix exists for.
-    check("local download", p.action(for: local, targetFrameIsNil: false, shouldPerformDownload: true), .download)
-    check("external download", p.action(for: remote, targetFrameIsNil: false, shouldPerformDownload: true), .external)
-    check("page load", p.action(for: page, targetFrameIsNil: false, shouldPerformDownload: false), .allow)
-    check("external link", p.action(for: remote, targetFrameIsNil: false, shouldPerformDownload: false), .external)
-    check("new window local", p.action(for: page, targetFrameIsNil: true, shouldPerformDownload: false), .preview)
-    check("new window external", p.action(for: remote, targetFrameIsNil: true, shouldPerformDownload: false), .external)
-    check("retry", p.action(for: URL(string: "raven://retry")!, targetFrameIsNil: false, shouldPerformDownload: false), .retry)
-    check("other raven scheme", p.action(for: URL(string: "raven://elsewhere")!, targetFrameIsNil: false, shouldPerformDownload: false), .cancel)
+    check("local download", p.action(for: local, targetFrameIsNil: false, targetFrameIsMainFrame: true,
+                                      shouldPerformDownload: true), .download)
+    check("external download", p.action(for: remote, targetFrameIsNil: false, targetFrameIsMainFrame: true,
+                                        shouldPerformDownload: true), .external)
+    check("page load", p.action(for: page, targetFrameIsNil: false, targetFrameIsMainFrame: true,
+                                shouldPerformDownload: false), .allow)
+    check("external link", p.action(for: remote, targetFrameIsNil: false, targetFrameIsMainFrame: true,
+                                    shouldPerformDownload: false), .external)
+    check("new window local", p.action(for: page, targetFrameIsNil: true, targetFrameIsMainFrame: false,
+                                       shouldPerformDownload: false), .preview)
+    check("new window external", p.action(for: remote, targetFrameIsNil: true, targetFrameIsMainFrame: false,
+                                          shouldPerformDownload: false), .external)
+    check("retry", p.action(for: URL(string: "raven://retry")!, targetFrameIsNil: false,
+                            targetFrameIsMainFrame: true, shouldPerformDownload: false), .retry)
+    check("other raven scheme", p.action(for: URL(string: "raven://elsewhere")!, targetFrameIsNil: false,
+                                         targetFrameIsMainFrame: true, shouldPerformDownload: false), .cancel)
+    // A framed viewer's own content is not a link the reader clicked: sending
+    // it to the browser opened a tab per embedded frame and blanked the frame.
+    check("subframe page", p.action(for: page, targetFrameIsNil: false, targetFrameIsMainFrame: false,
+                                    shouldPerformDownload: false), .allow)
+    check("subframe external", p.action(for: URL(string: "https://example.com/embed")!, targetFrameIsNil: false,
+                                        targetFrameIsMainFrame: false, shouldPerformDownload: false), .allow)
 
     // Headers seen at response time: an attachment is still a download even
     // when the click did not say so.
@@ -690,6 +837,17 @@ private func runSelfTest() -> Int32 {
     }
     try? fm.removeItem(at: dir)
 
+    // stdout is the URL slot, but a diagnostic can precede it. Only the last
+    // non-empty line is the answer.
+    let mixed = "removing the stale record in /tmp/serve.json: pid 42 is no longer a raven process\n"
+        + "http://127.0.0.1:18793/auth#nonce\n"
+    if AppDelegate.authURL(from: mixed)?.absoluteString != "http://127.0.0.1:18793/auth#nonce" {
+        failures.append("authURL did not skip a diagnostic before the URL")
+    }
+    if AppDelegate.authURL(from: "No page is built.\n") != nil {
+        failures.append("authURL read a failure message as a URL")
+    }
+
     // File inputs are dead on macOS without this optional WKUIDelegate method,
     // and silence is the whole failure mode: nothing opens, nothing reports.
     let delegate = AppDelegate()
@@ -699,7 +857,7 @@ private func runSelfTest() -> Int32 {
     }
 
     if failures.isEmpty {
-        print("selftest: ok (12 policy cases, saveLocation, open-panel delegate)")
+        print("selftest: ok (14 policy cases, authURL, saveLocation, open-panel delegate)")
         return 0
     }
     for f in failures { print("selftest: FAIL \(f)") }

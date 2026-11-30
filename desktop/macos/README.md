@@ -37,9 +37,11 @@ bundle with a Developer ID.
 
 ## What the launcher does
 
-Finder launches apps with a short `PATH`, so the launcher adds `~/.local/bin`.
-It resolves the `raven` CLI from `PATH` (falling back to
-`~/.local/bin/raven`) and runs one command:
+Finder launches apps with a short `PATH`, so the launcher appends `~/.local/bin`
+and the Homebrew/system directories after the inherited `PATH`. Appending keeps
+a stale `~/.local/bin/raven` from shadowing the CLI the caller selected. It
+resolves the `raven` CLI from `PATH` (falling back to `~/.local/bin/raven`) and
+runs one command:
 
 ```sh
 raven web --print-url
@@ -50,6 +52,13 @@ starts a resident one, then prints the one-time `/auth#<nonce>` URL on stdout.
 Progress and errors go to stderr. The launcher never stops a gateway: an empty
 probe can mean "still booting", and stopping it there would kill the launch it
 was trying to join.
+
+A Finder or Dock launch starts in `/`. When a gateway already holds the instance
+lock, `raven web` needs a standalone `serve`, and `serve` refuses `/` as a
+session root because it contains the agent home. The launcher therefore moves to
+`${RAVEN_HOME:-$HOME/.raven}/tmp` -- the scratch root the workdir contract names
+-- before asking for the URL; a launch from a real project directory is left
+where it is.
 
 The app marks itself as `RavenShell` in the user agent and implements the
 frontend's small message bridge: the page lifts the native splash with `ready`,

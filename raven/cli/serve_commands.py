@@ -980,7 +980,10 @@ def _drop_stale_serve_state(recorded: int) -> None:
     message a later command prints has the removal as its explanation rather
     than a file having quietly vanished.
     """
-    typer.echo(f"removing the stale record in {_state_path()}: pid {recorded} is no longer a raven process")
+    typer.echo(
+        f"removing the stale record in {_state_path()}: pid {recorded} is no longer a raven process",
+        err=True,
+    )
     _state_path().unlink(missing_ok=True)
 
 

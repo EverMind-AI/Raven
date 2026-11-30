@@ -18,7 +18,12 @@ export function band(event: MouseEvent): boolean {
   const target = event.target as Element
   if (document.documentElement.dataset.shell !== '1' || event.button !== 0) return false
   if (!target.closest('.railtop, .top, .ws-top')) return false
-  return !target.closest('button, a, input, textarea, select, [role="link"], .grip')
+  /* `#title` is the rename target: a native drag here consumed the mouse-up,
+     so the click its handler needs never fired. */
+  return !target.closest(
+    'button, a, input, textarea, select, [role="link"], [role="button"], ' +
+      '[contenteditable]:not([contenteditable="false"]), #title, .grip',
+  )
 }
 
 function tell(type: 'drag' | 'zoom'): void {

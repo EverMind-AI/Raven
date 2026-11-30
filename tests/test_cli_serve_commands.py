@@ -915,6 +915,19 @@ class TestThePrintUrlMode:
         assert captured.out == ""
         assert "did not come up" in captured.err
 
+    def test_a_stale_record_notice_never_lands_in_the_url_slot(self, home: Path, capsys) -> None:
+        """The caller reads stdout as the URL; the removal notice is a diagnostic."""
+        state = serve_commands._state_path()
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text('{"port": 1, "token": "t", "pid": 4242}', encoding="utf-8")
+
+        serve_commands._drop_stale_serve_state(4242)
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "stale record" in captured.err
+        assert not state.exists()
+
     @pytest.mark.parametrize("other", [{"stop": True}, {"foreground": True}, {"supervise": True}])
     def test_it_refuses_to_be_another_mode(self, home: Path, a_built_page, monkeypatch, other: dict[str, bool]) -> None:
         touched: list[str] = []
@@ -2241,7 +2254,9 @@ class TestARecycledPid:
         assert serve_commands._read_serve_pid() is None
 
         assert not (home / "serve.json").exists()
-        assert "pid 222" in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert captured.out == "", "stdout is the URL slot on the --print-url path"
+        assert "pid 222" in captured.err
 
     def test_the_lock_holder_s_pid_is_read_as_its_own_page(self, home: Path, monkeypatch) -> None:
         from raven.gateway import lock as _gateway_lock

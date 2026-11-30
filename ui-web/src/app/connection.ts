@@ -21,7 +21,7 @@ import { gateway } from '../rpc/gateway'
 import { show as failureBar } from '../state/failureBar'
 import { open as upShade } from '../state/upgradeShade'
 import { hideSplash } from './splash'
-import { distMoved, upgradeKind, upMarkClear } from './updates'
+import { distMoved, upMarkClear, upMarkRead, upgradeInFlight, upgradeKind } from './updates'
 
 import type { ConnectionState, StateInfo } from '../rpc/transport'
 import type { UpgradeShade } from '../state/upgradeShade'
@@ -130,6 +130,51 @@ export function onReconnect(fn: () => void): () => void {
 let shade: UpgradeShade | null = null
 const dropShade = (): void => { if (shade) { shade.close(); shade = null } }
 
+/* The card this module raised, or one the upgrade watcher raised into the same
+   element; the module header names why `.upshade` is read at all. One read for
+   both callers (the reconnecting branch and the relaunch timer) so the page's
+   element survey keeps its single reach in this file. */
+const upgradeCardUp = (): boolean => Boolean(shade || document.querySelector('.upshade'))
+
+/* The transport's rejoin loop waits up to twenty minutes before it treats a
+   dead socket as an auth failure -- tuned for a browser tab left open against
+   a machine that may simply be off. The desktop shell is different: the
+   gateway is its own resident process, and bringing it back is the launcher's
+   job. So once a shell page has been reconnecting for this long and /health
+   says nothing is listening, ask the shell to redo the launch handshake
+   instead of sitting out the transport's patience. The probe keeps a gateway
+   that is only restarting -- or upgrading, which owns its own reload -- from
+   causing this one. */
+const SHELL_RELAUNCH_AFTER_MS = 60_000
+let relaunchTimer: ReturnType<typeof setTimeout> | null = null
+
+function disarmRelaunch(): void {
+  if (relaunchTimer !== null) {
+    clearTimeout(relaunchTimer)
+    relaunchTimer = null
+  }
+}
+
+function armRelaunch(): void {
+  if (!isShell() || relaunchTimer !== null) return
+  relaunchTimer = setTimeout(() => {
+    relaunchTimer = null
+    /* Only an upgrade actually running owns this outage. `upgradeKind() ===
+       'ver'` merely says a release is advertised -- the rail notice, set long
+       before anyone starts an upgrade -- and the card this module raises from
+       that notice is not a running upgrade either. The persisted marker covers
+       a resumed page, while this page's watcher may legitimately outlive that
+       marker's age limit as long as the helper keeps reporting progress. */
+    if (upMarkRead() || upgradeInFlight()) return
+    const stop = new AbortController()
+    const giveUp = setTimeout(() => stop.abort(), 3000)
+    fetch('/health', { cache: 'no-store', signal: stop.signal })
+      .then((r) => { if (!r.ok) askShellReauth() })
+      .catch(() => { askShellReauth() })
+      .finally(() => clearTimeout(giveUp))
+  }, SHELL_RELAUNCH_AFTER_MS)
+}
+
 /* The reconnect as the reader sees it. The transport says what it is doing;
    every line below is what the old rejoin loop painted while it did.
 
@@ -137,10 +182,12 @@ const dropShade = (): void => { if (shade) { shade.close(); shade = null } }
    drop itself and anything above it is a retry that came back empty. */
 export async function onConnectionState(state: ConnectionState, info?: StateInfo): Promise<void> {
   const attempt = (info && info.attempt) || 0
+  if (state !== 'reconnecting') disarmRelaunch()
   if (state === 'reconnecting' && attempt === 0) {
     // In the DOM, not a toast: a silent drop mid-turn reads as the model
     // hanging forever, which is exactly the bug report this line answers.
     try { transcriptStatus(t('gui.reconnecting')) } catch { /* pre-boot */ }
+    armRelaunch()
     return
   }
   if (state === 'reconnecting') {
@@ -163,10 +210,11 @@ export async function onConnectionState(state: ConnectionState, info?: StateInfo
        exactly the paths that had one. Every page-initiated upgrade reaches
        here: serve exits about a second after `system.upgrade` replies, and
        the close drives the socket into this rejoin. */
-    if (!shade && !document.querySelector('.upshade') && upgradeKind() === 'ver') {
+    if (!upgradeCardUp() && upgradeKind() === 'ver') {
       shade = upShade()
       shade.say(t('gui.upg.working'))
     }
+    armRelaunch()
     return
   }
   if (state === 'reconnected') {

@@ -50,9 +50,13 @@ export function appVersionSet(v: string): void {
 
 let upKind: UpKind | null = null
 let upLatest: string | null = null
+let runningUpgrades = 0
 
 /** Which notice is up, for the reconnect that has to explain itself. */
 export const upgradeKind = (): UpKind | null => upKind
+
+/** Whether a watcher on this page is still waiting for an upgrade to finish. */
+export const upgradeInFlight = (): boolean => runningUpgrades > 0
 
 /* The version the last notice named, retained here since `showUpNote` wrote
    it: the settings About row reads it to offer the upgrade, and it has to
@@ -270,6 +274,13 @@ export function describeStatus(s: UpStatus): { text: string; fraction: number | 
 
 export function watchUpgrade(shade: UpgradeShade, since?: number): void {
   const t0 = since || Date.now()
+  runningUpgrades += 1
+  let finished = false
+  const finish = (): void => {
+    if (finished) return
+    finished = true
+    runningUpgrades -= 1
+  }
   /* The ceiling counts time without progress, not the whole upgrade. A slow
      link can take longer than the ceiling to download a release, and giving up
      on one that is visibly still moving would be the wrong answer. But the
@@ -283,6 +294,7 @@ export function watchUpgrade(shade: UpgradeShade, since?: number): void {
   shade.say(t('gui.upg.working'))
   const tick = async (): Promise<void> => {
     if (Date.now() - (moved ?? t0) > UPG_CEILING_MS) {
+      finish()
       upMarkClear()
       shade.fail(t('gui.upg.failed'), t('gui.upg.gave_up'))
       return
@@ -298,6 +310,7 @@ export function watchUpgrade(shade: UpgradeShade, since?: number): void {
         /* The helper holds this until it has been read, then brings the old
            Raven back; without the card the page would reload onto it and the
            failed upgrade would read as one that did nothing. */
+        finish()
         upMarkClear()
         shade.fail(t('gui.upg.failed'), status.message || '')
         return
@@ -318,6 +331,7 @@ export function watchUpgrade(shade: UpgradeShade, since?: number): void {
       return
     }
     if (r.status === 401 || r.status === 403) {
+      finish()
       upMarkClear()
       shade.fail(t('gui.upg.reauth'), '')
       return
@@ -326,6 +340,7 @@ export function watchUpgrade(shade: UpgradeShade, since?: number): void {
       setTimeout(tick, 1500)
       return
     }
+    finish()
     upMarkClear()
     window.location.reload()
   }

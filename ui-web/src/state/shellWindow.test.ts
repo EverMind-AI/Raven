@@ -15,8 +15,10 @@ let posted: unknown[] = []
 
 function page(): void {
   document.body.innerHTML = [
-    '<div class="top"><span id="title">A session</span>',
+    '<div class="top"><h1 id="title">A session</h1>',
     '<button id="wsBtn">Workspace</button>',
+    '<span role="button" id="roleBtn">Action</span>',
+    '<span contenteditable="true" id="editor">Draft</span>',
     '<div class="grip" id="wsGrip"></div></div>',
     '<div class="railtop"><span id="wordmark">Raven</span></div>',
   ].join('')
@@ -48,8 +50,17 @@ describe('the shell window band', () => {
   it('asks the shell to drag the window when the band itself is grabbed', () => {
     page()
     asShell()
-    grab(document.getElementById('title')!)
+    grab(document.getElementById('wordmark')!)
     expect(posted).toEqual([{ type: 'drag' }])
+  })
+
+  /* The rename editor opens on this click. A native drag consumed the
+     mouse-up, so the click never fired and the title could not be renamed. */
+  it('leaves the conversation title to its click handler', () => {
+    page()
+    asShell()
+    grab(document.getElementById('title')!)
+    expect(posted).toEqual([])
   })
 
   it('asks it to zoom on a double-click in the band', () => {
@@ -65,6 +76,8 @@ describe('the shell window band', () => {
     page()
     asShell()
     grab(document.getElementById('wsBtn')!)
+    grab(document.getElementById('roleBtn')!)
+    grab(document.getElementById('editor')!)
     grab(document.getElementById('wsGrip')!)
     expect(posted).toEqual([])
   })
