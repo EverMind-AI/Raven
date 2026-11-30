@@ -97,6 +97,7 @@ def build_agent_loop(workspace: str | None = None, home: str | None = None, chan
 
     from raven.core.engine_stack import build_engine
     from raven.providers.auth import MissingCredentialsError
+    from raven.providers.error_hints import provider_error_hint
     from raven.rpc.errors import InternalError
 
     try:
@@ -109,7 +110,12 @@ def build_agent_loop(workspace: str | None = None, home: str | None = None, chan
         _logger.warning("rpc: provider not usable: {}", e.summary)
         raise InternalError(
             e.summary,
-            data={"reason": "missing_credentials", "provider": e.provider, "remedy": e.remedy},
+            data={
+                "reason": "missing_credentials",
+                "provider": e.provider,
+                "remedy": e.remedy,
+                "hint": provider_error_hint("auth", e.provider, surface="tui"),
+            },
         ) from e
     except (*_TUI_INIT_CRASH_TYPES, ValidationError) as e:
         from loguru import logger as _logger

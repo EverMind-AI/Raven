@@ -328,12 +328,14 @@ async def test_config_set_model_on_a_first_run_still_needs_the_key(fake_home: Pa
     cfg.mkdir(exist_ok=True)
     (cfg / "config.json").write_text(json.dumps({"providers": {"deepseek": {}}}), encoding="utf-8")
 
-    with pytest.raises(ModelNotAvailableError):
+    with pytest.raises(ModelNotAvailableError) as caught:
         await config_set(
             {"key": "model", "value": "deepseek-chat", "provider": "deepseek"},
             agent_loop_factory=_first_run_factory,
         )
 
+    assert "/model" in caught.value.data["hint"]
+    assert caught.value.data["remedy"]
     assert "agents" not in json.loads((cfg / "config.json").read_text())
 
 

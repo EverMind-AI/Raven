@@ -30,6 +30,7 @@ from loguru import logger
 
 from raven.core.config_stack import load_runtime_config
 from raven.providers.auth import MissingCredentialsError
+from raven.providers.error_hints import provider_error_hint
 from raven.providers.factory import make_provider
 from raven.providers.wire import stored_model_id
 from raven.rpc.errors import (
@@ -550,7 +551,12 @@ def _loop_or_none_on_first_run(
         if not _provider_has_credentials(provider):
             raise ModelNotAvailableError(
                 f"cannot build provider for model {model!r}",
-                data={"model": model, "provider": provider, "remedy": getattr(exc, "data", {}).get("remedy")},
+                data={
+                    "model": model,
+                    "provider": provider,
+                    "remedy": getattr(exc, "data", {}).get("remedy"),
+                    "hint": provider_error_hint("auth", provider, surface="tui"),
+                },
             ) from exc
         return None
 
@@ -631,7 +637,12 @@ def _set_model(
             # `cannot build provider ... error: "1"`.
             raise ModelNotAvailableError(
                 exc.summary,
-                data={"model": raw_value, "provider": exc.provider, "remedy": exc.remedy},
+                data={
+                    "model": raw_value,
+                    "provider": exc.provider,
+                    "remedy": exc.remedy,
+                    "hint": provider_error_hint("auth", exc.provider, surface="tui"),
+                },
             ) from exc
         except (SystemExit, RuntimeError, ValueError) as exc:
             raise ModelNotAvailableError(
