@@ -150,6 +150,28 @@ class TestLedger:
         assert ledger.align_forward(2, "turn") == 4, "the note is skipped, the next question is not"
         assert ledger.align_backward(3, "turn") == 0
 
+    def test_a_replayed_row_is_not_a_cut_from_its_parent(self) -> None:
+        """A row the history projection rebuilt from a parent's ``wire_after``
+        rides that parent. Both boundary modes keep the run together: a cut
+        between them opens a request in the middle of one turn's sent tail."""
+        from raven.utils.wire import WIRE_REPLAYED_MARK
+
+        messages = [
+            {"role": "user", "content": "q0"},
+            {"role": "assistant", "content": "", WIRE_REPLAYED_MARK: True},
+            {"role": "user", "content": "nudge", WIRE_REPLAYED_MARK: True},
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "q1"},
+        ]
+        ledger = MessageLedger(messages)
+
+        assert ledger.group_of(1) == frozenset({0, 1, 2})
+        assert ledger.group_of(2) == frozenset({0, 1, 2})
+        assert ledger.align_backward(2, "tool_pair") == 0
+        assert ledger.align_backward(2, "turn") == 0
+        assert ledger.align_forward(2, "tool_pair") == 3
+        assert ledger.align_forward(2, "turn") == 4
+
 
 # ---------------------------------------------------------------------------
 # Splitting into ranges
