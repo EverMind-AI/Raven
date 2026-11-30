@@ -745,12 +745,43 @@ def _record(call: ast.Call, env: dict[str, object], parameters: set, functions: 
             functions.update((module, kind, switch) for module in modules for kind in kinds for switch in switches)
 
 
+def _comprehension_bindings(
+    generators: list[ast.comprehension], env: dict[str, object], parameters: set, functions: set
+) -> list[dict[str, object]]:
+    """The environments a comprehension's element is read in, one per literal row.
+
+    Clauses are read in order, so a later iterable sees what an earlier target
+    bound. An iterable the scan cannot resolve leaves the environment it was
+    given, and the element then resolves only what came before it.
+    """
+    envs = [env]
+    for generator in generators:
+        targets = generator.target.elts if isinstance(generator.target, ast.Tuple) else [generator.target]
+        bound: list[dict[str, object]] = []
+        for current in envs:
+            _scan(generator.iter, current, parameters, functions)
+            rows = _clause_rows(generator.iter)
+            if rows is not None and all(isinstance(target, ast.Name) for target in targets):
+                for row in rows:
+                    inner = dict(current)
+                    for target, value in zip(targets, row):
+                        inner[target.id] = value
+                    _scan(generator.ifs, inner, parameters, functions)
+                    bound.append(inner)
+            else:
+                _scan(generator.ifs, current, parameters, functions)
+                bound.append(current)
+        envs = bound
+    return envs
+
+
 def _scan(node: ast.AST, env: dict[str, object], parameters: set, functions: set) -> None:
     """Walk the source, resolving the capability queries it makes.
 
-    A table of constants is walked once per row, so the query inside it is
-    read with that row's names; a query whose arguments come from data the
-    model supplies is left alone rather than guessed at.
+    A loop or comprehension over a table of constants is walked once per row,
+    so a query in the body, element or ``if`` clauses is read with that row's
+    names; a query whose arguments come from data the scan cannot resolve is
+    left alone rather than guessed at.
     """
     if isinstance(node, list):
         for item in node:
@@ -768,18 +799,14 @@ def _scan(node: ast.AST, env: dict[str, object], parameters: set, functions: set
         else:
             _scan(node.body, env, parameters, functions)
         return
-    if isinstance(node, ast.comprehension):
-        _scan(node.iter, env, parameters, functions)
-        rows = _clause_rows(node.iter)
-        targets = node.target.elts if isinstance(node.target, ast.Tuple) else [node.target]
-        if rows is not None and all(isinstance(target, ast.Name) for target in targets):
-            for row in rows:
-                inner = dict(env)
-                for target, value in zip(targets, row):
-                    inner[target.id] = value
-                _scan(node.ifs, inner, parameters, functions)
-        else:
-            _scan(node.ifs, env, parameters, functions)
+    if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+        for inner in _comprehension_bindings(node.generators, env, parameters, functions):
+            _scan(node.elt, inner, parameters, functions)
+        return
+    if isinstance(node, ast.DictComp):
+        for inner in _comprehension_bindings(node.generators, env, parameters, functions):
+            _scan(node.key, inner, parameters, functions)
+            _scan(node.value, inner, parameters, functions)
         return
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         _scan(node.body, dict(env), parameters, functions)
@@ -812,17 +839,20 @@ def test_the_validated_switches_are_the_ones_the_catalogue_readers_ask_for() -> 
 
     Best effort by design. The scan reads three hand-listed modules and only
     the shapes it can resolve: literal arguments, names bound to a string,
-    literal tables and lookups in them, ``for`` bodies and comprehension
-    ``if`` clauses over literal rows. A query written another way -- an
-    attribute or aliased call, keyword arguments, a conditional or lambda, a
-    table held in a module-level name, a nested tuple target, a comprehension
-    element, ``for``/``else``, a walrus binding, ``*args``, an annotated
-    assignment, or ``enumerate(...)`` -- is skipped silently. The equality
-    below therefore guards the common shapes; a miss is a gap in this test,
-    not a production fault, because the startup check itself is driven by the
-    hand-written list. Closing the gap would mean discovering the reader
-    modules by import and rejecting every unresolved query call, a larger
-    change than this fix.
+    literal tables and lookups in them, ``for`` bodies, and comprehension
+    ``if`` clauses and elements over literal rows -- each clause bound in
+    order, the element read once per combination of bound rows. A query
+    written another way -- an attribute or aliased call, keyword arguments, a
+    conditional or lambda, a table held in a module-level name, a nested
+    tuple or starred target, ``for``/``else``, an ``async for``, a walrus
+    binding, an annotated assignment, an iterable built by ``enumerate(...)``
+    or another call rather than written as a literal table, or any element or
+    clause that depends on names such a shape binds -- is skipped silently.
+    The equality below therefore guards the common shapes; a miss is a gap in
+    this test, not a production fault, because the startup check itself is
+    driven by the hand-written list. Closing the gap would mean discovering
+    the reader modules by import and rejecting every unresolved query call, a
+    larger change than this fix.
     """
     parameters, functions = _query_sites()
 
@@ -864,6 +894,47 @@ def test_the_scan_reads_a_query_point_written_in_a_comprehension() -> None:
     _scan(ast.parse(_COMPREHENSION_QUERIES), {}, parameters, functions)
 
     assert parameters == {("memory", "systemPrompt"), ("memory", "stopWhen")}
+    assert functions == {
+        ("memory", "participant", "intake"),
+        ("planning", "participant", "advise"),
+    }
+
+
+_COMPREHENSION_ELEMENT_QUERIES = """
+def _parameters():
+    return [
+        _parameter_enabled(module, name)
+        for module, name in (
+            ("memory", "systemPrompt"),
+            ("capability", "tools"),
+        )
+    ]
+
+
+def _functions():
+    return {
+        name: _function_enabled(module, "participant", name)
+        for module, name in (
+            ("memory", "intake"),
+            ("planning", "advise"),
+        )
+    }
+"""
+
+
+def test_the_scan_reads_a_query_point_written_in_a_comprehension_element() -> None:
+    """The element is visited before the clause that binds the names it uses.
+
+    A list or dict built from the catalogue asks the same question whether the
+    query sits in the element or in the ``if`` clause; read with the outer
+    environment the element's names do not resolve and the switch goes unseen.
+    """
+    parameters: set[tuple[str, str]] = set()
+    functions: set[tuple[str, str, str]] = set()
+
+    _scan(ast.parse(_COMPREHENSION_ELEMENT_QUERIES), {}, parameters, functions)
+
+    assert parameters == {("memory", "systemPrompt"), ("capability", "tools")}
     assert functions == {
         ("memory", "participant", "intake"),
         ("planning", "participant", "advise"),
