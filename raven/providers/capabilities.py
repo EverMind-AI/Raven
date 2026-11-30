@@ -278,9 +278,31 @@ def _gateway_route(model: str) -> str:
 ATTACHED_IMAGE_POINTER = " attached to the following message"
 """The pointer the transport branch of :func:`image_placeholder_text` appends.
 
-The replay reads it back to remove the pointer from a tool body whose carrier is
-not sent to a blind model; one constant keeps the two ends from drifting.
+The replay matches the whole notice (:func:`attached_image_notice`) it belongs
+to; one constant keeps the two ends from drifting.
 """
+
+ATTACHED_IMAGE_TRAILER = " — this endpoint cannot carry images in a tool result"
+"""What follows :data:`ATTACHED_IMAGE_POINTER`: why the picture did not ride in ``role="tool"``."""
+
+
+def attached_image_notice(images: int) -> str:
+    """The complete bracketed notice a tool body carries when its pictures follow in a user message."""
+    noun = "image" if images == 1 else "images"
+    return f"[{images} {noun}{ATTACHED_IMAGE_POINTER}{ATTACHED_IMAGE_TRAILER}]"
+
+
+def blind_image_note(images: int, *, describe_tool: str | None = None) -> str:
+    """The complete bracketed notice for pictures a blind model is never sent.
+
+    ``describe_tool`` names the tool that can read the picture for the model; the
+    replay, which has no registry, calls this without one and the note then says
+    only that a picture exists. The wording is shared so a model moved from a
+    vision model to a blind one reads one sentence, not two.
+    """
+    noun = "image" if images == 1 else "images"
+    hint = f"; use the {describe_tool} tool to read the file" if describe_tool else ""
+    return f"[{images} {noun} not shown — you cannot see images directly{hint}]"
 
 
 def image_placeholder_text(
@@ -325,12 +347,9 @@ def image_placeholder_text(
         texts = [lead, *texts]
     body = "\n".join(t for t in texts if t)
     if images:
-        noun = "image" if images == 1 else "images"
-        if blind:
-            hint = f"; use the {describe_tool} tool to read the file" if describe_tool else ""
-            body += f"\n[{images} {noun} not shown — you cannot see images directly{hint}]"
-        else:
-            body += f"\n[{images} {noun}{ATTACHED_IMAGE_POINTER} — this endpoint cannot carry images in a tool result]"
+        body += "\n" + (
+            blind_image_note(images, describe_tool=describe_tool) if blind else attached_image_notice(images)
+        )
     return body.strip()
 
 

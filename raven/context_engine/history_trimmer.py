@@ -22,6 +22,7 @@ the strategy builder's own concern, not this module's.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -29,7 +30,12 @@ from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY
 from raven.context_engine.runtime_context import PROVIDER_MESSAGE_KEYS, WIRE_AFTER_FIELD, replayed_content
 from raven.contracts.llm_provider import LLMProvider
 from raven.providers.binding import ModelBinding, active_window, resolve
-from raven.providers.capabilities import ATTACHED_IMAGE_POINTER, replay_gates
+from raven.providers.capabilities import (
+    ATTACHED_IMAGE_POINTER,
+    ATTACHED_IMAGE_TRAILER,
+    blind_image_note,
+    replay_gates,
+)
 from raven.utils.tokens import estimate_prompt_tokens_chain, reuse_prompt_tokenization
 from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD, WIRE_IMAGE_PROVENANCE_FIELD, WIRE_REPLAYED_MARK
 
@@ -79,30 +85,28 @@ def _replayed_wire_row(
     return row
 
 
-def _has_attached_carrier(extra: Any) -> bool:
-    """Whether this row's ``wire_after`` holds a picture carrier."""
-    return isinstance(extra, list) and any(
-        isinstance(row, dict) and row.get(WIRE_ATTACHED_IMAGE_FIELD) for row in extra
-    )
+_ATTACHED_IMAGE_NOTICE = re.compile(
+    r"\[(?P<count>\d+) images?" + re.escape(ATTACHED_IMAGE_POINTER + ATTACHED_IMAGE_TRAILER) + r"\]"
+)
+"""The complete notice :func:`attached_image_notice` writes, its count included.
+
+The replay matches this whole bracketed line, never the bare pointer phrase: a
+tool body that happens to contain "attached to the following message" is the
+tool's own text and names no carrier.
+"""
 
 
 def _blind_carrier_text(text: str) -> str:
-    """A tool body whose carrier will not be sent, with the pointer to it removed.
+    """A tool body whose carrier will not be sent, with its notice replaced.
 
-    The live text names a picture that follows in a user message because the
-    receiving transport could not put one in ``role="tool"``. A blind model is
-    not sent that message, so leaving the pointer would have it look for
-    something that is not there. The picture's own line keeps its count.
+    Runs on the row that wrote the notice -- the tool result whose pictures
+    followed -- not on the row the carrier rides. A batch can hold several such
+    results and the carrier rides its last kept row, so the two are not the same
+    row. A blind model is not sent that message, so leaving the notice would
+    have it look for something that is not there. Only the complete notice is
+    rewritten; a body that merely mentions the phrase is left whole.
     """
-    marker = ATTACHED_IMAGE_POINTER
-    if marker not in text:
-        return text
-    parts = text.split(marker)
-    out = parts[0]
-    for tail in parts[1:]:
-        end = tail.find("]")
-        out += " not shown: this model cannot see images" + (tail[end:] if end >= 0 else marker + tail)
-    return out
+    return _ATTACHED_IMAGE_NOTICE.sub(lambda match: blind_image_note(int(match.group("count"))), text)
 
 
 def _tool_parents(messages: list[dict[str, Any]]) -> dict[int, int]:
@@ -290,11 +294,7 @@ class HistoryTrimmer:
                         can_see_images=can_see_images,
                         tool_images_ok=tool_images_ok,
                     )
-                    if (
-                        not can_see_images
-                        and isinstance(clean["content"], str)
-                        and _has_attached_carrier(messages[mid].get(WIRE_AFTER_FIELD))
-                    ):
+                    if not can_see_images and isinstance(clean["content"], str):
                         clean["content"] = _blind_carrier_text(clean["content"])
                 if messages[mid].get(STORED_MID_TURN_KEY):
                     clean[STORED_MID_TURN_KEY] = True

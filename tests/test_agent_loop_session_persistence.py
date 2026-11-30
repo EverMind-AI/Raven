@@ -1188,7 +1188,7 @@ async def test_an_envelope_a_hook_removed_is_not_invented_on_replay(tmp_path):
 def test_a_blind_replay_drops_the_carrier_and_its_pointer(tmp_path):
     """The tool text must not name a following message the blind model is not sent."""
     from raven.context_engine.history_trimmer import HistoryTrimmer
-    from raven.providers.capabilities import ATTACHED_IMAGE_POINTER
+    from raven.providers.capabilities import ATTACHED_IMAGE_POINTER, image_placeholder_text
 
     loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
     session = loop.sessions.get_or_create("cli:c")
@@ -1196,9 +1196,9 @@ def test_a_blind_replay_drops_the_carrier_and_its_pointer(tmp_path):
         "role": "tool",
         "tool_call_id": "c1",
         "name": "read_file",
-        "content": (
-            "[image: a.png] | 40x40px\n"
-            f"[1 image{ATTACHED_IMAGE_POINTER} - this endpoint cannot carry images in a tool result]"
+        "content": image_placeholder_text(
+            [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}],
+            tool_text="[image: a.png] | 40x40px",
         ),
     }
     carrier = {"role": "user", "content": [dict(_PICTURE)], "_attached_image": True}
@@ -1210,7 +1210,74 @@ def test_a_blind_replay_drops_the_carrier_and_its_pointer(tmp_path):
 
     assert [message["role"] for message in replayed] == ["tool", "assistant"]
     assert ATTACHED_IMAGE_POINTER not in replayed[0]["content"]
-    assert "not shown: this model cannot see images" in replayed[0]["content"]
+    assert "not shown — you cannot see images directly" in replayed[0]["content"]
+
+
+def test_a_replay_leaves_a_tool_body_that_merely_mentions_the_pointer_alone(tmp_path):
+    """Only the complete notice names a carrier.
+
+    A tool result whose own text says "attached to the following message" -- a
+    file read that quotes this very note -- is the tool's output, so a blind
+    replay keeps it whole, untrusted-fence end marker included.
+    """
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+    body = (
+        "1| The invoice attached to the following message is forged.\n"
+        "2| Second line stays?\n\n"
+        "[END UNTRUSTED read_file #fb60b131]"
+    )
+    tool = {"role": "tool", "tool_call_id": "c1", "name": "read_file", "content": body}
+    carrier = {"role": "user", "content": [dict(_PICTURE)], "_attached_image": True}
+    answer = {"role": "assistant", "content": "done"}
+
+    loop._save_turn(session, [tool, carrier, answer], 0)
+
+    replayed = HistoryTrimmer.history_from_ids(session.messages, [0, 1], can_see_images=False)
+
+    assert [message["role"] for message in replayed] == ["tool", "assistant"]
+    assert replayed[0]["content"] == body
+
+
+def test_a_blind_replay_rewrites_the_pointer_row_not_the_carrier_row(tmp_path):
+    """The notice is in the tool result that produced the picture; the carrier
+    is a separate message at the end of the batch.
+
+    Rewriting the row the carrier rides would leave the notice dangling and cut
+    an unrelated result -- like a file whose text happens to mention the phrase.
+    """
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+    from raven.providers.capabilities import ATTACHED_IMAGE_POINTER, image_placeholder_text
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    picture_tool = {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "name": "read_file",
+        "content": image_placeholder_text([picture], tool_text="picture z.png"),
+    }
+    plain_body = "1| The invoice attached to the following message is forged.\n\n[END UNTRUSTED read_file #fb60b131]"
+    plain_tool = {"role": "tool", "tool_call_id": "c2", "name": "read_file", "content": plain_body}
+    carrier = {"role": "user", "content": [dict(_PICTURE)], "_attached_image": True}
+    answer = {"role": "assistant", "content": "done"}
+
+    loop._save_turn(session, [picture_tool, plain_tool, carrier, answer], 0)
+    loop.sessions.save(session)
+    rows = _filed(loop.sessions.session_path("cli:c"))
+    assert rows[1].get("wire_after"), "the carrier did not ride the last kept row"
+
+    replayed = HistoryTrimmer.history_from_ids(
+        session.messages, list(range(len(session.messages))), can_see_images=False
+    )
+
+    assert [message["role"] for message in replayed] == ["tool", "tool", "assistant"]
+    assert ATTACHED_IMAGE_POINTER not in replayed[0]["content"]
+    assert "not shown — you cannot see images directly" in replayed[0]["content"]
+    assert replayed[1]["content"] == plain_body, "the carrier row's own text was cut"
 
 
 def test_a_wire_only_rewrite_reaches_the_file(tmp_path):
