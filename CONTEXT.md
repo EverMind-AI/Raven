@@ -1425,17 +1425,23 @@ turn failed on -- a model call the loop gave up on, by its category
 reply Empty-Response Recovery could not mend, or was switched off and so never tried to
 mend, by its `ReplyKind` in lower case (`empty`, `thinking_only`, `truncated`, ...). With
 recovery off the loop takes an empty reply at its word, the caller fails the turn on it, and
-the record still says `error`. The same values reach the `LoopOutcome` its caller reads,
-the `turn_end` record a terminal hook reads, and -- written once, from the turn's last
-attempt -- the `session.turn` span (`turn.stopped_by`, `turn.failure`), so the Trajectory
-Entry of that turn carries them in its `meta` and a Main-line Turn's `trajectory.turns` row
-carries each one when the turn had it, which is what the export page's picker says on the
-row. A turn whose loop itself raised (a crash or a cancel) has none of this: only the
-`turn_ended` marker says how it ended. A turn the loop failed is filed with that marker too,
-and carries both: the marker keeps the failure in text, the record in names.
+the record still says `error`. A budget or the host's report request that ends the turn
+instead is what gets recorded, by `stopped_by` alone. The same values reach the `LoopOutcome`
+its caller reads, the `turn_end` record a terminal hook reads, and -- written once, from the
+turn's last attempt -- the `session.turn` span (`turn.stopped_by`, `turn.failure`), so the
+Trajectory Entry of that turn carries them in its `meta` and a Main-line Turn's
+`trajectory.turns` row carries each one when the turn had it, which is what the export page's
+picker says on the row. The span carries the loop's own account. A turn whose loop was
+cancelled before it returned, or raised, has none of it: the path it leaves by files the
+`turn_ended` marker that alone says how it ended. A turn the loop failed goes the same way
+and carries both -- the marker keeps the failure in text, the record in names -- unless a
+terminal hook salvaged an answer: that turn is delivered with `failure` still named and no
+marker, so the export page says `Failed` beside the reply the hook wrote. A turn cancelled
+after its loop returned, as its reply was sent, keeps what the loop recorded and files no
+marker.
 _Avoid_: reading it as the Stop Reason, which is what Raven reports over ACP for a turn, or
-as the `turn_ended` marker, which is filed for every failed or cancelled turn and says how
-it ended in text rather than in names.
+as the `turn_ended` marker, which is filed only when the turn raises before its reply is
+saved, and says how it ended in text rather than in names.
 
 **OriginPools**:
 Per-origin concurrency gates: a `USER` pool, a `system` pool for proactive origins

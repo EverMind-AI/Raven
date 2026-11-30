@@ -1458,7 +1458,9 @@ class TurnPathMixin:
         The loop takes it at its word and the caller fails the turn on it, so
         it is named as the failure recovery would have reported had it been
         on: the name is the failure's, not the configuration's. A reply a tool
-        answered for is not a failure -- the delivery was the answer.
+        answered for is not a failure -- the delivery was the answer. A turn a
+        budget or the host's request then ends is recorded by that instead:
+        the exhaustion path clears what is named here.
         """
         if text is not None:
             return status, None
@@ -3501,6 +3503,9 @@ class TurnPathMixin:
             #      canned apology. Synthesis falls back to a static message
             #      internally if the call fails, so the turn never ends empty.
             status = "completed" if reporting else "interrupted"
+            # The budget or the host's request ended the turn, not the reply it was
+            # holding when the room ran out: that reply is not a failure of its own.
+            failure = None
             # The wrap-up is the turn's last reply, so it may be a Silence Marker as an
             # answer may: its stream is held back as the answering call's is, and a
             # marker ends the turn silent.

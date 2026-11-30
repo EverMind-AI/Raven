@@ -24,19 +24,19 @@ const WHY: Record<string, string> = {
    code for any other, because the gateway's vocabulary may grow before this
    table does. A failed turn is named by what it failed on, in the gateway's
    own word. */
-const STOPPED: Record<string, string> = {
-  iteration_cap: 'gui.export.stopped.iteration_cap',
-  wall_clock: 'gui.export.stopped.wall_clock',
-  stalled_tool: 'gui.export.stopped.stalled_tool',
-  report_now: 'gui.export.stopped.report_now',
-  action_blocked: 'gui.export.stopped.action_blocked',
-}
+const STOPPED = new Map<string, string>([
+  ['iteration_cap', 'gui.export.stopped.iteration_cap'],
+  ['wall_clock', 'gui.export.stopped.wall_clock'],
+  ['stalled_tool', 'gui.export.stopped.stalled_tool'],
+  ['report_now', 'gui.export.stopped.report_now'],
+  ['action_blocked', 'gui.export.stopped.action_blocked'],
+])
 
 /** How the turn ended, when something other than the model ended it; null otherwise. */
 function ended(turn: Pick<ExportTurn, 'failure' | 'stopped_by'>): string | null {
-  if (turn.failure) return t('gui.export.failed', { code: turn.failure })
+  if (turn.failure) return t('gui.export.turn_failed', { code: turn.failure })
   if (!turn.stopped_by) return null
-  const key = STOPPED[turn.stopped_by]
+  const key = STOPPED.get(turn.stopped_by)
   return key ? t(key) : turn.stopped_by
 }
 

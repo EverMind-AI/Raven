@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { resetTranslator, setTranslator } from '../../i18n/t'
+import catalogue from '../../../../i18n/messages.json'
+import { resetTranslator, setCode, setTranslator } from '../../i18n/t'
 import { RpcError } from '../../rpc/transport'
 import * as confirm from '../../state/confirm'
 import { resetSources, setSources } from '../../state/sources'
@@ -136,17 +137,54 @@ describe('the export wizard', () => {
       { ...turn(2), failure: 'rate_limit' },
       turn(3),
       { ...turn(4), stopped_by: 'a_code_this_page_has_no_word_for' },
+      { ...turn(5), stopped_by: 'constructor' },
     ]
     await show()
     const rows = [...document.querySelectorAll('.export-list .export-turn')]
     expect(rows.map((row) => row.querySelector('.export-ended')?.textContent ?? null)).toEqual([
       'gui.export.stopped.wall_clock',
-      'gui.export.failed:{"code":"rate_limit"}',
+      'gui.export.turn_failed:{"code":"rate_limit"}',
       null,
       'a_code_this_page_has_no_word_for',
+      'constructor',
     ])
     const boxes = [...document.querySelectorAll<HTMLInputElement>('.export-turn input')]
-    expect(boxes.map((box) => box.disabled)).toEqual([false, false, false, false])
+    expect(boxes.map((box) => box.disabled)).toEqual([false, false, false, false, false])
+  })
+
+  it('names a failed turn by its code in the catalogue\'s own words, in both languages', async () => {
+    /* The case above asserts on keys. This one reads the real catalogue, because a key
+       that names an entry with another placeholder, or that the catalogue holds twice,
+       passes that one and shows a placeholder here. The English stop sentences are
+       asserted as words rather than read back from the catalogue, so a sentence that
+       names the wrong limit is caught. The Chinese words are read from the catalogue the
+       way t() fills them, not spelled in this file. */
+    turns = [
+      { ...turn(1), failure: 'rate_limit' },
+      { ...turn(2), stopped_by: 'wall_clock' },
+      { ...turn(3), stopped_by: 'iteration_cap' },
+      turn(4),
+    ]
+    resetTranslator()
+    const tags = (): Array<string | null> =>
+      [...document.querySelectorAll('.export-list .export-turn')].map((row) => row.querySelector('.export-ended')?.textContent ?? null)
+    await show()
+    expect(tags()).toEqual(['Failed: rate_limit', 'Stopped by its time limit', 'Stopped at its iteration limit', null])
+    cleanup()
+    store._resetForTests()
+    setCode('zh')
+    try {
+      await show()
+      const zh = (key: string): string => String((catalogue.ui as Record<string, { zh?: string }>)[key]?.zh).replace('{code}', 'rate_limit')
+      expect(tags()).toEqual([zh('gui.export.turn_failed'), zh('gui.export.stopped.wall_clock'), zh('gui.export.stopped.iteration_cap'), null])
+      /* The expectation above is read from the catalogue, so a failed-turn template that lost
+         its placeholder would still match: the page and the expectation would say the same
+         words without the code. The code is therefore required here by name. */
+      for (const tag of tags()) expect(tag === null || !/\{\w+\}/.test(tag)).toBe(true)
+      expect(tags()[0]).toContain('rate_limit')
+    } finally {
+      setCode('en')
+    }
   })
 
   it('suggests a name, warns that nothing is redacted, and exports under the typed name', async () => {

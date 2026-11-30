@@ -348,8 +348,10 @@ class LoopOutcome:
     ``server``, ...); a reply Empty-Response Recovery could not mend -- or was
     switched off and so never tried to, the caller then failing the turn --
     by its ``ReplyKind`` in lower case (``empty``, ``thinking_only``,
-    ``truncated``, ...). ``error`` stays the sentence a reader is shown; this
-    is the word a program branches on.
+    ``truncated``, ...). A turn that a budget or the host's report request
+    then ends is not named either: ``stopped_by`` says what ended it.
+    ``error`` stays the sentence a reader is shown; this is the word a
+    program branches on.
     """
 
     status: str = "completed"  # "completed" | "interrupted" | "error"

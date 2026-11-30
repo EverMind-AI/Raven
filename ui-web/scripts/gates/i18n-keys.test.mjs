@@ -171,6 +171,43 @@ function referenced() {
   return { keys, byNamespace }
 }
 
+/* The keys of the "ui" table that the catalogue text holds more than once. JSON.parse
+   cannot answer this, since it keeps only the last entry under a key. So the text is
+   walked with the two things a parser knows and a look at the lines does not: whether a
+   character is inside a string, and how deep it sits. A key is a string that a colon
+   follows, and the layout of the file and the spelling of the key, escapes included,
+   cannot then hide a second entry. */
+const doubledUiKeys = (text) => {
+  const counts = new Map()
+  let depth = 0
+  let table = null
+  let closed = null
+  for (let at = 0; at < text.length; at += 1) {
+    const ch = text[at]
+    if (closed !== null) {
+      if (ch === ':') {
+        if (depth === 1) table = closed
+        else if (depth === 2 && table === 'ui') counts.set(closed, (counts.get(closed) ?? 0) + 1)
+        closed = null
+        continue
+      }
+      if (/\s/.test(ch)) continue
+      closed = null
+    }
+    if (ch === '"') {
+      let end = at + 1
+      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1
+      closed = JSON.parse(text.slice(at, end + 1))
+      at = end
+    } else if (ch === '{' || ch === '[') {
+      depth += 1
+    } else if (ch === '}' || ch === ']') {
+      depth -= 1
+    }
+  }
+  return [...counts].filter(([, n]) => n > 1).map(([key]) => key).sort()
+}
+
 describe('i18n keys', () => {
   it('every literal gui.* key exists in the catalogue', () => {
     const ui = JSON.parse(readFileSync(CATALOGUE, 'utf8')).ui
@@ -181,6 +218,21 @@ describe('i18n keys', () => {
     expect(missing).toEqual([])
     const healed = [...KNOWN_MISSING].filter((key) => key in ui)
     expect(healed, 'remove healed keys from KNOWN_MISSING').toEqual([])
+  })
+
+  it('holds each key once', () => {
+    /* JSON.parse keeps only the last of two entries under one key, so a key added a
+       second time replaces the first without a word: the existence check above passes,
+       and the page that asked for the first one shows the other's placeholder. The text
+       is scanned rather than parsed, since parsing is what loses the first entry. */
+    const twice = doubledUiKeys('{"ui":{"gui.a":{"en":"x"},"gui.a":{"en":"y"}}}')
+    expect(twice, 'two entries under one key').toEqual(['gui.a'])
+    expect(doubledUiKeys('{"ui":{"gui.a":{"en":"x"}, "gui.a":{"en":"y"}}}'), 'whatever spaces them').toEqual(['gui.a'])
+    expect(doubledUiKeys('{"ui":{"gui.a":{"en":"x"},"\\u0067ui.a":{"en":"y"}}}'), 'a key spelled with escapes').toEqual(['gui.a'])
+    expect(doubledUiKeys('{"ui":{"gui.a":{"en":"x"},"gui.b":{"en":"y"}}}'), 'two different keys').toEqual([])
+    expect(doubledUiKeys('{"ui":{"gui.a":{"en":"a: {b} \\"c\\""},"gui.b":{"en":"y"}}}'), 'a value holding braces, quotes or a colon').toEqual([])
+    expect(doubledUiKeys('{"slash":{"gui.a":{"en":"1"}},"ui":{"gui.a":{"en":"x"}}}'), 'the same key in two tables').toEqual([])
+    expect(doubledUiKeys(readFileSync(CATALOGUE, 'utf8')), 'a key the ui table holds twice').toEqual([])
   })
 
   it('gives every key a namespace', () => {
