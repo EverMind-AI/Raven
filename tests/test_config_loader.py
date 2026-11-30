@@ -6,6 +6,7 @@ configs, plus the default-config fallback path.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -1625,8 +1626,9 @@ def test_the_shim_command_table_spells_the_command_each_preset_ships() -> None:
     ``raven.config.agent_names`` gives -- so the two spellings are pinned equal
     here. The floors have their own destinations (``_SHIM_MIGRATION_COMMANDS``),
     frozen so a pin bump does not carry their rows onto an unmeasured build; a
-    floor's destination is not in any retired set, so no floor re-moves a row it
-    just wrote."""
+    floor's destination is not one of the pins that floor retires, so no floor
+    re-moves a row it just wrote. A later floor may retire a build an earlier
+    floor wrote, and then the row chains forward to the later destination."""
     from raven.agent.subagent.presets import SHIM_LAUNCHED_PRESETS, THIRD_PARTY_SUBAGENT_PRESETS
     from raven.config import loader
 
@@ -1686,6 +1688,69 @@ def test_every_retired_pin_floor_reaches_a_build_measured_reopening_those_rows(t
                     "reopen chain reaches. Measure the destination on one of those rows and add the edge to "
                     "_SHIM_REOPENS_MEASURED before shipping the floor."
                 )
+
+
+# A floor may carry a source an earlier floor retired only where the earlier
+# floor's move was conditional on the local agent: floor 15 could leave
+# pi-acp 0.0.33 in place beside a pi too old to move, and floor 21 reads the pi
+# again, so the row moves once the pi is upgraded.
+_REPEATED_BY_A_LATER_FLOOR = {("pi", "npx -y pi-acp@0.0.33")}
+
+
+def test_a_floor_carries_only_the_pins_no_earlier_floor_carried() -> None:
+    """A floor carries the pins it retired itself. A config that already passed
+    an earlier floor had those moved once, so a pin still on such a config is
+    one its owner put back, and a later floor must leave it alone: a floor
+    carrying a pin an earlier floor retired would move that row a second time,
+    and the owner never asked for it.
+    """
+    from raven.config import loader
+
+    floors = sorted(loader._RETIRED_SHIM_COMMANDS)
+    for earlier, later in itertools.combinations(floors, 2):
+        for preset, retired in loader._RETIRED_SHIM_COMMANDS[later].items():
+            repeated = retired & loader._RETIRED_SHIM_COMMANDS[earlier].get(preset, frozenset())
+            allowed = {command for other, command in _REPEATED_BY_A_LATER_FLOOR if other == preset}
+            assert repeated <= allowed, (
+                f"floor {later} carries {sorted(repeated)} for {preset}, which floor {earlier} already "
+                "carried: a config past that floor had those rows moved once, and the pin on it now is "
+                "one its owner put back."
+            )
+
+
+def test_the_shipped_adapter_pin_is_a_measured_reopen_destination() -> None:
+    """A preset whose floor retires a pin ships a build that took over those
+    rows, and a row keeps its session only if that build opens it: the ledger
+    records the measured edges, so the shipped build must be one of them.
+    """
+    from raven.config import loader
+
+    for preset, shipped in loader._SHIM_COMMANDS.items():
+        if not any(preset in retired for retired in loader._RETIRED_SHIM_COMMANDS.values()):
+            continue
+        assert shipped in loader._SHIM_REOPENS_MEASURED, (
+            f"the {preset} preset ships {shipped!r}, which no measurement records as opening a session an "
+            "older build wrote; measure it and add the edge to _SHIM_REOPENS_MEASURED before shipping it."
+        )
+
+
+def test_the_newest_floor_moves_each_retired_pin_onto_a_measured_destination() -> None:
+    """A floor moves a row onto a build measured reopening the sessions that
+    pin wrote, and the measurement is of that pair: a floor whose destination
+    only reaches a retired pin through a chain moves a row onto a build nobody
+    opened that pin's sessions with.
+    """
+    from raven.config import loader
+
+    newest = max(loader._RETIRED_SHIM_COMMANDS)
+    for preset, retired in loader._RETIRED_SHIM_COMMANDS[newest].items():
+        destination = loader._SHIM_MIGRATION_COMMANDS[newest][preset]
+        measured = loader._SHIM_REOPENS_MEASURED.get(destination, frozenset())
+        assert retired <= measured, (
+            f"floor {newest} moves a {preset} row on {sorted(retired - measured)} onto {destination!r}, which "
+            "no measurement records as opening a session that pin wrote; measure the pair and add the edge "
+            "to _SHIM_REOPENS_MEASURED before shipping the floor."
+        )
 
 
 def test_the_new_floor_moves_the_pins_this_bump_replaces(tmp_path: Path) -> None:

@@ -1530,8 +1530,11 @@ _SHIM_COMMANDS: dict[str, str] = {
 # Where each retired-pin floor moves its rows, by floor. Its own table, not read
 # from _SHIM_COMMANDS: a floor's destination must reopen the sessions its rows
 # already hold, and raising a pin measures nothing against the older sources
-# those floors carry. Keyed by floor so a new floor's destination cannot retarget
-# the floors before it. The pi floor takes the new pin because 0.0.35 was
+# those floors carry. Keyed by floor so a floor's own destination stays the
+# build measured against its own sources, but a new floor still retargets the
+# floors before it: _shim_pin_final_destinations chains a row forward through
+# the floors it passes, so floor 11's 0.66.0 row lands on floor 21's 0.113.0.
+# The pi floor takes the new pin because 0.0.35 was
 # measured against a session written before 0.0.34 shipped; the claude and codex
 # floors reach a new pin only through a new floor added beside its measurement in
 # _SHIM_REOPENS_MEASURED.
@@ -1658,9 +1661,9 @@ _SHIM_COMMAND_NEEDS: dict[str, AgentFloor] = {
     # RPC pi answers from 0.81.0; an older pi refuses it by name (measured
     # 2026-10-23 on pi 0.80.10), and no session opens. 0.0.35 keeps the ask
     # 0.0.34 made (read from its dist 2026-11-28), so the floor carries over.
-    # Keyed by the command that ships now: rows still on 0.0.34 move under no
-    # floor of theirs (no retirement entry carries them), and keep the pin
-    # their owner left them on.
+    # Keyed by the command that ships now: a row on an older pi pin moves under
+    # the floor that retires it (floor 21 carries 0.0.34), and a row on a pin no
+    # floor retires keeps the pin its owner left it on.
     "npx -y pi-acp@0.0.35": AgentFloor(
         "pi", "@earendil-works/pi-coding-agent", (0, 81, 0), "npm install -g @earendil-works/pi-coding-agent@latest"
     ),
