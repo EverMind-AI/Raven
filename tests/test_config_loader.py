@@ -2458,6 +2458,14 @@ def _stale_shim_row(agent: str, **extra: object) -> dict:
     }
 
 
+def _shipped_argv(agent: str) -> list[str]:
+    """The argv a repaired row must run, not its spelling: on Windows every
+    token the repair writes is quoted, so the same command has two string forms."""
+    from raven.utils.commands import command_argv
+
+    return command_argv(_shipped_shim_command(agent))
+
+
 def test_a_row_pinning_a_gone_raven_interpreter_follows_this_install(tmp_path: Path) -> None:
     """A bundled shim runs on the interpreter Raven itself runs on, and ``add``
     writes that absolute path into the row. An install that lands elsewhere -- a
@@ -2468,6 +2476,7 @@ def test_a_row_pinning_a_gone_raven_interpreter_follows_this_install(tmp_path: P
     adapter is at hand. The rest of the row is left as it was, and it is silent --
     there is nothing for its owner to decide."""
     from raven.agent.subagent.presets import BUNDLED_SHIM_PRESETS
+    from raven.utils.commands import command_argv
 
     agent = sorted(BUNDLED_SHIM_PRESETS)[0]
     p = tmp_path / "config.json"
@@ -2477,11 +2486,16 @@ def test_a_row_pinning_a_gone_raven_interpreter_follows_this_install(tmp_path: P
     drain_migration_notices()
     cfg = load_config(p)
 
-    shipped = _shipped_shim_command(agent)
-    assert [a.command for a in cfg.subagents.agents] == [shipped]
-    assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [
-        {"name": "Mirasim Claude", "kind": "acp", "preset": agent, "command": shipped, "model": "own:opus"}
-    ]
+    assert [command_argv(a.command) for a in cfg.subagents.agents] == [_shipped_argv(agent)]
+    on_disk = json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"]
+    assert len(on_disk) == 1
+    assert command_argv(on_disk[0]["command"]) == _shipped_argv(agent)
+    assert {k: v for k, v in on_disk[0].items() if k != "command"} == {
+        "name": "Mirasim Claude",
+        "kind": "acp",
+        "preset": agent,
+        "model": "own:opus",
+    }
     assert drain_migration_notices() == []
 
 
@@ -2531,7 +2545,11 @@ def test_the_interpreter_is_refreshed_only_on_a_stock_adapter_command_under_its_
     data = {"subagents": {"agents": [{"name": "stock", "kind": "acp", "preset": agent, "command": stale}, *kept]}}
 
     assert loader._refresh_bundled_shim_interpreters(data) is True
-    assert [row["command"] for row in data["subagents"]["agents"]] == [shipped, shipped + " --verbose", *untouched[1:]]
+    from raven.utils.commands import command_argv
+
+    after = [command_argv(row["command"]) for row in data["subagents"]["agents"]]
+    assert after[:2] == [_shipped_argv(agent), [*_shipped_argv(agent), "--verbose"]]
+    assert after[2:] == [command_argv(command) for command in untouched[1:]]
     assert loader._refresh_bundled_shim_interpreters(data) is False
 
 
