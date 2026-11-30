@@ -385,16 +385,51 @@ def _content_digest(content: Any) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _refs_shape(refs: Any) -> Any:
+    """Archived picture refs reduced to their placement and size.
+
+    A picture's data URI never changes after it is captured: the only edit a ref
+    list takes is being dropped when the window withdraws the picture (see
+    ``without_pictures``). So the block index, the token count and the byte
+    length tell two ref lists apart wherever a refile can change them, and a
+    digest never re-hashes megabytes of base64 -- ``_filing_batch`` prepares a
+    turn's earlier rows again on every write, so hashing those bytes costs the
+    square of the turn's length.
+    """
+    if not isinstance(refs, list):
+        return refs
+    return [
+        (ref.get("at"), ref.get("tokens"), len(url) if isinstance(url := ref.get("url"), str) else 0)
+        if isinstance(ref, dict)
+        else ref
+        for ref in refs
+    ]
+
+
+def _digest_form(value: Any) -> Any:
+    """A filed value with its archived picture bytes replaced by their shape."""
+    from raven.utils.image_store import IMAGE_REFS_KEY
+
+    if isinstance(value, dict):
+        return {key: _refs_shape(item) if key == IMAGE_REFS_KEY else _digest_form(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_digest_form(item) for item in value]
+    return value
+
+
 def _row_digest(entry: dict[str, Any]) -> str:
     """The display and replay forms a row was filed with.
 
     A row can change only in its wire form -- a withdrawn picture's note is
     rewritten in place -- so the digest covers both, and the rewrite reaches
-    the file instead of stopping at a matching display body.
+    the file instead of stopping at a matching display body. Archived picture
+    bytes go in by shape rather than by value; see :func:`_refs_shape`.
     """
     from raven.context_engine.runtime_context import WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD
 
-    return _content_digest([entry.get("content"), entry.get(WIRE_CONTENT_FIELD), entry.get(WIRE_AFTER_FIELD)])
+    return _content_digest(
+        _digest_form([entry.get("content"), entry.get(WIRE_CONTENT_FIELD), entry.get(WIRE_AFTER_FIELD)])
+    )
 
 
 def _attached_wire_row(message: dict[str, Any]) -> dict[str, Any]:

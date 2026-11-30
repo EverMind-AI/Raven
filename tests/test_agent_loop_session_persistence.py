@@ -1426,6 +1426,42 @@ def test_a_wire_only_rewrite_reaches_the_file(tmp_path):
     assert row["wire_content"] == "memo B\n\nhi", "the wire-only rewrite did not reach the file"
 
 
+def test_a_row_digest_reads_archived_pictures_by_place_and_size():
+    """A picture's bytes are never rewritten, so the digest does not hash them.
+
+    ``_filing_batch`` prepares a turn's earlier rows again on every write, so a
+    digest that hashed the archived data URIs would hash the same megabytes once
+    per write of that turn. The refs a row is filed with only ever appear and
+    disappear -- a withdrawn picture loses its ref list and its content becomes
+    a note -- so the digest must tell the filed row from the withdrawn one, and
+    need not tell two pictures of the same place and size apart, which no write
+    can produce.
+    """
+    from raven.agent.loop.turn_path import _row_digest
+
+    def row(url: str) -> dict:
+        return {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": "[image: a.png] | 40x40px",
+            "wire_after": [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "[image]"}],
+                    "_image_refs": [{"at": 0, "tokens": 40, "url": url}],
+                }
+            ],
+        }
+
+    filed = row("data:image/png;base64,AAAA")
+    same_shape = row("data:image/png;base64,BBBB")
+    assert _row_digest(filed) == _row_digest(same_shape), "the archived bytes were hashed again"
+
+    withdrawn = row("data:image/png;base64,AAAA")
+    withdrawn["wire_after"][0].pop("_image_refs")
+    assert _row_digest(filed) != _row_digest(withdrawn), "the withdrawn refs went unnoticed"
+
+
 @pytest.mark.parametrize("parent_role", ["tool", "user"])
 def test_a_head_summary_does_not_cut_inside_a_replayed_wire_group(parent_role):
     """A cut may not open on a row the history projection replayed.
