@@ -1736,6 +1736,36 @@ def test_the_newest_floor_moves_each_retired_pin_onto_a_measured_destination() -
         )
 
 
+def test_every_edge_into_a_shipped_build_carries_the_measurement_it_rests_on() -> None:
+    """The ledger says which pairs hold; the measurements say what was run.
+
+    Every edge into a build the presets ship carries the day and the way it
+    was measured, so the next bump reads a dated claim instead of a comment,
+    and an edge that arrives without one fails here. The edges into the builds
+    the earlier floors shipped with carry none: those floors measured them
+    when they shipped.
+    """
+    import re
+
+    from raven.config import loader
+
+    shipped = set(loader._SHIM_COMMANDS.values())
+    for destination, sources in loader._SHIM_REOPENS_MEASURED.items():
+        if destination not in shipped:
+            continue
+        for source in sources:
+            record = loader._SHIM_REOPEN_MEASUREMENTS.get((destination, source))
+            assert record is not None, (
+                f"the edge {source!r} -> {destination!r} is in the ledger with no record of the "
+                "measurement behind it; add it to _SHIM_REOPEN_MEASUREMENTS before shipping the floor."
+            )
+            day, method = record
+            assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", day), (destination, source, day)
+            assert method, (destination, source)
+    for destination, source in loader._SHIM_REOPEN_MEASUREMENTS:
+        assert source in loader._SHIM_REOPENS_MEASURED.get(destination, frozenset()), (destination, source)
+
+
 def test_the_new_floor_moves_the_pins_this_bump_replaces(tmp_path: Path) -> None:
     """Floor 21 retires the three pins this bump replaces, so a config stamped
     at the previous generation upgrades its rows on the next load. Each

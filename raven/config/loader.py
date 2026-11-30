@@ -1530,10 +1530,12 @@ _SHIM_COMMANDS: dict[str, str] = {
 # Where each retired-pin floor moves its rows, by floor. Its own table, not read
 # from _SHIM_COMMANDS: a floor's destination must reopen the sessions its rows
 # already hold, and raising a pin measures nothing against the older sources
-# those floors carry. Keyed by floor so a floor's own destination stays the
-# build measured against its own sources, but a new floor still retargets the
-# floors before it: _shim_pin_final_destinations chains a row forward through
-# the floors it passes, so floor 11's 0.66.0 row lands on floor 21's 0.113.0.
+# those floors carry. Keyed by floor, and the earlier floors' entries are chain
+# links rather than destinations of their own: _shim_pin_final_destinations
+# chains a row forward through the floors it passes, so floor 11's 0.66.0 row
+# lands on floor 21's 0.113.0. Only that final destination needs a measured
+# edge from the floor's own sources; an earlier entry only has to be a command
+# a later floor retires.
 # The pi floor takes the new pin because 0.0.35 was
 # measured against a session written before 0.0.34 shipped; the claude and codex
 # floors reach a new pin only through a new floor added beside its measurement in
@@ -1565,16 +1567,9 @@ _SHIM_MIGRATION_COMMANDS: dict[int, dict[str, str]] = {
 # that pair, not a path through other edges, so a source measured only against
 # an intermediate build fails instead of shipping. This is a human record of
 # live ``session/load`` runs: the test can require an edge, not prove the run.
-# The older edges are the ones the earlier pin floors shipped with; the new
-# pin's were measured 2026-11-29 through ``session/load``: 0.113.0 loaded a
-# session 0.94.0 wrote and one 0.108.0 wrote, 2.12.1 loaded a thread codex
-# 0.144.5 wrote and one 0.156.1 (the codex-acp 1.13.1 build) wrote, and 0.0.35
-# loaded a session written 2026-09-07, before 0.0.34 shipped. Floor 21's edges
-# were measured 2026-11-30: each old adapter opened a session and finished a
-# turn, and the new adapter loaded it -- 0.113.0 <- 0.108.0, 2.12.1 <- 2.7.0,
-# 0.0.35 <- 0.0.34. The older floors' sources were measured against the same
-# final builds on 2026-11-30 the same way: 0.113.0 <- 0.66.0, 0.79.0, 0.81.1
-# and 2.12.1 <- 1.1.14, 2.2.2.
+# What each edge into a shipped build was measured on, and how, is data in
+# _SHIM_REOPEN_MEASUREMENTS; the edges into the builds the earlier floors
+# shipped with are the ones those floors measured when they shipped.
 _SHIM_REOPENS_MEASURED: dict[str, frozenset[str]] = {
     "npx -y @agentclientprotocol/claude-agent-acp@0.81.1": frozenset(
         {
@@ -1610,6 +1605,53 @@ _SHIM_REOPENS_MEASURED: dict[str, frozenset[str]] = {
     ),
     "npx -y pi-acp@0.0.34": frozenset({"npx -y pi-acp@0.0.33"}),
     "npx -y pi-acp@0.0.35": frozenset({"npx -y pi-acp@0.0.33", "npx -y pi-acp@0.0.34"}),
+}
+
+# What each measurement into a build the presets ship was, as data: the edge,
+# the day it was taken and the way it was taken. The ledger above says which
+# pairs hold; this says what was run, so the next bump reads a dated claim
+# instead of a comment and a new edge that arrives without one fails the test.
+# The edges into the builds the earlier floors shipped with carry none: those
+# floors measured them when they shipped, and their dates live in those PRs.
+_SHIM_REOPEN_MEASUREMENTS: dict[tuple[str, str], tuple[str, str]] = {
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.94.0",
+    ): ("2026-11-29", "session/load"),
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.108.0",
+    ): ("2026-11-30", "session/load after a turn in the old build"),
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.66.0",
+    ): ("2026-11-30", "session/load"),
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.79.0",
+    ): ("2026-11-30", "session/load"),
+    (
+        "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.81.1",
+    ): ("2026-11-30", "session/load"),
+    (
+        "npx -y @agentclientprotocol/codex-acp@2.12.1",
+        "npx -y @agentclientprotocol/codex-acp@1.1.14",
+    ): ("2026-11-30", "session/load"),
+    (
+        "npx -y @agentclientprotocol/codex-acp@2.12.1",
+        "npx -y @agentclientprotocol/codex-acp@1.13.1",
+    ): ("2026-11-29", "session/load"),
+    (
+        "npx -y @agentclientprotocol/codex-acp@2.12.1",
+        "npx -y @agentclientprotocol/codex-acp@2.2.2",
+    ): ("2026-11-30", "session/load"),
+    (
+        "npx -y @agentclientprotocol/codex-acp@2.12.1",
+        "npx -y @agentclientprotocol/codex-acp@2.7.0",
+    ): ("2026-11-30", "session/load after a turn in the old build"),
+    ("npx -y pi-acp@0.0.35", "npx -y pi-acp@0.0.33"): ("2026-11-29", "session/load"),
+    ("npx -y pi-acp@0.0.35", "npx -y pi-acp@0.0.34"): ("2026-11-30", "session/load after a turn in the old build"),
 }
 
 # The stock commands each floor retired, by preset key -- each for a pin whose
