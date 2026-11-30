@@ -1317,11 +1317,11 @@ def test_the_compiled_bridge_line_follows_the_typescript_target() -> None:
 
     tsconfig = json.loads((_bridge_dir() / "tsconfig.json").read_text(encoding="utf-8"))
     target = tsconfig["compilerOptions"]["target"]
-    if _ts_target_rank(target) < _OPTIONAL_CHAINING_SINCE:
-        pytest.skip(
-            f"bridge/tsconfig.json targets {target}: tsc downlevels optional chaining, so the "
-            "docstring's dist claim (same statement, dangling paren) no longer holds"
-        )
+    assert _ts_target_rank(target) >= _OPTIONAL_CHAINING_SINCE, (
+        f"bridge/tsconfig.json targets {target}: tsc downlevels optional chaining, so "
+        "raven/security/redact.py's dist claim no longer holds. Raise the target back, or "
+        "update the docstring and this test together."
+    )
     compiled = "const TOKEN = process.env.BRIDGE_TOKEN?.trim();"
     assert redact(compiled) == "const TOKEN = [redacted]);", redact(compiled)
 
