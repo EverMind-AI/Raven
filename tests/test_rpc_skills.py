@@ -301,6 +301,50 @@ async def test_block_and_unblock_hand_the_fold_to_the_config_writer(
     SkillsManageResult.model_validate(blocked)
 
 
+async def test_project_list_reports_a_block_written_with_another_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switch the page draws comes back from the server, not from a fold of its own.
+
+    ``set_skill_blocked`` matches with Python's ``casefold``, where ``STRASSE``
+    and ``Straße`` are one entry, and Python's ``casefold`` is not JS
+    ``toLowerCase`` (``"Straße".toLowerCase()`` is still ``straße``). So a page
+    that asked for a block in one spelling has to read ``project_list`` back to
+    learn what the other spelling's row now says.
+    """
+    from raven.config import loader as config_loader
+    from raven.config import update as config_update
+    from raven.rpc.models import SkillsManageResult
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"blocklist": []}}), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_update, "get_config_path", lambda: cfg)
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "Straße"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: Straße\ndescription: Street helper\n---\n# Street\n", encoding="utf-8")
+
+    async def listed() -> bool:
+        result = await skills_manage(
+            {"action": "project_list", "project_dir": str(repo)}, agent_loop_factory=lambda: None
+        )
+        SkillsManageResult.model_validate(result)
+        shown = result["project_skills"]
+        assert [s["name"] for s in shown] == ["Straße"]
+        return bool(shown[0]["blocked"])
+
+    assert await listed() is False
+
+    await skills_manage({"action": "block", "query": "STRASSE"})
+    assert await listed() is True
+
+    await skills_manage({"action": "unblock", "query": "Straße"})
+    assert await listed() is False
+
+
 async def test_block_without_a_name_is_a_typed_error() -> None:
     from raven.rpc.errors import ConfigValidationError
 

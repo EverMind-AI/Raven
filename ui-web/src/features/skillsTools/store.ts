@@ -419,20 +419,13 @@ export async function openSkill(name: string, projectDir?: string): Promise<void
 
 export async function toggleSkillBlocked(name: string, blocked: boolean): Promise<boolean> {
   const ok = await run(`block:${name}`, () => source().blockSkill(name, blocked), { remount: false })
-  if (ok) {
-    const cur = get()
-    if (cur.projectInfo) {
-      const folded = name.trim().toLowerCase()
-      set({
-        projectInfo: {
-          ...cur.projectInfo,
-          skills: cur.projectInfo.skills.map((s) =>
-            s.name.trim().toLowerCase() === folded ? { ...s, blocked } : s,
-          ),
-        },
-      })
-    }
-  }
+  /* The blocklist is matched by the server's casefold, which is not a fold this
+     page can reproduce: `STRASSE` hides a row drawn as `Straße` there, while
+     `"Straße".toLowerCase()` is still `straße`. So the rows are read back
+     instead of patched here, and `loadProjectSkills` keeps the epoch that
+     drops an answer to an older flip. */
+  const dir = get().projectDir
+  if (ok && dir) await loadProjectSkills(dir)
   return ok
 }
 
