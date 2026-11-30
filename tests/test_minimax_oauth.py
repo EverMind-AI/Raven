@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import date
 from pathlib import Path
@@ -80,7 +81,9 @@ def test_login_device_flow_persists_complete_token(token_file: Path) -> None:
     assert calls == 3
     assert token.access == "access"
     assert load_token("global") == token
-    assert token_file.stat().st_mode & 0o777 == 0o600
+    # Windows stat reads a chmod asked for 0o600 as 0o666: its mode bits carry
+    # the read-only flag only, not the POSIX owner bits.
+    assert token_file.stat().st_mode & 0o777 == (0o600 if os.name != "nt" else 0o666)
 
 
 def test_login_rejects_state_mismatch(token_file: Path) -> None:

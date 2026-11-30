@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import time
 from types import SimpleNamespace
 
@@ -123,7 +124,9 @@ async def test_token_roundtrip_and_permissions():
     got = await store.get_tokens()
     assert got is not None and got.access_token == "at-1"
     mode = mcp_oauth.credentials_path("srv").stat().st_mode & 0o777
-    assert mode == 0o600
+    # Windows stat reads a chmod asked for 0o600 as 0o666: its mode bits carry
+    # the read-only flag only, not the POSIX owner bits.
+    assert mode == (0o600 if os.name != "nt" else 0o666)
 
 
 async def test_a_drifted_callback_port_does_not_discard_the_registration():
