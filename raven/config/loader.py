@@ -416,7 +416,14 @@ def _persist_migrations(path: Path, from_version: int = 0, *, refresh_interprete
             if from_version < _RETIRED_DEEP_RESEARCH_MIGRATION:
                 changed = _migrate_retired_deep_research(raw) or changed
             if from_version < _SHIM_PIN_MIGRATION:
-                changed = _migrate_retired_shim_pins(raw, _RETIRED_SHIM_COMMANDS[_SHIM_PIN_MIGRATION]) or changed
+                changed = (
+                    _migrate_retired_shim_pins(
+                        raw,
+                        _RETIRED_SHIM_COMMANDS[_SHIM_PIN_MIGRATION],
+                        _SHIM_MIGRATION_COMMANDS[_SHIM_PIN_MIGRATION],
+                    )
+                    or changed
+                )
             if from_version < _DISPLAY_ONLY_ADDRESS_MIGRATION:
                 changed = _migrate_display_only_addresses(raw) or changed
             if from_version < _PLANTED_CRON_TIMEZONE_MIGRATION:
@@ -425,8 +432,9 @@ def _persist_migrations(path: Path, from_version: int = 0, *, refresh_interprete
                 changed = _migrate_retired_verdict_switch(raw) or changed
             if from_version < _SHIM_PIN_REFRESH_MIGRATION:
                 retired = _RETIRED_SHIM_COMMANDS[_SHIM_PIN_REFRESH_MIGRATION]
-                changed = _migrate_retired_shim_pins(raw, retired) or changed
-                pins_waiting = _shim_pins_waiting(raw, retired)
+                destinations = _SHIM_MIGRATION_COMMANDS[_SHIM_PIN_REFRESH_MIGRATION]
+                changed = _migrate_retired_shim_pins(raw, retired, destinations) or changed
+                pins_waiting = _shim_pins_waiting(raw, retired, destinations)
             if from_version < _RETIRED_SANDBOX_BACKEND_MIGRATION:
                 changed = _migrate_retired_sandbox_backend(raw) or changed
             if from_version < _SANDBOX_NETWORK_MIGRATION:
@@ -435,7 +443,12 @@ def _persist_migrations(path: Path, from_version: int = 0, *, refresh_interprete
                 changed = _migrate_retired_push_discovery(raw) or changed
             if from_version < _SHIM_PIN_REFRESH_2_MIGRATION:
                 changed = (
-                    _migrate_retired_shim_pins(raw, _RETIRED_SHIM_COMMANDS[_SHIM_PIN_REFRESH_2_MIGRATION]) or changed
+                    _migrate_retired_shim_pins(
+                        raw,
+                        _RETIRED_SHIM_COMMANDS[_SHIM_PIN_REFRESH_2_MIGRATION],
+                        _SHIM_MIGRATION_COMMANDS[_SHIM_PIN_REFRESH_2_MIGRATION],
+                    )
+                    or changed
                 )
             if from_version < _RETIRED_CURATOR_MIGRATION:
                 changed = _migrate_retired_curator(raw) or changed
@@ -1511,39 +1524,81 @@ def _migrate_retired_deep_research(data: dict[str, Any], *, notify: bool = False
 # The command each shim preset ships now, by preset key. Spelled out rather than
 # read off the preset table because config does not import the agent package
 # (``raven.config.agent_names`` says why); tests/test_config_loader.py pins each
-# to the preset's own, so a pin bumped without retiring the one before it here
-# fails there instead of stranding every row configured on that one.
+# to the preset's own, so the two spellings cannot drift.
 _SHIM_COMMANDS: dict[str, str] = {
     "claude_code": "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
     "codex": "npx -y @agentclientprotocol/codex-acp@2.12.1",
     "pi": "npx -y pi-acp@0.0.35",
 }
 
-# The builds measured reopening a session an earlier build wrote, by preset key.
-# A floor's destination is ``_SHIM_COMMANDS[preset]``, so raising a pin retargets
-# every floor at once: a bump whose new build is not measured here would carry
-# floor 11, 15 and 19 rows onto a build nobody checked opens the sessions they
-# already hold. tests/test_config_loader.py holds every floor's destination to
-# this set, which is what makes a bump say it ran the reopen.
-#
-# Measured 2026-11-29 through ``session/load``: claude-agent-acp 0.113.0 loaded a
-# session 0.94.0 wrote and one 0.108.0 wrote, codex-acp 2.12.1 loaded a thread
-# codex 0.144.5 wrote and one 0.156.1 wrote, and pi-acp 0.0.35 loaded a session
-# written 2026-09-07, before 0.0.34 shipped.
+# Where each retired-pin floor moves its rows, by floor. Its own table, not read
+# from _SHIM_COMMANDS: a floor's destination must reopen the sessions its rows
+# already hold, and raising a pin measures nothing against the older sources
+# those floors carry. Keyed by floor so a new floor's destination cannot retarget
+# the floors before it. The pi floor takes the new pin because 0.0.35 was
+# measured against a session written before 0.0.34 shipped; the claude and codex
+# floors reach a new pin only through a new floor added beside its measurement in
+# _SHIM_REOPENS_MEASURED.
+_SHIM_MIGRATION_COMMANDS: dict[int, dict[str, str]] = {
+    _SHIM_PIN_MIGRATION: {
+        "claude_code": "npx -y @agentclientprotocol/claude-agent-acp@0.108.0",
+        "codex": "npx -y @agentclientprotocol/codex-acp@2.7.0",
+    },
+    _SHIM_PIN_REFRESH_MIGRATION: {
+        "claude_code": "npx -y @agentclientprotocol/claude-agent-acp@0.108.0",
+        "codex": "npx -y @agentclientprotocol/codex-acp@2.7.0",
+        "pi": "npx -y pi-acp@0.0.35",
+    },
+    _SHIM_PIN_REFRESH_2_MIGRATION: {
+        "claude_code": "npx -y @agentclientprotocol/claude-agent-acp@0.108.0",
+        "codex": "npx -y @agentclientprotocol/codex-acp@2.7.0",
+    },
+}
+
+# The reopen measurements, as ``destination -> sources``: the destination build
+# loaded a session each source build wrote. A floor moves a row only through
+# this graph (tests/test_config_loader.py walks it), so a floor whose
+# destination cannot be reached from one of its sources fails instead of
+# shipping. The older edges are the ones the earlier pin floors shipped with;
+# the new pin's were measured 2026-11-29 through ``session/load``: 0.113.0
+# loaded a session 0.94.0 wrote and one 0.108.0 wrote, 2.12.1 loaded a thread
+# codex 0.144.5 wrote and one 0.156.1 (the codex-acp 1.13.1 build) wrote, and
+# 0.0.35 loaded a session written 2026-09-07, before 0.0.34 shipped.
 _SHIM_REOPENS_MEASURED: dict[str, frozenset[str]] = {
-    "claude_code": frozenset({"npx -y @agentclientprotocol/claude-agent-acp@0.113.0"}),
-    "codex": frozenset({"npx -y @agentclientprotocol/codex-acp@2.12.1"}),
-    "pi": frozenset({"npx -y pi-acp@0.0.35"}),
+    "npx -y @agentclientprotocol/claude-agent-acp@0.81.1": frozenset(
+        {
+            "npx -y @agentclientprotocol/claude-agent-acp@0.66.0",
+            "npx -y @agentclientprotocol/claude-agent-acp@0.79.0",
+        }
+    ),
+    "npx -y @agentclientprotocol/claude-agent-acp@0.94.0": frozenset(
+        {"npx -y @agentclientprotocol/claude-agent-acp@0.81.1"}
+    ),
+    "npx -y @agentclientprotocol/claude-agent-acp@0.108.0": frozenset(
+        {"npx -y @agentclientprotocol/claude-agent-acp@0.94.0"}
+    ),
+    "npx -y @agentclientprotocol/claude-agent-acp@0.113.0": frozenset(
+        {
+            "npx -y @agentclientprotocol/claude-agent-acp@0.94.0",
+            "npx -y @agentclientprotocol/claude-agent-acp@0.108.0",
+        }
+    ),
+    "npx -y @agentclientprotocol/codex-acp@1.13.1": frozenset({"npx -y @agentclientprotocol/codex-acp@1.1.14"}),
+    "npx -y @agentclientprotocol/codex-acp@2.2.2": frozenset({"npx -y @agentclientprotocol/codex-acp@1.13.1"}),
+    "npx -y @agentclientprotocol/codex-acp@2.7.0": frozenset({"npx -y @agentclientprotocol/codex-acp@2.2.2"}),
+    "npx -y @agentclientprotocol/codex-acp@2.12.1": frozenset({"npx -y @agentclientprotocol/codex-acp@1.13.1"}),
+    "npx -y pi-acp@0.0.34": frozenset({"npx -y pi-acp@0.0.33"}),
+    "npx -y pi-acp@0.0.35": frozenset({"npx -y pi-acp@0.0.33"}),
 }
 
 # The stock commands each floor retired, by preset key -- each for a pin whose
-# new build reopens the old one's sessions, the property the migration below
+# successor reopens the old one's sessions, the property the migration below
 # rests on, so not every pin that ever moved. A floor carries only the pins it
 # retired itself: a config already past an earlier floor had those moved once,
 # and an older stock pin on it now is one its owner put back. The destination is
-# ``_SHIM_COMMANDS``, so it moves with every bump; ``_SHIM_REOPENS_MEASURED``
-# records the builds that have the reopen measurement, and a test holds every
-# floor's destination to it.
+# ``_SHIM_MIGRATION_COMMANDS``, the floor's own targets rather than the preset's
+# current pin; ``_SHIM_REOPENS_MEASURED`` records the measured reopen edges, and
+# a test walks every floor's sources to its destination.
 _RETIRED_SHIM_COMMANDS: dict[int, dict[str, frozenset[str]]] = {
     _SHIM_PIN_MIGRATION: {
         "claude_code": frozenset(
@@ -1677,7 +1732,9 @@ def _pin_verdict(row: dict[str, Any], command: str) -> tuple[Literal["move", "ke
     )
 
 
-def _shim_pins_waiting(data: dict[str, Any], retired: Mapping[str, frozenset[str]]) -> bool:
+def _shim_pins_waiting(
+    data: dict[str, Any], retired: Mapping[str, frozenset[str]], destinations: Mapping[str, str]
+) -> bool:
     """Whether a row on a pin ``retired`` names still waits to learn which agent its launch runs."""
     for _alias, rows in _subagent_alias_rows(data):
         for row in rows:
@@ -1686,15 +1743,19 @@ def _shim_pins_waiting(data: dict[str, Any], retired: Mapping[str, frozenset[str
             preset = str(row.get("preset") or "")
             command = row.get("command")
             if isinstance(command, str) and command in retired.get(preset, frozenset()):
-                if _pin_verdict(row, _SHIM_COMMANDS[preset])[0] == "wait":
+                if _pin_verdict(row, destinations[preset])[0] == "wait":
                     return True
     return False
 
 
 def _migrate_retired_shim_pins(
-    data: dict[str, Any], retired: Mapping[str, frozenset[str]], *, notify: bool = False
+    data: dict[str, Any],
+    retired: Mapping[str, frozenset[str]],
+    destinations: Mapping[str, str],
+    *,
+    notify: bool = False,
 ) -> bool:
-    """Carry a preset row still on a pin ``retired`` names to the one its preset ships.
+    """Carry a preset row still on a pin ``retired`` names to the build its floor moves to.
 
     A shim is the adapter ``npx`` fetches in front of an agent, pinned in
     ``raven.agent.subagent.presets``, and the Claude Code and Codex shims carry
@@ -1703,22 +1764,20 @@ def _migrate_retired_shim_pins(
     shipped, and ``claude-agent-acp`` 0.66.0 offers no Fable 5.1.
     ``subagents.add`` copies the preset's command into the row, so a bumped pin
     reached the rows added after it and no others. ``retired`` is one floor's
-    set (`_RETIRED_SHIM_COMMANDS`).
+    set (`_RETIRED_SHIM_COMMANDS`), and ``destinations`` is that floor's targets
+    (`_SHIM_MIGRATION_COMMANDS`).
 
     Carried here rather than surfaced for a remove-and-add the way a transport
     change is (``_upgrade_transport``): that one is manual because the row's
-    session handles would stop meaning anything, while a pin bump keeps them --
-    measured, codex-acp 1.13.1 reopens a thread 1.1.14 created, and
-    claude-agent-acp 0.81.1 reopens sessions 0.66.0 and 0.79.0 created; and
-    claude-agent-acp 0.94.0, codex-acp 2.2.2 and pi-acp 0.0.34 reopen what the
-    pins before them created (confirmed 2026-10-23), and claude-agent-acp 0.108.0
-    and codex-acp 2.7.0 reopen what 0.94.0 and 2.2.2 created (measured
-    2026-11-18), and claude-agent-acp 0.113.0 and codex-acp 2.12.1 reopen what
-    older builds wrote -- a session 0.94.0 created and one 0.108.0 created, a
-    thread codex 0.144.5 created -- and pi-acp 0.0.35 one written before 0.0.34
-    shipped (measured 2026-11-29). The new command is also a
-    new snapshot fingerprint, so the boot backfill re-measures the menu instead
-    of serving the old build's.
+    session handles would stop meaning anything, while a pin move keeps them --
+    the destination is a build measured reopening the sessions the retired pin
+    wrote (``_SHIM_REOPENS_MEASURED``). The destination is fixed per floor
+    (``_SHIM_MIGRATION_COMMANDS``), not read from the preset's current pin: a
+    bump changes what new rows get, and an old row may move only onto a build
+    with that measurement. A new pin reaches the floors through a new floor
+    added beside its edge in the ledger. The new command is also a new snapshot
+    fingerprint, so the boot backfill re-measures the menu instead of serving
+    the old build's.
 
     Only a row that names the preset and still carries the exact stock command:
     an edited command is its owner's pin, and a hand-written row running the
@@ -1738,7 +1797,7 @@ def _migrate_retired_shim_pins(
     it, not by each of those.
     """
     changed = False
-    waiting = _shim_pins_waiting(data, retired)
+    waiting = _shim_pins_waiting(data, retired, destinations)
     for alias, rows in _subagent_alias_rows(data):
         for row in rows:
             if not isinstance(row, dict):
@@ -1747,22 +1806,22 @@ def _migrate_retired_shim_pins(
             command = row.get("command")
             if not isinstance(command, str) or command not in retired.get(preset, frozenset()):
                 continue
-            current = _SHIM_COMMANDS[preset]
+            current = destinations[preset]
             name = row.get("name") or "?"
             verdict, why = _pin_verdict(row, current)
             if verdict == "wait" or (verdict == "keep" and waiting):
                 continue
             if verdict == "keep":
                 notice = (
-                    f"Kept: subagents.{alias}[{name}] still launches `{command}`. The adapter build its preset "
-                    f"ships now, `{current}`, {why}"
+                    f"Kept: subagents.{alias}[{name}] still launches `{command}`. The build this pin floor "
+                    f"moves to, `{current}`, {why}"
                 )
             else:
                 row["command"] = current
                 changed = True
                 notice = (
-                    f"Migrated: subagents.{alias}[{name}] now launches `{current}`, the adapter build its preset "
-                    f"ships now, in place of `{command}`. Put the old command back if you pinned it on purpose."
+                    f"Migrated: subagents.{alias}[{name}] now launches `{current}`, the build this pin floor "
+                    f"moves to, in place of `{command}`. Put the old command back if you pinned it on purpose."
                 )
             if notify and notice not in _migration_notices:
                 _migration_notices.append(notice)
@@ -1938,7 +1997,12 @@ def _migrate_config(  # noqa: C901 (cc 45: pre-existing, above the ceiling)
     if from_version < _RETIRED_DEEP_RESEARCH_MIGRATION:
         _migrate_retired_deep_research(data, notify=True)
     if from_version < _SHIM_PIN_MIGRATION:
-        _migrate_retired_shim_pins(data, _RETIRED_SHIM_COMMANDS[_SHIM_PIN_MIGRATION], notify=True)
+        _migrate_retired_shim_pins(
+            data,
+            _RETIRED_SHIM_COMMANDS[_SHIM_PIN_MIGRATION],
+            _SHIM_MIGRATION_COMMANDS[_SHIM_PIN_MIGRATION],
+            notify=True,
+        )
     if from_version < _DISPLAY_ONLY_ADDRESS_MIGRATION:
         _migrate_display_only_addresses(data, notify=True)
     if from_version < _PLANTED_CRON_TIMEZONE_MIGRATION:
@@ -1952,9 +2016,19 @@ def _migrate_config(  # noqa: C901 (cc 45: pre-existing, above the ceiling)
         # on every load; the user was told once, when the floor ran.
         _log.info("Migrated: dropped the retired subagentDag.verdictEnabled switch again")
     if from_version < _SHIM_PIN_REFRESH_MIGRATION:
-        _migrate_retired_shim_pins(data, _RETIRED_SHIM_COMMANDS[_SHIM_PIN_REFRESH_MIGRATION], notify=True)
+        _migrate_retired_shim_pins(
+            data,
+            _RETIRED_SHIM_COMMANDS[_SHIM_PIN_REFRESH_MIGRATION],
+            _SHIM_MIGRATION_COMMANDS[_SHIM_PIN_REFRESH_MIGRATION],
+            notify=True,
+        )
     if from_version < _SHIM_PIN_REFRESH_2_MIGRATION:
-        _migrate_retired_shim_pins(data, _RETIRED_SHIM_COMMANDS[_SHIM_PIN_REFRESH_2_MIGRATION], notify=True)
+        _migrate_retired_shim_pins(
+            data,
+            _RETIRED_SHIM_COMMANDS[_SHIM_PIN_REFRESH_2_MIGRATION],
+            _SHIM_MIGRATION_COMMANDS[_SHIM_PIN_REFRESH_2_MIGRATION],
+            notify=True,
+        )
     if from_version < _RETIRED_SANDBOX_BACKEND_MIGRATION:
         _migrate_retired_sandbox_backend(data, notify=True)
     if from_version < _SANDBOX_NETWORK_MIGRATION:

@@ -145,10 +145,12 @@ from raven.utils.commands import command_quote, resolve_subagent_command
 #             (chat -Q joins a session and keeps stdout to the answer; the id is
 #             printed on stderr, matched by sessionIdPattern)
 
-# Pinned deliberately; see the module docstring. A bump reaches rows already
-# configured only through the config migration that carries the previous stock
-# command forward (``_RETIRED_SHIM_COMMANDS`` in raven/config/loader.py), since
-# ``subagents.add`` copies this string into the row.
+# Pinned deliberately; see the module docstring. ``subagents.add`` copies this
+# string into the new row. A bump does not move rows already configured: the
+# migration carries only the commands its floors retired, and a floor's
+# destination is its own (``_SHIM_MIGRATION_COMMANDS`` in
+# raven/config/loader.py). A new pin reaches old rows through a new floor added
+# beside its reopen measurement.
 _CLAUDE_ACP = "npx -y @agentclientprotocol/claude-agent-acp@0.113.0"
 _CODEX_ACP = "npx -y @agentclientprotocol/codex-acp@2.12.1"
 
@@ -246,8 +248,8 @@ THIRD_PARTY_SUBAGENT_PRESETS: dict[str, dict[str, Any]] = {
         # an ACP agent asks for anyway (raven/acp_client/permissions.py), so
         # asking buys nothing but a round trip per tool call -- and the mode is
         # also what restores network access, which no per-call approval does.
-        # Measured in codex-acp 1.1.14 and re-read in 1.13.1, 2.2.2 and 2.7.0:
-        # AgentMode.AgentFullAccess is approval policy "never", and
+        # Measured in codex-acp 1.1.14 and re-read in 1.13.1, 2.2.2, 2.7.0 and
+        # 2.12.1: AgentMode.AgentFullAccess is approval policy "never", and
         # INITIAL_AGENT_MODE still selects it.
         "env": {"INITIAL_AGENT_MODE": "agent-full-access"},
     },
