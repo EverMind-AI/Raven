@@ -463,6 +463,7 @@ def playbook_run(
     store = _store(config)
     _require_known(store, name)
 
+    from raven.agent import harness_capabilities
     from raven.agent.subagent.dag_tool import SubAgentDagTool
     from raven.agent.subagent.dag_verdict import judge_provider
     from raven.agent.subagent.manager import SubagentManager
@@ -478,6 +479,18 @@ def playbook_run(
     from raven.playbook.params import resolve_params, secret_param_names
     from raven.providers.factory import make_provider
     from raven.providers.pool import ProviderPool
+
+    # This path builds its own runtime and never enters the loop's startup
+    # check, so a broken catalogue would otherwise surface only as "did not
+    # load; see the log for the parse error". Named here, before the load, and
+    # not raised: a playbook with no stored harness still runs.
+    try:
+        harness_capabilities.validate()
+    except RuntimeError as exc:
+        err_console.print(
+            "[yellow]The harness capability catalogue is unusable; playbooks that carry a"
+            f" harness cannot load here: {escape(str(exc))}[/yellow]"
+        )
 
     # Read before the graph tool is built, because the tool's approval channel
     # depends on the playbook's mode (see below). Nothing wired an MCP source on

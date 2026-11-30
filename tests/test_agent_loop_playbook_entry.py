@@ -542,16 +542,19 @@ async def test_a_broken_capability_catalogue_latches_generation_off(tmp_path, mo
 
 def test_a_broken_capability_catalogue_is_named_in_a_library_install_too(tmp_path, monkeypatch) -> None:
     """The catalogue is not generation's alone. The runtime charter parser and
-    the load-time spec validator ask the same switches, so a stored harness
-    cannot load past a broken file either -- but a library whose entries carry
-    no stored harness keeps its runtime, and the fault is said once, by name,
-    at startup.
+    the load-time spec validator ask the same switches, so a stored harness that
+    uses any of them cannot load past a broken file either -- but a library whose
+    entries carry no stored harness keeps its runtime, and the fault is said
+    once, by name, at startup.
 
-    The stored-harness half is not exercised here: this test builds no stored
-    harness, and the failure surfaces where the harness is read. A library read
-    for the first time with the catalogue already broken skips that playbook
-    and loads nothing; a spec the runtime had cached before the file broke
-    raises the loader's ``RuntimeError`` out of ``load``."""
+    This test asserts the startup report only: it builds no stored harness. Where
+    a stored-harness read fails is covered by
+    ``test_a_stored_harness_is_skipped_when_the_catalogue_is_broken_before_the_first_read``
+    and
+    ``test_a_stored_harness_load_raises_when_the_catalogue_breaks_after_the_spec_is_cached``
+    in ``tests/test_unified_playbook.py``: the first read skips the playbook and
+    ``load`` returns ``None``; a spec cached before the break raises the loader's
+    ``RuntimeError`` out of ``load``."""
     from loguru import logger
 
     from raven.agent import harness_capabilities

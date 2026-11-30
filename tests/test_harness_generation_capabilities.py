@@ -843,13 +843,26 @@ def test_the_validated_switches_are_the_ones_the_catalogue_readers_ask_for() -> 
     ``if`` clauses and elements over literal rows -- each clause bound in
     order, the element read once per combination of bound rows. A query
     written another way -- an attribute or aliased call, keyword arguments, a
-    conditional expression, a table passed by name rather than looked up in,
-    a nested tuple or starred target, ``for``/``else``, an ``async for``, a
-    walrus binding, an annotated assignment, an iterable built by
+    conditional expression, a subscript of a table rather than a ``.get(...)``
+    lookup, a nested tuple or starred target, ``for``/``else``, an ``async
+    for``, a walrus binding, an annotated assignment, an iterable built by
     ``enumerate(...)`` or another call rather than written as a literal
     table, or any element or clause that depends on names such a shape binds
-    -- is skipped silently. A lambda body and a table looked up through
-    ``.get(...)`` are read, since the walk reaches into both.
+    -- is skipped silently. Two shapes the walk reaches into are read rather
+    than skipped: a lambda body whose query arguments are written inline, and a
+    module-level table looked up through
+    ``.get(...)`` and bound to a name that then supplies the module argument
+    of a function query (``module = _TABLE.get(name); function_enabled(module,
+    "participant", name)``). The same lookup bound to a name that supplies a
+    *parameter* name is still skipped, because only a string resolves there.
+
+    One real query site is skipped today: ``agent_spec.py:183`` asks
+    ``function_enabled(module, "participant", name)`` while walking a tuple
+    whose rows carry ``set`` values (``_SeatPlaybook._enabled_fields_only``),
+    so the scan cannot bind ``module``/``name``. Its switches (``intake``,
+    ``advise``, ``salvage``) are also asked at sites the scan does resolve, so
+    the union below still equals the hand list; a switch added only in that
+    shape would escape this equality check and ``validate()`` would miss it.
     The equality below therefore guards the common shapes; a miss is a gap in
     this test, not a production fault, because the startup check itself is
     driven by the hand-written list. Closing the gap would mean discovering
@@ -991,3 +1004,30 @@ def test_the_scan_reads_a_query_point_bound_to_a_string() -> None:
 
     assert parameters == {("memory", "systemPrompt")}
     assert not functions
+
+
+_TABLE_LOOKUP_QUERIES = """
+_MODULES = {"intake": "memory", "advise": "planning"}
+
+
+def _functions(function_name):
+    module = _MODULES.get(function_name)
+    return _function_enabled(module, "participant", function_name)
+"""
+
+
+def test_the_scan_reads_a_module_table_looked_up_through_get() -> None:
+    """A module-level table supplies the module argument of a function query.
+
+    ``_table`` resolves a name bound to a ``.get(...)`` lookup, which is the
+    shape the generated surface uses to pick a participant function's module.
+    The same lookup is not read when it supplies a parameter name instead: only
+    a string is resolved there, which the equality test above records.
+    """
+    parameters: set[tuple[str, str]] = set()
+    functions: set[tuple[str, str, str]] = set()
+
+    _scan(ast.parse(_TABLE_LOOKUP_QUERIES), {}, parameters, functions)
+
+    assert not parameters
+    assert functions == {("memory", "participant", "intake"), ("planning", "participant", "advise")}
