@@ -1558,11 +1558,18 @@ async def test_the_wire_forms_stay_out_of_the_memory_backend(tmp_path: Path) -> 
     session record. A backend is not the provider and has no cached prefix to
     keep, so it is handed neither -- and with them no archived picture bytes,
     which used to stay on this machine. The local record still carries them.
+    The turn files both forms (a hook rewrite is the wire content here), so
+    neither half of the assertion is empty.
     """
+    from raven.agent.hook import AgentHook, HookDecision
     from raven.agent.loop import AgentLoop
-    from raven.agent.loop.bundles import EngineWiring
+    from raven.agent.loop.bundles import EngineWiring, HostWiring
     from raven.spine.message import ChatType, Source
     from raven.spine.turn import Origin, TurnRequest
+
+    class Rewrite(AgentHook):
+        async def before_user_inbound(self, ctx):
+            return HookDecision(modified_content="a memo the hook added\n\nlook at a.png")
 
     img = _write_image(tmp_path / "a.png", (40, 40))
     (tmp_path / "b.txt").write_text("plain\n")
@@ -1573,6 +1580,7 @@ async def test_the_wire_forms_stay_out_of_the_memory_backend(tmp_path: Path) -> 
         workspace=tmp_path,
         model="stub",
         policy=TurnPolicy(max_iterations=6),
+        host=HostWiring(hooks=[Rewrite()]),
         tools=ToolWiring(restrict_to_workspace=True),
         engine=EngineWiring(backend=backend),
     )
@@ -1600,6 +1608,7 @@ async def test_the_wire_forms_stay_out_of_the_memory_backend(tmp_path: Path) -> 
         if line.strip()
     ]
     rows = [row for row in rows if row.get("_type") != "metadata"]
+    assert any(row.get("wire_content") for row in rows), "the local record lost the hook's form"
     assert any(row.get("wire_after") for row in rows), "the local record lost the replay form"
 
 
