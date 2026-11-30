@@ -112,6 +112,12 @@ def subagent_name() -> str:
     Read only while the role is on. The name says which sub-agent this is, so a
     process handed back its full registry (the role switched off) is not a
     sub-agent and must not introduce itself as one.
+
+    The value is what the environment says, checked against nothing: the write
+    path validates it, and ``raven.home`` is part of the kernel, which may not
+    import ``raven.config`` to check it again. Each reader resolves it with
+    ``canonical_subagent_name``, so an unknown value reads as unnamed instead of
+    reaching the prompt or the handshake.
     """
     if not is_subagent_process():
         return ""

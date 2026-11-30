@@ -425,6 +425,7 @@ class TestAnAcpRowCanReplaceTheSeed:
         roster = registry.roster_text()
 
         assert "cannot call subagents" in roster
+        assert "on this raven's config and model" in roster
         assert "own subagent delegation" not in roster
         assert "sub-agent" not in roster
 
@@ -438,6 +439,7 @@ class TestAnAcpRowCanReplaceTheSeed:
 
     def test_a_machine_row_does_not_inherit_the_host_raven_home(self, monkeypatch, tmp_path) -> None:
         from raven.config.schema import ThirdPartyAcpSubagentConfig
+        from raven.home import SUBAGENT_NAME_ENV_VAR
 
         monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "host"))
         row = ThirdPartyAcpSubagentConfig.model_validate(
@@ -451,10 +453,34 @@ class TestAnAcpRowCanReplaceTheSeed:
 
         merged = merge_builtin_seeds([row])
 
-        assert merged[0].env == {}
+        assert "RAVEN_HOME" not in merged[0].env
+        assert merged[0].env == {SUBAGENT_NAME_ENV_VAR: GENERIC_AGENT}
+
+    def test_a_machine_row_carries_the_row_name_in_its_env(self, monkeypatch) -> None:
+        """A remote row's command belongs to that machine, so ``--as-subagent``
+        cannot be appended to it. Its name travels in ``env`` instead, where the
+        child's own ``raven acp`` reads it and answers with the same identity."""
+        from raven.config.schema import ThirdPartyAcpSubagentConfig
+        from raven.home import SUBAGENT_NAME_ENV_VAR
+
+        monkeypatch.setenv("RAVEN_HOME", "/host/home")
+        row = ThirdPartyAcpSubagentConfig.model_validate(
+            {
+                "name": GENERIC_AGENT,
+                "kind": "acp",
+                "machine": "box1",
+                "command": "/opt/remote-raven/bin/raven acp",
+            }
+        )
+
+        merged = merge_builtin_seeds([row])
+
+        assert merged[0].env[SUBAGENT_NAME_ENV_VAR] == GENERIC_AGENT
+        assert commands.command_argv(merged[0].command) == ["/opt/remote-raven/bin/raven", "acp"]
 
     def test_a_machine_row_keeps_its_declared_raven_home(self) -> None:
         from raven.config.schema import ThirdPartyAcpSubagentConfig
+        from raven.home import SUBAGENT_NAME_ENV_VAR
 
         row = ThirdPartyAcpSubagentConfig.model_validate(
             {
@@ -468,12 +494,18 @@ class TestAnAcpRowCanReplaceTheSeed:
 
         merged = merge_builtin_seeds([row])
 
-        assert merged[0].env == {"RAVEN_HOME": "/remote/home"}
+        assert merged[0].env == {"RAVEN_HOME": "/remote/home", SUBAGENT_NAME_ENV_VAR: GENERIC_AGENT}
 
     def test_the_command_is_fixed_while_description_and_env_stay_configurable(self, monkeypatch) -> None:
         from raven.config.schema import ThirdPartyAcpSubagentConfig
 
+        warnings: list[str] = []
         monkeypatch.setattr("raven.agent.subagent.builtin_agents.host_raven_acp_command", lambda: "/usr/bin/raven acp")
+        monkeypatch.setattr(
+            builtin_agents.logger,
+            "warning",
+            lambda message, *args: warnings.append(message.format(*args)),
+        )
         row = ThirdPartyAcpSubagentConfig.model_validate(
             {
                 "name": GENERIC_AGENT,
@@ -489,6 +521,27 @@ class TestAnAcpRowCanReplaceTheSeed:
         assert commands.command_argv(merged[0].command) == GENERATED_ARGV
         assert merged[0].description == "mine"
         assert merged[0].env == {"RAVEN_HOME": "/elsewhere"}
+        assert any("ignored" in warning and "command" in warning for warning in warnings)
+
+    def test_a_machine_row_describes_that_machine_s_config(self) -> None:
+        """A row on a registered machine runs that machine's raven on its own
+        config, so a description promising this raven's config describes a
+        different agent than the one the row launches."""
+        from raven.config.schema import ThirdPartyAcpSubagentConfig
+
+        row = ThirdPartyAcpSubagentConfig.model_validate(
+            {
+                "name": GENERIC_AGENT,
+                "kind": "acp",
+                "machine": "box1",
+                "command": "/opt/remote-raven/bin/raven acp",
+            }
+        )
+
+        merged = merge_builtin_seeds([row])
+
+        assert "on that machine's raven config and model" in merged[0].description
+        assert "on this raven's config" not in merged[0].description
 
     def test_a_host_on_a_named_config_hands_that_config_to_the_child(self, monkeypatch, tmp_path) -> None:
         """``RAVEN_HOME`` cannot carry a host started with ``--config``.

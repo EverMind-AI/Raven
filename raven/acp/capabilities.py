@@ -42,10 +42,11 @@ def _agent_info() -> dict[str, str]:
     display name.
     """
     from raven import __version__
+    from raven.config.agent_names import canonical_subagent_name
     from raven.home import subagent_name
 
     info = {"name": "raven", "version": str(__version__ or "0.0.0")}
-    if title := subagent_name():
+    if title := canonical_subagent_name(subagent_name()):
         info["title"] = title
     return info
 

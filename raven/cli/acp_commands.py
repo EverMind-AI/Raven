@@ -186,7 +186,12 @@ def _take_subagent_name(flag: str | None) -> None:
     of ``RAVEN_SUBAGENT=0`` is how an ordinary child gets its full registry back,
     and a named child holding ``spawn`` would hand an unnamed dispatch straight
     back to its own row. A name already in the environment counts only while the
-    role is on, since only then does anything read it.
+    role is on, since only then does anything read it. An empty one is the same
+    as no name -- an unnamed sub-agent -- because a launcher that assembles its
+    environment from optional pieces writes the variable before it has a value,
+    and that is not a spawn command that needs fixing. An explicit empty
+    ``--as-subagent`` is still refused: the flag is the spawn command itself,
+    and passing it with no name is a mistake.
 
     Only a package seed name is accepted. A product under ``agents/`` carries its
     identity in its own launcher, config and ``soul.md``; a bare ``raven acp``
@@ -198,7 +203,7 @@ def _take_subagent_name(flag: str | None) -> None:
         if not is_subagent_process():
             return
         written = os.environ.get(SUBAGENT_NAME_ENV_VAR)
-        if written is None:
+        if written is None or not written.strip():
             return
         requested = written
     else:

@@ -287,6 +287,12 @@ _ACP_HOST_DESCRIPTION = (
     "finish on its own."
 )
 
+_ACP_REMOTE_HOST_DESCRIPTION = (
+    "Raven's general-purpose agent in a process of its own on that machine, on that machine's raven config and "
+    "model, with every tool that config grants except delegation. IMPORTANT: it cannot call subagents, so give "
+    "it only work it can finish on its own."
+)
+
 
 def _acp_host_override(cfg: Any, *, name: str) -> Any:
     """An acp row that takes a seed's slot, with its launcher made safe.
@@ -301,15 +307,19 @@ def _acp_host_override(cfg: Any, *, name: str) -> Any:
 
     On this computer, ``env`` carries the host's ``RAVEN_HOME`` (unless the row
     sets one) so the child engine reads the same config and provider the host
-    does, and a blank
-    ``description`` gets the acp line rather than leaving the roster entry with
-    the in-process description that no longer applies.
+    does, and a blank ``description`` gets that row's acp line -- this raven's
+    config for a local row, the machine's own raven config for a remote one --
+    rather than leaving the roster entry with the in-process description that no
+    longer applies.
 
     ``--as-subagent`` is what keeps the child from being Raven. A bare ``raven
     acp`` renders the host's identity, so the generic row's child introduced
     itself as the agent that had dispatched it; with the flag it is told which
     row it serves, and it keeps the sub-agent role even where a row's ``env``
-    switches the role off.
+    switches the role off. A remote row cannot take the flag -- its command
+    belongs to that machine -- so its name travels in ``env`` instead: the
+    child's own ``raven acp`` reads ``RAVEN_SUBAGENT_NAME`` there and answers
+    with the same identity, without this host rewriting the command.
 
     On this computer, ``RAVEN_HOME`` does not carry a host started with
     ``--config``: that flag sets a path inside the loader and never touches the
@@ -326,7 +336,7 @@ def _acp_host_override(cfg: Any, *, name: str) -> Any:
     under its own name. Neither flag is ever appended to a remote command.
     """
     from raven.contracts.path_policy import CONFIG_FILENAME, HOME_ENV_VAR
-    from raven.home import raven_home
+    from raven.home import SUBAGENT_NAME_ENV_VAR, raven_home
 
     home = raven_home()
     env = dict(getattr(cfg, "env", None) or {})
@@ -334,6 +344,8 @@ def _acp_host_override(cfg: Any, *, name: str) -> Any:
     remote = str(getattr(cfg, "machine", "") or "").strip()
     if not remote:
         env.setdefault(HOME_ENV_VAR, str(home))
+    else:
+        env.setdefault(SUBAGENT_NAME_ENV_VAR, name)
     command = str(getattr(cfg, "command", "") or "").strip()
     if remote:
         if not command:
@@ -362,7 +374,7 @@ def _acp_host_override(cfg: Any, *, name: str) -> Any:
                 command = f"{command} --config {command_quote(str(config_path))}"
     description = str(getattr(cfg, "description", "") or "").strip()
     if not description:
-        description = _ACP_HOST_DESCRIPTION
+        description = _ACP_REMOTE_HOST_DESCRIPTION if remote else _ACP_HOST_DESCRIPTION
     update: dict[str, Any] = {
         "name": name,
         "command": command,

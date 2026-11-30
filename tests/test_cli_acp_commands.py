@@ -588,6 +588,16 @@ class TestAsSubagentOption:
 
         assert self._refused(monkeypatch, None) == 2
 
+    @pytest.mark.parametrize("written", ["", "   "])
+    def test_an_empty_name_in_the_environment_serves_unnamed(self, monkeypatch, written):
+        """A launcher that assembles its environment from optional pieces can
+        write the variable before it has a value. That is an unnamed sub-agent,
+        not a spawn command that needs fixing."""
+        monkeypatch.setenv("RAVEN_SUBAGENT", "1")
+        monkeypatch.setenv("RAVEN_SUBAGENT_NAME", written)
+
+        assert self._run(monkeypatch, None) == {"role": "1", "name": written}
+
     def test_a_name_from_the_environment_is_canonicalized(self, monkeypatch):
         monkeypatch.setenv("RAVEN_SUBAGENT", "1")
         monkeypatch.setenv("RAVEN_SUBAGENT_NAME", "raven")
