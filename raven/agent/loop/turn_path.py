@@ -198,6 +198,11 @@ def _scrubbed_blocks(arguments: Any, blocks: Any, *, agent_output: bool = False)
     return blocks if agent_output else scrub_tool_blocks(arguments, blocks)
 
 
+def _llm_failure_category(verdict: ErrorClassification | None) -> str:
+    """The category a model call the loop gave up on is recorded by."""
+    return verdict.category if verdict is not None else "unknown"
+
+
 def _llm_failure_detail(content: str | None, verdict: ErrorClassification | None) -> str:
     """The one line a model call the loop gave up on is reported by.
 
@@ -214,7 +219,7 @@ def _llm_failure_detail(content: str | None, verdict: ErrorClassification | None
     text = (content or "").strip()
     if text:
         return text if parse_llm_error(text) is not None else bound_llm_detail(text)
-    category = verdict.category if verdict is not None else "unknown"
+    category = _llm_failure_category(verdict)
     return canonical_llm_error(category, None, "the provider gave no detail")
 
 
@@ -998,8 +1003,8 @@ def _taken_back_whole(messages: list[dict], skip: int) -> bool:
     return taken
 
 
-def _turn_trace_id() -> str | None:
-    """The trace id of the ``session.turn`` span this code runs directly inside.
+def _turn_span() -> trace.Span | None:
+    """The ``session.turn`` span this code runs directly inside, when there is one.
 
     With tracing off, ``instrument`` calls the turn without opening a span or
     touching the current-span slot, so the slot may still hold the span of
@@ -1008,9 +1013,19 @@ def _turn_trace_id() -> str | None:
     if not tracing_config.enabled():
         return None
     span = trace.current_span()
-    if isinstance(span, trace.Span) and span.name == "session.turn" and span.trace_id:
-        return span.trace_id
-    return None
+    return span if isinstance(span, trace.Span) and span.name == "session.turn" else None
+
+
+def _turn_trace_id() -> str | None:
+    """The trace id of the ``session.turn`` span this code runs directly inside."""
+    span = _turn_span()
+    return span.trace_id if span is not None and span.trace_id else None
+
+
+def _record_turn_end(outcome: LoopOutcome) -> None:
+    """Put how the turn ended on its ``session.turn`` span, for a trajectory to be read from."""
+    if (span := _turn_span()) is not None:
+        semconv.turn_end(span, stopped_by=outcome.stopped_by, failure=outcome.failure)
 
 
 class TurnPathMixin:
@@ -1435,6 +1450,22 @@ class TurnPathMixin:
             return True
         return _delivered_files(turn_rows)
 
+    def _taken_at_its_word(
+        self, status: str, kind: ReplyKind, text: str | None, *, log: TurnLog | None, messages: list[dict], start: int
+    ) -> tuple[str, str | None]:
+        """How a reply with nothing in it is recorded when recovery is switched off.
+
+        The loop takes it at its word and the caller fails the turn on it, so
+        it is named as the failure recovery would have reported had it been
+        on: the name is the failure's, not the configuration's. A reply a tool
+        answered for is not a failure -- the delivery was the answer.
+        """
+        if text is not None:
+            return status, None
+        if self._answered_by_tool((log.messages() if log is not None else messages)[start:]):
+            return status, None
+        return "error", kind.name.lower()
+
     async def _run_agent_loop(  # noqa: C901 (cc 100: pre-existing, above the ceiling)
         self,
         initial_messages: list[dict],
@@ -1563,6 +1594,7 @@ class TurnPathMixin:
         status = "completed"
         error_detail: str | None = None
         error_full: str | None = None
+        failure: str | None = None
         # Set with the failure when the model produced nothing at all, which is
         # what tells a caller an empty run from one that failed in some other way.
         no_output = False
@@ -2870,6 +2902,7 @@ class TurnPathMixin:
                             **({"detail": abort_reason} if abort_reason else {}),
                         }
                     final_content = _ABORTED_ACTION_REPLY
+                    stopped_by = "action_blocked"
                     if on_notice is not None:
                         # Not staged the way the retry notice is: this notice IS
                         # the turn's answer, so abandoning it on a wedged outlet
@@ -3019,6 +3052,7 @@ class TurnPathMixin:
                     logger.error("LLM returned error: {}", (clean or "")[:200])
                     final_content = clean or "Sorry, I encountered an error calling the AI model."
                     status = "error"
+                    failure = _llm_failure_category(verdict)
                     error_detail = _llm_failure_detail(clean, verdict)
                     error_full = response_failure_text(clean, response.call_record)
                     _stamp_context_used_on_kept(messages, response, measured_parts)
@@ -3258,6 +3292,7 @@ class TurnPathMixin:
                         no_output = False
                         final_content = error_detail
                         status = "error"
+                        failure = kind.name.lower()
                         break
                     # Cut at the ceiling with nothing in it: the model is told so
                     # and given more room. Effort is left alone -- there was no
@@ -3313,6 +3348,7 @@ class TurnPathMixin:
                     # reaches this branch.
                     final_content = error_detail
                     status = "error"
+                    failure = kind.name.lower()
                     break
 
                 # A continuation that came back a marker on its own has nothing to add.
@@ -3402,6 +3438,9 @@ class TurnPathMixin:
                 # Reachable with no text only when recovery is switched off, or
                 # when the message tool had already answered.
                 no_output = not clean
+                status, failure = self._taken_at_its_word(
+                    status, kind, clean, log=turn_log, messages=messages, start=turn_start_idx
+                )
                 ended_answered = answered_by_tool
                 break
 
@@ -3539,7 +3578,8 @@ class TurnPathMixin:
             # Written for every turn, not only an answerless one. "This turn was cut
             # short" is not recoverable from ``status``: the iteration cap, a stalled
             # tool and a spent wall clock all land on ``interrupted``, and the wrap-up
-            # reply they produce reads as an ordinary answer to everything downstream.
+            # reply they produce reads as an ordinary answer to everything downstream;
+            # the host's report request and a tool's refusal land on ``completed``.
             # Ints and None only -- an observer chain that keeps scalars by type drops a
             # float without a word.
             #
@@ -3555,6 +3595,7 @@ class TurnPathMixin:
                 "attempt": attempt,
                 "iterations": iteration,
                 "stopped_by": stopped_by,
+                "failure": failure,
                 "wall_clock_budget_s": int(budgets.wall_clock_seconds) if budgets.wall_clock_seconds else None,
                 "turn_elapsed_s": int(monotonic() - turn_t0),
             }
@@ -3593,6 +3634,8 @@ class TurnPathMixin:
 
         outcome = LoopOutcome(
             status=status,
+            stopped_by=stopped_by,
+            failure=failure,
             error=error_detail,
             error_full=error_full,
             no_output=no_output,
@@ -4298,6 +4341,9 @@ class TurnPathMixin:
                     final_content, _, turn_window, outcome = await _attempt(
                         _seed_for_the_rerun(live["log"].messages()), attempt_no
                     )
+                # Here and not where the loop ends: an attempt a rerun discarded is not what
+                # the turn ended on, and the span is the turn's.
+                _record_turn_end(outcome)
                 # Session-level because this turn may persist no assistant row at
                 # all -- a turn whose whole budget went to reasoning has no
                 # message to hang a record on. Stamped with the index this turn's

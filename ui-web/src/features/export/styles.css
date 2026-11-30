@@ -70,6 +70,7 @@
 .export-when { flex: none; color: var(--muted); font-family: var(--mono); font-size: 12px; }
 .export-preview { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .export-tag { flex: none; font-size: 11.5px; padding: 1px 7px; border-radius: 99px; background: var(--raised); color: var(--muted); }
+.export-ended { color: var(--clay); }
 .export-why { flex: none; font-size: 12px; color: var(--clay); }
 
 /* the export page */

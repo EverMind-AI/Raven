@@ -130,6 +130,25 @@ describe('the export wizard', () => {
     expect(primary().disabled).toBe(false)
   })
 
+  it('says on a row how its turn ended when something other than the model did', async () => {
+    turns = [
+      { ...turn(1), stopped_by: 'wall_clock' },
+      { ...turn(2), failure: 'rate_limit' },
+      turn(3),
+      { ...turn(4), stopped_by: 'a_code_this_page_has_no_word_for' },
+    ]
+    await show()
+    const rows = [...document.querySelectorAll('.export-list .export-turn')]
+    expect(rows.map((row) => row.querySelector('.export-ended')?.textContent ?? null)).toEqual([
+      'gui.export.stopped.wall_clock',
+      'gui.export.failed:{"code":"rate_limit"}',
+      null,
+      'a_code_this_page_has_no_word_for',
+    ])
+    const boxes = [...document.querySelectorAll<HTMLInputElement>('.export-turn input')]
+    expect(boxes.map((box) => box.disabled)).toEqual([false, false, false, false])
+  })
+
   it('suggests a name, warns that nothing is redacted, and exports under the typed name', async () => {
     await show()
     press('.export-primary')

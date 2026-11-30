@@ -590,6 +590,25 @@ def test_availability_states_and_real_values(state, tmp_path):
     assert "capabilities" not in _ids(agent)
 
 
+def test_a_turns_end_says_how_the_turn_ended_when_something_did(state):
+    _append(
+        state,
+        [
+            _turn(state, "s", "stopped", start=0, end=6, extra={"turn.stopped_by": "wall_clock"}),
+            _turn(state, "f", "failed", start=10, end=16, extra={"turn.failure": "rate_limit"}),
+            _turn(state, "t", "finished", start=20, end=26),
+        ],
+    )
+    index = _ready(state)
+
+    stopped = _block(index, state, _entry(index, "stopped", "turn.output"), "end")
+    assert (stopped.availability, stopped.renderer) == (tdet.AVAILABLE, tdet.KEY_VALUES)
+    assert stopped.data == {"items": [{"key": "turn.stopped_by", "value": "wall_clock", "source": "attribute"}]}
+    failed = _block(index, state, _entry(index, "failed", "turn.output"), "end")
+    assert failed.data == {"items": [{"key": "turn.failure", "value": "rate_limit", "source": "attribute"}]}
+    assert "end" not in _ids(_describe(index, state, _entry(index, "finished", "turn.output")))
+
+
 # ── messages paging ───────────────────────────────────────────────────
 
 

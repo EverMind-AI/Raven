@@ -268,6 +268,35 @@ def test_checkpoint_and_final_collapse_into_one_logical_span(state):
     assert _one(entries, "turn", "turn.input").operation_status == "ok"
 
 
+def test_a_turns_entries_carry_how_it_ended_and_a_finished_turn_carries_nothing(state):
+    stopped = _span(
+        "s",
+        "stopped",
+        "session.turn",
+        start=0,
+        end=6,
+        attrs={**_turn_attrs(state, "s"), "turn.stopped_by": "wall_clock"},
+    )
+    failed = _span(
+        "f",
+        "failed",
+        "session.turn",
+        start=0,
+        end=6,
+        status={"code": "ERROR", "message": "AnswerlessTurnError"},
+        attrs={**_turn_attrs(state, "f"), "turn.failure": "rate_limit"},
+    )
+    finished = _span("t", "finished", "session.turn", start=0, end=6, attrs=_turn_attrs(state, "t"))
+
+    entries = tent.project_entries([stopped, failed, finished], state=state).entries
+
+    assert _one(entries, "stopped", "turn.output").meta == {"stopped_by": "wall_clock"}
+    assert _one(entries, "stopped", "turn.input").meta == {"stopped_by": "wall_clock"}
+    failed_entries = [entry for entry in entries if entry.span_id == "failed"]
+    assert failed_entries and all(entry.meta == {"failure": "rate_limit"} for entry in failed_entries)
+    assert _one(entries, "finished", "turn.output").meta == {}
+
+
 def test_late_in_progress_snapshot_does_not_revert_terminal_state(state):
     final_attrs = _turn_attrs(state, "turn")
     final = _span("t", "turn", "session.turn", start=0, end=6, attrs=final_attrs)

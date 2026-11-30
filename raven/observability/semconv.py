@@ -450,6 +450,7 @@ __all__ = [
     "turn_seed",
     "turn_open",
     "turn",
+    "turn_end",
     "memory_recall",
     "memory_store",
     "memory_feedback",
@@ -833,6 +834,19 @@ def turn(span, bound: dict[str, Any], result: Any, exc: BaseException | None) ->
     )
     span.set(_turn_capabilities(bound.get("self")))
     span.artifact("turn.output", {"content": out_content})
+
+
+def turn_end(span, *, stopped_by: str | None, failure: str | None) -> None:
+    """Record how a turn's own loop ended, when something other than the model ended it.
+
+    ``turn.stopped_by`` is the limit or the request that did (``LoopOutcome.stopped_by``);
+    ``turn.failure`` is what an error turn failed on (``LoopOutcome.failure``). Written once,
+    from the turn's last attempt, and only what is known: a turn the model finished on its
+    own carries neither.
+    """
+    span.set(
+        {key: value for key, value in (("turn.stopped_by", stopped_by), ("turn.failure", failure)) if value is not None}
+    )
 
 
 def _request_attrs(facts: dict[str, int]) -> dict[str, Any]:

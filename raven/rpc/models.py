@@ -7545,6 +7545,21 @@ class TrajectoryTurn(_Strict):
     start: str
     input_preview: str
     in_progress: bool
+    stopped_by: str | None = Field(
+        None,
+        description=(
+            "What ended the turn before the model finished on its own: iteration_cap, wall_clock, "
+            "stalled_tool, report_now or action_blocked. Absent when nothing did, while the turn is still "
+            "running, and when it left the loop by an exception."
+        ),
+    )
+    failure: str | None = Field(
+        None,
+        description=(
+            "What an error turn failed on: a model call's error category, or the kind of reply recovery "
+            "could not mend. Absent when the turn did not fail."
+        ),
+    )
 
 
 class TrajectoryTurnsResult(_Strict):

@@ -195,7 +195,7 @@ class _NoopProvider(LLMProvider):
         reasoning_effort=None,
         tool_choice=None,
     ):
-        return LLMResponse(content="", finish_reason="stop")
+        return LLMResponse(content="ok", finish_reason="stop")
 
     def get_default_model(self) -> str:
         return "stub"
@@ -208,7 +208,8 @@ def _agent_with_checkpoint(workspace: Path) -> AgentLoop:
         model="stub",
         # These checkpoint tests use a no-op model only as a "turn ends" stub;
         # empty-recovery is an orthogonal feature they don't exercise, so
-        # disable it (a plain-empty response then completes immediately).
+        # disable it. The stub answers in one word, because with recovery off
+        # an empty reply is a failed turn rather than a completed one.
         policy=TurnPolicy(max_iterations=2, empty_recovery=RecoveryLimits(enabled=False)),
         tools=ToolWiring(restrict_to_workspace=True),
         engine=EngineWiring(runtime_config=RuntimeConfig(checkpoint=CheckpointConfig(policy="always"))),
@@ -342,7 +343,8 @@ def _agent(workspace: Path, *, policy: str, interactive: bool) -> AgentLoop:
         model="stub",
         # These checkpoint tests use a no-op model only as a "turn ends" stub;
         # empty-recovery is an orthogonal feature they don't exercise, so
-        # disable it (a plain-empty response then completes immediately).
+        # disable it. The stub answers in one word, because with recovery off
+        # an empty reply is a failed turn rather than a completed one.
         policy=TurnPolicy(max_iterations=2, empty_recovery=RecoveryLimits(enabled=False), interactive=interactive),
         tools=ToolWiring(restrict_to_workspace=True),
         engine=EngineWiring(runtime_config=RuntimeConfig(checkpoint=CheckpointConfig(policy=policy))),
@@ -590,7 +592,8 @@ async def test_d9_agent_loop_degrades_when_shadow_dir_invalid(workspace):
         model="stub",
         # These checkpoint tests use a no-op model only as a "turn ends" stub;
         # empty-recovery is an orthogonal feature they don't exercise, so
-        # disable it (a plain-empty response then completes immediately).
+        # disable it. The stub answers in one word, because with recovery off
+        # an empty reply is a failed turn rather than a completed one.
         policy=TurnPolicy(max_iterations=2, empty_recovery=RecoveryLimits(enabled=False), interactive=True),
         tools=ToolWiring(restrict_to_workspace=True),
         engine=EngineWiring(runtime_config=bad_cfg),

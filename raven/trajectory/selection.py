@@ -71,6 +71,8 @@ class TurnSummary:
     in_progress: bool
     input_artifact: str | None
     main_line: bool
+    stopped_by: str | None = None
+    failure: str | None = None
 
 
 class SelectionError(ValueError):
@@ -193,6 +195,8 @@ def _summaries(scan: _Scan, *, answering: bool) -> list[TurnSummary]:
                 "checkpoint": attrs.get("turn.in_progress") is True,
                 "input_artifact": tstore._str_value(attrs.get("turn.input.artifact_path")),
                 "main_line": tstore._str_value(attrs.get(DISPATCHED_IN)) is None,
+                "stopped_by": tstore._str_value(attrs.get("turn.stopped_by")),
+                "failure": tstore._str_value(attrs.get("turn.failure")),
             }
         )
     rows.sort(key=lambda row: (row["start"], row["span_id"]))
@@ -213,6 +217,8 @@ def _summaries(scan: _Scan, *, answering: bool) -> list[TurnSummary]:
                 in_progress=checkpoint and answering and row["span_id"] == last_main,
                 input_artifact=row["input_artifact"],
                 main_line=row["main_line"],
+                stopped_by=row["stopped_by"],
+                failure=row["failure"],
             )
         )
     return out
