@@ -23,6 +23,10 @@ from raven.gateway.lock import (
     read_status,
 )
 
+# Windows stat reads a chmod asked for 0o600 as 0o666: its mode bits carry the
+# read-only flag only, not the POSIX owner bits.
+_OWNER_ONLY = 0o666 if os.name == "nt" else 0o600
+
 
 @pytest.fixture
 def tmp_instance(tmp_path: Path):
@@ -45,7 +49,7 @@ def test_acquire_writes_payload(tmp_instance: Path) -> None:
         assert info.started_at == 123.0
         # The same file later receives the web token, so it must be born
         # owner-only instead of inheriting the umask.
-        assert (lock_file.stat().st_mode & 0o777) == 0o600
+        assert (lock_file.stat().st_mode & 0o777) == _OWNER_ONLY
     finally:
         os.umask(old_umask)
         fd.close()
@@ -148,7 +152,7 @@ def test_the_published_endpoint_file_is_never_briefly_world_readable(tmp_path, m
     ino = target.stat().st_ino
     modes_at_write = [mode for i, mode in records if i == ino]
     assert modes_at_write and all(mode == 0o600 for mode in modes_at_write)
-    assert (target.stat().st_mode & 0o777) == 0o600
+    assert (target.stat().st_mode & 0o777) == _OWNER_ONLY
     payload = json.loads(target.read_text(encoding="utf-8"))
     assert payload["control_token"] == payload["web_token"] == "s3cret-token"
 
@@ -175,7 +179,7 @@ def test_an_existing_wide_open_payload_is_narrowed_before_the_token_lands(tmp_pa
     ino = target.stat().st_ino
     modes_at_write = [mode for i, mode in records if i == ino]
     assert modes_at_write and all(mode == 0o600 for mode in modes_at_write)
-    assert (target.stat().st_mode & 0o777) == 0o600
+    assert (target.stat().st_mode & 0o777) == _OWNER_ONLY
 
 
 def test_first_start_never_exposes_the_token(tmp_instance: Path, monkeypatch) -> None:
@@ -198,7 +202,7 @@ def test_first_start_never_exposes_the_token(tmp_instance: Path, monkeypatch) ->
     modes_at_write = [mode for i, mode in records if i == ino]
     assert len(modes_at_write) >= 2  # acquire's payload write + the token write
     assert all(mode == 0o600 for mode in modes_at_write)
-    assert (lock_file.stat().st_mode & 0o777) == 0o600
+    assert (lock_file.stat().st_mode & 0o777) == _OWNER_ONLY
     payload = json.loads(lock_file.read_text(encoding="utf-8"))
     assert payload["control_token"] == payload["web_token"] == "s3cret-token"
 
