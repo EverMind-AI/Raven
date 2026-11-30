@@ -275,6 +275,14 @@ def _gateway_route(model: str) -> str:
     return route.lower()
 
 
+ATTACHED_IMAGE_POINTER = " attached to the following message"
+"""The pointer the transport branch of :func:`image_placeholder_text` appends.
+
+The replay reads it back to remove the pointer from a tool body whose carrier is
+not sent to a blind model; one constant keeps the two ends from drifting.
+"""
+
+
 def image_placeholder_text(
     blocks: list[dict[str, Any]],
     *,
@@ -322,10 +330,7 @@ def image_placeholder_text(
             hint = f"; use the {describe_tool} tool to read the file" if describe_tool else ""
             body += f"\n[{images} {noun} not shown — you cannot see images directly{hint}]"
         else:
-            body += (
-                f"\n[{images} {noun} attached to the following message — "
-                "this endpoint cannot carry images in a tool result]"
-            )
+            body += f"\n[{images} {noun}{ATTACHED_IMAGE_POINTER} — this endpoint cannot carry images in a tool result]"
     return body.strip()
 
 

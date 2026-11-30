@@ -43,6 +43,7 @@ from raven.contracts.context import AssembledPrefix, AssemblyContext, SessionRev
 from raven.providers.prompt_cache import COMPACTION_BOUNDARY_KEY
 from raven.utils.refs import SourceRef
 from raven.utils.tokens import estimate_prompt_tokens
+from raven.utils.wire import WIRE_REPLAYED_MARK
 
 WINDOW = 32_768
 LOG_ID = "0123456789abcdef" * 2
@@ -287,7 +288,7 @@ class TestATurn:
         assert segment.meta["compaction_action"] == "unscoped"
         assert segment.meta[HISTORY_COMPACTED_META] is True
         assert segment.history[-2:] == [
-            {"role": "user", "content": "nudge"},
+            {"role": "user", "content": "nudge", WIRE_REPLAYED_MARK: True},
             {k: v for k, v in session[-1].items() if k in ("role", "content")},
         ], "the newest rows, scaffolding included, were not the ones kept"
         shipped_ids = len(segment.history) - 1

@@ -1,4 +1,5 @@
-"""The field names a persisted row files the form it was sent under.
+"""The field names a persisted row files the form it was sent under, and the
+live mark the history projection puts on the rows it rebuilds.
 
 They live here rather than beside the runtime-context reader that defines what
 they mean, because the token estimator has to count them and
@@ -25,6 +26,14 @@ They ride the kept row they followed and the history projection inserts them
 back in place.
 """
 
+WIRE_REPLAYED_MARK = "_wire_replayed"
+"""Set on a row the history projection replayed from a parent's ``wire_after``.
+
+Live only: the projection adds it after filtering the row to provider keys, so
+the transport drops it and no session row carries it. The in-turn head summary
+reads it to keep its cut out of the middle of a sent turn.
+"""
+
 WIRE_ATTACHED_IMAGE_FIELD = "attached_image"
 """Marks a ``wire_after`` row as the message carrying a tool result's pictures.
 
@@ -46,4 +55,5 @@ __all__ = [
     "WIRE_ATTACHED_IMAGE_FIELD",
     "WIRE_CONTENT_FIELD",
     "WIRE_IMAGE_PROVENANCE_FIELD",
+    "WIRE_REPLAYED_MARK",
 ]

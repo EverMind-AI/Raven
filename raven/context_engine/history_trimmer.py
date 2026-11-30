@@ -29,9 +29,9 @@ from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY
 from raven.context_engine.runtime_context import PROVIDER_MESSAGE_KEYS, WIRE_AFTER_FIELD, replayed_content
 from raven.contracts.llm_provider import LLMProvider
 from raven.providers.binding import ModelBinding, active_window, resolve
-from raven.providers.capabilities import replay_gates
+from raven.providers.capabilities import ATTACHED_IMAGE_POINTER, replay_gates
 from raven.utils.tokens import estimate_prompt_tokens_chain, reuse_prompt_tokenization
-from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD, WIRE_IMAGE_PROVENANCE_FIELD
+from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD, WIRE_IMAGE_PROVENANCE_FIELD, WIRE_REPLAYED_MARK
 
 # Provider-safe message keys. Anything else on a session message
 # (timestamps, internal ids, manifest annotations) is dropped before
@@ -94,7 +94,7 @@ def _blind_carrier_text(text: str) -> str:
     not sent that message, so leaving the pointer would have it look for
     something that is not there. The picture's own line keeps its count.
     """
-    marker = " attached to the following message"
+    marker = ATTACHED_IMAGE_POINTER
     if marker not in text:
         return text
     parts = text.split(marker)
@@ -275,7 +275,9 @@ class HistoryTrimmer:
         """``history_from_ids``, with the index in ``ids`` each row came from.
 
         A ``wire_after`` row names the row it rode, so accounting that works by
-        id still sees each id once however many rows it replayed.
+        id still sees each id once however many rows it replayed. Each replayed
+        row carries :data:`WIRE_REPLAYED_MARK`, which the in-turn head summary
+        reads to keep a cut out of the middle of the group.
         """
         history: list[dict[str, Any]] = []
         row_sources: list[int] = []
@@ -301,6 +303,7 @@ class HistoryTrimmer:
                 for extra in messages[mid].get(WIRE_AFTER_FIELD) or ():
                     row = _replayed_wire_row(extra, can_see_images=can_see_images, tool_images_ok=tool_images_ok)
                     if row is not None:
+                        row[WIRE_REPLAYED_MARK] = True
                         history.append(row)
                         row_sources.append(position)
         return history, row_sources
