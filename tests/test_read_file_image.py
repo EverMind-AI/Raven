@@ -1554,12 +1554,13 @@ class _RecordingBackend:
 async def test_the_wire_forms_stay_out_of_the_memory_backend(tmp_path: Path) -> None:
     """The plugin backend indexes what a reader saw, not what the model was sent.
 
-    ``wire_after`` / ``wire_content`` are replay-only and kept in the local
-    session record. A backend is not the provider and has no cached prefix to
-    keep, so it is handed neither -- and with them no archived picture bytes,
-    which used to stay on this machine. The local record still carries them.
-    The turn files both forms (a hook rewrite is the wire content here), so
-    neither half of the assertion is empty.
+    ``wire_after`` / ``wire_content`` / ``attached_notice`` are replay-only and
+    kept in the local session record. A backend is not the provider and has no
+    cached prefix to keep, so it is handed none of them -- and with them no
+    archived picture bytes, which used to stay on this machine. The local record
+    still carries them. The turn files every form (a hook rewrite is the wire
+    content here, the image tool's row the notice mark), so no half of the
+    assertion is empty.
     """
     from raven.agent.hook import AgentHook, HookDecision
     from raven.agent.loop import AgentLoop
@@ -1598,7 +1599,7 @@ async def test_the_wire_forms_stay_out_of_the_memory_backend(tmp_path: Path) -> 
 
     assert backend.slices, "backend.store was not called"
     handed = [row for slice_ in backend.slices for row in slice_]
-    assert not any("wire_after" in row or "wire_content" in row for row in handed)
+    assert not any("wire_after" in row or "wire_content" in row or "attached_notice" in row for row in handed)
     assert "base64" not in json.dumps(handed)
 
     rows = [
@@ -1610,6 +1611,7 @@ async def test_the_wire_forms_stay_out_of_the_memory_backend(tmp_path: Path) -> 
     rows = [row for row in rows if row.get("_type") != "metadata"]
     assert any(row.get("wire_content") for row in rows), "the local record lost the hook's form"
     assert any(row.get("wire_after") for row in rows), "the local record lost the replay form"
+    assert any(row.get("attached_notice") for row in rows), "the local record lost the notice mark"
 
 
 class _RecordingTwoTools(_TwoToolsThenAnswer):

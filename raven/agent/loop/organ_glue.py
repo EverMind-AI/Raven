@@ -380,11 +380,12 @@ class OrganGlueMixin:
         rebuilt rather than edited in place, because the list can share its
         dicts with the session record.
         """
-        from raven.utils.wire import WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD
+        from raven.utils.wire import WIRE_AFTER_FIELD, WIRE_ATTACHED_NOTICE_FIELD, WIRE_CONTENT_FIELD
 
+        replay_only = (WIRE_AFTER_FIELD, WIRE_ATTACHED_NOTICE_FIELD, WIRE_CONTENT_FIELD)
         rows: list[dict] = []
         for message in messages_slice:
-            row = {key: value for key, value in message.items() if key not in (WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD)}
+            row = {key: value for key, value in message.items() if key not in replay_only}
             if row.get("role") == "tool" and isinstance(row.get("content"), str):
                 row["content"] = tool_result_view(row["content"])
             rows.append(row)
