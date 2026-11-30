@@ -71,7 +71,8 @@ class MessageLedger:
             for idx, msg in enumerate(messages)
         ]
         self.groups = _cut_groups(messages)
-        self._balanced = _balanced_cuts(len(messages), self.groups)
+        self._balanced = _balanced_cuts(len(messages), _group_index(messages))
+        self._replayed = _replayed_cuts(messages)
         self._user_cuts = frozenset(
             idx
             for idx, msg in enumerate(messages)
@@ -130,25 +131,31 @@ class MessageLedger:
     def _is_cut(self, index: int, boundary: Boundary) -> bool:
         """Whether the history may be split before ``index``.
 
-        Under ``tool_pair`` the only requirement is that no group -- a tool
-        exchange or a replayed run with its parent -- has members on both sides
-        of the cut, so neither side is handed half of one turn's sent tail.
-        ``turn`` additionally demands the cut fall on a user message --
-        coarser, and it never lands mid-group.
+        Under ``tool_pair`` the only requirement is that no tool exchange has
+        members on both sides of the cut and that the cut is not inside a
+        replayed run with its parent, so neither side is handed half of one
+        turn's sent tail. ``turn`` additionally demands the cut fall on a user
+        message -- coarser, and it never lands mid-exchange; a replayed row is
+        excluded from those user cut points by
+        :attr:`_user_cuts`, and a replayed assistant row is no turn boundary
+        either.
         """
+        if boundary == "tool_pair" and index in self._replayed:
+            return False
         if index not in self._balanced:
             return False
         return boundary != "turn" or index in self._user_cuts
 
 
 def _cut_groups(messages: list[dict[str, Any]]) -> dict[int, frozenset[int]]:
-    """Every group a cut may not split: tool exchanges and replayed runs.
+    """Every group that stands or falls together: tool exchanges and replayed runs.
 
     A tool exchange is :func:`_group_index`'s pairing. A replayed run is the
     contiguous rows the history projection rebuilt from one parent's
     ``wire_after`` (``WIRE_REPLAYED_MARK``) together with that parent: the model
-    was sent them as one turn's tail, so a cut between any two of them starts a
-    request in the middle of what one turn said.
+    was sent them as one turn's tail, so a budget drop that took the parent must
+    take them too. Cuts read the tool groups (:func:`_balanced_cuts`) and the
+    run positions (:func:`_replayed_cuts`) separately.
     """
     count = len(messages)
     parent = list(range(count))
@@ -202,8 +209,16 @@ def _replayed_runs(messages: list[dict[str, Any]]) -> list[frozenset[int]]:
     return runs
 
 
+def _replayed_cuts(messages: list[dict[str, Any]]) -> frozenset[int]:
+    """Positions inside a replayed run, where no ``tool_pair`` cut may land."""
+    blocked: set[int] = set()
+    for run in _replayed_runs(messages):
+        blocked.update(range(min(run) + 1, max(run) + 1))
+    return frozenset(blocked)
+
+
 def _balanced_cuts(count: int, groups: dict[int, frozenset[int]]) -> frozenset[int]:
-    """Positions where no cut group straddles the cut.
+    """Positions where no tool exchange straddles the cut.
 
     A cut before ``i`` is illegal when some group has a member below ``i`` and
     a member at or above it. Computed from the positional groups rather than
