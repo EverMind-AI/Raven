@@ -1033,6 +1033,21 @@ def _questions(agent: AgentLoop) -> list[dict]:
     return [row for row in rows if row.get("_type") != "metadata" and row.get("role") == "user"]
 
 
+class _ReadsTheFile(_Budgeted):
+    """``_Budgeted`` that reads the filed questions at the top of every iteration:
+    what the session file holds if the process dies right there."""
+
+    def __init__(self, **budgets) -> None:
+        super().__init__(**budgets)
+        self.agent: AgentLoop | None = None
+        self.seen: list[list[dict]] = []
+
+    async def before_iteration(self, ctx) -> HookDecision:
+        if self.agent is not None and self.agent.sessions.session_path("s1").exists():
+            self.seen.append(_questions(self.agent))
+        return HookDecision()
+
+
 async def _broken_turn(agent: AgentLoop) -> None:
     with pytest.raises((asyncio.CancelledError, AnswerlessTurnError)):
         await agent._process_message(_req(), session_key="s1")
@@ -1058,12 +1073,16 @@ async def test_a_discarded_attempt_leaves_no_scaffolding_on_the_question(tmp_pat
         rerun,
         _answers("The next answer."),
     )
-    agent = _loop(tmp_path, provider, [_Budgeted(dead_end_retries=1)])
+    reader = _ReadsTheFile(dead_end_retries=1)
+    agent = _loop(tmp_path, provider, [reader])
     await agent._process_message(_req("first?"), session_key="s1")
+    reader.agent = agent
 
     await _broken_turn(agent)
 
     assert provider.attempts_used == 3, "the earlier turn once, then the broken turn twice"
+    on_disk = reader.seen[-1][-1]
+    assert "wire_after" not in on_disk, "the rerun ran over a file still holding the discarded scaffolding"
     earlier, question = _questions(agent)
     assert [row["content"] for row in earlier["wire_after"]] == ["(empty)", OUTPUT_LIMIT_CONTINUATION]
     assert "wire_after" not in question, "the discarded attempt's scaffolding stayed on the question"
@@ -1090,4 +1109,3 @@ async def test_the_reruns_own_scaffolding_stays_on_the_question(tmp_path):
 
     [question] = _questions(agent)
     assert [row["content"] for row in question["wire_after"]] == ["(empty)", OUTPUT_LIMIT_CONTINUATION]
-
