@@ -219,6 +219,11 @@ def estimate_message_tokens(message: dict[str, Any]) -> int:
     wire_after = message.get(WIRE_AFTER_FIELD)
     wire_tokens = 0
     if isinstance(wire_after, list):
+        # Counted ungated. This function sees one row and no receiving model, and
+        # the ledger keeps a price across turns while a session can switch models
+        # in the middle: pricing by one model's gates would under-count under the
+        # next. Over-counting a carrier a blind model is not sent is the budget's
+        # safe direction.
         wire_tokens = sum(estimate_message_tokens(row) for row in wire_after if isinstance(row, dict))
 
     payload = "\n".join(parts)
