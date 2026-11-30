@@ -21,7 +21,7 @@ import { gateway } from '../rpc/gateway'
 import { show as failureBar } from '../state/failureBar'
 import { open as upShade } from '../state/upgradeShade'
 import { hideSplash } from './splash'
-import { distMoved, upMarkClear, upMarkRead, upgradeKind } from './updates'
+import { distMoved, upMarkClear, upMarkRead, upgradeInFlight, upgradeKind } from './updates'
 
 import type { ConnectionState, StateInfo } from '../rpc/transport'
 import type { UpgradeShade } from '../state/upgradeShade'
@@ -162,10 +162,10 @@ function armRelaunch(): void {
     /* Only an upgrade actually running owns this outage. `upgradeKind() ===
        'ver'` merely says a release is advertised -- the rail notice, set long
        before anyone starts an upgrade -- and the card this module raises from
-       that notice is not a running upgrade either. The marker a started
-       upgrade leaves is the question "is one running", and it expires with
-       the upgrade's own ceiling. */
-    if (upMarkRead()) return
+       that notice is not a running upgrade either. The persisted marker covers
+       a resumed page, while this page's watcher may legitimately outlive that
+       marker's age limit as long as the helper keeps reporting progress. */
+    if (upMarkRead() || upgradeInFlight()) return
     const stop = new AbortController()
     const giveUp = setTimeout(() => stop.abort(), 3000)
     fetch('/health', { cache: 'no-store', signal: stop.signal })

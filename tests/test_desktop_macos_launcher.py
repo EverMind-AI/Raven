@@ -32,6 +32,7 @@ def _fake_raven(home: Path, *, stdout: str = "", stderr: str = "", code: int = 0
         "#!/bin/sh\n"
         'printf \'%s\\n\' "$@" > "$HOME/raven-args"\n'
         'pwd -P > "$HOME/raven-cwd"\n'
+        'printf \'%s\' "${RAVEN_HOME-__unset__}" > "$HOME/raven-home"\n'
         f"printf '%s' '{stdout}'\n"
         f"printf '%s' '{stderr}' >&2\n"
         f"exit {code}\n",
@@ -161,6 +162,19 @@ def test_raven_home_outranks_the_default_instance_directory(tmp_path: Path) -> N
     assert result.returncode == 0
     seen = (tmp_path / "home" / "raven-cwd").read_text(encoding="utf-8").strip()
     assert Path(seen).resolve() == (custom / "tmp").resolve()
+
+
+def test_a_relative_raven_home_survives_the_working_directory_change(tmp_path: Path) -> None:
+    """The CLI must keep resolving the same RAVEN_HOME after the launcher moves."""
+    home = tmp_path / "home"
+    custom = home / "custom-home"
+    _fake_raven(home, stdout="http://127.0.0.1:18792/auth#nonce")
+
+    result = _run(tmp_path, cwd=str(home), extra_env={"RAVEN_HOME": "custom-home"})
+
+    assert result.returncode == 0
+    seen = (home / "raven-home").read_text(encoding="utf-8")
+    assert Path(seen) == custom.resolve()
 
 
 def test_a_symlinked_home_is_resolved_before_the_unusable_directory_check(tmp_path: Path) -> None:

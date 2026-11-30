@@ -346,8 +346,10 @@ describe('waiting out an upgrade the page started', () => {
     const card = shade()
 
     mod.watchUpgrade(card as never)
+    expect(mod.upgradeInFlight()).toBe(true)
     await vi.advanceTimersByTimeAsync(21 * 60 * 1000)
 
+    expect(mod.upgradeInFlight()).toBe(true)
     expect(card.fail).not.toHaveBeenCalled()
   })
 
@@ -362,6 +364,7 @@ describe('waiting out an upgrade the page started', () => {
     mod.watchUpgrade(card as never)
     await vi.advanceTimersByTimeAsync(21 * 60 * 1000)
 
+    expect(mod.upgradeInFlight()).toBe(false)
     expect(card.fail).toHaveBeenCalledWith(t('gui.upg.failed'), t('gui.upg.gave_up'))
   })
 

@@ -15,6 +15,7 @@ import * as updates from './updates'
 
 vi.mock('./updates', () => ({
   distMoved: vi.fn(async () => false),
+  upgradeInFlight: vi.fn(() => false),
   upgradeKind: vi.fn(() => null),
   upMarkClear: vi.fn(),
   upMarkRead: vi.fn(() => null),
@@ -36,6 +37,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   post.mockReset()
   ua = ''
+  vi.mocked(updates.upgradeInFlight).mockReturnValue(false)
   vi.mocked(updates.upgradeKind).mockReturnValue(null)
   vi.mocked(updates.upMarkRead).mockReturnValue(null)
 })
@@ -119,6 +121,20 @@ describe('a shell page whose gateway stays gone', () => {
     const fetchMock = vi.fn(() => Promise.reject(new Error('refused')))
     vi.stubGlobal('fetch', fetchMock)
     vi.mocked(updates.upMarkRead).mockReturnValue({ to: '1.2.3', t0: Date.now() })
+    asShell(true)
+
+    await onConnectionState('reconnecting', { attempt: 1 })
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('leaves a running watcher alone after its persisted mark expires', async () => {
+    const fetchMock = vi.fn(() => Promise.reject(new Error('refused')))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(updates.upMarkRead).mockReturnValue(null)
+    vi.mocked(updates.upgradeInFlight).mockReturnValue(true)
     asShell(true)
 
     await onConnectionState('reconnecting', { attempt: 1 })

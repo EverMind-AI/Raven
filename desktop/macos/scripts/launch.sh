@@ -42,12 +42,35 @@ fi
 # paths below cover the launch directories this can actually see; anything
 # else is left alone, so a launch from a real project directory stays put.
 #
+# Resolve the environment value before the move. The CLI accepts relative
+# paths and expands ~, so exporting the original spelling after changing cwd
+# would make it name a different instance.
+physical() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
+absolute() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s/%s' "$(pwd -P)" "$1" ;;
+    esac
+}
+raven_home="$HOME/.raven"
+if [ -n "${RAVEN_HOME:-}" ]; then
+    case "$RAVEN_HOME" in
+        *[![:space:]]*)
+            raven_home="$RAVEN_HOME"
+            case "$raven_home" in
+                "~") raven_home="$HOME" ;;
+                "~/"*) raven_home="$HOME/${raven_home#~/}" ;;
+            esac
+            raven_home="$(absolute "$raven_home")"
+            export RAVEN_HOME="$raven_home"
+            ;;
+    esac
+fi
+
 # Compare in the physical form `pwd -P` reports: a home reached through a
 # symlink (RAVEN_HOME=/tmp/x, where /tmp is /private/tmp on macOS) would
 # otherwise never match and the move would be skipped for exactly the
 # directory serve refuses.
-physical() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
-raven_home="${RAVEN_HOME:-$HOME/.raven}"
 home_phys="$(physical "$HOME")"
 raven_home_phys="$(physical "$raven_home")"
 case "$(pwd -P)" in
