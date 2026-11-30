@@ -1648,32 +1648,14 @@ def test_the_shim_command_table_spells_the_command_each_preset_ships() -> None:
             assert loader._SHIM_MIGRATION_COMMANDS[floor][preset] not in commands, (floor, preset)
 
 
-def test_every_retired_pin_floor_reaches_a_build_measured_reopening_those_rows(tmp_path: Path) -> None:
+def test_every_retired_pin_floor_moves_only_to_a_build_measured_reopening_that_row(tmp_path: Path) -> None:
     """A floor carries rows from several pins, and its destination is its own
     (``_SHIM_MIGRATION_COMMANDS``), not the preset's current pin.
     ``_SHIM_REOPENS_MEASURED`` records each measured ``destination -> source``
-    edge; this walks that graph from every source a floor carries to what the
-    floor actually writes, so a floor added with an unmeasured source fails
-    instead of shipping."""
+    edge; the final destination the migration writes must have a direct edge
+    from the exact source, so a source measured only against an intermediate
+    build fails instead of shipping."""
     from raven.config import loader
-
-    forward: dict[str, set[str]] = {}
-    for destination, sources in loader._SHIM_REOPENS_MEASURED.items():
-        for source in sources:
-            forward.setdefault(source, set()).add(destination)
-    assert forward, "nothing measured: drop the ledger rather than this test"
-
-    def reaches(source: str, destination: str) -> bool:
-        seen, todo = {source}, [source]
-        while todo:
-            node = todo.pop()
-            if node == destination:
-                return True
-            for step in forward.get(node, set()):
-                if step not in seen:
-                    seen.add(step)
-                    todo.append(step)
-        return False
 
     _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
     rows = {"claude_code": _claude_row, "codex": _codex_row, "pi": _pi_row}
@@ -1683,10 +1665,11 @@ def test_every_retired_pin_floor_reaches_a_build_measured_reopening_those_rows(t
                 data = {"subagents": {"agents": [rows[preset](source)]}}
                 loader._migrate_config(data, from_version=floor - 1)
                 destination = data["subagents"]["agents"][0]["command"]
-                assert reaches(source, destination), (
-                    f"floor {floor}'s {preset} row on {source!r} moves to {destination!r}, which no measured "
-                    "reopen chain reaches. Measure the destination on one of those rows and add the edge to "
-                    "_SHIM_REOPENS_MEASURED before shipping the floor."
+                measured = loader._SHIM_REOPENS_MEASURED.get(destination, frozenset())
+                assert source in measured, (
+                    f"floor {floor}'s {preset} row on {source!r} moves to {destination!r}, which no "
+                    "measurement records reopening that exact source. Measure the destination on one of "
+                    "those rows and add the edge to _SHIM_REOPENS_MEASURED before shipping the floor."
                 )
 
 

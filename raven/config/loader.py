@@ -1560,17 +1560,21 @@ _SHIM_MIGRATION_COMMANDS: dict[int, dict[str, str]] = {
 }
 
 # The reopen measurements, as ``destination -> sources``: the destination build
-# loaded a session each source build wrote. A floor moves a row only through
-# this graph (tests/test_config_loader.py walks it), so a floor whose
-# destination cannot be reached from one of its sources fails instead of
-# shipping. The older edges are the ones the earlier pin floors shipped with;
-# the new pin's were measured 2026-11-29 through ``session/load``: 0.113.0
-# loaded a session 0.94.0 wrote and one 0.108.0 wrote, 2.12.1 loaded a thread
-# codex 0.144.5 wrote and one 0.156.1 (the codex-acp 1.13.1 build) wrote, and
-# 0.0.35 loaded a session written 2026-09-07, before 0.0.34 shipped. Floor 21's
-# edges were measured 2026-11-30: each old adapter opened a session and finished
-# a turn, and the new adapter loaded it -- 0.113.0 <- 0.108.0, 2.12.1 <- 2.7.0,
-# 0.0.35 <- 0.0.34.
+# loaded a session each source build wrote. Every floor source must have a
+# direct edge to the final destination the migration writes; the test checks
+# that pair, not a path through other edges, so a source measured only against
+# an intermediate build fails instead of shipping. This is a human record of
+# live ``session/load`` runs: the test can require an edge, not prove the run.
+# The older edges are the ones the earlier pin floors shipped with; the new
+# pin's were measured 2026-11-29 through ``session/load``: 0.113.0 loaded a
+# session 0.94.0 wrote and one 0.108.0 wrote, 2.12.1 loaded a thread codex
+# 0.144.5 wrote and one 0.156.1 (the codex-acp 1.13.1 build) wrote, and 0.0.35
+# loaded a session written 2026-09-07, before 0.0.34 shipped. Floor 21's edges
+# were measured 2026-11-30: each old adapter opened a session and finished a
+# turn, and the new adapter loaded it -- 0.113.0 <- 0.108.0, 2.12.1 <- 2.7.0,
+# 0.0.35 <- 0.0.34. The older floors' sources were measured against the same
+# final builds on 2026-11-30 the same way: 0.113.0 <- 0.66.0, 0.79.0, 0.81.1
+# and 2.12.1 <- 1.1.14, 2.2.2.
 _SHIM_REOPENS_MEASURED: dict[str, frozenset[str]] = {
     "npx -y @agentclientprotocol/claude-agent-acp@0.81.1": frozenset(
         {
@@ -1586,6 +1590,9 @@ _SHIM_REOPENS_MEASURED: dict[str, frozenset[str]] = {
     ),
     "npx -y @agentclientprotocol/claude-agent-acp@0.113.0": frozenset(
         {
+            "npx -y @agentclientprotocol/claude-agent-acp@0.66.0",
+            "npx -y @agentclientprotocol/claude-agent-acp@0.79.0",
+            "npx -y @agentclientprotocol/claude-agent-acp@0.81.1",
             "npx -y @agentclientprotocol/claude-agent-acp@0.94.0",
             "npx -y @agentclientprotocol/claude-agent-acp@0.108.0",
         }
@@ -1595,7 +1602,9 @@ _SHIM_REOPENS_MEASURED: dict[str, frozenset[str]] = {
     "npx -y @agentclientprotocol/codex-acp@2.7.0": frozenset({"npx -y @agentclientprotocol/codex-acp@2.2.2"}),
     "npx -y @agentclientprotocol/codex-acp@2.12.1": frozenset(
         {
+            "npx -y @agentclientprotocol/codex-acp@1.1.14",
             "npx -y @agentclientprotocol/codex-acp@1.13.1",
+            "npx -y @agentclientprotocol/codex-acp@2.2.2",
             "npx -y @agentclientprotocol/codex-acp@2.7.0",
         }
     ),
@@ -1612,7 +1621,8 @@ _SHIM_REOPENS_MEASURED: dict[str, frozenset[str]] = {
 # to move; floor 21 reads the pi again, so an old pi keeps it once more. The
 # destination is ``_SHIM_MIGRATION_COMMANDS``, the floor's own targets rather
 # than the preset's current pin; ``_SHIM_REOPENS_MEASURED`` records the measured
-# reopen edges, and a test walks every floor's sources to its destination.
+# reopen edges, and the test pins these sets and requires a direct edge from
+# every source to the final destination the migration writes.
 _RETIRED_SHIM_COMMANDS: dict[int, dict[str, frozenset[str]]] = {
     _SHIM_PIN_MIGRATION: {
         "claude_code": frozenset(
@@ -1814,8 +1824,9 @@ def _migrate_retired_shim_pins(
     Carried here rather than surfaced for a remove-and-add the way a transport
     change is (``_upgrade_transport``): that one is manual because the row's
     session handles would stop meaning anything, while a pin move keeps them --
-    the destination is a build measured reopening the sessions the retired pin
-    wrote (``_SHIM_REOPENS_MEASURED``). The destination is fixed per floor
+    the destination is a build directly measured reopening the sessions the
+    retired pin wrote (``_SHIM_REOPENS_MEASURED``; the test requires that exact
+    source-to-destination edge). The destination is fixed per floor
     (``_SHIM_MIGRATION_COMMANDS``), not read from the preset's current pin: a
     bump changes what new rows get, and an old row may move only onto a build
     with that measurement. A new pin reaches the floors through a new floor
