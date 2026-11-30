@@ -131,6 +131,7 @@ async function harness({
         dagFeed: (type: string) => log.push(['dagFeed', type]),
         killStatus: () => log.push(['killStatus']),
         step: step,
+        settleMidTurn: (ids: number[]) => log.push(['settleMidTurn', ids, steps.length]),
         status: (text: string) => log.push(['showStatus', text]),
         failedTurnLabel: () => 'FAILED_LABEL',
       },
@@ -185,6 +186,7 @@ async function harness({
       steps: Step[]
       say: string
       open: Map<string, unknown>
+      injected: Map<string, number>
       sawEpisode: boolean
       startedAt: number
       answerAt: number
@@ -296,6 +298,28 @@ describe('message.injected', () => {
     expect(h.did('seal')).toEqual([])
     h.dispatch({ type: 'token.delta', payload: { text: 'right, Q4' } })
     expect(h.live.st).not.toBe(open)
+  })
+
+  it('settles the bubble at the next model call, before its step', async () => {
+    /* The bubble appears when the message is sent, but the round under way is
+       still streaming and the model reads the message only after it. The
+       episode boundary is the next model call: the bubble moves below the
+       round there, ahead of the step that call opens, so the live order is
+       the record's and the request's. */
+    const h = await harness({ busy: true, rows: [{ id: 's1' }] })
+    h.dispatch({ type: 'episode.start', payload: { index: 0 } })
+    h.dispatch({ type: 'token.delta', payload: { text: 'before ' } })
+    h.dispatch({ type: 'message.injected', payload: { turn_id: 't-inject', content: 'only the last quarter' } })
+    h.dispatch({ type: 'token.delta', payload: { text: 'after' } })
+
+    h.dispatch({ type: 'episode.start', payload: { index: 1 } })
+
+    /* Two steps stood on the lane when it settled: the round's open one and
+       the one the post-injection tokens opened. The boundary's own step is
+       created after the move, so the bubble is ahead of it. */
+    expect(h.did('settleMidTurn')).toEqual([['settleMidTurn', [1], 2]])
+    expect(h.steps).toHaveLength(3)
+    expect(h.live.injected.size).toBe(0)
   })
 
   it('re-files the bubble when the same message opens a turn of its own', async () => {

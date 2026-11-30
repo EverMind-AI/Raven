@@ -194,6 +194,14 @@ export const STAGES: readonly Stage[] = [
   arm('episode.start', (rt) => {
     if (rt.st) { rt.st.seal() }
     flushSay(rt)
+    /* A mid-turn bubble is drawn when the person sends it, while this round is
+       still streaming; the model reads it only at this next call. Move it below
+       the round here, ahead of the step this boundary opens, which is where the
+       stored record and the request put it. */
+    if (rt.injected.size) {
+      transcript.settleMidTurn([...rt.injected.values()])
+      rt.injected.clear()
+    }
     rt.st = transcript.step(); rt.steps.push(rt.st); rt.sawEpisode = true
   }),
 

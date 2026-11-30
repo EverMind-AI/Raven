@@ -433,6 +433,30 @@ export function dropSeg(lane: Lane, id: number): boolean {
   return true
 }
 
+/* Move the bubbles drawn for mid-turn messages below the round they arrived in.
+
+   The bubble is drawn the moment the person sends it, while that round is still
+   running on screen; the model reads it only after the round. The live stage
+   calls this at the next model call, once the round's message and tool results
+   are rendered, so the reader's order is the record's and the request's. A
+   bubble no longer on the lane is ignored -- the same take-back `dropSeg` is
+   for. */
+export function settleMidTurn(lane: Lane, ids: readonly number[]): void {
+  const moving = new Set(ids)
+  if (!moving.size) return
+  const settled: Seg[] = []
+  for (let i = lane.segs.length - 1; i >= 0; i -= 1) {
+    const seg = lane.segs[i] as Seg
+    if (seg.kind === 'ask' && moving.has(seg.id)) {
+      settled.unshift(seg)
+      lane.segs.splice(i, 1)
+    }
+  }
+  if (!settled.length) return
+  lane.segs.push(...settled)
+  bumpList(lane)
+}
+
 /* File a turn's id on the question that opened it. Nothing draws the id, so
    nothing re-renders; a bubble since redrawn from history is not found and
    keeps none. */
