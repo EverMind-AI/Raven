@@ -351,9 +351,19 @@ class HistoryTrimmer:
 
     @staticmethod
     def structural_errors(messages: list[dict[str, Any]]) -> list[str]:
-        """Tool-call closure validation over a built message list."""
+        """Tool-call closure validation over a built message list.
+
+        Also refuses a conversation that opens on a row the history projection
+        replayed from a parent's ``wire_after`` (``WIRE_REPLAYED_MARK``): that row
+        was sent after its parent, so a request starting on it has lost the
+        first half of a sent turn. The opening is the only place the loss shows
+        -- further in, whatever row precedes the run reads as its parent.
+        """
         errors: list[str] = []
         open_calls: set[str] = set()
+        opening = next((msg for msg in messages if msg.get("role") != "system"), None)
+        if opening is not None and opening.get(WIRE_REPLAYED_MARK):
+            errors.append("the conversation opens on a replayed row whose parent is not in it")
         for msg in messages:
             if msg.get("role") == "assistant" and msg.get("tool_calls"):
                 for tc in msg.get("tool_calls") or []:
