@@ -843,11 +843,13 @@ def test_the_validated_switches_are_the_ones_the_catalogue_readers_ask_for() -> 
     ``if`` clauses and elements over literal rows -- each clause bound in
     order, the element read once per combination of bound rows. A query
     written another way -- an attribute or aliased call, keyword arguments, a
-    conditional or lambda, a table held in a module-level name, a nested
-    tuple or starred target, ``for``/``else``, an ``async for``, a walrus
-    binding, an annotated assignment, an iterable built by ``enumerate(...)``
-    or another call rather than written as a literal table, or any element or
-    clause that depends on names such a shape binds -- is skipped silently.
+    conditional expression, a table passed by name rather than looked up in,
+    a nested tuple or starred target, ``for``/``else``, an ``async for``, a
+    walrus binding, an annotated assignment, an iterable built by
+    ``enumerate(...)`` or another call rather than written as a literal
+    table, or any element or clause that depends on names such a shape binds
+    -- is skipped silently. A lambda body and a table looked up through
+    ``.get(...)`` are read, since the walk reaches into both.
     The equality below therefore guards the common shapes; a miss is a gap in
     this test, not a production fault, because the startup check itself is
     driven by the hand-written list. Closing the gap would mean discovering

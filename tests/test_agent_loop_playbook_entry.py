@@ -545,7 +545,13 @@ def test_a_broken_capability_catalogue_is_named_in_a_library_install_too(tmp_pat
     the load-time spec validator ask the same switches, so a stored harness
     cannot load past a broken file either -- but a library whose entries carry
     no stored harness keeps its runtime, and the fault is said once, by name,
-    at startup."""
+    at startup.
+
+    The stored-harness half is not exercised here: this test builds no stored
+    harness, and the failure surfaces where the harness is read. A library read
+    for the first time with the catalogue already broken skips that playbook
+    and loads nothing; a spec the runtime had cached before the file broke
+    raises the loader's ``RuntimeError`` out of ``load``."""
     from loguru import logger
 
     from raven.agent import harness_capabilities
