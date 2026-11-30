@@ -22,22 +22,21 @@ the strategy builder's own concern, not this module's.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY
+from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY, attached_notice_in
 from raven.context_engine.runtime_context import PROVIDER_MESSAGE_KEYS, WIRE_AFTER_FIELD, replayed_content
 from raven.contracts.llm_provider import LLMProvider
 from raven.providers.binding import ModelBinding, active_window, resolve
-from raven.providers.capabilities import (
-    ATTACHED_IMAGE_POINTER,
-    ATTACHED_IMAGE_TRAILER,
-    blind_image_note,
-    replay_gates,
-)
+from raven.providers.capabilities import attached_image_notice, blind_image_note, replay_gates
 from raven.utils.tokens import estimate_prompt_tokens_chain, reuse_prompt_tokenization
-from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD, WIRE_IMAGE_PROVENANCE_FIELD, WIRE_REPLAYED_MARK
+from raven.utils.wire import (
+    WIRE_ATTACHED_IMAGE_FIELD,
+    WIRE_ATTACHED_NOTICE_FIELD,
+    WIRE_IMAGE_PROVENANCE_FIELD,
+    WIRE_REPLAYED_MARK,
+)
 
 # Provider-safe message keys. Anything else on a session message
 # (timestamps, internal ids, manifest annotations) is dropped before
@@ -85,28 +84,23 @@ def _replayed_wire_row(
     return row
 
 
-_ATTACHED_IMAGE_NOTICE = re.compile(
-    r"\[(?P<count>\d+) images?" + re.escape(ATTACHED_IMAGE_POINTER + ATTACHED_IMAGE_TRAILER) + r"\]"
-)
-"""The complete notice :func:`attached_image_notice` writes, its count included.
+def _blind_carrier_text(text: str, mark: Any) -> str:
+    """A tool body whose carrier will not be sent, with the loop's notice replaced.
 
-The replay matches this whole bracketed line, never the bare pointer phrase: a
-tool body that happens to contain "attached to the following message" is the
-tool's own text and names no carrier.
-"""
-
-
-def _blind_carrier_text(text: str) -> str:
-    """A tool body whose carrier will not be sent, with its notice replaced.
-
-    Runs on the row that wrote the notice -- the tool result whose pictures
-    followed -- not on the row the carrier rides. A batch can hold several such
-    results and the carrier rides its last kept row, so the two are not the same
-    row. A blind model is not sent that message, so leaving the notice would
-    have it look for something that is not there. Only the complete notice is
-    rewritten; a body that merely mentions the phrase is left whole.
+    ``mark`` is the row's ``WIRE_ATTACHED_NOTICE_FIELD``: the offset of the notice
+    the loop wrote when it moved the result's pictures to a carrier, and how many
+    it named. A model that cannot see pictures is not sent that carrier, so the
+    notice would have it look for something that is not there. Only that one
+    notice is rewritten, and only while it is still at that offset word for word.
+    Nothing is found by reading the text: the same words in a file the tool read,
+    in a user's message or in an answer are not the loop's, and a row filed
+    without the field -- every row written before it existed -- replays as sent.
     """
-    return _ATTACHED_IMAGE_NOTICE.sub(lambda match: blind_image_note(int(match.group("count"))), text)
+    found = attached_notice_in(text, mark)
+    if found is None:
+        return text
+    at, images = found
+    return text[:at] + blind_image_note(images) + text[at + len(attached_image_notice(images)) :]
 
 
 def _tool_parents(messages: list[dict[str, Any]]) -> dict[int, int]:
@@ -295,7 +289,9 @@ class HistoryTrimmer:
                         tool_images_ok=tool_images_ok,
                     )
                     if not can_see_images and isinstance(clean["content"], str):
-                        clean["content"] = _blind_carrier_text(clean["content"])
+                        clean["content"] = _blind_carrier_text(
+                            clean["content"], messages[mid].get(WIRE_ATTACHED_NOTICE_FIELD)
+                        )
                 if messages[mid].get(STORED_MID_TURN_KEY):
                     clean[STORED_MID_TURN_KEY] = True
                 history.append(clean)

@@ -42,6 +42,17 @@ the replay rebuilds them only for a model that can see one, and puts back the
 live mark the image window tells a tool's picture from the user's own by.
 """
 
+WIRE_ATTACHED_NOTICE_FIELD = "attached_notice"
+"""Where a filed tool row keeps the notice the loop wrote saying its pictures follow.
+
+``{"at": offset, "images": count}``: the notice's offset in ``content`` and the
+count it names. The loop records it as it writes the notice, so a replay to a
+model that cannot see pictures -- which is sent no carrier -- rewrites that
+notice and nothing else: the same words quoted anywhere else, a file the tool
+read or the user's own message, are not the loop's and stay as they were sent.
+A row whose content no longer holds the notice at that offset files none.
+"""
+
 WIRE_IMAGE_PROVENANCE_FIELD = "image_provenance"
 """Where a carrier's pictures came from, kept beside the archived bytes.
 
@@ -52,6 +63,7 @@ reader puts them back on ``_image_sources``.
 
 __all__ = [
     "WIRE_AFTER_FIELD",
+    "WIRE_ATTACHED_NOTICE_FIELD",
     "WIRE_ATTACHED_IMAGE_FIELD",
     "WIRE_CONTENT_FIELD",
     "WIRE_IMAGE_PROVENANCE_FIELD",

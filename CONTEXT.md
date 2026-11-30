@@ -1758,7 +1758,10 @@ continuation; not a thinking-only prefill, or any assistant scaffolding row that
 beside another assistant row, which the request could not carry as sent), and the user
 message carrying a tool result's pictures on a transport that cannot put one in
 `role="tool"` -- marked `attached_image`, its pictures archived as Image Refs, replayed only
-to a model that can see one and with the window's live mark back on it.
+to a model that can see one and with the window's live mark back on it. The tool row whose
+notice points at that carrier files `attached_notice`, the offset and count of the notice the
+loop wrote; a replay to a model that cannot see pictures rewrites that notice alone, and the
+same words anywhere else (a file the tool read, a user's message) replay as sent.
 `HistoryTrimmer.history_from_ids` replays them in place without filing them as display
 rows, the after-turn view leaves them out, and the token estimator counts both fields. The
 provider payload never carries either field directly: the history projection puts the

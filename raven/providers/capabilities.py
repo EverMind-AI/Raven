@@ -278,8 +278,9 @@ def _gateway_route(model: str) -> str:
 ATTACHED_IMAGE_POINTER = " attached to the following message"
 """The pointer the transport branch of :func:`image_placeholder_text` appends.
 
-The replay matches the whole notice (:func:`attached_image_notice`) it belongs
-to; one constant keeps the two ends from drifting.
+Part of the notice :func:`attached_image_notice` builds. The loop records where
+it wrote that notice, and the replay rewrites it from the record by rebuilding
+the same notice here, so the two ends cannot drift; the text is never searched.
 """
 
 ATTACHED_IMAGE_TRAILER = " — this endpoint cannot carry images in a tool result"

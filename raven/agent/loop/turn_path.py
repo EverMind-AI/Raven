@@ -129,7 +129,15 @@ from raven.agent.tools.registry import call_failed
 from raven.agent.tools.removals import RemovalWatch
 from raven.agent.turn_report import REPORT_INSTRUCTION
 from raven.agent.window import shrink
-from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY, filed_image_note, image_sources
+from raven.agent.window.images import (
+    ATTACHED_IMAGE_KEY,
+    ATTACHED_NOTICE_KEY,
+    IMAGE_SOURCES_KEY,
+    attached_notice_in,
+    attached_notice_mark,
+    filed_image_note,
+    image_sources,
+)
 from raven.agent.window.parts import ATTACHMENT_NOTES_KEY, measure_parts
 from raven.agent.window.turn_log import OPENING_KEY, ROW_ID_KEY, STAND_IN_KEY, TURN_LOG_KEY, TurnLog
 from raven.contracts.harness import (
@@ -603,6 +611,20 @@ def _wire_content_for_row(role: str, content: Any) -> Any:
         # and replays bytes the cap removed.
         return None
     return None
+
+
+def _file_attached_notice(entry: dict[str, Any], mark: Any) -> None:
+    """File the notice mark on a tool row while its filed content still holds that notice.
+
+    The cap and the preview can cut a body after the loop wrote its notice; a
+    mark that no longer points at the notice is dropped rather than filed, so a
+    later replay cannot rewrite whatever text took its place.
+    """
+    from raven.utils.wire import WIRE_ATTACHED_NOTICE_FIELD
+
+    entry.pop(WIRE_ATTACHED_NOTICE_FIELD, None)
+    if (found := attached_notice_in(entry.get("content"), mark)) is not None:
+        entry[WIRE_ATTACHED_NOTICE_FIELD] = {"at": found[0], "images": found[1]}
 
 
 def _file_wire_content(entry: dict[str, Any], wire_content: Any) -> None:
@@ -2675,6 +2697,10 @@ class TurnPathMixin:
                         messages = self.context.add_tool_result(
                             messages, tool_call.id, result_name, model_text, trusted_note=watch_note, **provenance
                         )
+                        if attach_blocks and messages:
+                            mark = attached_notice_mark(messages[-1].get("content"), model_text, len(attach_blocks))
+                            if mark is not None:
+                                messages[-1][ATTACHED_NOTICE_KEY] = mark
                     if messages:
                         # Dispatch to result, on the entry that answers the call.
                         # The live tool event was its only carrier, so a restored
@@ -5099,6 +5125,7 @@ class TurnPathMixin:
                 entry["metadata"] = tool_metadata
             # Provenance of pictures is turn-only; the pictures are filed below.
             entry.pop(IMAGE_SOURCES_KEY, None)
+            attached_notice = entry.pop(ATTACHED_NOTICE_KEY, None)
             # The body the model was sent, before the save rewrites the display
             # form. The runtime block is not part of it; the replay joins that
             # back from its own field.
@@ -5133,6 +5160,7 @@ class TurnPathMixin:
                 # passed through it.
                 content = _archive_tool_images(entry, content)
                 entry["content"] = cap_tool_result(content, self._TOOL_RESULT_MAX_CHARS)
+                _file_attached_notice(entry, attached_notice)
             elif role == "user":
                 if isinstance(content, str) and content.startswith(ContextBuilder._RUNTIME_CONTEXT_TAG):
                     # Strip the runtime-context prefix, keep only the user text.

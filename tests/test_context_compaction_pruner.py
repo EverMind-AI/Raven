@@ -97,9 +97,12 @@ class TestTheReplacement:
         messages[2]["wire_content"] = BIG
         messages[2]["wire_after"] = [{"role": "user", "content": "nudge"}]
 
+        messages[2]["attached_notice"] = {"at": 0, "images": 1}
+
         out = _prune(messages)
 
         assert "wire_content" not in out.messages[2]
+        assert "attached_notice" not in out.messages[2], "the record line kept the replaced body's notice mark"
         assert out.messages[2]["wire_after"] == [{"role": "user", "content": "nudge"}]
         replayed = HistoryTrimmer.history_from_ids(out.messages, [2])
         assert [message["content"] for message in replayed] == [

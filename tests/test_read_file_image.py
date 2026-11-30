@@ -1702,6 +1702,57 @@ async def test_the_history_a_turn_opens_with_is_not_marked_for_replay(tmp_path: 
     assert marked == [], "a request carried a replay-only mark"
 
 
+@pytest.mark.asyncio
+async def test_a_blind_replay_rewrites_the_notice_the_loop_filed(tmp_path: Path) -> None:
+    """The loop marks the notice where it writes it, the session files the mark,
+    and a replay to a model that cannot see pictures rewrites exactly that span:
+    the carrier is not sent, and nothing else in the row changes."""
+    from raven.agent.loop import AgentLoop
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+    from raven.providers.capabilities import attached_image_notice, blind_image_note
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    img = _write_image(tmp_path / "a.png", (40, 40))
+    (tmp_path / "b.txt").write_text("plain\n")
+    provider = _TwoToolsThenAnswer(str(img), str(tmp_path / "b.txt"))
+    agent = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="stub",
+        policy=TurnPolicy(max_iterations=6),
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+    agent._image_tool_result_ok = {"stub": False}
+    await agent._process_message(
+        TurnRequest(
+            origin=Origin.USER,
+            source=Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM),
+            text="look at a.png and b.txt",
+        ),
+        session_key="s1",
+    )
+
+    rows = [
+        json.loads(line)
+        for path in (tmp_path / "sessions").rglob("*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    rows = [row for row in rows if row.get("_type") != "metadata"]
+    [pointer] = [row for row in rows if row.get("attached_notice")]
+    notice = attached_image_notice(1)
+    at = pointer["attached_notice"]["at"]
+    assert pointer["attached_notice"] == {"at": at, "images": 1}
+    assert pointer["content"][at : at + len(notice)] == notice
+
+    replayed = HistoryTrimmer.history_from_ids(rows, list(range(len(rows))), can_see_images=False)
+
+    [blind] = [message for message in replayed if message.get("tool_call_id") == pointer["tool_call_id"]]
+    assert blind["content"] == pointer["content"][:at] + blind_image_note(1) + pointer["content"][at + len(notice) :]
+    assert not any(message.get("_attached_image") for message in replayed)
+
+
 class _OverflowAfterFourReads(LLMProvider):
     """Reads a picture and three text files, then hits the context window once.
 

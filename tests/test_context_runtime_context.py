@@ -952,3 +952,23 @@ class TestTheWireForm:
             IMAGE_SOURCES_KEY,
             WIRE_REPLAYED_MARK,
         }
+
+    def test_a_stale_notice_mark_rewrites_nothing(self) -> None:
+        """The replay checks the filed offset against the text before rewriting it."""
+        from raven.providers.capabilities import attached_image_notice
+
+        notice = attached_image_notice(1)
+        body = f"the tool's text {notice}"
+        stored = [
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "name": "t",
+                "content": body,
+                "attached_notice": {"at": 2, "images": 1},
+            }
+        ]
+
+        [replayed] = HistoryTrimmer.history_from_ids(stored, [0], can_see_images=False)
+
+        assert replayed["content"] == body
