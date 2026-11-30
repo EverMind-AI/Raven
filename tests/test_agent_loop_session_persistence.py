@@ -1188,6 +1188,7 @@ async def test_an_envelope_a_hook_removed_is_not_invented_on_replay(tmp_path):
 def test_a_blind_replay_drops_the_carrier_and_its_pointer(tmp_path):
     """The tool text must not name a following message the blind model is not sent."""
     from raven.context_engine.history_trimmer import HistoryTrimmer
+    from raven.providers.capabilities import ATTACHED_IMAGE_POINTER
 
     loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
     session = loop.sessions.get_or_create("cli:c")
@@ -1197,7 +1198,7 @@ def test_a_blind_replay_drops_the_carrier_and_its_pointer(tmp_path):
         "name": "read_file",
         "content": (
             "[image: a.png] | 40x40px\n"
-            "[1 image attached to the following message - this endpoint cannot carry images in a tool result]"
+            f"[1 image{ATTACHED_IMAGE_POINTER} - this endpoint cannot carry images in a tool result]"
         ),
     }
     carrier = {"role": "user", "content": [dict(_PICTURE)], "_attached_image": True}
@@ -1208,5 +1209,84 @@ def test_a_blind_replay_drops_the_carrier_and_its_pointer(tmp_path):
     replayed = HistoryTrimmer.history_from_ids(session.messages, [0, 1], can_see_images=False)
 
     assert [message["role"] for message in replayed] == ["tool", "assistant"]
-    assert "attached to the following message" not in replayed[0]["content"]
+    assert ATTACHED_IMAGE_POINTER not in replayed[0]["content"]
     assert "not shown: this model cannot see images" in replayed[0]["content"]
+
+
+def test_a_wire_only_rewrite_reaches_the_file(tmp_path):
+    """A rewrite that changes only the sent form still refiles the row.
+
+    The display form is the user's words in both writes, so only the wire form
+    tells the second write from the first; a digest that ignored it would leave
+    the first memo on disk and every later turn would replay it.
+    """
+    from raven.agent.context import ContextBuilder
+
+    loop = _loop(tmp_path, _ScriptedProvider([_text("unused")]))
+    session = loop.sessions.get_or_create("cli:c")
+    tag = ContextBuilder._RUNTIME_CONTEXT_TAG
+    lines = f"{tag}\nCurrent Time: now"
+    first = {"role": "user", "content": f"{lines}\n\nmemo A\n\nhi", "_runtime_context": lines}
+    loop._save_turn(session, [first], 0, inbound_original="hi")
+    row_id = session.messages[0]["_row_id"]
+    second = {
+        "role": "user",
+        "content": f"{lines}\n\nmemo B\n\nhi",
+        "_runtime_context": lines,
+        "_row_id": row_id,
+    }
+    loop._save_turn(session, [second], 1, inbound_original="hi")
+    loop.sessions.save(session)
+
+    [row] = [r for r in _filed(loop.sessions.session_path("cli:c")) if r.get("role") == "user"]
+    assert row["content"] == "hi"
+    assert row["wire_content"] == "memo B\n\nhi", "the wire-only rewrite did not reach the file"
+
+
+@pytest.mark.parametrize("parent_role", ["tool", "user"])
+def test_a_head_summary_does_not_cut_inside_a_replayed_wire_group(parent_role):
+    """A cut may not open on a row the history projection replayed.
+
+    The parent and the scaffolding sent after it are one turn the model read;
+    backing the split up keeps them together, the same rule ``shrink_prefix``
+    applies when it shortens a summary request. The head left before the group
+    can be too small to summarize, in which case the function returns None
+    rather than opening the tail mid-group.
+    """
+    from raven.agent.window.compaction import select_split
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+    from raven.utils.tokens import estimate_message_tokens
+    from raven.utils.wire import WIRE_REPLAYED_MARK
+
+    parent = {"role": parent_role, "content": "the row that carried the scaffolding"}
+    if parent_role == "tool":
+        parent.update({"tool_call_id": "c1", "name": "t"})
+    parent["wire_after"] = [
+        {"role": "assistant", "content": "(empty)"},
+        {"role": "user", "content": "You just executed tool calls but returned an empty response."},
+    ]
+    session = [
+        {"role": "user", "content": "earlier question"},
+        {"role": "assistant", "content": "earlier answer"},
+        {"role": "user", "content": "first question"},
+        {"role": "assistant", "content": "first answer"},
+        parent,
+        {"role": "assistant", "content": "second answer"},
+        {"role": "user", "content": "new question", "_runtime_context": "[Runtime Context]\nx"},
+    ]
+
+    history, _ = HistoryTrimmer.history_from_ids_with_sources(session, list(range(len(session))))
+    messages = [{"role": "system", "content": "sys"}, *history]
+    first_replayed = next(i for i, message in enumerate(messages) if message.get(WIRE_REPLAYED_MARK))
+    parent_at = first_replayed - 1
+    assert messages[parent_at]["role"] == parent_role
+
+    def cost(rows):
+        return sum(estimate_message_tokens(row) for row in rows)
+
+    split = select_split(messages, cost(messages[first_replayed:]), cost)
+
+    assert split is not None
+    assert split <= parent_at, "the cut starts inside the replayed group"
+    assert messages[split].get("role") != "tool"
+    assert not messages[split].get(WIRE_REPLAYED_MARK)
