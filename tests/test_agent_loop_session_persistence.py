@@ -1457,6 +1457,10 @@ def test_a_row_digest_reads_archived_pictures_by_place_and_size():
     same_shape = row("data:image/png;base64,BBBB")
     assert _row_digest(filed) == _row_digest(same_shape), "the archived bytes were hashed again"
 
+    elsewhere = row("data:image/png;base64,AAAA")
+    elsewhere["wire_after"][0]["_image_refs"][0]["at"] = 1
+    assert _row_digest(filed) != _row_digest(elsewhere), "the ref's place was not read"
+
     withdrawn = row("data:image/png;base64,AAAA")
     withdrawn["wire_after"][0].pop("_image_refs")
     assert _row_digest(filed) != _row_digest(withdrawn), "the withdrawn refs went unnoticed"
