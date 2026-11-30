@@ -31,7 +31,8 @@ import asyncio
 import ipaddress
 import os
 import socket
-from typing import TYPE_CHECKING, Protocol
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol, TypeVar
 from urllib.parse import urljoin, urlparse
 
 from loguru import logger
@@ -40,6 +41,8 @@ from raven.security.hosts import embedded_v4, not_public
 
 if TYPE_CHECKING:
     import httpx
+
+_T = TypeVar("_T")
 
 # Redirect chains have to end. Each hop costs a DNS resolution and a request,
 # and no legitimate media URL needs many.
@@ -207,6 +210,24 @@ def validate_resolved_url(url: str) -> tuple[bool, str]:
     return ok, err
 
 
+async def judge_under_deadline(judge: Callable[..., _T], *args: object) -> _T | None:
+    """Run a synchronous URL judge in a worker under the resolver deadline.
+
+    ``None`` means the judgement did not answer in time: callers refuse with
+    :func:`resolver_timeout_reason`, never allow, because a dead resolver is
+    not a reason to fetch unchecked.
+    """
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(judge, *args), timeout=RESOLVER_TIMEOUT_SECONDS)
+    except TimeoutError:
+        return None
+
+
+def resolver_timeout_reason() -> str:
+    """The refusal a target gets when its judge did not answer within the deadline."""
+    return f"Resolver did not answer within {RESOLVER_TIMEOUT_SECONDS:g} s"
+
+
 async def validate_url_target_async(url: str) -> tuple[bool, str]:
     """The bounded, off-loop form of :func:`validate_url_target`.
 
@@ -215,19 +236,19 @@ async def validate_url_target_async(url: str) -> tuple[bool, str]:
     turn without ever raising. On the deadline the target is refused rather
     than allowed -- a dead resolver is not a reason to fetch unchecked.
     """
-    try:
-        return await asyncio.wait_for(asyncio.to_thread(validate_url_target, url), timeout=RESOLVER_TIMEOUT_SECONDS)
-    except TimeoutError:
-        return False, f"Resolver did not answer within {RESOLVER_TIMEOUT_SECONDS:g} s"
+    judged = await judge_under_deadline(validate_url_target, url)
+    if judged is None:
+        return False, resolver_timeout_reason()
+    return judged
 
 
 async def _judged(url: str, *, resolved: bool) -> tuple[bool, str, tuple[str, ...]]:
     """One hop's verdict, off the loop and under the resolver deadline."""
     judge = judge_resolved_url if resolved else judge_url_target
-    try:
-        return await asyncio.wait_for(asyncio.to_thread(judge, url), timeout=RESOLVER_TIMEOUT_SECONDS)
-    except TimeoutError:
-        return False, f"Resolver did not answer within {RESOLVER_TIMEOUT_SECONDS:g} s", ()
+    verdict = await judge_under_deadline(judge, url)
+    if verdict is None:
+        return False, resolver_timeout_reason(), ()
+    return verdict
 
 
 def _pin_request(current: str, addrs: tuple[str, ...]) -> tuple[str, dict]:

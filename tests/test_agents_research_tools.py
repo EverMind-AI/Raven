@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import socket
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -44,6 +45,7 @@ from research_flow.tools.web import (  # noqa: E402
 from raven.agent.loop.failure_streak import failure_class, is_hard_tool_failure  # noqa: E402
 from raven.agent.tools.params import cast_params, validate_params  # noqa: E402
 from raven.plugins.context import PluginContext, ServiceLocator  # noqa: E402
+from raven.security import network as net  # noqa: E402
 from raven.security.network import validate_url_target  # noqa: E402
 
 # The gates that need a model. Off, so a context with no provider still installs
@@ -219,6 +221,40 @@ async def test_a_vendor_that_answered_without_a_page_keeps_its_own_class(monkeyp
     blocked = await WebFetchTool(api_key="k", provider="tavily").execute(url="https://a.example/a")
 
     assert failure_class(spent) != failure_class(blocked)
+
+
+@pytest.mark.asyncio
+async def test_a_research_fetch_refuses_a_resolver_that_never_answers(monkeypatch):
+    """The research reader calls the same judge, so its resolution waits under
+    the same deadline: a hung resolver refuses the target instead of holding
+    the turn."""
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(web_mod, "validate_url_target", lambda url: (time.sleep(0.3), (True, ""))[1])
+    set_current_session("t")
+
+    started = time.monotonic()
+    raw = await WebFetchTool(api_key="k").execute(url="https://a.example/a")
+
+    assert time.monotonic() - started < 0.25, "the refusal is bounded by the deadline, not the resolver"
+    payload = json.loads(raw)
+    assert payload["error"] == "URL validation failed"
+    assert "Resolver did not answer" in payload["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_research_fallback_skips_a_resolver_that_never_answers(monkeypatch):
+    """The rewrite candidates are judged too: a hung resolver skips the
+    candidate rather than stalling the recovery past its own deadline."""
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(web_mod, "validate_url_target", lambda url: (time.sleep(0.3), (True, ""))[1])
+    monkeypatch.setattr(web_mod, "fetch_fallbacks", lambda url: ["https://c.example/a"])
+    set_current_session("t")
+
+    started = time.monotonic()
+    text, status, served, tried = await WebFetchTool(api_key="k")._recover_thin("https://a.example/a", "stub", 200)
+
+    assert time.monotonic() - started < 0.25, "the candidate's resolution is bounded too"
+    assert (text, status, served, tried) == ("stub", 200, "https://a.example/a", [])
 
 
 # --------------------------------------------------------------------------

@@ -52,7 +52,7 @@ import httpx
 from loguru import logger
 
 from raven.contracts.tool import Tool
-from raven.security.network import validate_url_target
+from raven.security.network import judge_under_deadline, resolver_timeout_reason, validate_url_target
 from research_flow.support.evidence_round import EvidenceRound
 from research_flow.support.harness_text import search_closed_notice
 from research_flow.support.ledger import ledger_append as _ledger_append
@@ -1940,7 +1940,10 @@ class WebFetchTool(Tool):
             )
         # Off the event loop: ``socket.getaddrinfo`` is synchronous and can hang for
         # seconds on a slow resolver, and one process serves every session's turn.
-        is_valid, error_msg = await asyncio.to_thread(_judge_fetch_target, url)
+        # The deadline refuses rather than allows: a resolver that never answers
+        # is not a reason to fetch unchecked.
+        verdict = await judge_under_deadline(_judge_fetch_target, url)
+        is_valid, error_msg = (False, resolver_timeout_reason()) if verdict is None else verdict
         if not is_valid:
             # The same rule as the handlers below: most of these reasons name the
             # hostname, and a reader whose every target is refused is one cause.
@@ -2076,8 +2079,8 @@ class WebFetchTool(Tool):
         best_text, best_status, served = text, status, url
         tried: list[str] = []
         for candidate in fetch_fallbacks(url)[:_FALLBACK_LIMIT]:
-            is_valid, _error = await asyncio.to_thread(_judge_fetch_target, candidate)
-            if not is_valid:
+            verdict = await judge_under_deadline(_judge_fetch_target, candidate)
+            if verdict is None or not verdict[0]:
                 continue
             tried.append(candidate)
             try:

@@ -716,6 +716,20 @@ async def test_a_slow_answer_inside_the_deadline_still_wins(monkeypatch) -> None
     assert await net.validate_url_target_async("https://cdn.example.test/a.png") == (True, "")
 
 
+async def test_a_judge_under_the_deadline_returns_none_only_when_it_missed_it(monkeypatch) -> None:
+    """The shared runner callers outside this module use: a verdict passes
+    through unchanged, and a miss is ``None`` rather than a guess."""
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
+
+    def slow_answer() -> tuple[bool, str]:
+        time.sleep(0.5)
+        return True, ""
+
+    assert await net.judge_under_deadline(lambda: (False, "refused")) == (False, "refused")
+    assert await net.judge_under_deadline(slow_answer) is None
+    assert net.resolver_timeout_reason() == "Resolver did not answer within 0.05 s"
+
+
 # ---------------------------------------------------------------------------
 # The fake-IP opt-in (RAVEN_NETWORK_ALLOW_BENCHMARK)
 #
