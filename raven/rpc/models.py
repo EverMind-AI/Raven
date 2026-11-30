@@ -7314,7 +7314,9 @@ class SkillsManageParams(_Strict):
 
 
 class SkillsManageResult(_Strict):
-    skills: dict[str, list[str]] | None = Field(default=None, description="`list`: names grouped by source.")
+    skills: dict[str, list[dict[str, JsonValue]]] | None = Field(
+        default=None, description="`list`: rows with name, source and blocked status grouped by source."
+    )
     info: dict[str, JsonValue] | None = Field(
         default=None, description="`inspect`: one skill's metadata, {} when unknown."
     )

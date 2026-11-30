@@ -10889,11 +10889,14 @@
             "skills": {
               "additionalProperties": {
                 "items": {
-                  "type": "string"
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/JsonValue"
+                  },
+                  "type": "object"
                 },
                 "type": "array"
               },
-              "description": "`list`: names grouped by source.",
+              "description": "`list`: rows with name, source and blocked status grouped by source.",
               "type": "object"
             },
             "info": {

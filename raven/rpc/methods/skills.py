@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from raven.rpc.errors import ConfigValidationError, InternalError
+from raven.skill_hub.policy import is_blocked
 
 if TYPE_CHECKING:
     from raven.rpc.dispatcher import Dispatcher
@@ -240,11 +241,19 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
 
 
 async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
-    """Skill names grouped by origin -- the panel renders one section per group."""
-    grouped: dict[str, list[str]] = {}
+    """Skill names grouped by origin, with each row carrying its block state."""
+    loop = _loop(factory)
+    catalog = getattr(getattr(loop, "context", None), "skills", None) if loop is not None else None
+    blocklist = catalog.blocklist if hasattr(catalog, "blocklist") else frozenset()
+    grouped: dict[str, list[dict[str, object]]] = {}
     for meta in _all_local(factory):
-        grouped.setdefault(meta.source or "local", []).append(meta.name)
-    return {"skills": {group: sorted(names) for group, names in sorted(grouped.items())}}
+        source = meta.source or "local"
+        grouped.setdefault(source, []).append(
+            {"name": meta.name, "source": source, "blocked": is_blocked(blocklist, meta.name)}
+        )
+    return {
+        "skills": {group: sorted(rows, key=lambda row: str(row["name"])) for group, rows in sorted(grouped.items())}
+    }
 
 
 async def _action_inspect(

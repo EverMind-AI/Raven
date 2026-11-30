@@ -32,8 +32,14 @@ interface SkillInfo {
   path?: string
 }
 
+interface SkillListRow {
+  blocked?: boolean
+  name: string
+  source?: string
+}
+
 interface SkillsListResponse {
-  skills?: Record<string, string[]>
+  skills?: Record<string, SkillListRow[]>
 }
 
 interface SkillsInspectResponse {
@@ -567,7 +573,10 @@ export const opsCommands: SlashCommand[] = [
 
               panel(
                 'Skills',
-                cats.map<PanelSection>(([title, items]) => ({ items, title }))
+                cats.map<PanelSection>(([title, rows]) => ({
+                  items: rows.map(row => `${row.name}${row.blocked ? ' [blocked]' : ''}`),
+                  title
+                }))
               )
             })
           )

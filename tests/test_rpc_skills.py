@@ -14,6 +14,7 @@ import pytest
 
 from raven.rpc.errors import InternalError
 from raven.rpc.methods.skills import skills_manage
+from raven.rpc.models import SkillsManageResult
 
 
 class _Meta:
@@ -64,8 +65,8 @@ _METAS = [
 ]
 
 
-def _factory(registry: object | None = None, hub: object | None = None):
-    skills = type("_S", (), {"registry": registry})()
+def _factory(registry: object | None = None, hub: object | None = None, blocklist: frozenset[str] = frozenset()):
+    skills = type("_S", (), {"registry": registry, "blocklist": blocklist})()
     context = type("_C", (), {"skills": skills})()
     loop = type("_Loop", (), {"context": context, "_skill_hub_client": hub})()
     return lambda: loop
@@ -73,7 +74,28 @@ def _factory(registry: object | None = None, hub: object | None = None):
 
 async def test_list_groups_names_by_origin() -> None:
     result = await skills_manage({"action": "list"}, agent_loop_factory=_factory(_Registry(_METAS)))
-    assert result == {"skills": {"builtin": ["archive", "triage"], "workspace": ["deploy"]}}
+    assert result == {
+        "skills": {
+            "builtin": [
+                {"blocked": False, "name": "archive", "source": "builtin"},
+                {"blocked": False, "name": "triage", "source": "builtin"},
+            ],
+            "workspace": [{"blocked": False, "name": "deploy", "source": "workspace"}],
+        }
+    }
+
+
+async def test_list_marks_blocked_skills_without_removing_them() -> None:
+    result = await skills_manage(
+        {"action": "list"},
+        agent_loop_factory=_factory(_Registry(_METAS), blocklist=frozenset({"triage"})),
+    )
+
+    assert result["skills"]["builtin"] == [
+        {"blocked": False, "name": "archive", "source": "builtin"},
+        {"blocked": True, "name": "triage", "source": "builtin"},
+    ]
+    SkillsManageResult.model_validate(result)
 
 
 async def test_inspect_returns_the_fields_the_panel_renders() -> None:

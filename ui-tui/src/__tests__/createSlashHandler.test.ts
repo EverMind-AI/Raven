@@ -378,6 +378,32 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('renders blocked skill rows without hiding them in /skills list', async () => {
+    const ctx = buildCtx({
+      gateway: {
+        ...buildGateway(),
+        rpc: vi.fn(() =>
+          Promise.resolve({
+            skills: {
+              workspace: [
+                { name: 'active', source: 'workspace', blocked: false },
+                { name: 'paused', source: 'workspace', blocked: true }
+              ]
+            }
+          })
+        )
+      }
+    })
+
+    createSlashHandler(ctx)('/skills list')
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalledWith('Skills', [
+        { items: ['active', 'paused [blocked]'], title: 'workspace' }
+      ])
+    })
+  })
+
   it('delegates non-native /skills subcommands to slash.exec', () => {
     const ctx = buildCtx()
 

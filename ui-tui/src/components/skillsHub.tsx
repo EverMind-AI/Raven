@@ -18,7 +18,7 @@ const MIN_WIDTH = 40
 const MAX_WIDTH = 90
 
 export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
-  const [skillsByCat, setSkillsByCat] = useState<Record<string, string[]>>({})
+  const [skillsByCat, setSkillsByCat] = useState<Record<string, SkillListRow[]>>({})
   const [selectedCat, setSelectedCat] = useState('')
   const [catIdx, setCatIdx] = useState(0)
   const [skillIdx, setSkillIdx] = useState(0)
@@ -32,7 +32,7 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
   const width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, (stdout?.columns ?? 80) - 6))
 
   useEffect(() => {
-    gw.request<{ skills?: Record<string, string[]> }>('skills.manage', { action: 'list' })
+    gw.request<{ skills?: Record<string, SkillListRow[]> }>('skills.manage', { action: 'list' })
       .then(r => {
         setSkillsByCat(r?.skills ?? {})
         setErr('')
@@ -46,7 +46,7 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
 
   const cats = Object.keys(skillsByCat).sort()
   const skills = selectedCat ? (skillsByCat[selectedCat] ?? []) : []
-  const skillName = skills[skillIdx] ?? ''
+  const skillName = skills[skillIdx]?.name ?? ''
 
   const back = () => {
     if (stage === 'actions') {
@@ -146,11 +146,11 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
         return
       }
 
-      const name = skills[skillIdx]
+      const skill = skills[skillIdx]
 
-      if (name) {
+      if (skill) {
         setStage('actions')
-        inspect(name)
+        inspect(skill.name)
       }
 
       return
@@ -174,12 +174,12 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
         return
       }
 
-      const name = skills[next]
+      const skill = skills[next]
 
-      if (name) {
+      if (skill) {
         setSkillIdx(next)
         setStage('actions')
-        inspect(name)
+        inspect(skill.name)
       }
     }
   })
@@ -245,7 +245,8 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
   }
 
   if (stage === 'skill') {
-    const { items, offset } = windowItems(skills, skillIdx, VISIBLE)
+    const labels = skills.map(skill => `${skill.name}${skill.blocked ? ' [blocked]' : ''}`)
+    const { items, offset } = windowItems(labels, skillIdx, VISIBLE)
 
     return (
       <Box flexDirection="column" width={width}>
@@ -307,6 +308,12 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
       <OverlayHint t={t}>{uiText('gui.panel.k_skill')}</OverlayHint>
     </Box>
   )
+}
+
+interface SkillListRow {
+  blocked?: boolean
+  name: string
+  source?: string
 }
 
 interface SkillInfo {
