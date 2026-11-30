@@ -1887,6 +1887,9 @@ def test_a_pi_installed_beside_an_npm_shim_is_read_too(tmp_path: Path) -> None:
     shim = prefix / "pi"
     shim.write_text("#!/bin/sh\n")
     shim.chmod(0o755)
+    # which() matches only PATHEXT names on Windows, so the cmd shim npm writes
+    # is what makes the install visible there; POSIX reads the extensionless one.
+    (prefix / "pi.cmd").write_text("@echo off\n")
     _launches_run_on(str(prefix))
     data = {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}}
 
@@ -2439,11 +2442,18 @@ def _stale_shim_row(agent: str, **extra: object) -> dict:
     import sys
 
     shipped = _shipped_shim_command(agent)
+    # The row must carry an absolute path on the running platform: a POSIX path
+    # is not absolute on Windows, and the repair skips it as hand-written.
+    gone = (
+        "C:/nonexistent/opt/raven-old/bin/python.exe"
+        if sys.platform == "win32"
+        else "/nonexistent/opt/raven-old/bin/python"
+    )
     return {
         "name": "Mirasim Claude",
         "kind": "acp",
         "preset": agent,
-        "command": shipped.replace(sys.executable, "/nonexistent/opt/raven-old/bin/python"),
+        "command": shipped.replace(sys.executable, gone),
         **extra,
     }
 
