@@ -1551,8 +1551,8 @@ def test_rows_on_a_retired_shim_pin_follow_their_floor_in_the_file(tmp_path: Pat
     drain_migration_notices()
     cfg = load_config(p)
 
-    codex = loader._SHIM_MIGRATION_COMMANDS[11]["codex"]
-    claude = loader._SHIM_MIGRATION_COMMANDS[11]["claude_code"]
+    codex = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
+    claude = loader._SHIM_MIGRATION_COMMANDS[21]["claude_code"]
     assert [a.command for a in cfg.subagents.agents] == [codex, claude]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [
         _codex_row(codex, description="Mine.", model="gpt-5.6-sol"),
@@ -1582,8 +1582,8 @@ def test_the_shim_pin_migration_moves_only_a_stock_command_under_its_preset() ->
     """
     from raven.config import loader
 
-    current = loader._SHIM_MIGRATION_COMMANDS[11]["codex"]
-    claude = loader._SHIM_MIGRATION_COMMANDS[11]["claude_code"]
+    current = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
+    claude = loader._SHIM_MIGRATION_COMMANDS[21]["claude_code"]
     kept = [
         _codex_row("npx -y @agentclientprotocol/codex-acp@1.1.13", name="Codex-older"),
         _codex_row(_RETIRED_CODEX + " --debug", name="Codex-flagged"),
@@ -1688,58 +1688,56 @@ def test_every_retired_pin_floor_reaches_a_build_measured_reopening_those_rows(t
                 )
 
 
-def test_rows_on_the_pins_this_bump_replaces_are_not_moved_by_any_floor(tmp_path: Path) -> None:
-    """The pins claude, codex and pi shipped before this bump are not in any
-    floor's retired set, so a config stamped below every floor keeps them. The
-    bump changes what new rows get; an old row moves only when a floor retires
-    its exact command."""
+def test_the_new_floor_moves_the_pins_this_bump_replaces(tmp_path: Path) -> None:
+    """Floor 21 retires the three pins this bump replaces, so a config stamped
+    at the previous generation upgrades its rows on the next load. Each
+    destination was measured reopening a session the old build wrote
+    (``_SHIM_REOPENS_MEASURED``)."""
     from raven.config import loader
 
     _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
-    kept = [
-        _claude_row("npx -y @agentclientprotocol/claude-agent-acp@0.108.0"),
-        _codex_row("npx -y @agentclientprotocol/codex-acp@2.7.0"),
-        _pi_row("npx -y pi-acp@0.0.34"),
-    ]
-    data = {"subagents": {"agents": json.loads(json.dumps(kept))}}
-    loader._migration_notices.clear()
-
-    loader._migrate_config(data, from_version=10)
-
-    assert data["subagents"]["agents"] == kept
-    assert loader.drain_migration_notices() == []
-
-
-def test_a_retired_pin_moves_to_the_floor_build_not_the_preset_pin() -> None:
-    """Raising a pin changes what new rows get. An old floor keeps its own
-    destination -- claude 0.108.0 and codex 2.7.0, the builds the migration
-    already moves those rows to -- rather than following the pin to a build
-    nobody measured against the sessions floors 11, 15 and 19 carry."""
-    from raven.config import loader
-
     data = {
         "subagents": {
             "agents": [
-                _claude_row("npx -y @agentclientprotocol/claude-agent-acp@0.66.0"),
-                _codex_row("npx -y @agentclientprotocol/codex-acp@1.1.14"),
+                _claude_row("npx -y @agentclientprotocol/claude-agent-acp@0.108.0"),
+                _codex_row("npx -y @agentclientprotocol/codex-acp@2.7.0"),
+                _pi_row("npx -y pi-acp@0.0.34"),
             ]
         }
     }
     loader._migration_notices.clear()
 
-    loader._migrate_config(data, from_version=10)
+    loader._migrate_config(data, from_version=20)
 
     assert [row["command"] for row in data["subagents"]["agents"]] == [
-        "npx -y @agentclientprotocol/claude-agent-acp@0.108.0",
-        "npx -y @agentclientprotocol/codex-acp@2.7.0",
+        "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+        "npx -y @agentclientprotocol/codex-acp@2.12.1",
+        "npx -y pi-acp@0.0.35",
     ]
+    assert len(loader.drain_migration_notices()) == 3
 
 
-def test_a_config_past_the_first_pin_floor_moves_only_the_pins_the_next_floor_retired(tmp_path: Path) -> None:
-    """A config through floor 11 has had its rows moved once. A later floor moves
-    the pins it retired itself and no others: an older stock pin on such a config is
-    one its owner put back after the first move, which the watermark exists to let
-    stand. A config already at the new floor keeps even its stock row.
+def test_the_new_floor_finishes_a_pi_row_floor_fifteen_kept(tmp_path: Path) -> None:
+    """Floor 15 could leave a pi-acp 0.0.33 row on its pin beside a pi too old
+    to move. Floor 21 retires that pin too and moves it only beside a pi at the
+    floor now, so an upgraded pi completes the move the earlier floor deferred."""
+    from raven.config import loader
+
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    data = {"subagents": {"agents": [_pi_row("npx -y pi-acp@0.0.33")]}}
+    loader._migration_notices.clear()
+
+    loader._migrate_config(data, from_version=20)
+
+    assert data == {"subagents": {"agents": [_pi_row("npx -y pi-acp@0.0.35")]}}
+
+
+def test_a_config_past_the_first_pin_floor_moves_the_pins_later_floors_retired(tmp_path: Path) -> None:
+    """A config through floor 11 has had its rows moved once. Later floors move
+    the pins they retired themselves and no others: an older stock pin on such a
+    config is one its owner put back after the first move, which the watermark
+    exists to let stand. A config already at floor 15 keeps a stock row the later
+    floors do not retire.
 
     The floors are literals, for the reason
     test_the_retired_deep_research_section_goes_and_its_disabled_entry_stays gives.
@@ -1747,7 +1745,7 @@ def test_a_config_past_the_first_pin_floor_moves_only_the_pins_the_next_floor_re
     from raven.config import loader
 
     _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
-    claude, codex, pi = (loader._SHIM_MIGRATION_COMMANDS[15][key] for key in ("claude_code", "codex", "pi"))
+    claude, codex, pi = (loader._SHIM_MIGRATION_COMMANDS[21][key] for key in ("claude_code", "codex", "pi"))
     put_back = _claude_row(_RETIRED_CLAUDE[1], name="Claude-put-back")
     loader._migration_notices.clear()
     data = {
@@ -1769,9 +1767,9 @@ def test_a_config_past_the_first_pin_floor_moves_only_the_pins_the_next_floor_re
         "Migrated: subagents.agents[Pi",
     ]
 
-    at_floor = {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}}
+    at_floor = {"subagents": {"agents": [_claude_row(_SECOND_RETIRED[0])]}}
     loader._migrate_config(at_floor, from_version=15)
-    assert at_floor == {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}}
+    assert at_floor == {"subagents": {"agents": [_claude_row(_SECOND_RETIRED[0])]}}
     assert loader.drain_migration_notices() == []
 
 
@@ -1783,18 +1781,18 @@ _THIRD_RETIRED = (
 )
 
 
-def test_a_config_past_the_second_pin_floor_moves_only_the_pins_the_third_floor_retired(tmp_path: Path) -> None:
+def test_a_config_past_the_second_pin_floor_moves_the_pins_later_floors_retired(tmp_path: Path) -> None:
     """The pins moved again for the reasons the table gives -- codex-acp 2.2.2's
     bundled codex 0.160.1 sits below 0.166.0, where the catalogue starts offering
     gpt-6.2 -- and a config already past floor 15 keeps an older stock pin its
-    owner put back. A config at the floor keeps even its stock row.
+    owner put back. A config at floor 19 keeps even its stock row.
 
     The floors are literals, for the reason
     test_the_retired_deep_research_section_goes_and_its_disabled_entry_stays gives.
     """
     from raven.config import loader
 
-    claude, codex = (loader._SHIM_MIGRATION_COMMANDS[19][key] for key in ("claude_code", "codex"))
+    claude, codex = (loader._SHIM_MIGRATION_COMMANDS[21][key] for key in ("claude_code", "codex"))
     put_back = _codex_row(_SECOND_RETIRED[1], name="Codex-put-back")
     loader._migration_notices.clear()
     data = {
@@ -2006,6 +2004,32 @@ def test_a_pi_row_waits_for_a_launch_path_before_it_moves_or_stays(tmp_path: Pat
     assert drain_migration_notices() == []
 
 
+def test_a_pi_row_on_the_new_floor_waits_before_the_stamp_passes(tmp_path: Path) -> None:
+    """Floor 21 retires pi-acp 0.0.34. Before the launch PATH is known the row
+    stays and the stamp holds at 20, the floor before 21, so the load that
+    learns its pi decides it once instead of passing the floor on a guess."""
+    from raven.config import loader
+
+    p = tmp_path / "config.json"
+    _write(p, {"subagents": {"agents": [_pi_row("npx -y pi-acp@0.0.34")]}})
+    _stamp_path(p).write_text(json.dumps({"version": 20}), encoding="utf-8")
+    drain_migration_notices()
+
+    assert [a.command for a in load_config(p).subagents.agents] == ["npx -y pi-acp@0.0.34"]
+    assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [_pi_row("npx -y pi-acp@0.0.34")]
+    assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": 20}
+    assert drain_migration_notices() == []
+
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+
+    assert [a.command for a in load_config(p).subagents.agents] == [loader._SHIM_MIGRATION_COMMANDS[21]["pi"]]
+    assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [
+        _pi_row(loader._SHIM_MIGRATION_COMMANDS[21]["pi"])
+    ]
+    assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": CURRENT_CONFIG_VERSION}
+    assert [n.split("]")[0] for n in drain_migration_notices()] == ["Migrated: subagents.agents[Pi"]
+
+
 def test_a_row_kept_while_another_waits_is_announced_once_when_the_floor_passes(tmp_path: Path) -> None:
     """While one row waits, the floor re-runs on every load, and a row it keeps would be
     announced on each of them. Its notice comes with the load that passes the floor."""
@@ -2083,7 +2107,7 @@ def test_a_file_past_the_first_pin_floor_has_its_second_floor_pins_carried_in_th
     drain_migration_notices()
     cfg = load_config(p)
 
-    codex = loader._SHIM_MIGRATION_COMMANDS[15]["codex"]
+    codex = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
     assert [a.command for a in cfg.subagents.agents] == [codex]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [_codex_row(codex)]
     assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": CURRENT_CONFIG_VERSION}
@@ -2108,7 +2132,7 @@ def test_a_file_past_the_second_pin_floor_has_its_third_floor_pins_carried_in_th
     drain_migration_notices()
     cfg = load_config(p)
 
-    codex = loader._SHIM_MIGRATION_COMMANDS[19]["codex"]
+    codex = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
     assert [a.command for a in cfg.subagents.agents] == [codex]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [_codex_row(codex)]
     assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": CURRENT_CONFIG_VERSION}
