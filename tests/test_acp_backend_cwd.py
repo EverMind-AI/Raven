@@ -127,11 +127,11 @@ def test_a_relocated_data_root_outside_the_workspace_does_not_move_it(tmp_path, 
 def test_a_fallback_that_cannot_be_made_keeps_the_caller_workspace(tmp_path, monkeypatch):
     """A fallback that cannot be created must not fail the dispatch here: the
     handshake refuses the caller's directory and says why."""
-    data_root = tmp_path / "data"
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    home.mkdir()
     data_root.mkdir()
     (data_root / "subagent_workspaces").write_text("not a directory\n", encoding="utf-8")
-    home = tmp_path / "home"
-    home.mkdir()
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
 
     assert _reachable_session_cwd(home, "Raven-Code") == str(home)
