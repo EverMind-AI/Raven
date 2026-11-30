@@ -4,7 +4,8 @@ Provenance is the official registry
 (``https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json``, schema
 1.0.0, read 2026-09-07), not a hand-kept list: it carries each agent's launch
 package, arguments and licence as structured data, so the arguments below were
-read rather than transcribed.
+read rather than transcribed, except where a row names a measured flag the
+registry does not carry (``kiro``; see below).
 
 Two launch shapes, and which one a row gets is a fact about the package, not a
 preference:
@@ -47,8 +48,8 @@ and the DAG tool -- rather than a handshake plus one prompt.
 
 Every row here also **completed a real turn**, rendered its tool calls into the
 rows a reader gets, held context across two prompts on one session, and resumed a
-session from a fresh process. That bar is why there are eight rows and not
-eighteen: the registry offered ten more that reach ``ready`` and then cannot do
+session from a fresh process. That bar is why there are nine rows and not
+nineteen: the registry offered ten more that reach ``ready`` and then cannot do
 the work,
 almost all of them waiting on a credential their owner has to grant. They are a
 separate change, once logged in and re-measured, because a roster entry that
@@ -72,16 +73,19 @@ Left out, deliberately:
   set, so the row names an executable the user already has on ``PATH`` and raven
   fetches nothing. ``antigravity`` is a second such row: ``agy install`` appends
   its directory to the shell profile unless ``--skip-path`` is given, so it too
-  names an executable the user installed. The rule bars raven from installing a
-  binary, not from naming one that installed itself. Neither carries an
+  names an executable the user installed. ``kiro`` is a third: its Windows MSI
+  and macOS/Linux installer put ``kiro-cli`` on ``PATH``, so the row names the
+  user's executable. The rule bars raven from installing a binary, not from
+  naming one that installed itself. ``kimi_code`` and ``antigravity`` carry no
   :data:`ACP_REGISTRY_INSTALL_HINTS` entry for the reason that table gives: an
   install that differs per platform is not one command, and a hint is a single
-  string.
+  string. ``kiro`` does carry one because its vendor publishes a one-liner for
+  each platform family, and that hint names both.
 - ``agoragentic``, which takes ``--acp`` but is an agent marketplace settling
   per-call payments in USDC rather than an agent, and does not belong in a
   default roster.
-- Kiro CLI and OpenHands, which speak ACP but have no registry entry, so neither
-  a pinnable shim nor a documented executable name could be read for them.
+- OpenHands, which speaks ACP but has no registry entry, so neither a pinnable
+  shim nor a documented executable name could be read for it.
 
 ``antigravity`` was added on 2026-11-25 against its installed CLI (``agy``
 1.5.17), not a registry stand-in. Measured through the chain: a tool-using turn
@@ -93,6 +97,25 @@ thinking-level menus were switched through ``session/set_config_option``, and
 its modes are ``default``, ``accept-edits``, ``auto`` and ``plan``. Sign-in is
 its own Google OAuth, out of band (``agy acp --login``), which the shared
 refusal reader already reports as a credential problem.
+
+``kiro`` was added on 2026-11-30 against its installed CLI (3.5.0), not a
+registry stand-in. Measured through the chain: a file-creating turn (``Write
+File`` rendered as ``tool_call`` and ``tool_call_update`` with the file's
+location), two prompts on one session, and a ``session/load`` from a fresh
+process after which the agent read the file back through its own ``Read File``
+tool. A load from a different cwd also found the session; ``session/resume``
+answers ``-32601``. The same HOME that wrote the session must launch the row:
+an unknown id is answered by minting a new session rather than an error, so a
+reopen that trusts the call alone can resume an empty conversation. Its vendor
+publishes a one-liner for Linux/macOS and one for Windows, so the row's install
+hint names both. Sign-in is its own device flow
+(``kiro-cli login --use-device-flow``), out of band.
+
+The registry entry (3.6.2, read 2026-11-30) lists the bare ``acp`` subcommand.
+This row pins ``--agent-engine=v3`` because the vendor's ACP docs and CLI
+reference name v3, and the flag selects the engine the canary measured rather
+than a user's saved ``acp.agentEngine``. The flag exists from Kiro 2.36, and
+the install hint installs the current build.
 
 ``sessionMcp`` is undeclared on every row, which resolves to ``True`` -- see
 :func:`raven.agent.subagent.presets.session_mcp_for`. Whether one session's MCP
@@ -127,6 +150,10 @@ ACP_REGISTRY_INSTALL_HINTS: dict[str, str] = {
     "codebuddy": "npm i -g @tencent-ai/codebuddy-code",
     "qoder": "npm i -g @qoder-ai/qodercli",
     "grok": "npm i -g @xai-official/grok",
+    "kiro": (
+        "the Kiro CLI installer (Linux/macOS: `curl -fsSL https://cli.kiro.dev/install | bash`; "
+        "Windows: `irm https://cli.kiro.dev/install.ps1 | iex`)"
+    ),
 }
 """How to install the agent a row defers to, for the probe that reports it absent.
 
@@ -134,13 +161,15 @@ Keyed by preset key, so a row renamed by its owner keeps its hint and a row that
 merely wears a preset's name gets none -- the same boundary the table draws
 everywhere else.
 
-Only the rows whose vendor publishes the agent on npm are listed. A shim-launched
+Only rows whose vendor publishes an install command are listed. A shim-launched
 row is not listed here: its ``npx`` command always resolves, so the executable it
 needs is declared beside its install in ``presets.SHIM_REQUIRED_EXECUTABLES``,
 which is the table the probe reads for such a row. An agent distributed as a
-per-platform binary is absent here rather than guessed at, because one command
-cannot name the install for six platform targets and a wrong one is worse than
-the executable name the probe already reports.
+per-platform binary is normally absent here rather than guessed at, because one
+command cannot name the install for six platform targets and a wrong one is
+worse than the executable name the probe already reports. ``kiro`` is the
+exception: its vendor publishes one one-liner per platform family, and the hint
+names both so a reader can pick the one that matches.
 """
 
 ACP_REGISTRY_PRESETS: dict[str, dict[str, Any]] = {
@@ -192,6 +221,19 @@ ACP_REGISTRY_PRESETS: dict[str, dict[str, Any]] = {
         "kind": "acp",
         "description": "Moonshot AI's coding assistant.",
         "command": "kimi acp",
+    },
+    "kiro": {
+        "name": "Kiro CLI",
+        "preset": "kiro",
+        "kind": "acp",
+        "description": "Amazon's spec-driven coding agent, reached over its native ACP server.",
+        # The registry lists bare `acp`; v3 is the engine the canary measured,
+        # and the flag overrides a user's saved acp.agentEngine.
+        "command": "kiro-cli acp --agent-engine=v3",
+        # Measured 2026-11-22 on a signed-in 3.5.0 start: 12-15s cold (1.8s
+        # warm on the 2026-11-30 canary), so the shared 30s default leaves less
+        # room on a cold machine than the other local executables need.
+        "readyTimeoutMs": 60000,
     },
     "pi": {
         "name": "Pi",
