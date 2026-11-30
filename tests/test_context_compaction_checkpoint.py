@@ -1722,6 +1722,34 @@ class TestShrinking:
         assert dropped == 2
         assert shorter.messages == (messages[0], messages[3])
 
+    def test_a_second_shrink_still_does_not_start_on_a_replayed_wire_row(self) -> None:
+        """The capped request is shrunk again when its summary comes back empty
+        and is retried; the rows it kept from a parent's ``wire_after`` have to
+        stay marked at their new positions, or the second cut opens mid-turn."""
+        from raven.utils.tokens import estimate_message_tokens
+
+        system = {"role": "system", "content": "s"}
+        a = {"role": "user", "content": "a" * 800}
+        b = {"role": "assistant", "content": "b" * 800}
+        c = {"role": "user", "content": "c" * 40}
+        w1 = {"role": "assistant", "content": "w" * 800}
+        w2 = {"role": "user", "content": "x" * 400}
+        d = {"role": "assistant", "content": "d" * 40}
+        e = {"role": "user", "content": "e" * 40}
+        messages = [system, a, b, c, w1, w2, d, e]
+        prefix = ReusedPrefix(messages=tuple(messages), reused=0, wire_rows=frozenset({4, 5}))
+
+        def cost(*rows: dict) -> int:
+            return sum(estimate_message_tokens(row) for row in rows)
+
+        first, dropped = shrink_prefix(prefix, budget_tokens=cost(system, c, w1, w2, d, e))
+        assert dropped == 2
+        assert first.messages == (system, c, w1, w2, d, e)
+        assert first.wire_rows == frozenset({2, 3})
+
+        second, _ = shrink_prefix(first, budget_tokens=cost(system, w2, d, e))
+        assert second.messages == (system, d, e)
+
     def test_it_reports_nothing_dropped_when_there_is_nothing_to_drop(self) -> None:
         """One message cannot be made shorter by removing messages, and the
         caller has to be able to tell that from a successful shrink -- it is

@@ -399,7 +399,9 @@ def shrink_prefix(prefix: ReusedPrefix, *, budget_tokens: int) -> tuple[ReusedPr
     a conversation, only one that starts later than the real one. A cut also
     never lands on a replayed ``wire_after`` row: its parent is before it, so
     the shortened request would open in the middle of a sent turn. If that
-    leaves no legal cut, the prefix comes back unchanged.
+    leaves no legal cut, the prefix comes back unchanged. The rows kept keep
+    that mark at their new positions, so shrinking the result again -- the
+    retry after an empty summary -- obeys the same rule.
 
     A shortened request is no longer a byte prefix of the recorded one, so the
     reuse count comes back zero. That is the trade this makes: the cache buys
@@ -431,7 +433,8 @@ def shrink_prefix(prefix: ReusedPrefix, *, budget_tokens: int) -> tuple[ReusedPr
         return prefix, 0
 
     kept = (*messages[:lead], *body[start:])
-    return ReusedPrefix(messages=kept, reused=0), start
+    kept_wire = frozenset(row - start for row in prefix.wire_rows if row >= lead + start)
+    return ReusedPrefix(messages=kept, reused=0, wire_rows=kept_wire), start
 
 
 class CheckpointWriter:
