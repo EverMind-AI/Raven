@@ -1713,7 +1713,9 @@ class TestShrinking:
             {"role": "user", "content": "w" * 400},
             {"role": "user", "content": "n" * 400},
         ]
-        prefix = ReusedPrefix(messages=tuple(messages), reused=0, wire_rows=frozenset({2}))
+        keys = (SYSTEM_KEY, session_message_key(0), session_message_key(0), session_message_key(1))
+        prefix = reuse_prefix(keys, messages, RequestRecord(messages=tuple(messages), keys=keys))
+        assert prefix.wire_rows == frozenset({2}), "the production path did not mark the replayed row"
         allowance = estimate_message_tokens(messages[2]) + estimate_message_tokens(messages[3])
         budget = estimate_message_tokens(messages[0]) + allowance
 
@@ -1737,7 +1739,18 @@ class TestShrinking:
         d = {"role": "assistant", "content": "d" * 40}
         e = {"role": "user", "content": "e" * 40}
         messages = [system, a, b, c, w1, w2, d, e]
-        prefix = ReusedPrefix(messages=tuple(messages), reused=0, wire_rows=frozenset({4, 5}))
+        keys = (
+            SYSTEM_KEY,
+            session_message_key(0),
+            session_message_key(1),
+            session_message_key(2),
+            session_message_key(2),
+            session_message_key(2),
+            session_message_key(3),
+            session_message_key(4),
+        )
+        prefix = reuse_prefix(keys, messages, RequestRecord(messages=tuple(messages), keys=keys))
+        assert prefix.wire_rows == frozenset({4, 5}), "the production path did not mark the replayed rows"
 
         def cost(*rows: dict) -> int:
             return sum(estimate_message_tokens(row) for row in rows)

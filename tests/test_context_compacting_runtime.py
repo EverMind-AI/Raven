@@ -1479,6 +1479,45 @@ class TestRecoveryScaffolding:
         assert keys[1:4] == (session_message_key(0), session_message_key(0), session_message_key(0))
         assert keys[4] == session_message_key(1)
 
+    def test_the_checkpoint_splices_after_the_shipped_rows_before_it(self, tmp_path: Path) -> None:
+        """The checkpoint position counts shipped rows, not session ordinals.
+
+        The scaffolding a replayed row adds sits in front of the retired span
+        too, so a position counted in ids would put the checkpoint inside the
+        rows the model was sent after one question.
+        """
+        from types import SimpleNamespace
+
+        from raven.context_engine.history.compacting.ledger import MessageLedger
+
+        session = _recovered(3)
+        builder = _builder(tmp_path, config=_config(summary=ContextSummaryConfig(mode="eager")))
+        prefix = AssembledPrefix(
+            system_prefix="system prompt",
+            user_message={"role": "user", "content": "what now"},
+            tool_defs=[],
+        )
+        checkpoint = {"role": "user", "content": "[the retired span]"}
+        keys, fresh = builder._summary_input(
+            prefix,
+            session,
+            MessageLedger(session),
+            SimpleNamespace(checkpoint_id="c1"),
+            checkpoint,
+            frozenset({1}),
+            through=2,
+        )
+
+        assert [m["content"] for m in fresh[1:5]] == [
+            session[0]["content"],
+            "(empty)",
+            "continue",
+            checkpoint["content"],
+        ]
+        assert fresh[4] == checkpoint
+        assert keys[4]
+        assert len(keys) == len(fresh)
+
     def test_the_key_list_has_one_entry_per_shipped_row(self) -> None:
         from raven.context_engine.history.compacting.writer import SYSTEM_KEY, USER_KEY, session_message_key
         from raven.context_engine.history_trimmer import TrimOutcome
