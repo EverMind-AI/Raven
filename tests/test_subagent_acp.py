@@ -8868,6 +8868,49 @@ async def test_an_unpinned_entry_uses_the_caller_for_both(tmp_path: Path, monkey
     assert opened == [str(caller)]
 
 
+async def test_a_workspace_that_contains_the_data_root_opens_the_session_in_the_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Launched from $HOME, the caller's workspace is one the engine refuses.
+
+    The launch key stays the caller's workspace, as for any unpinned entry; the
+    session is opened in the fallback beside the per-agent session root, which
+    the engine's workdir gate accepts.
+    """
+    from raven.acp_client.client import AcpClient
+    from raven.acp_client.pool import AcpConnectionPool
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    monkeypatch.setattr("raven.acp_client.capabilities.default_snapshot_path", lambda: tmp_path / "caps.json")
+
+    launched: list[Any] = []
+    real_acquire = AcpConnectionPool.acquire
+
+    async def spy_acquire(self: Any, *args: Any, **kwargs: Any) -> Any:
+        launched.append(kwargs.get("cwd"))
+        return await real_acquire(self, *args, **kwargs)
+
+    opened: list[Any] = []
+    real_request = AcpClient.request
+
+    async def spy_request(self: Any, method: str, params: Any = None, **kwargs: Any) -> Any:
+        if method in ("session/new", "session/load"):
+            opened.append((params or {}).get("cwd"))
+        return await real_request(self, method, params, **kwargs)
+
+    monkeypatch.setattr(AcpConnectionPool, "acquire", spy_acquire)
+    monkeypatch.setattr(AcpClient, "request", spy_request)
+
+    backend = build_third_party_backend(stub_config("a"))
+    assert await backend.run("ping", task_id="t1", workspace=home, executor=None) == "pong"
+
+    assert launched == [str(home)], "the launch key keeps the caller's workspace"
+    assert opened == [str(data_root / "subagent_workspaces" / "a")]
+
+
 @pytest.mark.asyncio
 async def test_close_all_abandons_a_connection_whose_close_hangs() -> None:
     """One stuck close must not hold the others, or the shutdown behind them.
