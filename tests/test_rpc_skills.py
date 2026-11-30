@@ -434,3 +434,181 @@ async def test_settings_set_project_skills_enabled(tmp_path: Path, monkeypatch: 
     assert res == {"applied": True, "previous": True}
     after = await settings_get({})
     assert after["project_skills_on"] is False
+
+
+async def test_project_list_without_a_loop_reads_the_config_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gateway-less caller has no loop workspace, and an unreadable config is off, not fatal."""
+    from types import SimpleNamespace
+
+    from raven.config import loader as config_loader
+    from raven.rpc.models import SkillsManageResult
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_loader, "load_config", lambda: SimpleNamespace(workspace_path=agent_home))
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: alpha-skill\n---\n", encoding="utf-8")
+
+    listed = await skills_manage({"action": "project_list", "project_dir": str(repo)}, agent_loop_factory=lambda: None)
+    SkillsManageResult.model_validate(listed)
+    assert listed["boundary"] == str(repo.resolve())
+    assert [s["name"] for s in listed["project_skills"]] == ["alpha-skill"]
+    assert listed["project_skills_enabled"] is False
+
+
+def test_blocklist_prefers_the_running_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from raven.config import loader as config_loader
+    from raven.rpc.methods.skills import _blocklist
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"blocklist": ["from-config"]}}), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    loop = SimpleNamespace(
+        context=SimpleNamespace(skills=SimpleNamespace(blocklist=["FromCatalog"])), workspace=tmp_path
+    )
+    assert _blocklist(lambda: loop) == frozenset({"FromCatalog"})
+
+
+def test_resolve_project_dir_rejects_empty_and_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods.skills import _resolve_project_dir
+
+    with pytest.raises(ConfigValidationError, match="required"):
+        _resolve_project_dir("   ")
+
+    real_is_dir = Path.is_dir
+
+    def _raise_for_boom(self: Path) -> bool:
+        if self.name == "boom-dir":
+            raise OSError("permission denied")
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", _raise_for_boom)
+    with pytest.raises(ConfigValidationError, match="unreadable"):
+        _resolve_project_dir(str(tmp_path / "boom-dir"))
+
+
+def test_safe_project_files_skips_escaping_and_guarded_entries(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_forge.project_skills import ProjectRoots
+    from raven.rpc.methods.skills import _safe_project_files
+
+    repo = tmp_path / "repo"
+    skill_dir = repo / ".agents" / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("x", encoding="utf-8")
+    (skill_dir / ".hidden").write_text("x", encoding="utf-8")
+    (skill_dir / "sub").mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x", encoding="utf-8")
+    (skill_dir / "escape.txt").symlink_to(outside)
+    (skill_dir / "loop").symlink_to(skill_dir / "loop")
+
+    assert _safe_project_files(tmp_path / "missing", None) == []
+    assert _safe_project_files(skill_dir, ProjectRoots((skill_dir,), repo, ())) == ["SKILL.md"]
+    assert _safe_project_files(skill_dir, ProjectRoots((skill_dir,), tmp_path / "elsewhere", ())) == []
+    assert _safe_project_files(skill_dir, ProjectRoots((skill_dir,), repo, (skill_dir,))) == []
+
+
+async def test_project_inspect_matches_case_and_reports_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config import loader as config_loader
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"projectSkills": {"enabled": True}}}), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text(
+        "---\nname: alpha-skill\ndescription: Project helper\n---\n# Alpha\n", encoding="utf-8"
+    )
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    matched = await skills_manage(
+        {"action": "inspect", "query": "ALPHA-SKILL", "project_dir": str(repo)}, agent_loop_factory=factory
+    )
+    assert matched["info"]["name"] == "alpha-skill"
+    assert matched["info"]["category"] == "project"
+
+    unknown = await skills_manage(
+        {"action": "inspect", "query": "nobody", "project_dir": str(repo)}, agent_loop_factory=factory
+    )
+    assert unknown == {"info": {}}
+
+
+async def test_open_refuses_a_project_file_outside_the_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.memory_engine.skill_forge.project_skills import ProjectRoots
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods import skills as skills_module
+
+    skill_dir = tmp_path / "proj" / ".agents" / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("x", encoding="utf-8")
+    meta = type("_Meta", (), {"name": "alpha", "path": skill_dir / "SKILL.md", "description": "d"})()
+    roots = ProjectRoots((skill_dir.parent,), tmp_path / "other-boundary", ())
+
+    def _fake_project_skills(project_dir: str, factory: object) -> tuple[Path, ProjectRoots, list[object]]:
+        return skill_dir.parent.parent.parent, roots, [meta]
+
+    monkeypatch.setattr(skills_module, "_project_skills_for_dir", _fake_project_skills)
+    with pytest.raises(ConfigValidationError, match="inside the skill directory"):
+        await skills_manage(
+            {"action": "open", "query": "alpha", "file": "SKILL.md", "project_dir": str(skill_dir)},
+            agent_loop_factory=lambda: None,
+        )
+
+
+async def test_settings_set_rejects_a_non_boolean_project_switches_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config import loader as config_loader
+    from raven.config import update as config_update
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods.console import settings_set
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_update, "get_config_path", lambda: cfg)
+
+    with pytest.raises(ConfigValidationError, match="boolean"):
+        await settings_set({"key": "skillForge.projectSkills.enabled", "value": "on"})
+
+
+@pytest.mark.parametrize("payload", [{"skillForge": 1}, {"skillForge": {"projectSkills": 1}}])
+async def test_settings_set_reports_a_malformed_project_skills_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: dict
+) -> None:
+    from raven.config import loader as config_loader
+    from raven.config import update as config_update
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods.console import settings_set
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_update, "get_config_path", lambda: cfg)
+
+    with pytest.raises(ConfigValidationError, match="must be an object"):
+        await settings_set({"key": "skillForge.projectSkills.enabled", "value": False})
