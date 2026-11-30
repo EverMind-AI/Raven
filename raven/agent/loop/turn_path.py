@@ -503,6 +503,44 @@ def _with_wire_after(message: dict[str, Any], after: dict[int, list[dict[str, An
     return entry
 
 
+def _opening_rows(session: Any, opening: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The filed rows an attempt opens with, by ``_row_id``, as they stand before it runs.
+
+    Every write of the attempt prepares these rows again (``_filing_batch``) and
+    can refile one: the scaffolding sent after the question rides it as
+    ``wire_after``. A rerun that discards the attempt puts them back with
+    :func:`_restore_opening_rows`. Held by identity, because a refile replaces
+    the stored dict rather than editing it.
+    """
+    ids = {str(message[ROW_ID_KEY]) for message in opening if message.get(ROW_ID_KEY)}
+    return {
+        str(row[ROW_ID_KEY]): row for row in getattr(session, "messages", ()) if str(row.get(ROW_ID_KEY) or "") in ids
+    }
+
+
+def _restore_opening_rows(session: Any, before: dict[str, dict[str, Any]]) -> bool:
+    """Put back each opening row a discarded attempt refiled; True when one changed.
+
+    Only what the attempt changed goes back: a row it did not refile is still the
+    same object and is left alone, and an earlier turn's row is no opening row,
+    so its own ``wire_after`` stays. The file is rewritten on the next save.
+    """
+    restored = False
+    filed = getattr(session, "_filed_contents", None)
+    for at, row in enumerate(getattr(session, "messages", ())):
+        row_id = str(row.get(ROW_ID_KEY) or "")
+        original = before.get(row_id)
+        if original is None or row is original:
+            continue
+        session.messages[at] = original
+        if filed is not None:
+            filed[row_id] = _row_digest(original)
+        restored = True
+    if restored:
+        session._refile_rows = True
+    return restored
+
+
 def _carry_wire_after(rows: list[dict[str, Any]], record: list[dict[str, Any]]) -> None:
     """Give each of ``rows`` the replay-only rows ``record`` shows after it, matched by ``_row_id``.
 
@@ -3961,6 +3999,7 @@ class TurnPathMixin:
             live["log"] = TurnLog(seed, persist_from)
             live["persisted"] = persist_from
             live["filed_ids"] = set()
+            live["opening_rows"] = _opening_rows(session, seed[:persist_from])
             return await self._run_agent_loop(
                 seed,
                 on_progress=on_progress,
@@ -4061,10 +4100,26 @@ class TurnPathMixin:
             window can drop a row from the turn record, and a cut by position
             would take a neighbour with it.
 
+            The rows the attempt opened with go back to how they were filed
+            before it. Its writes refiled them with what it sent after them --
+            the scaffolding after the question rides the question's
+            ``wire_after`` -- and that belongs to the attempt: the rerun opens on
+            the bare question, so a row left as the attempt filed it would replay
+            scaffolding no request of the turn's answer was sent.
+
             False when the cut could not be written; the caller does not rerun
             then, because the rerun's answer would land on the attempt again.
             """
-            return self.sessions.drop_filed_rows(session, live["filed_ids"])
+            restored = _restore_opening_rows(session, live.get("opening_rows", {}))
+            if not self.sessions.drop_filed_rows(session, live["filed_ids"]):
+                return False
+            if restored and session._refile_rows:
+                # The cut rewrote nothing: the attempt appended no row of its own.
+                try:
+                    self.sessions.save(session)
+                except Exception:
+                    logger.exception("could not file the restored question; the next save files it")
+            return True
 
         def _seed_for_the_rerun(msgs: list[dict]) -> list[dict]:
             """The question again, plus whatever the reader said while the attempt ran.
