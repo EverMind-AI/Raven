@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from raven.context_engine.history_trimmer import HistoryTrimmer
 from raven.context_engine.pinned import pinned_message_ids
+from raven.utils.wire import WIRE_REPLAYED_MARK
 
 if TYPE_CHECKING:
     from raven.config.raven import ContextCompactionConfig
@@ -177,6 +178,12 @@ class RetentionPlanner:
         exactly the thing that was pinned. Re-attaching the question that
         exchange was answering costs one message and is what a reader would
         expect to see above it anyway.
+
+        A row the history projection replayed from a parent's ``wire_after`` is
+        no anchor. It is a user row only by role -- a recovery nudge, a
+        continuation, a picture carrier -- and it was sent after its parent, so
+        a selection re-opened on it alone starts the request in the middle of a
+        sent turn whose first half was just removed.
         """
         if not kept:
             return kept
@@ -184,7 +191,7 @@ class RetentionPlanner:
         if ledger.entries[first].role == "user":
             return kept
         for entry in reversed(ledger.entries[:first]):
-            if entry.role == "user":
+            if entry.role == "user" and not ledger.messages[entry.index].get(WIRE_REPLAYED_MARK):
                 return kept | {entry.index}
         return kept
 

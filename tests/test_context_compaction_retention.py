@@ -172,6 +172,29 @@ class TestLedger:
         assert ledger.align_forward(2, "tool_pair") == 3
         assert ledger.align_forward(2, "turn") == 4
 
+    def test_a_replayed_row_is_no_anchor(self) -> None:
+        """A selection that opens on an assistant row is re-anchored on the
+        nearest earlier user row a turn can start on -- never on a replayed
+        nudge, which would open the request on scaffolding without its parent."""
+        from raven.utils.wire import WIRE_REPLAYED_MARK
+
+        call = {"id": "c1", "type": "function", "function": {"name": "exec", "arguments": "{}"}}
+        later = {"id": "c2", "type": "function", "function": {"name": "exec", "arguments": "{}"}}
+        messages = [
+            {"role": "user", "content": "q-late"},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": "result"},
+            {"role": "assistant", "content": "(empty)", WIRE_REPLAYED_MARK: True},
+            {"role": "user", "content": "nudge", WIRE_REPLAYED_MARK: True},
+            {"role": "assistant", "content": "", "tool_calls": [later]},
+            {"role": "tool", "tool_call_id": "c2", "content": "second"},
+            {"role": "assistant", "content": "answer"},
+        ]
+
+        anchored = RetentionPlanner._anchored(MessageLedger(messages), {5, 6, 7})
+
+        assert anchored == {0, 5, 6, 7}
+
 
 # ---------------------------------------------------------------------------
 # Splitting into ranges

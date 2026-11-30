@@ -770,6 +770,50 @@ class TestOverflow:
         assert len(outcome.messages) < len(messages)
         assert estimate_prompt_tokens(outcome.messages) < estimate_prompt_tokens(messages)
 
+    async def test_a_reclaim_does_not_open_on_a_replayed_row(self, tmp_path: Path) -> None:
+        """The retried request never starts on scaffolding whose parent it removed.
+
+        With no head kept, the reclaim empties COMPACT and keeps TAIL, and under
+        ``tool_pair`` the tail may start on the assistant call right after a
+        recovery's replayed nudge. Anchoring that selection on the nearest
+        earlier user row used to take the nudge -- a user row by role only --
+        and send "You just executed tool calls but returned an empty response"
+        as the conversation's first message, its tool row and placeholder gone.
+        The trigger here is the real one; only the session's sizes are chosen.
+        """
+        nudge = "You just executed tool calls but returned an empty response."
+        session = _session(20)
+        session.append({"role": "user", "content": "q-late"})
+        session += _tool_exchange("c1", "exec", "result " * 50)
+        session[-1]["wire_after"] = [
+            {"role": "assistant", "content": "(empty)"},
+            {"role": "user", "content": nudge},
+        ]
+        session += _tool_exchange("c2", "exec", "second " * 1200)
+        session.append({"role": "assistant", "content": "answer " * 1200})
+        for index in range(6):
+            role = "user" if index % 2 == 0 else "assistant"
+            session.append({"role": role, "content": f"after {index} " + "w " * 1200})
+        config = ContextConfig(history=ContextHistoryConfig(compacting=ContextCompactionConfig(head_keep_messages=0)))
+        builder = _builder(tmp_path, config=config)
+        segment = await builder.build(_ctx(session))
+        assert any(message.get(WIRE_REPLAYED_MARK) for message in segment.history)
+        messages = [
+            {"role": "system", "content": "system prompt"},
+            *segment.history,
+            {"role": "user", "content": "and now?"},
+        ]
+        headroom.learn_from_overflow("stub", window=WINDOW, prompt_tokens=estimate_prompt_tokens(messages), step=8_192)
+
+        outcome = await builder.on_context_overflow("s1", messages, attempt=1, window=WINDOW)
+
+        assert outcome is not None, "the fixture must reclaim to reach the anchor"
+        opening = outcome.messages[1]
+        assert not opening.get(WIRE_REPLAYED_MARK), f"the retry opens on {opening['content'][:60]!r}"
+        assert opening["content"] == "q-late"
+        assert nudge not in [message.get("content") for message in outcome.messages]
+        assert HistoryTrimmer.structural_errors(outcome.messages) == []
+
     async def test_a_plugin_note_only_a_reclaimed_message_carried_is_told_again(self, tmp_path: Path) -> None:
         """The question's block left a plugin note out because an older block had
         told it; once the reclaim takes that block away, the retry must say it."""
