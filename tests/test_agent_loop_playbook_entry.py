@@ -485,6 +485,7 @@ def test_a_runtime_that_cannot_build_leaves_the_feature_off(tmp_path, monkeypatc
         pytest.param(b'{"harnessGeneration": {"memory": "\xff\xfe"}}', id="not-text"),
         pytest.param(b'{"harnessGeneration": {}, "n": ' + b"1" * 5000 + b"}", id="int-too-long"),
         pytest.param(b"[" * 200000, id="deeply-nested"),
+        pytest.param(b'{"other": 1}', id="missing-root-key"),
     ],
 )
 async def test_a_broken_capability_catalogue_latches_generation_off(tmp_path, monkeypatch, body) -> None:
@@ -492,8 +493,9 @@ async def test_a_broken_capability_catalogue_latches_generation_off(tmp_path, mo
     not a warning repaid by a resolution failure on every turn the install
     stays broken. Every shape the loader cannot read -- malformed JSON,
     undecodable text, an integer literal past the digit limit, nesting past
-    the stack -- is a broken catalogue: the agent still starts, and the fault
-    is still the loader's named one."""
+    the stack, a document without the harnessGeneration key -- is a broken
+    catalogue: the agent still starts, and the fault is still the loader's
+    named one."""
     from types import SimpleNamespace
 
     from loguru import logger
@@ -541,8 +543,9 @@ async def test_a_broken_capability_catalogue_latches_generation_off(tmp_path, mo
 def test_a_broken_capability_catalogue_is_named_in_a_library_install_too(tmp_path, monkeypatch) -> None:
     """The catalogue is not generation's alone. The runtime charter parser and
     the load-time spec validator ask the same switches, so a stored harness
-    cannot load past a broken file either -- but the feature still keeps its
-    runtime, and the fault is said once, by name, at startup."""
+    cannot load past a broken file either -- but a library whose entries carry
+    no stored harness keeps its runtime, and the fault is said once, by name,
+    at startup."""
     from loguru import logger
 
     from raven.agent import harness_capabilities
@@ -571,11 +574,14 @@ def test_a_broken_capability_catalogue_is_named_in_a_library_install_too(tmp_pat
 def test_the_startup_check_runs_only_where_the_feature_can_read_the_catalogue(tmp_path, monkeypatch) -> None:
     """The check is skipped when playbooks are off and in a sub-agent process.
 
-    A disabled feature builds no generator, persona or charter that reads the
-    catalogue, so the check has nothing to protect. A sub-agent process is a
-    worker of a host that already reported the same install, and its own reads
-    fail per use as they always did; a second startup line would only repeat
-    the host's. Both boundaries are deliberate.
+    The ordinary disabled path builds no generator or charter that reads the
+    catalogue, so there is nothing to report. A session Harness pinned while
+    the feature was on is the exception: ``session_persona`` rebuilds it every
+    turn with no ``enabled`` guard, so a broken catalogue keeps warning there
+    as it did before this check. A sub-agent process is a worker of a host
+    that already reported the same install, and its own reads fail per use as
+    they always did; a second startup line would only repeat the host's. Both
+    boundaries are deliberate.
     """
     from raven.agent import harness_capabilities
     from raven.agent.loop import wiring

@@ -812,15 +812,17 @@ def test_the_validated_switches_are_the_ones_the_catalogue_readers_ask_for() -> 
 
     Best effort by design. The scan reads three hand-listed modules and only
     the shapes it can resolve: literal arguments, names bound to a string,
-    literal tables and lookups in them, and ``for`` and comprehension targets
-    over literal rows. A query written another way -- an attribute or aliased
-    call, keyword arguments, a conditional or lambda, a table held in a
-    module-level name, a nested tuple target -- is skipped silently. The
-    equality below therefore guards the common shapes; a miss is a gap in
-    this test, not a production fault, because the startup check itself is
-    driven by the hand-written list. Closing the gap would mean discovering
-    the reader modules by import and rejecting every unresolved query call,
-    a larger change than this fix.
+    literal tables and lookups in them, ``for`` bodies and comprehension
+    ``if`` clauses over literal rows. A query written another way -- an
+    attribute or aliased call, keyword arguments, a conditional or lambda, a
+    table held in a module-level name, a nested tuple target, a comprehension
+    element, ``for``/``else``, a walrus binding, ``*args``, an annotated
+    assignment, or ``enumerate(...)`` -- is skipped silently. The equality
+    below therefore guards the common shapes; a miss is a gap in this test,
+    not a production fault, because the startup check itself is driven by the
+    hand-written list. Closing the gap would mean discovering the reader
+    modules by import and rejecting every unresolved query call, a larger
+    change than this fix.
     """
     parameters, functions = _query_sites()
 
