@@ -11,6 +11,7 @@ regression that drops the trust boundary is caught:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -1167,10 +1168,10 @@ def test_the_home_directories_outside_the_exemption_still_lose_their_tokens() ->
     from raven.home import raven_home
 
     own = raven_home()
-    # The build output of the WhatsApp bridge is not exempt. Its ``private
+    # The build output of the WhatsApp bridge is not exempt. The ``private
     # token: string`` annotation is six characters past the label, below the
-    # table's eight-character floor, so it survives; a credential-shaped value
-    # in the same tree still loses its value.
+    # named-secret rule's eight-character floor, so it survives; a labelled
+    # credential in the same tree still loses its value.
     bridge_source = "class Bridge {\n  constructor(private token: string) {}\n}\n"
     shown = scrub_tool_output({"path": str(own / "bridge" / "src" / "server.ts")}, bridge_source)
     assert shown == bridge_source, shown
@@ -1193,6 +1194,136 @@ def test_the_home_directories_outside_the_exemption_still_lose_their_tokens() ->
     shown = scrub_tool_output({"path": str(oauth_dir() / "minimax_global.json")}, tokens)
     assert "mmx_FAKEACCESS0123456789abcdef" not in shown and "mmx_FAKEREFRESH0123456789abcdef" not in shown, shown
     assert '"access": "[redacted]"' in shown and '"refresh": "[redacted]"' in shown, shown
+
+
+def _bridge_dir() -> Path:
+    return Path(__file__).resolve().parents[1] / "bridge"
+
+
+_LEGACY_TS_TARGETS = {"ES3": 1990, "ES5": 2009, "ES6": 2015}
+
+# Optional chaining is ES2020: a target below it makes ``tsc`` rewrite the call,
+# so the compiled line stops matching the source it was built from.
+_OPTIONAL_CHAINING_SINCE = 2020
+
+
+def _ts_target_rank(target: str) -> int:
+    """Rank a ``tsc`` target, so "below ES2020" is answerable.
+
+    ``ESNext`` is whatever the compiler ships, so it ranks highest; the legacy
+    ``ES3``/``ES5``/``ES6`` names predate the year numbering, and every
+    ``ES20NN`` name ranks by its year.
+    """
+    name = str(target).strip().upper()
+    if name == "ESNEXT":
+        return 9999
+    if name in _LEGACY_TS_TARGETS:
+        return _LEGACY_TS_TARGETS[name]
+    if name.startswith("ES") and name[2:].isdigit():
+        return int(name[2:])
+    raise AssertionError(f"unknown TypeScript target {target!r} in bridge/tsconfig.json")
+
+
+def test_the_bridge_token_line_is_the_line_the_pass_breaks() -> None:
+    """The bridge build pays for staying outside the exemption with one line.
+
+    Namely one line of its own source: ``node_modules`` sits in the same tree
+    and loses values too, so the cost is not a property of the whole directory.
+    ``src/index.ts`` reads the bridge token from the environment. ``named-secret``
+    sees the ``TOKEN =`` label and a value past its floor, so a read of the
+    installed bridge hands the model a broken line: the replacement stops before
+    the call's closing paren, which is left dangling.
+    """
+    from raven.config.held_secrets import scrub_tool_output
+    from raven.home import raven_home
+    from raven.security.redact import redact
+
+    line = "const TOKEN = process.env.BRIDGE_TOKEN?.trim()"
+    assert redact(line) == "const TOKEN = [redacted])", redact(line)
+    shown = scrub_tool_output({"path": str(raven_home() / "bridge" / "src" / "index.ts")}, line + "\n")
+    assert shown == "const TOKEN = [redacted])\n", shown
+
+
+def test_the_shipped_bridge_source_holds_the_line_the_pass_breaks() -> None:
+    """The broken line is read back from the shipped ``src/index.ts``.
+
+    Restating the line here would keep passing after a rename in the real file,
+    which is the drift this test is for: the docstring would go false with CI
+    still green.
+    """
+    from raven.config.held_secrets import scrub_tool_output
+    from raven.home import raven_home
+    from raven.security.redact import redact
+
+    source = _bridge_dir() / "src" / "index.ts"
+    statement = "const TOKEN = process.env.BRIDGE_TOKEN?.trim()"
+    text = source.read_text(encoding="utf-8")
+    assert statement in text, f"{source} no longer holds {statement!r}"
+    line = next(candidate for candidate in text.splitlines() if candidate.strip() == statement)
+    assert redact(line) == "const TOKEN = [redacted])", redact(line)
+    shown = scrub_tool_output({"path": str(raven_home() / "bridge" / "src" / "index.ts")}, line + "\n")
+    assert shown == "const TOKEN = [redacted])\n", shown
+
+
+def test_the_pass_breaks_exactly_one_line_of_the_shipped_bridge_source() -> None:
+    """The docstring says one line, and the whole shipped tree is counted.
+
+    The tests beside this one pin *which* line, but not that it is the only one:
+    a second labelled literal anywhere under ``bridge/`` would break that line
+    too, and the docstring would be false with CI still green. ``node_modules``
+    is installed rather than shipped, and ``dist`` is built at install time and
+    never committed, so neither tree is counted.
+    """
+    from raven.security.redact import redact
+
+    root = _bridge_dir()
+    ignore = {"node_modules", "dist"}
+    broken: list[tuple[str, str, str]] = []
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if not path.is_file() or ignore & set(relative.parts):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        rewritten = redact(text)
+        if rewritten == text:
+            continue
+        before, after = text.splitlines(), rewritten.splitlines()
+        assert len(before) == len(after), f"{relative}: redaction changed the line count"
+        for old, new in zip(before, after):
+            if old != new:
+                broken.append((relative.as_posix(), old, new))
+    assert broken == [
+        (
+            "src/index.ts",
+            "const TOKEN = process.env.BRIDGE_TOKEN?.trim()",
+            "const TOKEN = [redacted])",
+        )
+    ], broken
+
+
+def test_the_compiled_bridge_line_follows_the_typescript_target() -> None:
+    """``dist/`` is built at install time, so its shape is inferred, not read.
+
+    The docstring says the compiled statement breaks the same way as the source
+    because ``tsc`` keeps optional chaining at the ``ES2022`` target. That target
+    is read from ``bridge/tsconfig.json`` rather than restated here: below
+    ``ES2020`` the chaining is downlevelled, the compiled line becomes another
+    shape, and the docstring's claim has to be rewritten with the config.
+    """
+    from raven.security.redact import redact
+
+    tsconfig = json.loads((_bridge_dir() / "tsconfig.json").read_text(encoding="utf-8"))
+    target = tsconfig["compilerOptions"]["target"]
+    assert _ts_target_rank(target) >= _OPTIONAL_CHAINING_SINCE, (
+        f"bridge/tsconfig.json targets {target}: tsc downlevels optional chaining, so "
+        "raven/security/redact.py's dist claim no longer holds. Raise the target back, or "
+        "update the docstring and this test together."
+    )
+    compiled = "const TOKEN = process.env.BRIDGE_TOKEN?.trim();"
+    assert redact(compiled) == "const TOKEN = [redacted]);", redact(compiled)
 
 
 def test_ravens_own_plugin_and_agent_source_is_not_redacted_while_its_tokens_still_are() -> None:
