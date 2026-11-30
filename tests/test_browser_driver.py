@@ -40,9 +40,10 @@ def test_probe_reports_a_missing_package_with_a_recovery_path(monkeypatch: pytes
     """A missing package is a sentence the user can act on, not an ImportError.
 
     No `playwright install` here: without the library that command cannot run.
-    The honest fix is reinstalling (install.sh's engines carry the library) or,
+    The honest fix is reinstalling (the installer's engines carry the library) or,
     from a source checkout, syncing the extras."""
     import builtins
+    import sys
 
     real_import = builtins.__import__
 
@@ -56,7 +57,8 @@ def test_probe_reports_a_missing_package_with_a_recovery_path(monkeypatch: pytes
     ok, why = Browser.probe()
 
     assert ok is False
-    assert "install.sh" in why
+    installer = "install.ps1" if sys.platform == "win32" else "install.sh"
+    assert installer in why
     assert "uv sync --all-extras" in why
     assert "playwright install chromium" not in why
 
@@ -330,7 +332,6 @@ async def test_launch_reports_missing_chromium_with_the_interpreter_command(monk
     """The binary hint names sys.executable: that venv has playwright in both a
     uv tool install and a source checkout, while `uv sync` exists only in the
     latter."""
-    import shlex
     import sys
     import types
 
@@ -351,7 +352,7 @@ async def test_launch_reports_missing_chromium_with_the_interpreter_command(monk
 
     why = str(exc.value)
     assert "Chromium is not installed where this process looks for it" in why
-    assert why.endswith(f"{shlex.quote(sys.executable)} -m playwright install chromium"), "the fix closes the line"
+    assert why.endswith(driver_module.CHROMIUM_INSTALL_HINT), "the fix closes the line"
     # The path Playwright searched, quoted back, and the knob that moves the
     # search: without them the message reads as "not installed" whichever of
     # the two it was, and a sandboxed HOME sends the reader to download a
@@ -488,8 +489,6 @@ async def test_a_host_missing_a_library_is_told_so_and_given_install_deps(
     reader is told what the host lacks and the command that supplies it. The
     dependency check's own text suggests `playwright install-deps`, which is
     why the not-installed reading used to claim it."""
-    import shlex
-    import sys
 
     calls: list[str] = []
     _playwright_whose_persistent_launch_fails(monkeypatch, report, calls)
@@ -499,7 +498,7 @@ async def test_a_host_missing_a_library_is_told_so_and_given_install_deps(
 
     why = str(exc.value)
     assert why.startswith(f"Chromium is installed but cannot start here: {lacks}.")
-    assert why.endswith(f"{shlex.quote(sys.executable)} -m playwright install-deps chromium")
+    assert why.endswith(driver_module.CHROMIUM_DEPS_HINT)
     assert "not installed" not in why
     assert "the user's step" in why, "a root install is the user's to make, not the model's"
     assert "\n" not in why, "the panel shows this in one block, where a newline collapses to a space"
@@ -593,11 +592,14 @@ async def test_the_profile_is_the_one_under_the_home_in_effect_at_launch(
     so a profile path fixed at import was the runner's own: each real-browser
     test wrote its cookies into the profile its runner browses with, and
     parallel workers opened that one directory at once."""
+    import sys
+
     calls: list[str] = []
     profiles: list[str] = []
     _playwright_whose_persistent_launch_fails(monkeypatch, _LOADER_FAILURE, calls, profiles)
     home = tmp_path / "home"
-    monkeypatch.setenv("HOME", str(home))
+    # Windows expands ~ through USERPROFILE, where HOME is not read at all.
+    monkeypatch.setenv("USERPROFILE" if sys.platform == "win32" else "HOME", str(home))
 
     with pytest.raises(BrowserUnavailableError):
         await get_browser()._ensure()
@@ -1021,7 +1023,9 @@ async def test_the_touch_stamp_is_the_readers_and_not_an_owners() -> None:
     b = get_browser()
     page = _ActingPage()
     _driving(b, [page])
-    when = time.monotonic()
+    # A Windows monotonic tick is ~15.6 ms, so a stamp taken right before an act
+    # can equal it; a second back keeps every act clearly after `when`.
+    when = time.monotonic() - 1.0
 
     await b.click(x=1, y=1, owner="run:a")
     assert b.touched_since(when) is False, "an owner's act is not the reader's hand"
