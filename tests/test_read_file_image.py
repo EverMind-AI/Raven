@@ -1490,8 +1490,12 @@ def test_save_turn_drops_the_attachment_message(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_the_attachment_message_never_reaches_extraction(tmp_path: Path) -> None:
     """The persistence guard alone is not enough: the returned message list also
-    feeds ``context_engine.after_turn`` and ``backend.store``, so the base64 has
-    to be filtered upstream of all three, not just before the JSONL write."""
+    feeds ``context_engine.after_turn``, so the base64 has to be filtered
+    upstream of the JSONL write and the after-turn pipeline alike.
+
+    This covers the after-turn view only; the plugin ``backend.store`` path is
+    the sibling test below, since the two read the slice through separate
+    exits."""
     from raven.agent.loop import AgentLoop
     from raven.spine.message import ChatType, Source
     from raven.spine.turn import Origin, TurnRequest
@@ -1530,6 +1534,318 @@ async def test_the_attachment_message_never_reaches_extraction(tmp_path: Path) -
     seen = captured[-1]["messages"]
     assert not any(m.get("_attached_image") for m in seen)
     assert "base64" not in json.dumps(seen)
+
+
+class _RecordingBackend:
+    """A ``MemoryBackend`` that keeps each slice it is handed."""
+
+    def __init__(self) -> None:
+        self.slices: list[list[dict]] = []
+
+    async def store(self, session_id, messages, *, metadata=None):
+        self.slices.append(json.loads(json.dumps(messages)))
+        return True
+
+    async def recall(self, *args, **kwargs):
+        return []
+
+
+@pytest.mark.asyncio
+async def test_the_wire_forms_stay_out_of_the_memory_backend(tmp_path: Path) -> None:
+    """The plugin backend indexes what a reader saw, not what the model was sent.
+
+    ``wire_after`` / ``wire_content`` / ``attached_notice`` are replay-only and
+    kept in the local session record. A backend is not the provider and has no
+    cached prefix to keep, so it is handed none of them -- and with them no
+    archived picture bytes, which used to stay on this machine. The local record
+    still carries them. The turn files every form (a hook rewrite is the wire
+    content here, the image tool's row the notice mark), so no half of the
+    assertion is empty.
+    """
+    from raven.agent.hook import AgentHook, HookDecision
+    from raven.agent.loop import AgentLoop
+    from raven.agent.loop.bundles import EngineWiring, HostWiring
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    class Rewrite(AgentHook):
+        async def before_user_inbound(self, ctx):
+            return HookDecision(modified_content="a memo the hook added\n\nlook at a.png")
+
+    img = _write_image(tmp_path / "a.png", (40, 40))
+    (tmp_path / "b.txt").write_text("plain\n")
+    provider = _TwoToolsThenAnswer(str(img), str(tmp_path / "b.txt"))
+    backend = _RecordingBackend()
+    agent = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="stub",
+        policy=TurnPolicy(max_iterations=6),
+        host=HostWiring(hooks=[Rewrite()]),
+        tools=ToolWiring(restrict_to_workspace=True),
+        engine=EngineWiring(backend=backend),
+    )
+    agent._image_tool_result_ok = {"stub": False}
+
+    await agent._process_message(
+        TurnRequest(
+            origin=Origin.USER,
+            source=Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM),
+            text="look at a.png",
+        ),
+        session_key="s1",
+    )
+    await agent.drain_backend_stores(5.0)
+
+    assert backend.slices, "backend.store was not called"
+    handed = [row for slice_ in backend.slices for row in slice_]
+    assert not any("wire_after" in row or "wire_content" in row or "attached_notice" in row for row in handed)
+    assert "base64" not in json.dumps(handed)
+
+    rows = [
+        json.loads(line)
+        for path in (tmp_path / "sessions").rglob("*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    rows = [row for row in rows if row.get("_type") != "metadata"]
+    assert any(row.get("wire_content") for row in rows), "the local record lost the hook's form"
+    assert any(row.get("wire_after") for row in rows), "the local record lost the replay form"
+    assert any(row.get("attached_notice") for row in rows), "the local record lost the notice mark"
+
+
+class _RecordingTwoTools(_TwoToolsThenAnswer):
+    """``_TwoToolsThenAnswer`` keeping each request whole, not a shallow copy a
+    later in-place rewrite could reach."""
+
+    async def chat(self, messages, **kwargs):
+        import copy
+
+        response = await super().chat(messages, **kwargs)
+        self.seen[-1] = copy.deepcopy(messages)
+        return response
+
+
+@pytest.mark.asyncio
+async def test_the_next_turn_resends_the_attachment_message(tmp_path: Path) -> None:
+    """A provider's prefix cache holds when the next request opens with the
+    last one. The attachment message is part of what the last one sent, so the
+    next turn has to send it again, after the same tool results.
+
+    Compared from the reply to the question on: the question's envelope also
+    carries the turn's skill menu, which is not filed, and is not this test's
+    subject."""
+    from raven.agent.loop import AgentLoop
+    from raven.providers.litellm_provider import _ALLOWED_MSG_KEYS
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    img = _write_image(tmp_path / "a.png", (40, 40))
+    (tmp_path / "b.txt").write_text("plain\n")
+    provider = _RecordingTwoTools(str(img), str(tmp_path / "b.txt"))
+    agent = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="stub",
+        policy=TurnPolicy(max_iterations=6),
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+    agent._image_tool_result_ok = {"stub": False}
+    source = Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM)
+
+    for text in ("look at a.png and b.txt", "thanks"):
+        await agent._process_message(
+            TurnRequest(origin=Origin.USER, source=source, text=text),
+            session_key="s1",
+        )
+
+    def wire(request: list[dict]) -> list[dict]:
+        return [{k: v for k, v in m.items() if k in _ALLOWED_MSG_KEYS} for m in request]
+
+    last, nxt = wire(provider.seen[-2]), wire(provider.seen[-1])
+    reply = next(i for i, m in enumerate(last) if m.get("tool_calls"))
+    assert any(m["role"] == "user" and "image_url" in json.dumps(m["content"]) for m in last[reply:])
+    assert nxt[reply : len(last)] == last[reply:]
+
+
+@pytest.mark.asyncio
+async def test_the_history_a_turn_opens_with_is_not_marked_for_replay(tmp_path: Path) -> None:
+    """The replay-only rows are read off the turn's list, not written into it.
+
+    The history a turn opens with is a projection the provider call shares, so
+    a ``wire_after`` written onto its tool row went out with every request of
+    the next turn, archived picture and all, beside the carrier the projection
+    had already put back."""
+    from raven.agent.loop import AgentLoop
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    img = _write_image(tmp_path / "a.png", (40, 40))
+    (tmp_path / "b.txt").write_text("plain\n")
+    provider = _RecordingTwoTools(str(img), str(tmp_path / "b.txt"))
+    agent = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="stub",
+        policy=TurnPolicy(max_iterations=6),
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+    agent._image_tool_result_ok = {"stub": False}
+    source = Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM)
+
+    for text in ("look at a.png and b.txt", "thanks"):
+        await agent._process_message(
+            TurnRequest(origin=Origin.USER, source=source, text=text),
+            session_key="s1",
+        )
+
+    assert len(provider.seen) == 3
+    marked = [(n, m["role"]) for n, request in enumerate(provider.seen) for m in request if "wire_after" in m]
+    assert marked == [], "a request carried a replay-only mark"
+
+
+@pytest.mark.asyncio
+async def test_a_blind_replay_rewrites_the_notice_the_loop_filed(tmp_path: Path) -> None:
+    """The loop marks the notice where it writes it, the session files the mark,
+    and a replay to a model that cannot see pictures rewrites exactly that span:
+    the carrier is not sent, and nothing else in the row changes."""
+    from raven.agent.loop import AgentLoop
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+    from raven.providers.capabilities import attached_image_notice, blind_image_note
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    img = _write_image(tmp_path / "a.png", (40, 40))
+    (tmp_path / "b.txt").write_text("plain\n")
+    provider = _TwoToolsThenAnswer(str(img), str(tmp_path / "b.txt"))
+    agent = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="stub",
+        policy=TurnPolicy(max_iterations=6),
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+    agent._image_tool_result_ok = {"stub": False}
+    await agent._process_message(
+        TurnRequest(
+            origin=Origin.USER,
+            source=Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM),
+            text="look at a.png and b.txt",
+        ),
+        session_key="s1",
+    )
+
+    rows = [
+        json.loads(line)
+        for path in (tmp_path / "sessions").rglob("*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    rows = [row for row in rows if row.get("_type") != "metadata"]
+    [pointer] = [row for row in rows if row.get("attached_notice")]
+    notice = attached_image_notice(1)
+    at = pointer["attached_notice"]["at"]
+    assert pointer["attached_notice"] == {"at": at, "images": 1}
+    assert pointer["content"][at : at + len(notice)] == notice
+
+    replayed = HistoryTrimmer.history_from_ids(rows, list(range(len(rows))), can_see_images=False)
+
+    [blind] = [message for message in replayed if message.get("tool_call_id") == pointer["tool_call_id"]]
+    assert blind["content"] == pointer["content"][:at] + blind_image_note(1) + pointer["content"][at + len(notice) :]
+    assert not any(message.get("_attached_image") for message in replayed)
+
+
+class _OverflowAfterFourReads(LLMProvider):
+    """Reads a picture and three text files, then hits the context window once.
+
+    The overflow shrink keeps the three newest tool results whole and replaces
+    the oldest with a stand-in -- the one whose picture rode a carrier."""
+
+    def __init__(self, image_path: str, text_paths: list[str]):
+        super().__init__(api_key="test")
+        from raven.providers.base import LLMResponse, ToolCallRequest
+
+        reads = [image_path, *text_paths]
+        self.steps = [
+            LLMResponse(
+                content="",
+                tool_calls=[ToolCallRequest(id=f"c{n}", name="read_file", arguments={"path": path})],
+                finish_reason="tool_calls",
+            )
+            for n, path in enumerate(reads, 1)
+        ]
+        self.steps.append(
+            LLMResponse(
+                content=None,
+                finish_reason="length",
+                truncated=True,
+                truncation_reason="context_window",
+                max_tokens=4096,
+            )
+        )
+        self.steps.append(LLMResponse(content="done", finish_reason="stop"))
+        self.seen: list[list[dict]] = []
+
+    async def chat(self, messages, tools=None, **kwargs):
+        from raven.providers.base import LLMResponse
+
+        if not tools:
+            return LLMResponse(content="side", finish_reason="stop")
+        self.seen.append([dict(m) for m in messages])
+        return self.steps.pop(0)
+
+    def get_default_model(self) -> str:
+        return "stub"
+
+
+@pytest.mark.asyncio
+async def test_a_tool_row_the_overflow_elided_keeps_its_attachment_message(tmp_path: Path) -> None:
+    """The closing write files the turn's record, not the last window.
+
+    The shrink sends a stand-in in place of the oldest tool row, so the window's
+    copy of that row is not the row the closing write files. The attachment
+    message after it is read off the record too, or the original was filed
+    again without it and the next turn replayed no picture where the model was
+    shown one."""
+    from raven.agent.loop import AgentLoop
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    img = _write_image(tmp_path / "a.png", (40, 40))
+    texts = []
+    for name in ("b", "c", "d"):
+        (tmp_path / f"{name}.txt").write_text(f"{name} body\n" * 20)
+        texts.append(str(tmp_path / f"{name}.txt"))
+    provider = _OverflowAfterFourReads(str(img), texts)
+    agent = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="stub",
+        policy=TurnPolicy(max_iterations=10),
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+    agent._image_tool_result_ok = {"stub": False}
+
+    await agent._process_message(
+        TurnRequest(
+            origin=Origin.USER,
+            source=Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM),
+            text="read them",
+        ),
+        session_key="s1",
+    )
+
+    last = provider.seen[-1]
+    [elided] = [m for m in last if m.get("role") == "tool" and m.get("tool_call_id") == "c1"]
+    assert elided["content"] == shrink.ELIDED_TOOL_OUTPUT, "the oldest tool row was not elided"
+    rows = [
+        json.loads(line)
+        for path in (tmp_path / "sessions").rglob("*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    [filed] = [row for row in rows if row.get("tool_call_id") == "c1"]
+    assert [wire.get("attached_image") for wire in filed.get("wire_after", [])] == [True]
 
 
 # --------------------------------------------------------------------------

@@ -14,24 +14,71 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from raven.providers.capabilities import attached_image_notice
 from raven.utils.image_store import IMAGE_REFS_KEY
 from raven.utils.images import is_image_part, is_inline_image
 
 # Marks the synthetic user message that carries images a transport cannot put in
-# a tool result. Not persisted: the tool result above it already names the file
-# path, so the only thing this message would add to the transcript is a user turn
-# saying "[image]" that the user never sent -- misleading on resume and in
-# session export. Deliberately a different key from ``_recovery_synthetic``:
-# that one marks empty-response recovery scaffolding, and collapsing the two
-# would make either meaning impossible to reason about separately.
+# a tool result. Never a display row: the tool result above it already names the
+# file path, so the only thing this message would add to the transcript is a user
+# turn saying "[image]" that the user never sent -- misleading on resume and in
+# session export. It rides that tool row as replay-only ``wire_after`` instead,
+# its pictures archived, and the replay puts this mark back on it so the window
+# still reads its pictures as a tool's. Deliberately a different key from
+# ``_recovery_synthetic``: that one marks empty-response recovery scaffolding,
+# and collapsing the two would make either meaning impossible to reason about
+# separately.
 ATTACHED_IMAGE_KEY = "_attached_image"
+
+#: Set on a tool message by the code that wrote the notice saying its pictures
+#: follow in a user message (``attached_image_notice``): where in the content the
+#: notice starts and how many pictures it names, ``{"at", "images"}``. Taken where
+#: the notice is written because only there is it known to be the loop's own
+#: text; the same words can sit anywhere in what a tool returned. ``_save_turn``
+#: files it as ``WIRE_ATTACHED_NOTICE_FIELD`` while the filed content still holds
+#: the notice at that offset.
+ATTACHED_NOTICE_KEY = "_attached_notice"
+
+
+def attached_notice_mark(content: Any, text: str, images: int) -> dict[str, int] | None:
+    """Where the notice that ends ``text`` sits once ``text`` is in ``content``.
+
+    ``text`` is what the loop built with the notice as its last line, and
+    ``content`` is the message body it went into, unchanged or wrapped (a tool
+    result is fenced). ``None`` when either does not hold the notice as written.
+    """
+    if not isinstance(content, str) or images < 1:
+        return None
+    notice = attached_image_notice(images)
+    if not text.endswith(notice):
+        return None
+    start = content.find(text)
+    if start < 0:
+        return None
+    return {"at": start + len(text) - len(notice), "images": images}
+
+
+def attached_notice_in(content: Any, mark: Any) -> tuple[int, int] | None:
+    """``(offset, images)`` when ``content`` still holds the notice ``mark`` names, word for word."""
+    if not isinstance(content, str) or not isinstance(mark, dict):
+        return None
+    at, images = mark.get("at"), mark.get("images")
+    if type(at) is not int or type(images) is not int or at < 0 or images < 1:
+        return None
+    notice = attached_image_notice(images)
+    return (at, images) if content[at : at + len(notice)] == notice else None
+
+
 #: Where each picture in a message came from, one entry per image part in content
 #: order: ``{"tool", "iteration", "caption"}``. Stamped when the picture enters the
 #: transcript and read when it leaves it, so the note that stands in for a withdrawn
 #: picture can say which tool showed which page in which round. Not sent (the
-#: provider allow-list drops it) and not filed in the session (``_save_turn`` pops
-#: it): the provenance lives for the turn only, while the picture itself is
-#: archived in the message's private refs and replayed from them. The tracing
+#: provider allow-list drops it) and not filed in the session under this name
+#: (``_save_turn`` pops it): the provenance lives for the turn only, while the
+#: picture itself is archived in the message's private refs and replayed from
+#: them. A replayable carrier keeps the same entries under
+#: ``WIRE_IMAGE_PROVENANCE_FIELD`` so its later withdrawal can still name them.
+#: The tracing
 #: ``llm.input`` artifact
 #: records the request as handed to the provider,
 #: before the allow-list, so on a stock install the entries do appear there,

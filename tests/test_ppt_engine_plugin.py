@@ -1173,6 +1173,86 @@ async def test_a_cancelled_turn_keeps_the_users_words_not_the_staging_block(tmp_
     assert users and users[-1]["content"] == "build a deck about penguins"
 
 
+@pytest.mark.asyncio
+async def test_the_first_turns_compile_instruction_replays_after_a_delivery(tmp_path: Path) -> None:
+    """The staging block is the model's view of the question, and that view is
+    replayed in every later turn, so the provider's cached prefix runs past it.
+
+    The accepted cost, pinned here so a change to it is a decision: after a
+    delivery, the turn the user says the deck is fine carries the statement that
+    the deck stands, and its history still carries turn one's "compile the deck
+    and end with the MEDIA line" -- in turn two and in every turn after it.
+    Whether a model acts on that again is model behaviour; what is pinned is
+    what it is sent."""
+    import copy
+
+    from raven.agent import workdir
+    from raven.agent.loop import AgentLoop
+    from raven.agent.loop.bundles import HostWiring, ToolWiring, TurnPolicy
+    from raven.contracts.llm_provider import LLMResponse
+    from raven.spine import ChatType, Origin, Source, TurnRequest
+    from raven_ppt.plugin.hook import _session_dirname, ppt_hook
+
+    class _Recording:
+        def __init__(self) -> None:
+            self.requests: list[list[dict]] = []
+
+        async def chat_with_retry(self, **kwargs):
+            if not kwargs.get("tools"):
+                return LLMResponse(content="side", finish_reason="stop")
+            self.requests.append(copy.deepcopy(kwargs.get("messages") or []))
+            return LLMResponse(content="Here is the deck.", finish_reason="stop")
+
+        def get_default_model(self):
+            return "fake/model"
+
+    provider = _Recording()
+    loop = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        model="fake/model",
+        policy=TurnPolicy(max_iterations=3),
+        host=HostWiring(hooks=[ppt_hook(home=None)]),
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+
+    async def _noop(**_kw) -> None:
+        return None
+
+    loop._start_executor = _noop
+    loop._connect_mcp = _noop
+    wd = tmp_path / "session"
+    wd.mkdir()
+    source = Source(channel="cli", chat_id="c", sender_id="u", chat_type=ChatType.DM)
+    compile_line = "end your final reply with the MEDIA line naming it"
+
+    def questions(request: list[dict]) -> list[str]:
+        return [m["content"] for m in request if m.get("role") == "user"]
+
+    firsts: list[list[dict]] = []
+    for turn, text in enumerate(("make me a deck about penguins", "looks good, thanks", "what font is it in?")):
+        before = len(provider.requests)
+        with workdir.bind(wd):
+            await loop._process_message(TurnRequest(origin=Origin.USER, source=source, text=text))
+        firsts.append(provider.requests[before])
+        if turn == 0:
+            own = wd / "decks" / _session_dirname("cli:c")
+            _published(own, _pptx(own / "out" / "deck.pptx", slides=3))
+
+    first, second, third = (questions(request) for request in firsts)
+    assert compile_line in first[-1]
+    assert compile_line in second[0], "turn one's view of the question was not replayed"
+    assert compile_line not in second[-1] and "stands as published" in second[-1]
+    assert compile_line in third[0], "the replayed view did not last past the next turn"
+    assert "stands as published" in third[1] and "stands as published" in third[-1]
+    rows = loop.sessions.get_or_create("cli:c").messages
+    assert [m["content"] for m in rows if m.get("role") == "user"] == [
+        "make me a deck about penguins",
+        "looks good, thanks",
+        "what font is it in?",
+    ], "the display rows are not the user's words"
+
+
 def test_two_sessions_on_one_channel_directory_get_decks_of_their_own(tmp_path: Path) -> None:
     """The web gateway gives every session on a channel one directory, and the engine
     fences one deck per directory: measured, the third deck request in a channel built

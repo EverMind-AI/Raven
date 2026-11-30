@@ -129,9 +129,17 @@ from raven.agent.tools.registry import call_failed
 from raven.agent.tools.removals import RemovalWatch
 from raven.agent.turn_report import REPORT_INSTRUCTION
 from raven.agent.window import shrink
-from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY, filed_image_note, image_sources
+from raven.agent.window.images import (
+    ATTACHED_IMAGE_KEY,
+    ATTACHED_NOTICE_KEY,
+    IMAGE_SOURCES_KEY,
+    attached_notice_in,
+    attached_notice_mark,
+    filed_image_note,
+    image_sources,
+)
 from raven.agent.window.parts import ATTACHMENT_NOTES_KEY, measure_parts
-from raven.agent.window.turn_log import OPENING_KEY, STAND_IN_KEY, TURN_LOG_KEY, TurnLog
+from raven.agent.window.turn_log import OPENING_KEY, ROW_ID_KEY, STAND_IN_KEY, TURN_LOG_KEY, TurnLog
 from raven.contracts.harness import (
     ActionRequest,
     CapabilityRequest,
@@ -267,6 +275,20 @@ def _marker_failure(reason: str | None) -> str:
     return reason or "unknown error"
 
 
+def _display_tokens(message: dict[str, Any]) -> int:
+    """What one row costs the annotator, which reads the display form.
+
+    ``wire_content`` and ``wire_after`` are replay-only: the reader-facing body
+    is ``content``, so counting the forms the model was sent against this budget
+    would trim a tail the annotator never sees.
+    """
+    from raven.utils.wire import WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD
+
+    return estimate_message_tokens(
+        {key: value for key, value in message.items() if key not in (WIRE_CONTENT_FIELD, WIRE_AFTER_FIELD)}
+    )
+
+
 def _first_turns_within(messages: list[dict[str, Any]], budget: int) -> tuple[list[dict[str, Any]], bool]:
     """The leading whole turns of ``messages`` that fit in ``budget`` tokens.
 
@@ -296,9 +318,9 @@ def _first_turns_within(messages: list[dict[str, Any]], budget: int) -> tuple[li
                 return (messages[:cut], False) if cut else (messages[:i], True)
             cut = i
         if m.get("role") == "tool" and isinstance(m.get("content"), str):
-            spent += estimate_message_tokens({**m, "content": tool_result_view(m["content"])})
+            spent += _display_tokens({**m, "content": tool_result_view(m["content"])})
         else:
-            spent += estimate_message_tokens(m)
+            spent += _display_tokens(m)
     if spent <= budget:
         return messages, False
     return (messages[:cut], False) if cut else (messages, True)
@@ -331,15 +353,27 @@ def _turns_a_person_opened(messages: list[dict[str, Any]]) -> list[dict[str, Any
     return out
 
 
-def _without_scratch(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _after_turn_view(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The turn as the after-turn pipeline should read it: its envelope without
-    the recall the assembler appended, which is this turn's input, not its record."""
+    the recall the assembler appended, and its rows without the scaffolding the
+    model was sent after them (``wire_after``: the recovery placeholder, nudge
+    and continuation, and the archived pictures a tool result's attachment
+    message carried). Both are this turn's input, not its record.
+
+    ``wire_content`` is deliberately left in place: it belongs to the row
+    itself, the pipeline reads ``content``, and stripping it would rewrite a
+    record for a reader that never looks at the key. What must not reach the
+    pipeline -- separate messages and archived bytes -- rides ``wire_after``.
+    """
+    from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
     from raven.context_engine.scratch import TURN_SCRATCH_KEY, strip_turn_scratch
 
     out = []
     for m in messages:
         if m.get(TURN_SCRATCH_KEY):
             m = {k: v for k, v in m.items() if k != TURN_SCRATCH_KEY} | {"content": strip_turn_scratch(m) or ""}
+        if WIRE_AFTER_FIELD in m:
+            m = {k: v for k, v in m.items() if k != WIRE_AFTER_FIELD}
         out.append(m)
     return out
 
@@ -351,6 +385,215 @@ def _content_digest(content: Any) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _refs_shape(refs: Any) -> Any:
+    """Archived picture refs reduced to their placement and size.
+
+    A picture's data URI never changes after it is captured: the only edit a ref
+    list takes is being dropped when the window withdraws the picture (see
+    ``without_pictures``). So the block index, the token count and the byte
+    length tell two ref lists apart wherever a refile can change them, and a
+    digest never re-hashes megabytes of base64 -- ``_filing_batch`` prepares a
+    turn's earlier rows again on every write, so hashing those bytes costs the
+    square of the turn's length.
+    """
+    if not isinstance(refs, list):
+        return refs
+    return [
+        (ref.get("at"), ref.get("tokens"), len(url) if isinstance(url := ref.get("url"), str) else 0)
+        if isinstance(ref, dict)
+        else ref
+        for ref in refs
+    ]
+
+
+def _digest_form(value: Any) -> Any:
+    """A filed value with its archived picture bytes replaced by their shape."""
+    from raven.utils.image_store import IMAGE_REFS_KEY
+
+    if isinstance(value, dict):
+        return {key: _refs_shape(item) if key == IMAGE_REFS_KEY else _digest_form(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_digest_form(item) for item in value]
+    return value
+
+
+def _row_digest(entry: dict[str, Any]) -> str:
+    """The display and replay forms a row was filed with.
+
+    A row can change only in its wire form -- a withdrawn picture's note is
+    rewritten in place -- so the digest covers both, and the rewrite reaches
+    the file instead of stopping at a matching display body. Archived picture
+    bytes go in by shape rather than by value; see :func:`_refs_shape`.
+    """
+    from raven.context_engine.runtime_context import WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD
+
+    return _content_digest(
+        _digest_form([entry.get("content"), entry.get(WIRE_CONTENT_FIELD), entry.get(WIRE_AFTER_FIELD)])
+    )
+
+
+def _attached_wire_row(message: dict[str, Any]) -> dict[str, Any]:
+    """The message carrying a tool result's pictures, as a ``wire_after`` row files it.
+
+    Its pictures are archived the way an inline one's are -- a placeholder in the
+    content, the data URI in the private refs -- so the replay can rebuild the
+    exact blocks the model was sent, and only for a model that can see them. The
+    provenance travels with them, so a later withdrawal still names the tool and
+    the round the picture came from.
+    """
+    from raven.utils.image_store import IMAGE_REFS_KEY, capture_images
+    from raven.utils.wire import WIRE_ATTACHED_IMAGE_FIELD, WIRE_IMAGE_PROVENANCE_FIELD
+
+    pictures, image_refs = capture_images(message.get("content"))
+    row: dict[str, Any] = {"role": "user", "content": pictures, WIRE_ATTACHED_IMAGE_FIELD: True}
+    if image_refs:
+        row[IMAGE_REFS_KEY] = image_refs
+    if isinstance(sources := message.get(IMAGE_SOURCES_KEY), list):
+        row[WIRE_IMAGE_PROVENANCE_FIELD] = list(sources)
+    return row
+
+
+def _meets_an_assistant(messages: list[dict[str, Any]], index: int, before: dict[str, Any]) -> bool:
+    """Whether the assistant scaffolding row at ``index`` would replay against another assistant row.
+
+    ``before`` is the row the replay puts in front of it. The assembler merges
+    two adjacent plain assistant rows (``_coalesce_assistant``) and leaves two
+    that carry reasoning side by side, so such a row cannot come back as it was
+    sent: a thinking-only prefill would either be folded into the answer that
+    followed it, or replay as a second assistant message beside it. A row with
+    nothing after it yet counts as meeting one: what is filed after it is the
+    answer, or a broken turn's marker.
+    """
+    if before.get("role") == "assistant":
+        return True
+    return index + 1 >= len(messages) or messages[index + 1].get("role") == "assistant"
+
+
+def _wire_after_rows(messages: list[dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
+    """The replay-only rows each kept row of ``messages`` is followed by, keyed by ``id()`` of that row.
+
+    The model was shown the placeholder and the nudge, and the user message that
+    carried a tool result's pictures; the next turn has to see them again. They
+    never become display rows: ``history_from_ids`` inserts them after the row
+    they followed. An assistant scaffolding row that would replay against
+    another assistant row is left out (see ``_meets_an_assistant``): the request
+    could not carry it as sent, so the next turn replays the turn as if it had
+    not been there, as it did before the wire forms were filed.
+    """
+    from raven.context_engine.runtime_context import provider_row
+
+    previous: dict[str, Any] | None = None
+    after: dict[int, list[dict[str, Any]]] = {}
+    for index, message in enumerate(messages):
+        if message.get("_recovery_synthetic"):
+            if previous is not None:
+                row = provider_row(message)
+                rows = after.get(id(previous), [])
+                before = rows[-1] if rows else previous
+                if row.get("role") and not (
+                    row["role"] == "assistant" and _meets_an_assistant(messages, index, before)
+                ):
+                    after.setdefault(id(previous), []).append(row)
+            continue
+        if message.get(ATTACHED_IMAGE_KEY):
+            if previous is not None:
+                after.setdefault(id(previous), []).append(_attached_wire_row(message))
+            continue
+        previous = message
+    return after
+
+
+def _attach_wire_after(messages: list[dict[str, Any]], *, start: int = 0) -> None:
+    """Attach the rows a turn sent but does not keep to the kept row they followed, for replay only.
+
+    Only rows from ``start`` on are written to. The rows before it are history
+    the turn opened with: a projection made for this request, which files
+    nothing, so a mark left there would reach the provider call and nothing
+    else.
+    """
+    from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
+
+    after = _wire_after_rows(messages)
+    for message in messages[max(start, 0) :]:
+        rows = after.get(id(message))
+        if rows:
+            message[WIRE_AFTER_FIELD] = rows
+
+
+def _with_wire_after(message: dict[str, Any], after: dict[int, list[dict[str, Any]]]) -> dict[str, Any]:
+    """A copy of ``message`` carrying the replay-only rows ``after`` names for it, if any."""
+    from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
+
+    entry = dict(message)
+    if rows := after.get(id(message)):
+        entry[WIRE_AFTER_FIELD] = rows
+    return entry
+
+
+def _opening_rows(session: Any, opening: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The filed rows an attempt opens with, by ``_row_id``, as they stand before it runs.
+
+    Every write of the attempt prepares these rows again (``_filing_batch``) and
+    can refile one: the scaffolding sent after the question rides it as
+    ``wire_after``. A rerun that discards the attempt puts them back with
+    :func:`_restore_opening_rows`. Held by identity, because a refile replaces
+    the stored dict rather than editing it.
+    """
+    ids = {str(message[ROW_ID_KEY]) for message in opening if message.get(ROW_ID_KEY)}
+    return {
+        str(row[ROW_ID_KEY]): row for row in getattr(session, "messages", ()) if str(row.get(ROW_ID_KEY) or "") in ids
+    }
+
+
+def _restore_opening_rows(session: Any, before: dict[str, dict[str, Any]]) -> bool:
+    """Put back each opening row a discarded attempt refiled; True when one changed.
+
+    Only what the attempt changed goes back: a row it did not refile is still the
+    same object and is left alone, and an earlier turn's row is no opening row,
+    so its own ``wire_after`` stays. The file is rewritten on the next save.
+    """
+    restored = False
+    filed = getattr(session, "_filed_contents", None)
+    for at, row in enumerate(getattr(session, "messages", ())):
+        row_id = str(row.get(ROW_ID_KEY) or "")
+        original = before.get(row_id)
+        if original is None or row is original:
+            continue
+        session.messages[at] = original
+        if filed is not None:
+            filed[row_id] = _row_digest(original)
+        restored = True
+    if restored:
+        session._refile_rows = True
+    return restored
+
+
+def _carry_wire_after(rows: list[dict[str, Any]], record: list[dict[str, Any]]) -> None:
+    """Give each of ``rows`` the replay-only rows ``record`` shows after it, matched by ``_row_id``.
+
+    ``rows`` is the turn as the closing write files it, scaffolding left out;
+    ``record`` is the same turn with the scaffolding still in. Read off the
+    record rather than the last window, because a window pass may have replaced
+    a row with a copy -- an elided body's stand-in -- and the closing write
+    files the original. A row without an identifier is history the turn opened
+    with and is left alone.
+    """
+    from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
+
+    after = _wire_after_rows(record)
+    by_row = {
+        str(message[ROW_ID_KEY]): after[id(message)]
+        for message in record
+        if message.get(ROW_ID_KEY) and id(message) in after
+    }
+    for row in rows:
+        row_id = str(row.get(ROW_ID_KEY) or "")
+        if not row_id:
+            continue
+        if row_id in by_row:
+            row[WIRE_AFTER_FIELD] = by_row[row_id]
+
+
 def _is_runtime_context_block(part: Any) -> bool:
     """Whether a content block is the runtime-context prefix assembly prepended."""
     return (
@@ -359,6 +602,58 @@ def _is_runtime_context_block(part: Any) -> bool:
         and isinstance(part.get("text"), str)
         and part["text"].startswith(ContextBuilder._RUNTIME_CONTEXT_TAG)
     )
+
+
+def _wire_content_for_row(role: str, content: Any) -> Any:
+    """The body a user or tool row was sent with, before the save rewrites it.
+
+    The runtime block and the scratch are not part of it; both have their own
+    replay fields. A user string comes back whole, and ``_save_turn`` replaces it
+    with the body after the runtime block when the envelope is present. Pictures
+    are archived, so the wire form stores the same placeholders the display form
+    does and ``_image_refs`` restores them. A string tool body gets none: the
+    only rewrite this save makes to it is the cap, and the capped form is what
+    the row files.
+    """
+    from raven.utils.image_store import capture_images
+
+    if role == "user":
+        if isinstance(content, list):
+            return capture_images([part for part in content if not _is_runtime_context_block(part)])[0]
+        return content
+    if role == "tool":
+        if isinstance(content, list):
+            return capture_images(content)[0]
+        # A string body is filed as the save cap bounds it. That cap is the
+        # fallback for content no model call bounded, so the bounded form is
+        # the record: keeping the whole body beside it stores the result twice
+        # and replays bytes the cap removed.
+        return None
+    return None
+
+
+def _file_attached_notice(entry: dict[str, Any], mark: Any) -> None:
+    """File the notice mark on a tool row while its filed content still holds that notice.
+
+    The cap and the preview can cut a body after the loop wrote its notice; a
+    mark that no longer points at the notice is dropped rather than filed, so a
+    later replay cannot rewrite whatever text took its place.
+    """
+    from raven.utils.wire import WIRE_ATTACHED_NOTICE_FIELD
+
+    entry.pop(WIRE_ATTACHED_NOTICE_FIELD, None)
+    if (found := attached_notice_in(entry.get("content"), mark)) is not None:
+        entry[WIRE_ATTACHED_NOTICE_FIELD] = {"at": found[0], "images": found[1]}
+
+
+def _file_wire_content(entry: dict[str, Any], wire_content: Any) -> None:
+    """File the sent body beside the display one, or clear it when they agree."""
+    from raven.context_engine.runtime_context import WIRE_CONTENT_FIELD
+
+    if wire_content is not None and wire_content != entry.get("content"):
+        entry[WIRE_CONTENT_FIELD] = wire_content
+    else:
+        entry.pop(WIRE_CONTENT_FIELD, None)
 
 
 def _archive_tool_images(entry: dict[str, Any], content: Any) -> Any:
@@ -2421,6 +2716,10 @@ class TurnPathMixin:
                         messages = self.context.add_tool_result(
                             messages, tool_call.id, result_name, model_text, trusted_note=watch_note, **provenance
                         )
+                        if attach_blocks and messages:
+                            mark = attached_notice_mark(messages[-1].get("content"), model_text, len(attach_blocks))
+                            if mark is not None:
+                                messages[-1][ATTACHED_NOTICE_KEY] = mark
                     if messages:
                         # Dispatch to result, on the entry that answers the call.
                         # The live tool event was its only carrier, so a restored
@@ -3173,15 +3472,16 @@ class TurnPathMixin:
                 if silent:
                     messages[-1][_SILENT_KEY] = True
 
-        # Drop transient empty-recovery scaffolding before persistence /
-        # extraction / return: empty recovery marks synthetic nudge/prefill
-        # messages with ``_recovery_synthetic``; strip them so they never
-        # persist. The after-turn pipeline (``context_engine.after_turn`` +
+        # Drop transient empty-recovery scaffolding from the rows before
+        # persistence / extraction / return: empty recovery marks synthetic
+        # nudge/prefill messages with ``_recovery_synthetic``, and none becomes
+        # a row. The after-turn pipeline (``context_engine.after_turn`` +
         # ``backend.store`` in ``_process_message``) owns extraction.
-        # Attached-image messages are dropped here for the same reason and at the
+        # Attached-image messages leave the rows for the same reason and at the
         # same point: the returned list feeds persistence, ``after_turn``
-        # extraction and ``backend.store`` alike, so filtering once upstream of
-        # all three is the only place that covers them.
+        # extraction and ``backend.store`` alike. What the model was sent of
+        # either rides the kept row before it as replay-only ``wire_after``,
+        # which the after-turn view leaves out.
         # The terminal seam: a turn that ended with nothing a reader can see --
         # a provider error, or an exhausted budget whose wrap-up came back
         # empty -- gets one last chance to commit an answer.
@@ -3744,6 +4044,7 @@ class TurnPathMixin:
             live["log"] = TurnLog(seed, persist_from)
             live["persisted"] = persist_from
             live["filed_ids"] = set()
+            live["opening_rows"] = _opening_rows(session, seed[:persist_from])
             return await self._run_agent_loop(
                 seed,
                 on_progress=on_progress,
@@ -3844,10 +4145,26 @@ class TurnPathMixin:
             window can drop a row from the turn record, and a cut by position
             would take a neighbour with it.
 
+            The rows the attempt opened with go back to how they were filed
+            before it. Its writes refiled them with what it sent after them --
+            the scaffolding after the question rides the question's
+            ``wire_after`` -- and that belongs to the attempt: the rerun opens on
+            the bare question, so a row left as the attempt filed it would replay
+            scaffolding no request of the turn's answer was sent.
+
             False when the cut could not be written; the caller does not rerun
             then, because the rerun's answer would land on the attempt again.
             """
-            return self.sessions.drop_filed_rows(session, live["filed_ids"])
+            restored = _restore_opening_rows(session, live.get("opening_rows", {}))
+            if not self.sessions.drop_filed_rows(session, live["filed_ids"]):
+                return False
+            if restored and session._refile_rows:
+                # The cut rewrote nothing: the attempt appended no row of its own.
+                try:
+                    self.sessions.save(session)
+                except Exception:
+                    logger.exception("could not file the restored question; the next save files it")
+            return True
 
         def _seed_for_the_rerun(msgs: list[dict]) -> list[dict]:
             """The question again, plus whatever the reader said while the attempt ran.
@@ -4089,6 +4406,9 @@ class TurnPathMixin:
         # body or a dropped stretch of the turn is the window's business, and
         # filing it would replay it to every later turn as what happened.
         turn_msgs = live["log"].messages(_TURN_TRANSIENT_KEYS)
+        # The rows the turn sent but does not keep ride the kept row before them
+        # (``wire_after``); the record still holds them, the list above does not.
+        _carry_wire_after(turn_msgs, live["log"].messages())
         # The log hands back what it kept of the turn, which can be shorter than
         # the run of rows already filed: the count is clamped to this list so the
         # stamps below read and restate only rows that are here.
@@ -4173,7 +4493,7 @@ class TurnPathMixin:
             key,
             {
                 "final_content": final_content,
-                "messages": _without_scratch(turn_msgs[turn_start_idx:]),
+                "messages": _after_turn_view(turn_msgs[turn_start_idx:]),
             },
         )
         # Plugin-side indexing (third peer step in the after-turn pipeline).
@@ -4456,13 +4776,21 @@ class TurnPathMixin:
         cancelled turn must not be the door through which the rewritten
         envelope enters the persisted history.
 
+        The row just before ``skip`` rides the save when it now holds replay-only
+        rows: the attempt's scaffolding after the question has to reach the row
+        the question was filed as, or the next turn replays bytes the model never
+        received.
+
         Never raises: this runs on the way out of a dying turn, and a rescue
         that throws replaces one loss with another.
         """
         try:
-            tail: list[dict] = [dict(m) for m in messages[skip:]]
+            from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
             from raven.session.manager import repair_dangling_tool_calls
 
+            _attach_wire_after(messages, start=skip - 1)
+            start = skip - 1 if 0 < skip <= len(messages) and messages[skip - 1].get(WIRE_AFTER_FIELD) else skip
+            tail: list[dict] = [dict(m) for m in messages[start:]]
             tail = repair_dangling_tool_calls(tail)
             text = (streamed.get("text") or "").strip()
             # A recovery row does not count as committed: it is scaffolding that is
@@ -4675,6 +5003,7 @@ class TurnPathMixin:
         from raven.context_engine.runtime_context import (
             RUNTIME_CONTEXT_FIELD,
             RUNTIME_CONTEXT_KEY,
+            WIRE_CONTENT_FIELD,
             carries_runtime_context,
         )
         from raven.context_engine.scratch import TURN_SCRATCH_KEY, cut_turn_scratch
@@ -4687,16 +5016,29 @@ class TurnPathMixin:
         # after its marker would outlive the take-back as an orphan.
         if final and not _taken_back_whole(messages, skip):
             _file_unanswered(messages)
+        # Read off the list rather than written into it: the rows before ``skip``
+        # include the history this turn opened with, which the live window
+        # shares with the provider call.
+        wire_after = _wire_after_rows(messages)
         written_ids: list[str] = []
         already_filed, batch = _filing_batch(session, messages, skip)
         filed_contents = getattr(session, "_filed_contents", None)
         inbound_filed = getattr(session, "_inbound_filed", None)
         first_user_pending = received_at is not None
-        # The turn's first user entry is the inbound message; hooks may have
-        # rewritten what the model saw (a memo prepended, a reminder appended),
-        # and persisting that view would compound it into every later window.
-        # Same rule as the runtime-context strip below: history keeps the words
-        # the user sent. Block-shaped inbounds pass through as built.
+        # The turn's first user entry is the inbound message; hooks and
+        # participants may have rewritten what the model saw (a memo prepended,
+        # a reminder or a staging block appended). The display form keeps the
+        # words the user sent, and the rewritten body is filed beside it as the
+        # wire form, which every later turn replays. That is deliberate: the
+        # next request opens with the bytes this one sent, so the provider's
+        # cached prefix runs past this question. The cost is that each turn's
+        # rewrite stays in the history for good -- the history grows by one
+        # rewrite a turn, and text written for one turn is read again in every
+        # turn after it. Block-shaped inbounds pass through as built: a list
+        # keeps its hook text and attachment notes in the display row, because
+        # replacing it with the string inbound would lose the image placeholders
+        # and their refs. Only a string inbound's display is restored to the
+        # user's words.
         inbound_rewrite_pending = inbound_original is not None
         for m in batch:
             # The identifier a later turn_meta names this row by. Kept on the
@@ -4706,15 +5048,15 @@ class TurnPathMixin:
                 m["_row_id"] = uuid4().hex[:16]
             row_id = str(m["_row_id"])
             stored = already_filed.get(row_id)
-            entry = dict(m)
+            entry = _with_wire_after(m, wire_after)
             role, content = entry.get("role"), entry.get("content")
+            # This row was filed in the user's words before a hook's view was
+            # stripped. Preparing it again must strip the same view, not file
+            # the memo or the reminder over what the user sent. It is restored
+            # below, after the sent form is read: the row is prepared from the
+            # live one (as on the opening write, where nothing is restored
+            # yet), so the wire form it keeps is the body the model received.
             restored = inbound_filed.get(row_id) if stored is not None and inbound_filed else None
-            if restored is not None:
-                # This row was filed in the user's words before a hook's view
-                # was stripped. Preparing it again must strip the same view,
-                # not file the memo or the reminder over what the user sent.
-                content = entry["content"] = restored
-                entry.pop(ATTACHMENT_NOTES_KEY, None)
             if role not in ("tool", "user") and isinstance(content, list):
                 # The two paths below archive a picture's bytes; a row of any
                 # other role keeps no refs, so it gets the placeholder-only
@@ -4731,6 +5073,10 @@ class TurnPathMixin:
             entry.pop(TURN_LOG_KEY, None)
             entry.pop(OPENING_KEY, None)
             runtime_lines = entry.pop(RUNTIME_CONTEXT_KEY, None)
+            # Whether the model's own view carried the envelope. A hook can
+            # rewrite the assembled question past it (or remove it), so this is
+            # read from the live body, not from the display form the save keeps.
+            saw_runtime = bool(runtime_lines) and carries_runtime_context(content, runtime_lines)
             if (scratch := entry.pop(TURN_SCRATCH_KEY, None)) and role == "user":
                 # The turn scratch (recalled memory, routed skills) is rebuilt
                 # from the query every turn. Recording it would turn the log
@@ -4798,6 +5144,11 @@ class TurnPathMixin:
                 entry["metadata"] = tool_metadata
             # Provenance of pictures is turn-only; the pictures are filed below.
             entry.pop(IMAGE_SOURCES_KEY, None)
+            attached_notice = entry.pop(ATTACHED_NOTICE_KEY, None)
+            # The body the model was sent, before the save rewrites the display
+            # form. The runtime block is not part of it; the replay joins that
+            # back from its own field.
+            wire_content: Any = _wire_content_for_row(role, content)
             # A withdrawn picture's note is filed without this turn's reasons: on
             # the tool-result transport the message outlives the turn, and a
             # resumed session would otherwise replay "this turn's pictures outgrew
@@ -4828,12 +5179,21 @@ class TurnPathMixin:
                 # passed through it.
                 content = _archive_tool_images(entry, content)
                 entry["content"] = cap_tool_result(content, self._TOOL_RESULT_MAX_CHARS)
+                _file_attached_notice(entry, attached_notice)
             elif role == "user":
                 if isinstance(content, str) and content.startswith(ContextBuilder._RUNTIME_CONTEXT_TAG):
                     # Strip the runtime-context prefix, keep only the user text.
+                    # The filed wire form starts at the body after the envelope,
+                    # not at the envelope: assembly rebuilds it every turn and the
+                    # scent menu inside it is never filed, so storing the sent
+                    # envelope would replay a stale one. A rewrite a hook makes
+                    # *inside* the envelope, or a whole duplicated envelope, is
+                    # therefore outside what this form captures -- a known limit,
+                    # accepted because the alternative files the rebuilt envelope.
                     parts = content.split("\n\n", 1)
                     if len(parts) > 1 and parts[1].strip():
                         entry["content"] = parts[1]
+                        wire_content = parts[1]
                     else:
                         continue
                 files_the_inbound = inbound_rewrite_pending
@@ -4862,19 +5222,35 @@ class TurnPathMixin:
                     # rewrite a multimodal question as text and lose the
                     # placeholder.
                     inbound_filed[row_id] = entry.get("content")
-            if role == "user" and runtime_lines and not carries_runtime_context(entry.get("content"), runtime_lines):
-                # Filed beside the user's words, which ``content`` keeps alone, so
-                # the history projection replays the block this turn sent. Lines
-                # the strip above left in place are not filed, or they would be
-                # sent twice.
+            if restored is not None:
+                # Back to the display form now that the sent form is read: the
+                # wire body above is the live row's, so restoring first would
+                # leave nothing for it to be read from on a string inbound.
+                entry["content"] = restored
+                entry.pop(ATTACHMENT_NOTES_KEY, None)
+            _file_wire_content(entry, wire_content)
+            # Filed beside the user's words only when the model saw the block
+            # and the form that will replay does not already carry it. A hook
+            # that rewrote the envelope away must not get one invented on the
+            # next turn, and a hook that moved it into the wire body already
+            # has it.
+            replayed_form = entry[WIRE_CONTENT_FIELD] if WIRE_CONTENT_FIELD in entry else entry.get("content")
+            if (
+                role == "user"
+                and runtime_lines
+                and saw_runtime
+                and not carries_runtime_context(replayed_form, runtime_lines)
+            ):
                 entry[RUNTIME_CONTEXT_FIELD] = runtime_lines
+            else:
+                entry.pop(RUNTIME_CONTEXT_FIELD, None)
             if stored is not None:
                 self._refile_stored_row(session, row_id, entry, stored)
                 continue
             entry.setdefault("timestamp", self._now_fn().isoformat())
             session.record(entry)
             if filed_contents is not None:
-                filed_contents[row_id] = _content_digest(entry.get("content"))
+                filed_contents[row_id] = _row_digest(entry)
             if entry.get("_row_id"):
                 written_ids.append(str(entry["_row_id"]))
         session.updated_at = self._now_fn()
@@ -4890,7 +5266,7 @@ class TurnPathMixin:
         next save. False when the content is unchanged or the stored copy is no
         longer in this session.
         """
-        digest = _content_digest(entry.get("content"))
+        digest = _row_digest(entry)
         filed = getattr(session, "_filed_contents", None)
         if filed is None or filed.get(row_id) == digest:
             return False

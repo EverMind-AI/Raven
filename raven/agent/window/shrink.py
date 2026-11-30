@@ -23,7 +23,9 @@ from loguru import logger
 from raven.agent.window import compaction
 from raven.agent.window.images import (
     ATTACHED_IMAGE_KEY,
+    ATTACHED_NOTICE_KEY,
     IMAGE_SOURCES_KEY,
+    attached_notice_mark,
     wire_image_bytes,
     without_pictures,
 )
@@ -196,6 +198,9 @@ def demote_tool_images(messages: list[dict]) -> tuple[list[dict], int]:
             continue
         clean = dict(m)
         clean["content"] = image_placeholder_text(content)
+        named = sum(1 for part in content if isinstance(part, dict) and part.get("type") == "image_url")
+        if (mark := attached_notice_mark(clean["content"], clean["content"], named)) is not None:
+            clean[ATTACHED_NOTICE_KEY] = mark
         sources = clean.pop(IMAGE_SOURCES_KEY, None) or [{"tool": m.get("name")} for _ in images]
         out.append(clean)
         pending.extend(images)

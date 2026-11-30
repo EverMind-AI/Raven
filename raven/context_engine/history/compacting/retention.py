@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from raven.context_engine.history_trimmer import HistoryTrimmer
 from raven.context_engine.pinned import pinned_message_ids
+from raven.utils.wire import WIRE_REPLAYED_MARK
 
 if TYPE_CHECKING:
     from raven.config.raven import ContextCompactionConfig
@@ -177,6 +178,12 @@ class RetentionPlanner:
         exactly the thing that was pinned. Re-attaching the question that
         exchange was answering costs one message and is what a reader would
         expect to see above it anyway.
+
+        A row the history projection replayed from a parent's ``wire_after`` is
+        no anchor. It is a user row only by role -- a recovery nudge, a
+        continuation, a picture carrier -- and it was sent after its parent, so
+        a selection re-opened on it alone starts the request in the middle of a
+        sent turn whose first half was just removed.
         """
         if not kept:
             return kept
@@ -184,7 +191,7 @@ class RetentionPlanner:
         if ledger.entries[first].role == "user":
             return kept
         for entry in reversed(ledger.entries[:first]):
-            if entry.role == "user":
+            if entry.role == "user" and not ledger.messages[entry.index].get(WIRE_REPLAYED_MARK):
                 return kept | {entry.index}
         return kept
 
@@ -201,8 +208,30 @@ def _as_ranges(indices: "set[int] | frozenset[int]") -> tuple[range, ...]:
 
 
 def project(messages: list[dict[str, Any]], kept: "tuple[int, ...] | list[int]") -> list[dict[str, Any]]:
-    """The kept indices as a provider-safe, adjacency-closed message list."""
+    """The kept indices as a provider-safe, adjacency-closed message list.
+
+    Not one message per kept index: a kept row that carries scaffolding the
+    model was shown (``wire_after``) replays it in place, so the result can
+    hold more messages than ``kept``. This is a one-to-many projection; a
+    caller that pairs messages with the ordinals it asked for must not use
+    positions. Use :func:`project_with_sources` for that, or call
+    :meth:`HistoryTrimmer.history_from_ids_with_sources` directly.
+    """
     return HistoryTrimmer.history_from_ids(messages, HistoryTrimmer.canonical_ids(messages, list(kept)))
 
 
-__all__ = ["Ranges", "RetentionPlanner", "Selection", "project"]
+def project_with_sources(
+    messages: list[dict[str, Any]], kept: "tuple[int, ...] | list[int]"
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """``project`` plus the index in the canonical ids each shipped row came from.
+
+    ``row_sources[i]`` names the position in the adjacency-closed selection
+    that produced ``rows[i]``. A ``wire_after`` row shares its parent's
+    position, so every position still occurs at least once while the shipped
+    list may be longer than the selection.
+    """
+    ids = HistoryTrimmer.canonical_ids(messages, list(kept))
+    return HistoryTrimmer.history_from_ids_with_sources(messages, ids)
+
+
+__all__ = ["Ranges", "RetentionPlanner", "Selection", "project", "project_with_sources"]

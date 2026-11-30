@@ -648,3 +648,25 @@ def test_the_group_index_keeps_one_copy_of_each_group():
 
     assert len(index) == 21
     assert len({id(group) for group in index.values()}) == 1
+
+
+# --------------------------------------------------------------------------
+# A replayed row rides its parent
+# --------------------------------------------------------------------------
+#
+# The history projection marks the rows it replays from a parent's
+# ``wire_after``. A request that opens on one has lost the parent, which is the
+# one loss the structure can show: further in, any preceding row reads as one.
+
+
+def test_a_conversation_that_opens_on_a_replayed_row_is_refused():
+    from raven.utils.wire import WIRE_REPLAYED_MARK
+
+    nudge = {"role": "user", "content": "nudge", WIRE_REPLAYED_MARK: True}
+    answer = {"role": "assistant", "content": "answer"}
+    system = {"role": "system", "content": "s"}
+
+    assert HistoryTrimmer.structural_errors([system, nudge, answer]) == [
+        "the conversation opens on a replayed row whose parent is not in it"
+    ]
+    assert HistoryTrimmer.structural_errors([system, {"role": "user", "content": "q"}, nudge, answer]) == []

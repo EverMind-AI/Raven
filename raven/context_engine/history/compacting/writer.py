@@ -80,7 +80,9 @@ from raven.context_engine.history.compacting.checkpoint import (
     timestamp,
 )
 from raven.context_engine.history.compacting.ledger import MessageLedger
+from raven.context_engine.history.markers import HISTORY_PRIVATE_KEYS
 from raven.context_engine.segments.render import RUNTIME_CONTEXT_TAG
+from raven.providers import prompt_cache
 from raven.utils.refs import SourceRef
 from raven.utils.tokens import estimate_message_tokens, estimate_prompt_tokens
 
@@ -108,6 +110,16 @@ def session_message_key(ordinal: int) -> MessageKey:
 
 def checkpoint_key(checkpoint_id: str) -> MessageKey:
     return ("checkpoint", checkpoint_id)
+
+
+def comparable(message: dict[str, Any]) -> dict[str, Any]:
+    """A message as the provider-facing request carries it.
+
+    Cache breakpoints and the history markers are both added or removed on
+    the way out, so neither is evidence that a message changed.
+    """
+    stripped, _tools = prompt_cache.strip([message], None)
+    return {key: value for key, value in stripped[0].items() if key not in HISTORY_PRIVATE_KEYS}
 
 
 COMPACTION_INSTRUCTION = f"""You are writing a context checkpoint for this same conversation, which will
@@ -269,6 +281,12 @@ class ReusedPrefix:
     messages: tuple[dict[str, Any], ...]
     reused: int
     """How many were taken from the recorded request, position by position."""
+    wire_rows: frozenset[int] = frozenset()
+    """Indices in ``messages`` that replayed a parent's ``wire_after`` rows.
+
+    They are not messages a cut may start on: the parent is before them, and a
+    shortened request that opens on one starts in the middle of a sent turn.
+    """
 
     @property
     def whole(self) -> bool:
@@ -318,23 +336,53 @@ def reuse_prefix(
     fresh: Sequence[dict[str, Any]],
     record: "RequestRecord | None",
 ) -> ReusedPrefix:
-    """Take the recorded bytes wherever the recorded request agrees on position.
+    """Take the recorded bytes while the recorded request agrees on position.
 
     Positional rather than by lookup, because a positional match is exactly the
     property a cache needs: when every message comes from the record at its own
     index, the result *is* a prefix of the record, and no further check is
     needed to say so.
+
+    A key that appears more than once names a message and the rows replayed from
+    its ``wire_after``, in that order. The first occurrence is the message itself
+    and is taken like any other -- recorded bytes over fresh ones is what the
+    record is for. The rows after it share its key but not its bytes, so one of
+    those is only taken when it is byte-identical to the fresh row after the
+    private marks the provider strips are removed. Reuse also stops at
+    the first position it cannot take: a later match after a fresh row would no
+    longer be a prefix, and taking it would put recorded bytes under a position
+    the current history fills with something else.
     """
     usable = record if record is not None and record.usable else None
+    seen: set[MessageKey] = set()
     out: list[dict[str, Any]] = []
     reused = 0
+    taking = True
+    wire_rows: set[int] = set()
     for index, (key, message) in enumerate(zip(keys, fresh)):
-        if usable is not None and index < len(usable.keys) and usable.keys[index] == key:
+        replayed_row = key in seen
+        if replayed_row:
+            wire_rows.add(index)
+        seen.add(key)
+        same = (
+            taking
+            and usable is not None
+            and index < len(usable.keys)
+            and usable.keys[index] == key
+            and (not replayed_row or _same_replayed_row(usable.messages[index], message))
+        )
+        if same:
             out.append(usable.messages[index])
             reused += 1
         else:
+            taking = False
             out.append(message)
-    return ReusedPrefix(messages=tuple(out), reused=reused)
+    return ReusedPrefix(messages=tuple(out), reused=reused, wire_rows=frozenset(wire_rows))
+
+
+def _same_replayed_row(recorded: dict[str, Any], fresh: dict[str, Any]) -> bool:
+    """Whether a replayed row is the same once the provider-facing marks are off."""
+    return recorded == fresh or comparable(recorded) == comparable(fresh)
 
 
 def prefix_tokens(prefix: ReusedPrefix, tool_defs: Sequence[dict[str, Any]]) -> int:
@@ -348,7 +396,12 @@ def shrink_prefix(prefix: ReusedPrefix, *, budget_tokens: int) -> tuple[ReusedPr
     Returns the shortened prefix and how many messages left it. Two things are
     never dropped: the leading system message, and half of a tool exchange --
     the cut lands where no call is left open, so what the model reads is still
-    a conversation, only one that starts later than the real one.
+    a conversation, only one that starts later than the real one. A cut also
+    never lands on a replayed ``wire_after`` row: its parent is before it, so
+    the shortened request would open in the middle of a sent turn. If that
+    leaves no legal cut, the prefix comes back unchanged. The rows kept keep
+    that mark at their new positions, so shrinking the result again -- the
+    retry after an empty summary -- obeys the same rule.
 
     A shortened request is no longer a byte prefix of the recorded one, so the
     reuse count comes back zero. That is the trade this makes: the cache buys
@@ -372,11 +425,16 @@ def shrink_prefix(prefix: ReusedPrefix, *, budget_tokens: int) -> tuple[ReusedPr
         # a request the model can hold and answer partially beats one it cannot
         # read at all, and the caller has already failed at the full size.
         start = ledger.align_backward(len(body) - 1, "tool_pair")
+    while start < len(body) and (lead + start) in prefix.wire_rows:
+        start += 1
+    if start >= len(body):
+        return prefix, 0
     if start <= 0:
         return prefix, 0
 
     kept = (*messages[:lead], *body[start:])
-    return ReusedPrefix(messages=kept, reused=0), start
+    kept_wire = frozenset(row - start for row in prefix.wire_rows if row >= lead + start)
+    return ReusedPrefix(messages=kept, reused=0, wire_rows=kept_wire), start
 
 
 class CheckpointWriter:
@@ -723,6 +781,7 @@ __all__ = [
     "ReusedPrefix",
     "SummaryFailure",
     "checkpoint_key",
+    "comparable",
     "prefix_tokens",
     "reuse_prefix",
     "session_message_key",

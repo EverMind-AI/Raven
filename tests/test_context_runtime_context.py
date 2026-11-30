@@ -20,12 +20,18 @@ from raven.config.raven import ContextConfig
 from raven.context_engine import ContextAssembler, TurnContext, headroom
 from raven.context_engine.history.compacting import CompactingHistoryBuilder
 from raven.context_engine.history_trimmer import HistoryTrimmer
-from raven.context_engine.runtime_context import RUNTIME_CONTEXT_FIELD, RUNTIME_CONTEXT_KEY, with_runtime_context
+from raven.context_engine.runtime_context import (
+    PROVIDER_MESSAGE_KEYS,
+    RUNTIME_CONTEXT_FIELD,
+    RUNTIME_CONTEXT_KEY,
+    with_runtime_context,
+)
 from raven.context_engine.segments import IdentitySegmentBuilder, render
 from raven.contracts.assembled import TokenBudget
 from raven.providers.litellm_provider import LiteLLMProvider
 from raven.session.manager import SessionManager
 from raven.utils.tokens import estimate_message_tokens
+from raven.utils.wire import WIRE_REPLAYED_MARK
 
 WINDOW = 32_768
 _TAG = ContextBuilder._RUNTIME_CONTEXT_TAG
@@ -816,3 +822,153 @@ class TestAPluginNameKeysItsOwnLine:
         assert header == TOOL_HEADER
         assert notice_key(cleared) == ("tool", "web_search")
         assert "available again" in cleared
+
+
+class TestTheWireForm:
+    """The form a row was sent in, filed beside the form a reader sees."""
+
+    def test_a_wire_content_is_replayed_instead_of_the_display_words(self) -> None:
+        stored = [
+            {
+                "role": "user",
+                "content": "the user's words",
+                "wire_content": "the user's words\n\n[Attachment: notes.txt]",
+                RUNTIME_CONTEXT_FIELD: _LINES,
+            }
+        ]
+
+        [replayed] = HistoryTrimmer.history_from_ids(stored, [0])
+
+        assert replayed["content"] == with_runtime_context(_LINES, "the user's words\n\n[Attachment: notes.txt]")
+
+    def test_a_wire_form_that_carries_the_block_is_not_opened_again(self) -> None:
+        """A rewrite that moved the envelope into the body is replayed once.
+
+        The save files the whole sent body when the live string does not start
+        with the tag; the replay must not prepend a second copy of the lines.
+        """
+        stored = [
+            {
+                "role": "user",
+                "content": "the user's words",
+                "wire_content": f"a memo\n\n{_LINES}\n\nthe user's words",
+                RUNTIME_CONTEXT_FIELD: _LINES,
+            }
+        ]
+
+        [replayed] = HistoryTrimmer.history_from_ids(stored, [0])
+
+        assert replayed["content"].count(_LINES) == 1
+        assert replayed["content"].startswith("a memo")
+
+    def test_wire_after_rows_follow_the_row_that_carried_them(self) -> None:
+        stored = [
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "name": "t",
+                "content": "result",
+                "wire_after": [
+                    {"role": "assistant", "content": "(empty)"},
+                    {"role": "user", "content": "nudge"},
+                ],
+            }
+        ]
+
+        replayed = HistoryTrimmer.history_from_ids(stored, [0])
+
+        assert [message["content"] for message in replayed] == ["result", "(empty)", "nudge"]
+
+    def test_the_token_estimate_counts_the_wire_content(self) -> None:
+        plain = {"role": "user", "content": "short", RUNTIME_CONTEXT_FIELD: _LINES}
+        wire = {**plain, "wire_content": "a longer body " * 50}
+
+        assert estimate_message_tokens(wire) > estimate_message_tokens(plain)
+
+    def test_the_token_estimate_counts_wire_after_rows(self) -> None:
+        plain = {"role": "tool", "content": "result"}
+        wire = {**plain, "wire_after": [{"role": "user", "content": "nudge " * 50}]}
+
+        assert estimate_message_tokens(wire) > estimate_message_tokens(plain)
+
+    def test_a_replayed_scaffolding_row_carries_only_provider_keys(self) -> None:
+        from raven.context_engine.history_trimmer import _replayed_wire_row
+
+        stored = [
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "name": "t",
+                "content": "result",
+                "wire_after": [
+                    {"role": "assistant", "content": "(empty)", "_recovery_synthetic": True},
+                ],
+            }
+        ]
+
+        history, _ = HistoryTrimmer.history_from_ids_with_sources(stored, [0])
+        replayed = history[1]
+
+        assert set(replayed) <= set(PROVIDER_MESSAGE_KEYS) | {WIRE_REPLAYED_MARK}
+        assert "_recovery_synthetic" not in replayed
+        filtered = _replayed_wire_row(
+            {"role": "assistant", "content": "(empty)", "_recovery_synthetic": True},
+            can_see_images=True,
+            tool_images_ok=True,
+        )
+        assert filtered is not None and set(filtered) <= set(PROVIDER_MESSAGE_KEYS)
+
+    def test_a_replayed_carrier_keeps_no_archived_bytes_or_provenance(self) -> None:
+        from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY
+
+        extra = {
+            "role": "user",
+            "content": [{"type": "text", "text": "[image]"}],
+            "attached_image": True,
+            "_image_refs": [{"url": "data:image/png;base64,AAAA", "tokens": 1, "at": 0}],
+            "image_provenance": [{"tool": "read_file", "iteration": 1, "caption": "a.png"}],
+        }
+        stored = [
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "name": "t",
+                "content": "result",
+                "wire_after": [extra],
+            }
+        ]
+
+        history, _ = HistoryTrimmer.history_from_ids_with_sources(
+            stored, [0], can_see_images=True, tool_images_ok=False
+        )
+        replayed = history[1]
+
+        assert replayed[ATTACHED_IMAGE_KEY] is True
+        assert "_image_refs" not in replayed
+        assert "attached_image" not in replayed
+        assert "image_provenance" not in replayed
+        assert set(replayed) <= set(PROVIDER_MESSAGE_KEYS) | {
+            ATTACHED_IMAGE_KEY,
+            IMAGE_SOURCES_KEY,
+            WIRE_REPLAYED_MARK,
+        }
+
+    def test_a_stale_notice_mark_rewrites_nothing(self) -> None:
+        """The replay checks the filed offset against the text before rewriting it."""
+        from raven.providers.capabilities import attached_image_notice
+
+        notice = attached_image_notice(1)
+        body = f"the tool's text {notice}"
+        stored = [
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "name": "t",
+                "content": body,
+                "attached_notice": {"at": 2, "images": 1},
+            }
+        ]
+
+        [replayed] = HistoryTrimmer.history_from_ids(stored, [0], can_see_images=False)
+
+        assert replayed["content"] == body

@@ -10,6 +10,7 @@ giving the turn up, and the messages it asks with are the ones it asked with bef
 
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -1013,8 +1014,10 @@ async def test_a_size_refusal_closes_the_window_for_the_rest_of_the_turn(workspa
     """The refusal is answered by withdrawing the pictures and asking again, and the
     narrower window then stands: the next render is withdrawn before it is ever sent,
     so the same refusal cannot come back a few calls later the way it did on both
-    measured runs. The pictures the loop attaches carry their provenance, and neither
-    that stamp nor the notes reach the session file."""
+    measured runs. The pictures the loop attaches carry their provenance, and that
+    stamp never reaches the session file. The notes reach it only in the replay-only
+    wire form, as the last request sent them -- never in a display row, where a
+    resumed session would read this turn's reasons as current."""
     provider = _ShowsThenRefuses()
     agent = _agent(workspace, provider, delays=(0.0,))
     agent.tools.register(_PageRender())
@@ -1040,9 +1043,18 @@ async def test_a_size_refusal_closes_the_window_for_the_rest_of_the_turn(workspa
     assert "so none are kept in context now" in final[-1]["content"][0]["text"]
     assert '"Page 8 of 20: the claim" from page_render at iteration 2' in final[-1]["content"][0]["text"]
 
-    persisted = " ".join(p.read_text(encoding="utf-8") for p in (workspace / "sessions").rglob("*.jsonl"))
-    assert persisted, "the turn was filed"
-    assert "_image_sources" not in persisted and "image no longer in context" not in persisted
+    rows = [
+        json.loads(line)
+        for path in (workspace / "sessions").rglob("*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    rows = [row for row in rows if row.get("_type") != "metadata"]
+    assert rows, "the turn was filed"
+    assert "_image_sources" not in json.dumps(rows)
+    assert not any("image no longer in context" in json.dumps(row.get("content")) for row in rows)
+    filed = [wire["content"] for row in rows if row.get("role") == "tool" for wire in row.get("wire_after", [])]
+    assert filed == [m["content"] for m in final if m.get("_attached_image")], "the replay is what was last sent"
 
 
 class _ShowsThreePages(LLMProvider):
@@ -1089,7 +1101,11 @@ def _agent_with_budget(workspace: Path, provider: LLMProvider, budget: int) -> A
 async def test_the_configured_budget_collapses_the_window_and_zero_leaves_it_open(workspace):
     """The budget the loop enforces is the one on its limits. At one byte the third
     render tips the total and the oldest picture is withdrawn with the budget note; at
-    zero no standing pass runs, so every picture stays until an endpoint refuses."""
+    zero no standing pass runs, so every picture stays until an endpoint refuses.
+
+    Each half runs in a workspace of its own: a turn's attached pictures replay in
+    the next turn, so a shared session would carry the first half's renders into
+    the second."""
     bounded = _ShowsThreePages()
     agent = _agent_with_budget(workspace, bounded, budget=1)
     agent.tools.register(_PageRender())
@@ -1101,9 +1117,10 @@ async def test_the_configured_budget_collapses_the_window_and_zero_leaves_it_ope
     assert "outgrew their byte budget" in bearing[0]["content"][0]["text"]
 
     open_window = _ShowsThreePages()
-    agent = _agent_with_budget(workspace, open_window, budget=0)
-    agent.tools.register(_PageRender())
-    out = await _turn(agent)
+    with tempfile.TemporaryDirectory() as td:
+        agent = _agent_with_budget(Path(td), open_window, budget=0)
+        agent.tools.register(_PageRender())
+        out = await _turn(agent)
     assert out is not None and out[0] == "done" and open_window.calls == 4
     assert sum(_pictures_in(m) for m in open_window.seen[3]) == 3, "no standing pass: every render is still there"
     assert not any("no longer in context" in str(m.get("content")) for m in open_window.seen[3])
@@ -1156,10 +1173,13 @@ async def test_the_tool_result_transport_stamps_the_same_provenance(workspace):
 
 
 @pytest.mark.asyncio
-async def test_a_note_on_the_tool_result_transport_is_filed_with_its_facts_only(workspace):
-    """The tool message survives the turn on this transport, so the note it carries
-    is filed: which picture, which tool, which round -- not why it left this turn or
-    how to ask for it again, which a resumed session would read as current."""
+async def test_a_note_on_the_tool_result_transport_files_facts_and_the_sent_wording(workspace):
+    """The display row keeps the facts; the wire form keeps what the turn sent.
+
+    A resumed session must not read this turn's reasons as current, so the
+    display note is facts-only. The provider still has to see the wording it was
+    sent with, so that form is filed beside it and replayed.
+    """
     provider = _ShowsThenRefuses()
     agent = _agent(workspace, provider, delays=(0.0,))
     agent._image_tool_result_ok["stub"] = True
@@ -1174,10 +1194,21 @@ async def test_a_note_on_the_tool_result_transport_is_filed_with_its_facts_only(
     )
     assert live.endswith("ask page_render for it again]")
 
-    persisted = " ".join(p.read_text(encoding="utf-8") for p in (workspace / "sessions").rglob("*.jsonl"))
-    assert "from page_render at iteration 1.]" in persisted and "Page 7 of 20: the claim" in persisted
-    assert "refused this request" not in persisted and "To see it again" not in persisted
-    assert "_image_sources" not in persisted
+    rows = [
+        json.loads(line)
+        for path in (workspace / "sessions").rglob("*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    rows = [row for row in rows if row.get("_type") != "metadata"]
+    filed = next(row for row in rows if row.get("role") == "tool" and row.get("wire_content"))
+    display = filed["content"][1]["text"]
+
+    assert display.startswith('[image no longer in context: "Page 7 of 20: the claim" from page_render at iteration 1.')
+    assert display.endswith("from page_render at iteration 1.]")
+    assert "refused this request" not in display and "To see it again" not in display
+    assert filed["wire_content"][1]["text"] == live
+    assert "_image_sources" not in json.dumps(rows)
 
 
 @pytest.mark.parametrize(

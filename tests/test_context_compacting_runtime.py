@@ -43,6 +43,7 @@ from raven.contracts.context import AssembledPrefix, AssemblyContext, SessionRev
 from raven.providers.prompt_cache import COMPACTION_BOUNDARY_KEY
 from raven.utils.refs import SourceRef
 from raven.utils.tokens import estimate_prompt_tokens
+from raven.utils.wire import WIRE_REPLAYED_MARK
 
 WINDOW = 32_768
 LOG_ID = "0123456789abcdef" * 2
@@ -260,6 +261,39 @@ class TestATurn:
         assert "[[ref " not in json.dumps(segment.history)
         assert HistoryTrimmer.structural_errors(segment.history) == []
         assert not (tmp_path / "memory").exists()
+
+    async def test_history_kept_counts_the_rows_shipped_not_the_ids(self, tmp_path: Path) -> None:
+        """A kept row that replays scaffolding ships more rows than it has ids.
+
+        The count says what the model was sent, so it follows the shipped list.
+        """
+        session = _session(2)
+        session[0]["wire_after"] = [{"role": "user", "content": "nudge"}]
+        segment = await _builder(tmp_path).build(_ctx(session, scoped=False))
+
+        assert segment.meta["compaction_action"] == "unscoped"
+        assert len(segment.history) == len(session) + 1
+        assert segment.meta["history_kept"] == len(segment.history)
+        assert segment.meta["history_total"] == len(segment.history)
+        assert segment.meta["history_session_total"] == len(session)
+
+    async def test_history_total_shows_what_the_unscoped_trimmer_dropped(self, tmp_path: Path) -> None:
+        """Without a revision the trimmer alone bounds the history; the count of
+        what it left out is the gap between the two numbers, in the unit the
+        compacting path counts in -- one per message not shipped."""
+        session = _session(80)
+        session[-2]["wire_after"] = [{"role": "user", "content": "nudge"}]
+        segment = await _builder(tmp_path).build(_ctx(session, scoped=False))
+
+        assert segment.meta["compaction_action"] == "unscoped"
+        assert segment.meta[HISTORY_COMPACTED_META] is True
+        assert segment.history[-2:] == [
+            {"role": "user", "content": "nudge", WIRE_REPLAYED_MARK: True},
+            {k: v for k, v in session[-1].items() if k in ("role", "content")},
+        ], "the newest rows, scaffolding included, were not the ones kept"
+        shipped_ids = len(segment.history) - 1
+        assert segment.meta["history_kept"] == len(segment.history)
+        assert segment.meta["history_total"] - segment.meta["history_kept"] == len(session) - shipped_ids > 0
 
     async def test_a_model_switch_reaches_its_trimmer(self, tmp_path: Path) -> None:
         builder = _builder(tmp_path)
@@ -735,6 +769,50 @@ class TestOverflow:
         assert outcome.reclaimed_tokens > 0
         assert len(outcome.messages) < len(messages)
         assert estimate_prompt_tokens(outcome.messages) < estimate_prompt_tokens(messages)
+
+    async def test_a_reclaim_does_not_open_on_a_replayed_row(self, tmp_path: Path) -> None:
+        """The retried request never starts on scaffolding whose parent it removed.
+
+        With no head kept, the reclaim empties COMPACT and keeps TAIL, and under
+        ``tool_pair`` the tail may start on the assistant call right after a
+        recovery's replayed nudge. Anchoring that selection on the nearest
+        earlier user row used to take the nudge -- a user row by role only --
+        and send "You just executed tool calls but returned an empty response"
+        as the conversation's first message, its tool row and placeholder gone.
+        The trigger here is the real one; only the session's sizes are chosen.
+        """
+        nudge = "You just executed tool calls but returned an empty response."
+        session = _session(20)
+        session.append({"role": "user", "content": "q-late"})
+        session += _tool_exchange("c1", "exec", "result " * 50)
+        session[-1]["wire_after"] = [
+            {"role": "assistant", "content": "(empty)"},
+            {"role": "user", "content": nudge},
+        ]
+        session += _tool_exchange("c2", "exec", "second " * 1200)
+        session.append({"role": "assistant", "content": "answer " * 1200})
+        for index in range(6):
+            role = "user" if index % 2 == 0 else "assistant"
+            session.append({"role": role, "content": f"after {index} " + "w " * 1200})
+        config = ContextConfig(history=ContextHistoryConfig(compacting=ContextCompactionConfig(head_keep_messages=0)))
+        builder = _builder(tmp_path, config=config)
+        segment = await builder.build(_ctx(session))
+        assert any(message.get(WIRE_REPLAYED_MARK) for message in segment.history)
+        messages = [
+            {"role": "system", "content": "system prompt"},
+            *segment.history,
+            {"role": "user", "content": "and now?"},
+        ]
+        headroom.learn_from_overflow("stub", window=WINDOW, prompt_tokens=estimate_prompt_tokens(messages), step=8_192)
+
+        outcome = await builder.on_context_overflow("s1", messages, attempt=1, window=WINDOW)
+
+        assert outcome is not None, "the fixture must reclaim to reach the anchor"
+        opening = outcome.messages[1]
+        assert not opening.get(WIRE_REPLAYED_MARK), f"the retry opens on {opening['content'][:60]!r}"
+        assert opening["content"] == "q-late"
+        assert nudge not in [message.get("content") for message in outcome.messages]
+        assert HistoryTrimmer.structural_errors(outcome.messages) == []
 
     async def test_a_plugin_note_only_a_reclaimed_message_carried_is_told_again(self, tmp_path: Path) -> None:
         """The question's block left a plugin note out because an older block had
@@ -1371,3 +1449,184 @@ def test_the_summary_gate_uses_the_summary_model(tmp_path: Path, monkeypatch) ->
 
     assert builder._summary_gates() == (False, True)
     assert seen == ["blind-summary"]
+
+
+# ---------------------------------------------------------------------------
+# A recovery row: replay keeps the scaffolding, bookkeeping keeps one per id
+# ---------------------------------------------------------------------------
+
+
+def _recovered(exchanges: int, *, pinned: bool = False, ahead_of: int | None = None) -> list[dict]:
+    """``_session`` with the scaffolding a recovery appended riding one row.
+
+    ``ahead_of`` adds a second recovery turn on that id, for the boundary flag:
+    the cut this fixture's window produces lands just after it.
+    """
+    messages = _session(exchanges, pinned=pinned)
+    messages[0]["wire_after"] = [
+        {"role": "assistant", "content": "(empty)"},
+        {"role": "user", "content": "continue"},
+    ]
+    if ahead_of is not None:
+        messages[ahead_of]["wire_after"] = [
+            {"role": "assistant", "content": "(empty) at cut"},
+            {"role": "user", "content": "continue at cut"},
+        ]
+    return messages
+
+
+class TestRecoveryScaffolding:
+    """A kept row with ``wire_after`` replays rows that are not ids of their own.
+
+    The scaffolding has to reach the provider in place, so the history is not
+    one row per id -- but pinned marks, the checkpoint position, the key list
+    and the boundary flag are all decided by id, and every one of them has to
+    keep seeing one unit per id.
+    """
+
+    async def test_the_scaffolding_ships_after_the_row_it_rode(self, tmp_path: Path) -> None:
+        session = _recovered(4)
+        segment = await _builder(tmp_path).build(_ctx(session))
+        assert [m["content"] for m in segment.history[:4]] == [
+            session[0]["content"],
+            "(empty)",
+            "continue",
+            session[1]["content"],
+        ]
+
+    async def test_the_pinned_exchange_keeps_its_marks(self, tmp_path: Path) -> None:
+        segment = await _builder(tmp_path, config=_fold_only()).build(_ctx(_recovered(80, pinned=True)))
+        assert [m["role"] for m in segment.history if m.get(HISTORY_PINNED_KEY)] == ["assistant", "tool"]
+
+    def test_the_summary_input_names_every_row(self, tmp_path: Path) -> None:
+        from raven.context_engine.history.compacting.ledger import MessageLedger
+        from raven.context_engine.history.compacting.writer import session_message_key
+
+        session = _recovered(4)
+        builder = _builder(tmp_path, config=_config(summary=ContextSummaryConfig(mode="eager")))
+        prefix = AssembledPrefix(
+            system_prefix="system prompt",
+            user_message={"role": "user", "content": "what now"},
+            tool_defs=[],
+        )
+        keys, fresh = builder._summary_input(
+            prefix, session, MessageLedger(session), None, None, frozenset(), through=1
+        )
+
+        assert len(keys) == len(fresh) == 5
+        assert [m["content"] for m in fresh[1:]] == [
+            session[0]["content"],
+            "(empty)",
+            "continue",
+            session[1]["content"],
+        ]
+        assert keys[1:4] == (session_message_key(0), session_message_key(0), session_message_key(0))
+        assert keys[4] == session_message_key(1)
+
+    def test_the_checkpoint_splices_after_the_shipped_rows_before_it(self, tmp_path: Path) -> None:
+        """The checkpoint position counts shipped rows, not session ordinals.
+
+        The scaffolding a replayed row adds sits in front of the retired span
+        too, so a position counted in ids would put the checkpoint inside the
+        rows the model was sent after one question.
+        """
+        from types import SimpleNamespace
+
+        from raven.context_engine.history.compacting.ledger import MessageLedger
+
+        session = _recovered(3)
+        builder = _builder(tmp_path, config=_config(summary=ContextSummaryConfig(mode="eager")))
+        prefix = AssembledPrefix(
+            system_prefix="system prompt",
+            user_message={"role": "user", "content": "what now"},
+            tool_defs=[],
+        )
+        checkpoint = {"role": "user", "content": "[the retired span]"}
+        keys, fresh = builder._summary_input(
+            prefix,
+            session,
+            MessageLedger(session),
+            SimpleNamespace(checkpoint_id="c1"),
+            checkpoint,
+            frozenset({1}),
+            through=2,
+        )
+
+        assert [m["content"] for m in fresh[1:5]] == [
+            session[0]["content"],
+            "(empty)",
+            "continue",
+            checkpoint["content"],
+        ]
+        assert fresh[4] == checkpoint
+        assert keys[4]
+        assert len(keys) == len(fresh)
+
+    def test_the_key_list_has_one_entry_per_shipped_row(self) -> None:
+        from raven.context_engine.history.compacting.writer import SYSTEM_KEY, USER_KEY, session_message_key
+        from raven.context_engine.history_trimmer import TrimOutcome
+
+        session = _recovered(1)
+        ids = list(range(len(session)))
+        history, sources = HistoryTrimmer.history_from_ids_with_sources(session, ids)
+        outcome = TrimOutcome(
+            history=history,
+            included_ids=ids,
+            estimated_tokens=0,
+            max_prompt_tokens=1,
+            source="stub",
+            row_sources=sources,
+        )
+
+        assert CompactingHistoryBuilder._keys(outcome, None, 0) == (
+            SYSTEM_KEY,
+            session_message_key(0),
+            session_message_key(0),
+            session_message_key(0),
+            session_message_key(1),
+            USER_KEY,
+        )
+
+    async def test_the_checkpoint_lands_after_the_whole_scaffolded_head(self, tmp_path: Path) -> None:
+        session = _recovered(80)
+        segment = await _builder(tmp_path, config=_fold_only()).build(_ctx(session))
+
+        at = next(i for i, m in enumerate(segment.history) if m.get(HISTORY_CHECKPOINT_KEY))
+        assert at == 4
+        assert segment.history[at - 1]["content"] == session[1]["content"]
+
+    def test_checkpoint_position_counts_rows_not_ids(self) -> None:
+        from raven.context_engine.history.compacting.runtime import _checkpoint_position
+
+        assert _checkpoint_position([1, 2, 3], [0, 0, 0, 1, 2], 2, {"role": "user", "content": "fold"}) == 3
+
+    def test_the_boundary_flag_lands_on_the_last_row_before_the_cut(self) -> None:
+        from raven.context_engine.history.compacting.runtime import _flag_compaction_boundary
+
+        history = [
+            {"role": "user", "content": "q0"},
+            {"role": "assistant", "content": "(empty)"},
+            {"role": "user", "content": "a0"},
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "a1"},
+        ]
+        flagged = _flag_compaction_boundary(
+            history,
+            included=[5, 6, 7, 8],
+            sources=[0, 1, 1, 2, 3],
+            cut=7,
+            checkpoint_at=None,
+        )
+
+        assert [i for i, m in enumerate(flagged) if m.get(COMPACTION_BOUNDARY_KEY)] == [2]
+        assert flagged[2]["content"] == "a0"
+
+    async def test_the_boundary_flag_lands_on_the_scaffold_at_the_cut(self, tmp_path: Path) -> None:
+        """The flag marks the last row the next summary replays; when the cut
+        row's predecessor carries scaffolding, that is the scaffold's last row."""
+        config = ContextConfig(cache=ContextCacheConfig(compaction_breakpoint=True))
+        session = _recovered(TestTheSummaryBreakpointFlag.PAST_TARGET, ahead_of=27)
+        segment = await _builder(tmp_path, config=config).build(_ctx(session))
+
+        [flagged] = [i for i, m in enumerate(segment.history) if m.get(COMPACTION_BOUNDARY_KEY)]
+        assert segment.history[flagged]["content"] == "continue at cut"

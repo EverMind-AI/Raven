@@ -25,26 +25,25 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from raven.context_engine.runtime_context import replayed_content
+from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY, attached_notice_in
+from raven.context_engine.runtime_context import PROVIDER_MESSAGE_KEYS, WIRE_AFTER_FIELD, replayed_content
 from raven.contracts.llm_provider import LLMProvider
 from raven.providers.binding import ModelBinding, active_window, resolve
-from raven.providers.capabilities import replay_gates
+from raven.providers.capabilities import attached_image_notice, blind_image_note, replay_gates
 from raven.utils.tokens import estimate_prompt_tokens_chain, reuse_prompt_tokenization
+from raven.utils.wire import (
+    WIRE_ATTACHED_IMAGE_FIELD,
+    WIRE_ATTACHED_NOTICE_FIELD,
+    WIRE_IMAGE_PROVENANCE_FIELD,
+    WIRE_REPLAYED_MARK,
+)
 
 # Provider-safe message keys. Anything else on a session message
 # (timestamps, internal ids, manifest annotations) is dropped before
 # the dict reaches the LLM. reasoning_content / thinking_blocks must survive
 # so multi-turn reasoning contracts (e.g. DeepSeek thinking mode) hold; the
 # provider gate strips thinking_blocks for non-Anthropic targets downstream.
-_ALLOWED_KEYS = {
-    "role",
-    "content",
-    "tool_calls",
-    "tool_call_id",
-    "name",
-    "reasoning_content",
-    "thinking_blocks",
-}
+_ALLOWED_KEYS = set(PROVIDER_MESSAGE_KEYS)
 
 STORED_MID_TURN_KEY = "mid_turn"
 """The mark the session write leaves on an arrival the reader typed mid-turn.
@@ -53,6 +52,55 @@ Spelled here rather than imported because a history strategy must not load the
 loop (``raven.agent.loop._shared`` owns the private spelling); the merge test
 pins the two against each other.
 """
+
+
+def _replayed_wire_row(
+    extra: Any,
+    *,
+    can_see_images: bool,
+    tool_images_ok: bool,
+) -> dict[str, Any] | None:
+    """One ``wire_after`` row as the request carries it, or ``None`` when it is not sent.
+
+    The message that carried a tool result's pictures is rebuilt from its
+    archived refs under the receiving model's gates. A model that cannot see
+    a picture was never sent one, so it gets no such message: a user turn
+    holding only a placeholder would read as something the user said. The live
+    mark comes back with it: the image window tells a tool's picture from the
+    user's own by that mark and withdraws the user's first, and compaction
+    tells the reader's question from a picture carrier by it. Its provenance
+    comes back too, so a later withdrawal can still name the tool and the round.
+    """
+    if not isinstance(extra, dict) or not extra.get("role"):
+        return None
+    row = {key: value for key, value in extra.items() if key in _ALLOWED_KEYS}
+    if extra.get(WIRE_ATTACHED_IMAGE_FIELD):
+        if not can_see_images:
+            return None
+        row["content"] = replayed_content(extra, can_see_images=can_see_images, tool_images_ok=tool_images_ok)
+        row[ATTACHED_IMAGE_KEY] = True
+        if isinstance(sources := extra.get(WIRE_IMAGE_PROVENANCE_FIELD), list):
+            row[IMAGE_SOURCES_KEY] = list(sources)
+    return row
+
+
+def _blind_carrier_text(text: str, mark: Any) -> str:
+    """A tool body whose carrier will not be sent, with the loop's notice replaced.
+
+    ``mark`` is the row's ``WIRE_ATTACHED_NOTICE_FIELD``: the offset of the notice
+    the loop wrote when it moved the result's pictures to a carrier, and how many
+    it named. A model that cannot see pictures is not sent that carrier, so the
+    notice would have it look for something that is not there. Only that one
+    notice is rewritten, and only while it is still at that offset word for word.
+    Nothing is found by reading the text: the same words in a file the tool read,
+    in a user's message or in an answer are not the loop's, and a row filed
+    without the field -- every row written before it existed -- replays as sent.
+    """
+    found = attached_notice_in(text, mark)
+    if found is None:
+        return text
+    at, images = found
+    return text[:at] + blind_image_note(images) + text[at + len(attached_image_notice(images)) :]
 
 
 def _tool_parents(messages: list[dict[str, Any]]) -> dict[int, int]:
@@ -105,6 +153,20 @@ class TrimOutcome:
     max_prompt_tokens: int
     source: str
     warnings: list[str] = field(default_factory=list)
+    row_sources: list[int] = field(default_factory=list)
+    """For each row of ``history``, the index in ``included_ids`` it came from.
+
+    A row replayed from an id's ``wire_after`` scaffolding names the row it rode,
+    so id-based bookkeeping stays one-to-one with what it accounts for while the
+    shipped history keeps every row the model was sent.
+    """
+
+    @property
+    def rows_aligned(self) -> bool:
+        """Whether every row of ``history`` names a row of ``included_ids``."""
+        return len(self.row_sources) == len(self.history) and all(
+            0 <= position < len(self.included_ids) for position in self.row_sources
+        )
 
     @property
     def ok(self) -> bool:
@@ -184,9 +246,40 @@ class HistoryTrimmer:
 
         An arrival the reader typed mid-turn keeps its mark, so the call seam
         folds the run into the one message the turn was sent with.
+
+        The result is not one row per id: a row carrying scaffolding the model
+        was shown (``wire_after``) replays it in place, so one id can project
+        more rows than itself. This is a public one-to-many projection; a caller
+        outside this package must not pair the result with ``ids`` by position.
+        Use :meth:`history_from_ids_with_sources` for the id each shipped row
+        came from, or :func:`retention.project_with_sources` for the
+        adjacency-closed form.
+        """
+        return HistoryTrimmer.history_from_ids_with_sources(
+            messages,
+            ids,
+            can_see_images=can_see_images,
+            tool_images_ok=tool_images_ok,
+        )[0]
+
+    @staticmethod
+    def history_from_ids_with_sources(
+        messages: list[dict[str, Any]],
+        ids: list[int],
+        *,
+        can_see_images: bool = True,
+        tool_images_ok: bool = True,
+    ) -> tuple[list[dict[str, Any]], list[int]]:
+        """``history_from_ids``, with the index in ``ids`` each row came from.
+
+        A ``wire_after`` row names the row it rode, so accounting that works by
+        id still sees each id once however many rows it replayed. Each replayed
+        row carries :data:`WIRE_REPLAYED_MARK`, which the in-turn head summary
+        reads to keep a cut out of the middle of the group.
         """
         history: list[dict[str, Any]] = []
-        for mid in ids:
+        row_sources: list[int] = []
+        for position, mid in enumerate(ids):
             clean = {k: v for k, v in messages[mid].items() if k in _ALLOWED_KEYS}
             if clean.get("role"):
                 if "content" in clean:
@@ -195,10 +288,21 @@ class HistoryTrimmer:
                         can_see_images=can_see_images,
                         tool_images_ok=tool_images_ok,
                     )
+                    if not can_see_images and isinstance(clean["content"], str):
+                        clean["content"] = _blind_carrier_text(
+                            clean["content"], messages[mid].get(WIRE_ATTACHED_NOTICE_FIELD)
+                        )
                 if messages[mid].get(STORED_MID_TURN_KEY):
                     clean[STORED_MID_TURN_KEY] = True
                 history.append(clean)
-        return history
+                row_sources.append(position)
+                for extra in messages[mid].get(WIRE_AFTER_FIELD) or ():
+                    row = _replayed_wire_row(extra, can_see_images=can_see_images, tool_images_ok=tool_images_ok)
+                    if row is not None:
+                        row[WIRE_REPLAYED_MARK] = True
+                        history.append(row)
+                        row_sources.append(position)
+        return history, row_sources
 
     @staticmethod
     def tool_group(
@@ -243,9 +347,19 @@ class HistoryTrimmer:
 
     @staticmethod
     def structural_errors(messages: list[dict[str, Any]]) -> list[str]:
-        """Tool-call closure validation over a built message list."""
+        """Tool-call closure validation over a built message list.
+
+        Also refuses a conversation that opens on a row the history projection
+        replayed from a parent's ``wire_after`` (``WIRE_REPLAYED_MARK``): that row
+        was sent after its parent, so a request starting on it has lost the
+        first half of a sent turn. The opening is the only place the loss shows
+        -- further in, whatever row precedes the run reads as its parent.
+        """
         errors: list[str] = []
         open_calls: set[str] = set()
+        opening = next((msg for msg in messages if msg.get("role") != "system"), None)
+        if opening is not None and opening.get(WIRE_REPLAYED_MARK):
+            errors.append("the conversation opens on a replayed row whose parent is not in it")
         for msg in messages:
             if msg.get("role") == "assistant" and msg.get("tool_calls"):
                 for tc in msg.get("tool_calls") or []:
@@ -367,7 +481,7 @@ class HistoryTrimmer:
         """
         canon = self.canonical_ids(session_messages, ids)
         can_see_images, tool_images_ok = replay_gates(self.provider, self.model)
-        history = self.history_from_ids(
+        history, row_sources = self.history_from_ids_with_sources(
             session_messages,
             canon,
             can_see_images=can_see_images,
@@ -396,7 +510,7 @@ class HistoryTrimmer:
             for mid in sorted(set(remaining) - set(reclosed)):
                 warnings.append(f"dropped message {mid}: nothing before the first remaining user message is kept")
             trimmed_ids = reclosed
-            history = self.history_from_ids(
+            history, row_sources = self.history_from_ids_with_sources(
                 session_messages,
                 trimmed_ids,
                 can_see_images=can_see_images,
@@ -418,7 +532,7 @@ class HistoryTrimmer:
             trimmed_ids = [mid for mid in trimmed_ids if mid not in offenders]
             for mid in sorted(offenders):
                 warnings.append(f"dropped message {mid}: its tool call or result is not in the selection")
-            history = self.history_from_ids(
+            history, row_sources = self.history_from_ids_with_sources(
                 session_messages,
                 trimmed_ids,
                 can_see_images=can_see_images,
@@ -440,6 +554,7 @@ class HistoryTrimmer:
             max_prompt_tokens=max_prompt,
             source=source,
             warnings=warnings,
+            row_sources=row_sources,
         )
 
 

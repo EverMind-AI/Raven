@@ -21,7 +21,7 @@ import pytest
 
 from raven.config.raven import ContextCompactionConfig
 from raven.context_engine.history.compacting.ledger import MessageLedger
-from raven.context_engine.history.compacting.retention import RetentionPlanner, project
+from raven.context_engine.history.compacting.retention import RetentionPlanner, project, project_with_sources
 from raven.context_engine.history.compacting.trigger import TriggerPolicy
 from raven.context_engine.history_trimmer import HistoryTrimmer
 
@@ -149,6 +149,76 @@ class TestLedger:
         ledger = MessageLedger(messages)
         assert ledger.align_forward(2, "turn") == 4, "the note is skipped, the next question is not"
         assert ledger.align_backward(3, "turn") == 0
+
+    def test_a_replayed_row_is_not_a_cut_from_its_parent(self) -> None:
+        """A row the history projection rebuilt from a parent's ``wire_after``
+        rides that parent. Both boundary modes keep the run together: a cut
+        between them opens a request in the middle of one turn's sent tail."""
+        from raven.utils.wire import WIRE_REPLAYED_MARK
+
+        messages = [
+            {"role": "user", "content": "q0"},
+            {"role": "assistant", "content": "", WIRE_REPLAYED_MARK: True},
+            {"role": "user", "content": "nudge", WIRE_REPLAYED_MARK: True},
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "q1"},
+        ]
+        ledger = MessageLedger(messages)
+
+        assert ledger.group_of(1) == frozenset({0, 1, 2})
+        assert ledger.group_of(2) == frozenset({0, 1, 2})
+        assert ledger.align_backward(2, "tool_pair") == 0
+        assert ledger.align_backward(2, "turn") == 0
+        assert ledger.align_forward(2, "tool_pair") == 3
+        assert ledger.align_forward(2, "turn") == 4
+
+    def test_a_replayed_row_is_no_anchor(self) -> None:
+        """A selection that opens on an assistant row is re-anchored on the
+        nearest earlier user row a turn can start on -- never on a replayed
+        nudge, which would open the request on scaffolding without its parent."""
+        from raven.utils.wire import WIRE_REPLAYED_MARK
+
+        call = {"id": "c1", "type": "function", "function": {"name": "exec", "arguments": "{}"}}
+        later = {"id": "c2", "type": "function", "function": {"name": "exec", "arguments": "{}"}}
+        messages = [
+            {"role": "user", "content": "q-late"},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": "result"},
+            {"role": "assistant", "content": "(empty)", WIRE_REPLAYED_MARK: True},
+            {"role": "user", "content": "nudge", WIRE_REPLAYED_MARK: True},
+            {"role": "assistant", "content": "", "tool_calls": [later]},
+            {"role": "tool", "tool_call_id": "c2", "content": "second"},
+            {"role": "assistant", "content": "answer"},
+        ]
+
+        anchored = RetentionPlanner._anchored(MessageLedger(messages), {5, 6, 7})
+
+        assert anchored == {0, 5, 6, 7}
+
+    def test_a_kept_run_that_opens_on_a_user_row_is_returned_as_it_stands(self) -> None:
+        """When the first kept row is a user row, the mark is not consulted.
+
+        That early return is the one branch that does not read
+        :data:`WIRE_REPLAYED_MARK`, and its shape cannot come out of the keep
+        loop: a replayed row is grouped with the row it rode, whole groups are
+        kept or dropped, so a replayed row is never first without its parent.
+        A selection that opened on one anyway fails ``structural_errors`` and
+        the reclaim declines it. Pinned here so the branch keeps returning the
+        selection unchanged -- re-anchoring above a replayed first row would
+        leave the hole its parent's group was dropped into.
+        """
+        from raven.utils.wire import WIRE_REPLAYED_MARK
+
+        messages = [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "nudge", WIRE_REPLAYED_MARK: True},
+            {"role": "assistant", "content": "answer 2"},
+        ]
+
+        anchored = RetentionPlanner._anchored(MessageLedger(messages), {2, 3})
+
+        assert anchored == {2, 3}
 
 
 # ---------------------------------------------------------------------------
@@ -413,6 +483,37 @@ class TestKeepWithin:
         ranges = RetentionPlanner(cfg).split(ledger, _plan(cfg=cfg), generation=0)
         for edge in (ranges.compact.start, ranges.compact.stop):
             assert edge in (0, len(ledger)) or ledger.entries[edge].role == "user"
+
+    def test_a_kept_row_replays_its_scaffolding_into_more_than_one_row(self) -> None:
+        """``project`` is one message per kept row only when no row carries any.
+
+        A row the model was shown scaffolding after replays it in place, so the
+        result can hold more messages than the indices it was asked for.
+        """
+        messages = _conversation(10)
+        kept = [0, 1, 2, 3]
+        messages[0]["wire_after"] = [{"role": "user", "content": "nudge"}]
+
+        projected = project(messages, kept)
+
+        assert len(projected) == len(kept) + 1
+        assert [message.get("content") for message in projected[:2]] == [messages[0]["content"], "nudge"]
+
+    def test_project_with_sources_names_the_row_each_shipped_message_came_from(self) -> None:
+        """The one-to-many projection has a companion for callers that need ids.
+
+        A replayed scaffolding row shares its parent's position, so every kept
+        position still occurs at least once while the shipped list is longer.
+        """
+        messages = _conversation(10)
+        kept = [0, 1, 2, 3]
+        messages[0]["wire_after"] = [{"role": "user", "content": "nudge"}]
+
+        projected, sources = project_with_sources(messages, kept)
+
+        assert projected == project(messages, kept)
+        assert len(projected) == len(sources) == len(kept) + 1
+        assert sources == [0, 0, 1, 2, 3]
 
 
 # ---------------------------------------------------------------------------

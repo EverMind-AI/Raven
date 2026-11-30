@@ -50,6 +50,12 @@ All notable changes to Raven are documented here.
 
 ### Changed
 
+- `retention.project` and `HistoryTrimmer.history_from_ids` are now one-to-many:
+  a kept row that carries replay-only scaffolding (`wire_after`) projects more
+  rows than the ids it was given, one per replayed row. Code that paired the
+  result with its ids by position must switch to `project_with_sources` /
+  `history_from_ids_with_sources`, which name the id each row came from.
+
 - The `curator` history strategy is retired; `compacting` is the only one.
   A config that still sets `context.history.strategy: "curator"` is rewritten
   to `"compacting"` on its next load and told once, and a `dropSegments`

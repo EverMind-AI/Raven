@@ -1750,6 +1750,28 @@ line, and a compaction that takes the blocks out has them told again; an overflo
 which trims the history after the question was built, puts what it took back into the
 question's block.
 
+**Wire Content** (`context_engine/runtime_context.py`, fields `wire_content` / `wire_after`):
+The form a row was sent in, filed beside the display form when the two differ. `content`
+keeps what a reader sees (the user's words, the filed picture note); `wire_content` keeps
+the body the model received (an attachment note, a hook rewrite, the live wording of a
+withdrawn-picture note). `wire_after` keeps the rows sent after a kept row that are not
+display rows: the scaffolding a recovery appended (the empty placeholder, the nudge, the
+continuation; not a thinking-only prefill, or any assistant scaffolding row that would replay
+beside another assistant row, which the request could not carry as sent), and the user
+message carrying a tool result's pictures on a transport that cannot put one in
+`role="tool"` -- marked `attached_image`, its pictures archived as Image Refs, replayed only
+to a model that can see one and with the window's live mark back on it. The tool row whose
+notice points at that carrier files `attached_notice`, the offset and count of the notice the
+loop wrote; a replay to a model that cannot see pictures rewrites that notice alone, and the
+same words anywhere else (a file the tool read, a user's message) replay as sent.
+`HistoryTrimmer.history_from_ids` replays them in place without filing them as display
+rows, the after-turn view leaves them out, and the token estimator counts both fields. The
+provider payload never carries either field directly: the history projection puts the
+wire form back into `content`.
+_Avoid_: folding the wire form into `content` — readers would show assembly prose or
+recovery scaffolding as the user's words, and the replay would lose the bytes the model
+was sent.
+
 **Source Ref** (`utils/refs.py`, `session/refs.py`):
 A `[[ref store/scope#lo-hi]]` token naming verbatim entries of an append-only
 store; for the session log the scope is the Session Revision's

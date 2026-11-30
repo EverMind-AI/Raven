@@ -260,6 +260,16 @@ def write_bundle_tree(
         "".join(json.dumps(asdict(v), ensure_ascii=False) + "\n" for v in verdicts), encoding="utf-8"
     )
     key = session_key if session_key is not None else derived_key
+    # Copied whole, replay-only wire fields included. The bundle itself is
+    # written to local disk, and the only uploader its registry holds is the
+    # local one that returns the tarball path (report.py); export packages are
+    # served by the gateway's download route. A bug report is a separate
+    # delivery path (`upload.py`, on when RAVEN_BUGREPORT_URL names a receiver
+    # and the user triggers the upload): it is built from this tree and runs
+    # the credential redaction, but that pipeline does not know these fields or
+    # the archived picture bytes, so a report can carry them. The sent forms are
+    # part of the record a replay needs; a delivery that must not carry them
+    # would have to strip them here, at the cost of that replay.
     session_included = write_session(dest / "session.jsonl", key)
 
     manifest = {

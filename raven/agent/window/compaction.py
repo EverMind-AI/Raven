@@ -28,6 +28,7 @@ from collections.abc import Callable
 
 from raven.context_engine.history.markers import HISTORY_PRIVATE_KEYS
 from raven.context_engine.runtime_context import RUNTIME_CONTEXT_KEY
+from raven.utils.wire import WIRE_REPLAYED_MARK
 
 SUMMARY_MARKER = "[Context summary — earlier steps were compacted to fit the context window]"
 
@@ -208,11 +209,14 @@ def select_split(
     Walks backward from the end accumulating estimated tokens until ``budget``
     is spent (the last message is always kept), then backs up so the tail
     never opens on a ``role=="tool"`` message — that would orphan it from the
-    assistant tool_call it answers. The tail also never opens after the turn's
-    question envelope: the summary may not take the words the turn is
-    answering, nor the block a notice the summary removed is said again on.
-    Returns ``None`` when the remaining head is too small to be worth a
-    summary call.
+    assistant tool_call it answers. It also backs up over a row the history
+    projection replayed from a parent's ``wire_after`` (``WIRE_REPLAYED_MARK``),
+    so the cut cannot land between a kept row and the scaffolding sent after
+    it; the same rule ``shrink_prefix`` applies to a summary request. The tail
+    also never opens after the turn's question envelope: the summary may not
+    take the words the turn is answering, nor the block a notice the summary
+    removed is said again on. Returns ``None`` when the remaining head is too
+    small to be worth a summary call.
     """
     protect_end = protected_prefix_end(messages)
     if protect_end is None:
@@ -225,7 +229,9 @@ def select_split(
             break
         total += cost
         split = i
-    while protect_end < split < len(messages) and messages[split].get("role") == "tool":
+    while protect_end < split < len(messages) and (
+        messages[split].get("role") == "tool" or messages[split].get(WIRE_REPLAYED_MARK)
+    ):
         split -= 1
     question = _question_envelope(messages, protect_end)
     if question is not None and question < split:

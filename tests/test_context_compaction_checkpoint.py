@@ -63,11 +63,12 @@ from raven.context_engine.history.compacting.writer import (
     session_message_key,
     shrink_prefix,
 )
-from raven.context_engine.history.markers import HISTORY_PRIVATE_KEYS
+from raven.context_engine.history.markers import HISTORY_PINNED_KEY, HISTORY_PRIVATE_KEYS
 from raven.context_engine.history_trimmer import HistoryTrimmer
 from raven.contracts.assembled import TokenBudget
 from raven.contracts.context import AssembledPrefix, AssemblyContext, SessionRevision
 from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
+from raven.providers.prompt_cache import COMPACTION_BOUNDARY_KEY
 from raven.session.refs import belongs_to
 from raven.token_wise.cache_optimizer import CacheOptimizer
 from raven.utils.refs import SourceRef
@@ -644,6 +645,105 @@ class TestReusePrefix:
         prefix = reuse_prefix((("system", ""),), ({"role": "system", "content": "T"},), record)
         assert prefix.messages[0]["content"] == "T"
         assert prefix.whole is False
+
+    def test_a_scaffolding_row_is_not_taken_from_another_row_with_its_key(self) -> None:
+        """A message and the rows replayed from it share a key but not bytes.
+
+        Taking the recorded nudge here would send a row the current history no
+        longer holds under the parent's name.
+        """
+        keys = (("system", ""), ("session", 0), ("session", 0))
+        record = RequestRecord(
+            messages=(
+                {"role": "system", "content": "S"},
+                {"role": "tool", "content": "result"},
+                {"role": "user", "content": "old nudge"},
+            ),
+            keys=keys,
+        )
+        prefix = reuse_prefix(
+            keys,
+            (
+                {"role": "system", "content": "S"},
+                {"role": "tool", "content": "result"},
+                {"role": "user", "content": "new nudge"},
+            ),
+            record,
+        )
+
+        assert prefix.messages[2]["content"] == "new nudge"
+        assert (prefix.reused, prefix.whole) == (2, False)
+
+    def test_the_row_scaffolding_rides_keeps_its_recorded_bytes(self) -> None:
+        """The first row under a repeated key is the message itself, not a
+        scaffold, and is taken like any row: the pruner may have rewritten its
+        body since, and the recorded bytes are the ones the provider cached."""
+        keys = (SYSTEM_KEY, session_message_key(0), session_message_key(0), session_message_key(1), ("user", ""))
+        recorded = (
+            {"role": "system", "content": "S"},
+            {"role": "tool", "content": "the whole result the provider cached"},
+            {"role": "user", "content": "nudge"},
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "now"},
+        )
+        fresh = (recorded[0], {"role": "tool", "content": "[a pruned record line]"}, *recorded[2:])
+
+        prefix = reuse_prefix(keys, fresh, RequestRecord(messages=recorded, keys=keys))
+
+        assert prefix.messages[1]["content"] == "the whole result the provider cached"
+        assert (prefix.reused, prefix.whole) == (5, True)
+
+    @pytest.mark.parametrize("mark", [HISTORY_PINNED_KEY, COMPACTION_BOUNDARY_KEY])
+    def test_a_private_mark_on_a_replayed_row_does_not_stop_reuse(self, mark: str) -> None:
+        """The record and the fresh row agree once the provider-facing marks are off.
+
+        The pinned key and the compaction boundary are added on the way out, so
+        a repeated-key row that differs only by one of them is still the same
+        message for cache purposes.
+        """
+        keys = (SYSTEM_KEY, session_message_key(0), session_message_key(0), ("user", ""))
+        recorded = (
+            {"role": "system", "content": "S"},
+            {"role": "tool", "content": "result"},
+            {"role": "user", "content": "nudge", mark: True},
+            {"role": "user", "content": "now"},
+        )
+        fresh = (recorded[0], recorded[1], {"role": "user", "content": "nudge"}, recorded[3])
+
+        prefix = reuse_prefix(keys, fresh, RequestRecord(messages=recorded, keys=keys))
+
+        assert prefix.reused == len(keys) == 4
+        assert prefix.whole is True
+        assert prefix.messages[2].get(mark) is True
+
+    def test_reuse_stops_at_the_first_position_it_cannot_take(self) -> None:
+        """A longer match after a fresh row is not a prefix.
+
+        The recorded bytes at a later position would land where the current
+        history fills with something else, so reuse ends at the first row whose
+        key the record does not carry rather than resuming after it.
+        """
+        record = RequestRecord(
+            messages=(
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": "recorded earlier"},
+                {"role": "assistant", "content": "recorded answer"},
+            ),
+            keys=(("system", ""), ("session", 0), ("session", 1)),
+        )
+        prefix = reuse_prefix(
+            (("system", ""), ("session", 9), ("session", 1)),
+            (
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": "a fresh question"},
+                {"role": "assistant", "content": "a fresh answer"},
+            ),
+            record,
+        )
+
+        assert prefix.messages[1]["content"] == "a fresh question"
+        assert prefix.messages[2]["content"] == "a fresh answer"
+        assert (prefix.reused, prefix.whole) == (1, False)
 
 
 # ---------------------------------------------------------------------------
@@ -1602,6 +1702,67 @@ class TestShrinking:
             assert HistoryTrimmer.structural_errors(list(shorter.messages)) == []
             assert shorter.messages[1]["role"] != "tool", "a result without its call"
 
+    def test_it_does_not_start_the_shortened_prefix_on_a_replayed_wire_row(self) -> None:
+        """A wire_after row rides its parent; a cut that drops the parent must
+        drop the scaffolding too, or the summary request opens mid-turn."""
+        from raven.utils.tokens import estimate_message_tokens
+
+        messages = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "p" * 400},
+            {"role": "user", "content": "w" * 400},
+            {"role": "user", "content": "n" * 400},
+        ]
+        keys = (SYSTEM_KEY, session_message_key(0), session_message_key(0), session_message_key(1))
+        prefix = reuse_prefix(keys, messages, RequestRecord(messages=tuple(messages), keys=keys))
+        assert prefix.wire_rows == frozenset({2}), "the production path did not mark the replayed row"
+        allowance = estimate_message_tokens(messages[2]) + estimate_message_tokens(messages[3])
+        budget = estimate_message_tokens(messages[0]) + allowance
+
+        shorter, dropped = shrink_prefix(prefix, budget_tokens=budget)
+
+        assert dropped == 2
+        assert shorter.messages == (messages[0], messages[3])
+
+    def test_a_second_shrink_still_does_not_start_on_a_replayed_wire_row(self) -> None:
+        """The capped request is shrunk again when its summary comes back empty
+        and is retried; the rows it kept from a parent's ``wire_after`` have to
+        stay marked at their new positions, or the second cut opens mid-turn."""
+        from raven.utils.tokens import estimate_message_tokens
+
+        system = {"role": "system", "content": "s"}
+        a = {"role": "user", "content": "a" * 800}
+        b = {"role": "assistant", "content": "b" * 800}
+        c = {"role": "user", "content": "c" * 40}
+        w1 = {"role": "assistant", "content": "w" * 800}
+        w2 = {"role": "user", "content": "x" * 400}
+        d = {"role": "assistant", "content": "d" * 40}
+        e = {"role": "user", "content": "e" * 40}
+        messages = [system, a, b, c, w1, w2, d, e]
+        keys = (
+            SYSTEM_KEY,
+            session_message_key(0),
+            session_message_key(1),
+            session_message_key(2),
+            session_message_key(2),
+            session_message_key(2),
+            session_message_key(3),
+            session_message_key(4),
+        )
+        prefix = reuse_prefix(keys, messages, RequestRecord(messages=tuple(messages), keys=keys))
+        assert prefix.wire_rows == frozenset({4, 5}), "the production path did not mark the replayed rows"
+
+        def cost(*rows: dict) -> int:
+            return sum(estimate_message_tokens(row) for row in rows)
+
+        first, dropped = shrink_prefix(prefix, budget_tokens=cost(system, c, w1, w2, d, e))
+        assert dropped == 2
+        assert first.messages == (system, c, w1, w2, d, e)
+        assert first.wire_rows == frozenset({2, 3})
+
+        second, _ = shrink_prefix(first, budget_tokens=cost(system, w2, d, e))
+        assert second.messages == (system, d, e)
+
     def test_it_reports_nothing_dropped_when_there_is_nothing_to_drop(self) -> None:
         """One message cannot be made shorter by removing messages, and the
         caller has to be able to tell that from a successful shrink -- it is
@@ -1862,4 +2023,26 @@ class TestTheStoredState:
 
         assert loaded.retired
         assert len(loaded.retired) == segment.meta["history_total"] - segment.meta["history_kept"]
+        assert max(loaded.retired) < len(session)
+
+    async def test_the_difference_holds_when_a_retired_row_replays_scaffolding(self, tmp_path: Path) -> None:
+        """``history_total`` counts in ``history_kept``'s unit, not the record's.
+
+        A retired row's replay-only scaffolding never ships -- it is summarised
+        away with the row -- so counting it would make the difference larger
+        than the retired set. Every row here carries some, so whichever the
+        planner retires puts the accounting to the test.
+        """
+        session = _session(OVER)
+        for message in session:
+            message["wire_after"] = [{"role": "user", "content": "nudge"}]
+        segment = await _builder(tmp_path, _RecordingProvider(), config=_summary_config(mode="off")).build(
+            _ctx(session)
+        )
+        loaded = CheckpointStore(tmp_path / CHECKPOINT_DIR).load("s1", _revision(session), message_count=len(session))
+
+        assert loaded.retired
+        assert len(loaded.retired) == segment.meta["history_total"] - segment.meta["history_kept"]
+        assert segment.meta["history_session_total"] == len(session)
+        assert segment.meta["history_kept"] == len(segment.history) - 1  # the checkpoint rides beside it
         assert max(loaded.retired) < len(session)

@@ -15,6 +15,10 @@ the ledger and the trimmer disagree about which messages stand or fall
 together -- and a cut that one of them thinks is clean would hand the provider
 an orphan.
 
+A row the history projection replayed from a parent's ``wire_after`` is paired
+with that parent the same way: one turn sent them together, so a cut between
+them would open a request in the middle of what that turn said.
+
 The prices are ``estimate_message_tokens``, and they are additive by
 construction. They are not the authority on whether a prompt fits -- that is
 :meth:`~raven.context_engine.history_trimmer.HistoryTrimmer.trim`, which
@@ -30,6 +34,7 @@ from typing import Any, Literal, Sequence
 
 from raven.context_engine.history_trimmer import _group_index
 from raven.utils.tokens import estimate_message_tokens
+from raven.utils.wire import WIRE_REPLAYED_MARK
 
 Boundary = Literal["tool_pair", "turn"]
 
@@ -65,10 +70,13 @@ class MessageLedger:
             )
             for idx, msg in enumerate(messages)
         ]
-        self.groups = _group_index(messages)
-        self._balanced = _balanced_cuts(len(messages), self.groups)
+        self.groups = _cut_groups(messages)
+        self._balanced = _balanced_cuts(len(messages), _group_index(messages))
+        self._replayed = _replayed_cuts(messages)
         self._user_cuts = frozenset(
-            idx for idx, msg in enumerate(messages) if msg.get("role") == "user" and not msg.get(_HOOK_INJECTED_KEY)
+            idx
+            for idx, msg in enumerate(messages)
+            if msg.get("role") == "user" and not msg.get(_HOOK_INJECTED_KEY) and not msg.get(WIRE_REPLAYED_MARK)
         ) | {0, len(messages)}
 
     def __len__(self) -> int:
@@ -82,8 +90,8 @@ class MessageLedger:
         return sum(self.entries[index].tokens for index in indices if 0 <= index < len(self.entries))
 
     def group_of(self, index: int) -> frozenset[int]:
-        """The tool exchange ``index`` cannot be separated from -- itself, when
-        it is not part of one."""
+        """The group ``index`` cannot be separated from -- a tool exchange or a
+        replayed run with its parent; itself, when it is in neither."""
         return self.groups.get(index, frozenset((index,)))
 
     def walk_back_until(self, budget_tokens: int) -> int:
@@ -124,13 +132,89 @@ class MessageLedger:
         """Whether the history may be split before ``index``.
 
         Under ``tool_pair`` the only requirement is that no tool exchange has
-        members on both sides of the cut, so neither side is handed a dangling
-        half. ``turn`` additionally demands the cut fall on a user message --
-        coarser, and it never lands mid-exchange.
+        members on both sides of the cut and that the cut is not inside a
+        replayed run with its parent, so neither side is handed half of one
+        turn's sent tail. ``turn`` additionally demands the cut fall on a user
+        message -- coarser, and it never lands mid-exchange; a replayed row is
+        excluded from those user cut points by
+        :attr:`_user_cuts`, and a replayed assistant row is no turn boundary
+        either.
         """
+        if boundary == "tool_pair" and index in self._replayed:
+            return False
         if index not in self._balanced:
             return False
         return boundary != "turn" or index in self._user_cuts
+
+
+def _cut_groups(messages: list[dict[str, Any]]) -> dict[int, frozenset[int]]:
+    """Every group that stands or falls together: tool exchanges and replayed runs.
+
+    A tool exchange is :func:`_group_index`'s pairing. A replayed run is the
+    contiguous rows the history projection rebuilt from one parent's
+    ``wire_after`` (``WIRE_REPLAYED_MARK``) together with that parent: the model
+    was sent them as one turn's tail, so a budget drop that took the parent must
+    take them too. Cuts read the tool groups (:func:`_balanced_cuts`) and the
+    run positions (:func:`_replayed_cuts`) separately.
+    """
+    count = len(messages)
+    parent = list(range(count))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union(first: int, second: int) -> None:
+        first, second = find(first), find(second)
+        if first != second:
+            parent[second] = first
+
+    for group in set(_group_index(messages).values()):
+        members = sorted(group)
+        for member in members[1:]:
+            union(members[0], member)
+    for run in _replayed_runs(messages):
+        members = sorted(run)
+        for member in members[1:]:
+            union(members[0], member)
+
+    buckets: dict[int, list[int]] = {}
+    for index in range(count):
+        buckets.setdefault(find(index), []).append(index)
+    groups: dict[int, frozenset[int]] = {}
+    for members in buckets.values():
+        if len(members) > 1:
+            group = frozenset(members)
+            for index in members:
+                groups[index] = group
+    return groups
+
+
+def _replayed_runs(messages: list[dict[str, Any]]) -> list[frozenset[int]]:
+    """Each run of replayed rows with the parent it followed, as one group."""
+    runs: list[frozenset[int]] = []
+    run: list[int] = []
+    for index, message in enumerate(messages):
+        if message.get(WIRE_REPLAYED_MARK):
+            if not run:
+                run.append(max(index - 1, 0))
+            run.append(index)
+        elif run:
+            runs.append(frozenset(run))
+            run = []
+    if run:
+        runs.append(frozenset(run))
+    return runs
+
+
+def _replayed_cuts(messages: list[dict[str, Any]]) -> frozenset[int]:
+    """Positions inside a replayed run, where no ``tool_pair`` cut may land."""
+    blocked: set[int] = set()
+    for run in _replayed_runs(messages):
+        blocked.update(range(min(run) + 1, max(run) + 1))
+    return frozenset(blocked)
 
 
 def _balanced_cuts(count: int, groups: dict[int, frozenset[int]]) -> frozenset[int]:

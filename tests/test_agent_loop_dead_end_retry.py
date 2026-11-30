@@ -30,7 +30,7 @@ from raven.agent.loop import (
     turn_path,
 )
 from raven.agent.loop.bundles import EngineWiring, HostWiring, ToolWiring, TurnPolicy
-from raven.agent.loop.recovery import EMPTY_REPLY_FAILURE
+from raven.agent.loop.recovery import EMPTY_REPLY_FAILURE, OUTPUT_LIMIT_CONTINUATION
 from raven.config.raven import CheckpointConfig, RuntimeConfig
 from raven.contracts.loop_hooks import AgentHook, HookDecision
 from raven.providers.base import LLMProvider, LLMResponse, ToolCallRequest
@@ -996,3 +996,116 @@ def test_a_labeller_that_is_not_callable_leaves_the_ask_unnamed(metadata):
 
 def test_a_callable_labeller_is_handed_back_as_it_is():
     assert turn_ask_kind({TURN_ASK_KIND_KEY: _names_the_ask}) is _names_the_ask
+
+
+# ---------------------------------------------------------------------------
+# A discarded attempt takes the scaffolding it filed on the question with it
+# ---------------------------------------------------------------------------
+
+
+def _cut() -> LLMResponse:
+    """A reply cut at the output ceiling with nothing in it.
+
+    Recovery answers it with an ``(empty)`` placeholder and the output-limit
+    continuation right after the question, which the attempt's next write files
+    on the question row as its ``wire_after``.
+    """
+    return LLMResponse(content="", finish_reason="length", truncated=True, max_tokens=4096)
+
+
+class _Recording(_Scripted):
+    """``_Scripted`` keeping every request the loop sends, as it was sent."""
+
+    def __init__(self, *attempts: list) -> None:
+        super().__init__(*attempts)
+        self.requests: list[list[dict]] = []
+
+    async def chat(self, messages, tools=None, **kwargs):
+        import copy
+
+        self.requests.append(copy.deepcopy(messages))
+        return await super().chat(messages, tools=tools, **kwargs)
+
+
+def _questions(agent: AgentLoop) -> list[dict]:
+    path = agent.sessions.session_path("s1")
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [row for row in rows if row.get("_type") != "metadata" and row.get("role") == "user"]
+
+
+class _ReadsTheFile(_Budgeted):
+    """``_Budgeted`` that reads the filed questions at the top of every iteration:
+    what the session file holds if the process dies right there."""
+
+    def __init__(self, **budgets) -> None:
+        super().__init__(**budgets)
+        self.agent: AgentLoop | None = None
+        self.seen: list[list[dict]] = []
+
+    async def before_iteration(self, ctx) -> HookDecision:
+        if self.agent is not None and self.agent.sessions.session_path("s1").exists():
+            self.seen.append(_questions(self.agent))
+        return HookDecision()
+
+
+async def _broken_turn(agent: AgentLoop) -> None:
+    with pytest.raises((asyncio.CancelledError, AnswerlessTurnError)):
+        await agent._process_message(_req(), session_key="s1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rerun_ends", ["cancelled", "failed"])
+async def test_a_discarded_attempt_leaves_no_scaffolding_on_the_question(tmp_path, rerun_ends):
+    """The rerun drops the attempt's rows, and the scaffolding it filed on the question goes too.
+
+    The first attempt's replies are cut with nothing in them, so the question
+    carries three placeholder-and-continuation pairs as ``wire_after``. The
+    rerun opens on the bare question and is cancelled on its first call, or
+    fails without a write of its own. The question used to keep the discarded
+    pairs, and every later turn replayed them ahead of the marker -- bytes no
+    request after the rerun began was ever sent. The earlier turn's question
+    is no row of this turn and keeps its own pair.
+    """
+    rerun = [asyncio.CancelledError()] if rerun_ends == "cancelled" else _dead()
+    provider = _Recording(
+        [_cut(), *_answers("The first answer.")],
+        [_cut()] * _RECOVERY_BUDGET,
+        rerun,
+        _answers("The next answer."),
+    )
+    reader = _ReadsTheFile(dead_end_retries=1)
+    agent = _loop(tmp_path, provider, [reader])
+    await agent._process_message(_req("first?"), session_key="s1")
+    reader.agent = agent
+
+    await _broken_turn(agent)
+
+    assert provider.attempts_used == 3, "the earlier turn once, then the broken turn twice"
+    on_disk = reader.seen[-1][-1]
+    assert "wire_after" not in on_disk, "the rerun ran over a file still holding the discarded scaffolding"
+    earlier, question = _questions(agent)
+    assert [row["content"] for row in earlier["wire_after"]] == ["(empty)", OUTPUT_LIMIT_CONTINUATION]
+    assert "wire_after" not in question, "the discarded attempt's scaffolding stayed on the question"
+
+    await agent._process_message(_req("and now?"), session_key="s1")
+
+    sent = provider.requests[-1]
+    at = next(n for n, m in enumerate(sent) if m.get("role") == "user" and "who won?" in str(m.get("content")))
+    assert sent[at + 1]["role"] == "assistant"
+    assert str(sent[at + 1]["content"]).startswith("(turn "), "something was replayed between question and marker"
+
+
+@pytest.mark.asyncio
+async def test_the_reruns_own_scaffolding_stays_on_the_question(tmp_path):
+    """Only what the discarded attempt filed goes: the rerun's own pair, sent
+    before it was cancelled, is what the question keeps."""
+    provider = _Recording(
+        [_cut()] * _RECOVERY_BUDGET,
+        [_cut(), asyncio.CancelledError()],
+    )
+    agent = _loop(tmp_path, provider, [_Budgeted(dead_end_retries=1)])
+
+    await _broken_turn(agent)
+
+    [question] = _questions(agent)
+    assert [row["content"] for row in question["wire_after"]] == ["(empty)", OUTPUT_LIMIT_CONTINUATION]
