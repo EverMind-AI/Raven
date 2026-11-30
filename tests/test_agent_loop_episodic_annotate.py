@@ -739,6 +739,27 @@ class TestOneCallIsBounded:
 
         assert (capped, oversized) == (tail, False)
 
+    def test_replay_only_wire_forms_are_not_counted_against_the_annotator_budget(self) -> None:
+        """The annotator reads ``content``; ``wire_content`` and ``wire_after``
+        are the forms the model was sent, and counting them would cap a tail the
+        annotator never sees."""
+        from raven.agent.loop.turn_path import _first_turns_within
+
+        filler = "w" * 1_000_000
+        tail = [
+            {
+                "role": "user",
+                "content": "q0",
+                "wire_content": filler,
+                "wire_after": [{"role": "user", "content": filler}],
+            },
+            {"role": "assistant", "content": "a0"},
+        ]
+
+        capped, oversized = _first_turns_within(tail, 20_000)
+
+        assert (capped, oversized) == (tail, False)
+
     async def test_a_refused_oversized_turn_moves_the_cursor_past_it(self, tmp_path: Path, log_lines) -> None:
         """The one refusal the cursor absorbs, because retrying it is repeating it.
 

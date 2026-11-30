@@ -267,6 +267,20 @@ def _marker_failure(reason: str | None) -> str:
     return reason or "unknown error"
 
 
+def _display_tokens(message: dict[str, Any]) -> int:
+    """What one row costs the annotator, which reads the display form.
+
+    ``wire_content`` and ``wire_after`` are replay-only: the reader-facing body
+    is ``content``, so counting the forms the model was sent against this budget
+    would trim a tail the annotator never sees.
+    """
+    from raven.utils.wire import WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD
+
+    return estimate_message_tokens(
+        {key: value for key, value in message.items() if key not in (WIRE_CONTENT_FIELD, WIRE_AFTER_FIELD)}
+    )
+
+
 def _first_turns_within(messages: list[dict[str, Any]], budget: int) -> tuple[list[dict[str, Any]], bool]:
     """The leading whole turns of ``messages`` that fit in ``budget`` tokens.
 
@@ -296,9 +310,9 @@ def _first_turns_within(messages: list[dict[str, Any]], budget: int) -> tuple[li
                 return (messages[:cut], False) if cut else (messages[:i], True)
             cut = i
         if m.get("role") == "tool" and isinstance(m.get("content"), str):
-            spent += estimate_message_tokens({**m, "content": tool_result_view(m["content"])})
+            spent += _display_tokens({**m, "content": tool_result_view(m["content"])})
         else:
-            spent += estimate_message_tokens(m)
+            spent += _display_tokens(m)
     if spent <= budget:
         return messages, False
     return (messages[:cut], False) if cut else (messages, True)
