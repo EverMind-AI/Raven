@@ -2566,6 +2566,27 @@ class TestHealth:
         assert any(c.label == "server" and c.hint == "running" for c in h.checks)
         assert any(c.label == "embedding" and c.status == "ok" for c in h.checks)
 
+    async def test_a_report_without_llm_still_counts_it_built(self, tmp_path, monkeypatch):
+        """everos 1.6+ dropped ``capabilities.llm``: a server cannot boot
+        without one, so the field carried no information. A map that answered
+        without it must not read as a missing required role, nor as a server
+        too old to report capabilities at all."""
+        from raven_everos.health import CapabilityReport
+
+        self._patch(
+            monkeypatch,
+            configured=("llm", "embedding"),
+            report=CapabilityReport(
+                reachable=True,
+                capabilities={"embed": True, "rerank": True, "multimodal_llm": True, "parser": True},
+            ),
+        )
+        h = await _backend(tmp_path).health()
+
+        assert h.ready is True
+        assert any(c.label == "llm" and c.status == "ok" for c in h.checks)
+        assert not [c for c in h.checks if c.label == "llm" and c.hint == "not reported"]
+
     async def test_a_check_names_where_the_memories_are(self, tmp_path, monkeypatch):
         """ "Where are my memories" is answered here, so nobody has to read
         config.json by hand."""
@@ -2682,8 +2703,8 @@ class TestDeleteChangesTheSourceOfTruth:
             entry_id="ep_drop",
         )
         monkeypatch.setattr(
-            "everos.infra.persistence.lancedb.episode_repo.get_by_id",
-            AsyncMock(return_value=row),
+            "raven_everos.backend._derived_index_repositories",
+            lambda: SimpleNamespace(episode=SimpleNamespace(get_by_id=AsyncMock(return_value=row))),
         )
 
         assert await backend.delete("u1_ep_drop", kind="episode") is True
@@ -2699,8 +2720,8 @@ class TestDeleteChangesTheSourceOfTruth:
         """The one destructive operation EverOS's skill writer has, used as it
         is. A skill is a directory, not an entry in a log, so retiring it the
         way an episode is retired would leave it on disk and recallable."""
-        from everos.core.persistence import MemoryRoot
-        from everos.infra.persistence.markdown.mds import AgentSkillFrontmatter
+        from everos.infra.persistence import MemoryRoot
+        from everos.infra.persistence.markdown import AgentSkillFrontmatter
 
         self._root(tmp_path, monkeypatch)
         root = MemoryRoot.resolve()
@@ -2714,8 +2735,12 @@ class TestDeleteChangesTheSourceOfTruth:
         (skill_dir / "SKILL.md").write_text("body", encoding="utf-8")
         backend = _backend(SimpleNamespace())
         monkeypatch.setattr(
-            "everos.infra.persistence.lancedb.agent_skill_repo.get_by_id",
-            AsyncMock(return_value=SimpleNamespace(owner_id="a1", name="tokenizer edge cases")),
+            "raven_everos.backend._derived_index_repositories",
+            lambda: SimpleNamespace(
+                agent_skill=SimpleNamespace(
+                    get_by_id=AsyncMock(return_value=SimpleNamespace(owner_id="a1", name="tokenizer edge cases"))
+                )
+            ),
         )
 
         assert await backend.delete("a1_tokenizer", kind="agent_skill") is True
@@ -2725,11 +2750,98 @@ class TestDeleteChangesTheSourceOfTruth:
         self._root(tmp_path, monkeypatch)
         backend = _backend(SimpleNamespace())
         monkeypatch.setattr(
-            "everos.infra.persistence.lancedb.agent_skill_repo.get_by_id",
-            AsyncMock(return_value=None),
+            "raven_everos.backend._derived_index_repositories",
+            lambda: SimpleNamespace(agent_skill=SimpleNamespace(get_by_id=AsyncMock(return_value=None))),
         )
 
         assert await backend.delete("nope", kind="agent_skill") is False
+
+    async def test_a_real_index_row_drives_the_episode_delete(self, tmp_path, monkeypatch) -> None:
+        """The replacement for the removed ``episode_repo`` singleton, end to end.
+
+        The mocked tests above would pass against any callable; this one builds
+        the real everos index, indexes a row, and lets ``delete`` resolve it
+        through the same helper production uses before retiring it in md.
+        """
+        from everos.config.settings import load_settings
+        from everos.infra.persistence.records import Episode
+
+        root = self._root(tmp_path, monkeypatch)
+        path = self._episode_log(root)
+        load_settings.cache_clear()
+        from raven_everos import backend as mod
+
+        repos = mod._derived_index_repositories()
+        await repos.episode.upsert(
+            [
+                Episode(
+                    id="u1_ep_drop",
+                    entry_id="ep_drop",
+                    owner_id="u1",
+                    owner_type="user",
+                    timestamp=datetime(2026, 9, 15, tzinfo=timezone.utc),
+                    parent_id="mc1",
+                    sender_ids=["u1"],
+                    episode="drop me",
+                    episode_tokens="drop me",
+                    md_path=str(path.relative_to(root)),
+                    content_sha256="0" * 64,
+                )
+            ]
+        )
+
+        backend = _backend(SimpleNamespace())
+        assert await backend.delete("u1_ep_drop", kind="episode") is True
+
+        body = path.read_text(encoding="utf-8")
+        assert "deprecated_entries" in body and "ep_drop" in body
+
+    async def test_a_real_index_row_drives_the_skill_delete(self, tmp_path, monkeypatch) -> None:
+        """The same end-to-end path for ``agent_skill_repo``, whose singleton was
+        replaced by the derived index's ``agent_skill`` repository."""
+        from everos.config.settings import load_settings
+        from everos.infra.persistence import MemoryRoot
+        from everos.infra.persistence.markdown import AgentSkillFrontmatter
+        from everos.infra.persistence.records import AgentSkill
+
+        self._root(tmp_path, monkeypatch)
+        load_settings.cache_clear()
+        memory_root = MemoryRoot.resolve()
+        skill_dir = (
+            memory_root.agents_dir("default", "default")
+            / "a1"
+            / AgentSkillFrontmatter.SKILLS_CONTAINER_NAME
+            / AgentSkillFrontmatter.skill_dir_name("tokenizer edge cases")
+        )
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text("body", encoding="utf-8")
+
+        from raven_everos import backend as mod
+
+        repos = mod._derived_index_repositories()
+        await repos.agent_skill.upsert(
+            [
+                AgentSkill(
+                    id="a1_tokenizer edge cases",
+                    owner_id="a1",
+                    owner_type="agent",
+                    name="tokenizer edge cases",
+                    description="when tokenising",
+                    description_tokens="when tokenising",
+                    content="body",
+                    content_tokens="body",
+                    confidence=1.0,
+                    maturity_score=1.0,
+                    source_case_ids=[],
+                    md_path=str(skill_dir.relative_to(memory_root.root)),
+                    content_sha256="0" * 64,
+                )
+            ]
+        )
+
+        backend = _backend(SimpleNamespace())
+        assert await backend.delete("a1_tokenizer edge cases", kind="agent_skill") is True
+        assert not skill_dir.exists()
 
     async def test_an_id_nothing_matches_changes_no_file(self, tmp_path, monkeypatch) -> None:
         root = self._root(tmp_path, monkeypatch)
@@ -2737,8 +2849,8 @@ class TestDeleteChangesTheSourceOfTruth:
         before = path.read_text(encoding="utf-8")
         backend = _backend(SimpleNamespace())
         monkeypatch.setattr(
-            "everos.infra.persistence.lancedb.episode_repo.get_by_id",
-            AsyncMock(return_value=None),
+            "raven_everos.backend._derived_index_repositories",
+            lambda: SimpleNamespace(episode=SimpleNamespace(get_by_id=AsyncMock(return_value=None))),
         )
 
         assert await backend.delete("no-such-id", kind="episode") is False

@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import logging
 import mimetypes
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -106,6 +107,19 @@ def _content_item_for(ref: str) -> dict[str, Any]:
     return _content_item(path)
 
 
+def _build_multimodal_llm() -> Any:
+    """Build the ``[multimodal]`` LLM client, or raise when it is unconfigured.
+
+    everos 1.8 removed ``get_multimodal_llm_client``; the parser now takes the
+    client explicitly, so this adapter builds it from the same settings section
+    the removed singleton read.
+    """
+    from everos.component.llm import build_llm_provider, resolve_multimodal_config
+    from everos.config import load_settings
+
+    return build_llm_provider(resolve_multimodal_config(load_settings()))
+
+
 async def understand_files(paths: list[str]) -> list[dict[str, Any]]:
     """Parse each input to text via EverOS. Returns one dict per input:
     ``{"path", "name", "text"}`` on success or ``{"path", "name", "error"}``.
@@ -121,10 +135,9 @@ async def understand_files(paths: list[str]) -> list[dict[str, Any]]:
             parser API no longer matches the call made here.
     """
     try:
-        from everos.component.llm.client import (
-            LLMNotConfiguredError,
-            get_multimodal_llm_client,
-        )
+        from everos.component.llm import LLMNotConfiguredError
+        from everos.component.parser import build_raw_file
+        from everos.config import load_settings
         from everos.core.errors import MultimodalNotEnabledError, UnsupportedModalityError
         from everos.memory.extract.parser import (
             enrich_content_items,
@@ -137,12 +150,14 @@ async def understand_files(paths: list[str]) -> list[dict[str, Any]]:
 
     try:
         require_multimodal()
-        # Probe the client here even though the parser resolves its own: it
-        # does so per file, so an unconfigured deployment would otherwise
+        # Build the client once here: enrich_content_items takes the LLM
+        # explicitly now, and an unconfigured deployment would otherwise
         # report the same failure once per attachment.
-        get_multimodal_llm_client()
+        llm = _build_multimodal_llm()
     except (MultimodalNotEnabledError, LLMNotConfiguredError) as e:
         raise MultimodalUnavailableError(str(e)) from e
+
+    raw_file_builder = partial(build_raw_file, settings_source=load_settings)
 
     out: list[dict[str, Any]] = []
     for p in paths:
@@ -168,7 +183,7 @@ async def understand_files(paths: list[str]) -> list[dict[str, Any]]:
             # to this item and never aborts the rest of the batch. The broad
             # catch is intentional: this is a best-effort per-item enrichment,
             # not a place to surface bugs.
-            await enrich_content_items([item])
+            await enrich_content_items([item], llm=llm, raw_file_builder=raw_file_builder)
         except UnsupportedModalityError as e:
             out.append({"path": p, "name": name, "error": str(e)})
             continue

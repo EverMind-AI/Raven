@@ -27,7 +27,6 @@ Harness design (mirrors everos's own ``tests/e2e/conftest.py``):
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import time
 import uuid
@@ -52,35 +51,17 @@ except ImportError:  # python-dotenv absent — rely on real env vars only
     pass
 
 
-# everos module-level singletons that capture MemoryRoot / engine at first
-# use and survive across tests; null them so each test rebuilds against
-# its own ``EVEROS_MEMORY__ROOT``. Mirrors everos tests/e2e/conftest.py.
-_MEMORIZE_SINGLETONS: tuple[str, ...] = (
-    "_episode_writer",
-    "_prompt_loader",
-    "_user_pipeline",
-    "_agent_pipeline",
-    "_ome_engine",
-)
-_STRATEGY_SINGLETONS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("everos.memory.strategies.extract_atomic_facts", ("_writer",)),
-    ("everos.memory.strategies.extract_foresight", ("_writer",)),
-    ("everos.memory.strategies.extract_user_profile", ("_writer", "_reader")),
-    ("everos.memory.strategies.extract_agent_case", ("_writer",)),
-    ("everos.memory.strategies.extract_agent_skill", ("_writer", "_reader")),
-)
-
-
 def _reset_everos_singletons(monkeypatch: pytest.MonkeyPatch) -> None:
-    svc = importlib.import_module("everos.service.memorize")
-    for attr in _MEMORIZE_SINGLETONS:
-        monkeypatch.setattr(svc, attr, None, raising=False)
-    client_mod = importlib.import_module("everos.component.llm.client")
-    monkeypatch.setattr(client_mod, "_llm_client", None, raising=False)
-    for mod_name, attrs in _STRATEGY_SINGLETONS:
-        mod = importlib.import_module(mod_name)
-        for attr in attrs:
-            monkeypatch.setattr(mod, attr, None, raising=False)
+    """Drop everos's process-level settings cache for the per-test root.
+
+    everos 1.8 keeps its writers, pipelines and OME engine on the application
+    object it builds, not in module-level singletons, so there is nothing left
+    to null per module. The settings cache is the one process-level value that
+    still has to follow ``EVEROS_ROOT``.
+    """
+    from everos.config.settings import load_settings
+
+    load_settings.cache_clear()
 
 
 def _missing_runtime_config(settings: Any) -> list[str]:
@@ -180,16 +161,16 @@ def pipeline_drain() -> Any:
     """
 
     async def _wait(*, deadline_seconds: float = 180.0, interval: float = 0.5) -> None:
-        from everos.infra.persistence.sqlite import md_change_state_repo
-        from everos.service.memorize import _get_engine
+        from everos.config.settings import load_settings
+        from everos.infra.persistence import MemoryRoot
+        from everos.infra.persistence.sqlite import SqliteDatabase, SqliteRepos
 
-        engine = _get_engine()
+        repos = SqliteRepos.over(SqliteDatabase(MemoryRoot.resolve(), load_settings().sqlite))
         async with asyncio.timeout(deadline_seconds):
             while True:
-                if await engine.wait_idle(timeout=0.5):
-                    summary = await md_change_state_repo.queue_summary()
-                    if summary.pending == 0:
-                        return
+                summary = await repos.md_change_state.queue_summary()
+                if summary.pending == 0:
+                    return
                 await asyncio.sleep(interval)
 
     return _wait

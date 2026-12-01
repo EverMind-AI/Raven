@@ -18,7 +18,6 @@ members = [
 ]
 constraints = [
     { name = "aiohttp", specifier = ">=3.13.4" },
-    { name = "everalgo-boundary", specifier = "<0.3" },
     { name = "pip", specifier = ">=26.1.2" },
     { name = "pyjwt", specifier = ">=2.13.0" },
     { name = "python-dotenv", specifier = ">=1.2.2" },
@@ -989,88 +988,89 @@ wheels = [
 
 [[package]]
 name = "everalgo-agent-memory"
-version = "0.4.0"
+version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asgiref" },
     { name = "everalgo-boundary" },
     { name = "everalgo-clustering" },
     { name = "everalgo-core" },
+    { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a9/d1/c8f4eba92d3d9fbdcbfae9eccf887650a22ae92b16a5b791b0feaf07f8dc/everalgo_agent_memory-0.4.0.tar.gz", hash = "sha256:58364d4c78b39b91d1eb93489c7d37fa9343e696987ac0c21631a8bb1099ec57", size = 86143, upload-time = "2026-07-30T07:10:30.002Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9c/da/04d7b43f239a07633938ba6cf19dfaa699c236e4e5506865326221bba628/everalgo_agent_memory-0.6.0.tar.gz", hash = "sha256:f9bbe03abe320381d86c12d9f1b34154ce52b8876dd42db0437087e34eec4157", size = 116436, upload-time = "2026-11-13T07:23:44.386Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5e/7c/98632538a43a1b9a14310e95dd3400c1768b0a15b89072a49ce87e06ba46/everalgo_agent_memory-0.4.0-py3-none-any.whl", hash = "sha256:9b11d066a620df8cc3e6d2fa6cd088c44d9aa32eef30bc55b3c8e792efee6b4b", size = 62380, upload-time = "2026-07-30T07:10:29.105Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/be/ac52b4332afe43745b23c02eac9be5f052e8eea2b074f8b55a48c86796f3/everalgo_agent_memory-0.6.0-py3-none-any.whl", hash = "sha256:d9495460df86a2ea6949208b158489338f627e279ac00f39f2876c3d255aded3", size = 68654, upload-time = "2026-11-13T07:23:43.307Z" },
 ]
 
 [[package]]
 name = "everalgo-boundary"
-version = "0.2.1"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asgiref" },
     { name = "everalgo-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/49/6e/3c60e7c253948e42906108bff3f8227733804801c3ea96e04f7895366686/everalgo_boundary-0.2.1.tar.gz", hash = "sha256:23a93bb36b06251e5a85765f68640c55bcfe0f1faf8b025e44ef8857a5ce36f9", size = 21946, upload-time = "2026-06-15T06:14:36.962Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8d/c5/c106cb35695dad0b45c8be931d85dc5f65313d9dc7331bd4b4c629c6e711/everalgo_boundary-0.5.0.tar.gz", hash = "sha256:7756eb0adcc410e5129226176cbabfe80160a0295c66a4923800c12ccea824d2", size = 54623, upload-time = "2026-11-12T16:09:01.131Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/73/6f/6cb00d36ee007360ac0e2e62c44da782ef881f0f5def9f9d5a64142d88fb/everalgo_boundary-0.2.1-py3-none-any.whl", hash = "sha256:95ac8982291041b5641b13c915790ef20cca8c44018c2001ff608b13c7ae6b8d", size = 17192, upload-time = "2026-06-15T06:14:35.921Z" },
+    { url = "https://files.pythonhosted.org/packages/18/46/b4587f3b1c23ee9bd48bf270731b5846142f1785ea07046194e7d24a23ca/everalgo_boundary-0.5.0-py3-none-any.whl", hash = "sha256:808bfe861baadaa2dbb10b6504538795183bd6e5c253c02964df2daafb478b23", size = 37025, upload-time = "2026-11-12T16:09:00.101Z" },
 ]
 
 [[package]]
 name = "everalgo-clustering"
-version = "0.2.1"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "asgiref" },
     { name = "everalgo-core" },
     { name = "numpy" },
+    { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8b/65/7be2e83566546a1e6eae1ff78aaff5aa30c0b2a230dc38a27b7c3d87eada/everalgo_clustering-0.2.1.tar.gz", hash = "sha256:30fd973f68520e778d3d1bd659198c59f49cf602e9c24b3962297d7c8293ab7e", size = 13446, upload-time = "2026-06-15T06:14:56.047Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f2/90/4b45c0945ffc332b8f6d2519bf699d8e7d3aee1ad1ee7d6a39b485ce65bc/everalgo_clustering-0.3.0.tar.gz", hash = "sha256:469da2012852ee82fd1a686cc77804a392ea98fab2749dde3fce721a49054a14", size = 19257, upload-time = "2026-11-13T07:19:20.723Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3c/41/76a14d1aa18a164eef0dd25b8fe43b2aca7a606c33c6af58ec9806a13762/everalgo_clustering-0.2.1-py3-none-any.whl", hash = "sha256:40d2e42dd6472a36126b012df5be0855ea1a921503c86329fdd5d902f28abc04", size = 12085, upload-time = "2026-06-15T06:14:55.224Z" },
+    { url = "https://files.pythonhosted.org/packages/32/c0/64376c31278694c97c44afb2e09f6df9390ca768136df2cc63665b793e47/everalgo_clustering-0.3.0-py3-none-any.whl", hash = "sha256:9be48a9c227c32d716c11710323c5b5fcae7d6725093911ac715dd262f788257", size = 14429, upload-time = "2026-11-13T07:19:19.845Z" },
 ]
 
 [[package]]
 name = "everalgo-core"
-version = "0.3.0"
+version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "openai" },
+    { name = "httpx" },
     { name = "pydantic" },
     { name = "tiktoken" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/53/d7/395c0504b426bf25cd9af60d5bab8f9c3131a6dee53a16b2a5a6a477b6c8/everalgo_core-0.3.0.tar.gz", hash = "sha256:cd91204a336ad459ae1c03eda97cdb0575534b675523cb775188debacc8f241b", size = 54469, upload-time = "2026-06-16T06:30:06.801Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/87/34/9cd6b3cd545afa43e92b631ddd83d1d21017a4029174b0f78e61d98cf658/everalgo_core-0.7.0.tar.gz", hash = "sha256:904bea3106ad91ccde1f1a518634a75d5cef1bbe2fee04d70eb566b011534749", size = 88162, upload-time = "2026-11-12T16:08:03.013Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2b/5d/ad60747004d873b23443412a74449b39640f08c4f6548fd4442641c3ff17/everalgo_core-0.3.0-py3-none-any.whl", hash = "sha256:5a25b784a2d24e28a762fee5751174a68c2eda168c353c33740ca3183069c02b", size = 44118, upload-time = "2026-06-16T06:30:05.678Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/f5/56e0861f337f4a4f791a4dfc16dce425d11e26d32351c88b3760784307c9/everalgo_core-0.7.0-py3-none-any.whl", hash = "sha256:25318f63af9781d0f345831b5b7c061a6852db82b2911d92d053a558b8746909", size = 59268, upload-time = "2026-11-12T16:08:01.861Z" },
 ]
 
 [[package]]
 name = "everalgo-knowledge"
-version = "0.1.1"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asgiref" },
     { name = "everalgo-core" },
     { name = "everalgo-parser" },
-    { name = "tiktoken" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0a/4f/e18401ef276536bce0f30dca8dd358450f5eb38cb8fee7a85e6d7d80bc0a/everalgo_knowledge-0.1.1.tar.gz", hash = "sha256:64bcf2c88a4507a3bf704d7c7813956ede55a4575cf63424786f1fa65f4b3200", size = 50172, upload-time = "2026-06-16T06:54:52.969Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1d/18/22ad3c415b40cee8b1f53f9d799fffc380b357729080c285a450eaa22470/everalgo_knowledge-0.3.0.tar.gz", hash = "sha256:6d2df8d6105af485b1deddafd19674267608748951a54f0eb16f1b6322706204", size = 73746, upload-time = "2026-11-13T07:20:15.597Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0a/8d/3f860b72987f2028facf51733e8e3d85d722808136ea3dd1314bf462b7bd/everalgo_knowledge-0.1.1-py3-none-any.whl", hash = "sha256:6aa6fc70a65e75f380e4997dc58b69d8f5da7effcf5c4fbcdebd7fe58ca01a36", size = 34318, upload-time = "2026-06-16T06:54:51.911Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/3a/de0d09c4ba8cb42c040d48cd9569130ca5c052398a5b7286db4a5ee403e0/everalgo_knowledge-0.3.0-py3-none-any.whl", hash = "sha256:3519a2acbe63f21fd9e2b88baae15e6aa84e88864c6036d4c39bf6f51c65b992", size = 41757, upload-time = "2026-11-13T07:20:14.139Z" },
 ]
 
 [[package]]
 name = "everalgo-parser"
-version = "0.2.1"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asgiref" },
     { name = "beautifulsoup4" },
     { name = "everalgo-core" },
-    { name = "httpx" },
     { name = "pillow" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/26/14/2f54d4c108ad5b5be1ac0efb7ada9b2ee2cc1802018d9141ffc7fea939e4/everalgo_parser-0.2.1.tar.gz", hash = "sha256:5fec4d4c5743514a2cdbf756a34bc6ef987ea7503082768a8d6d764032a78992", size = 686233, upload-time = "2026-06-15T06:15:13.175Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8c/d4/1d4b16786b865f158e962a802e00f3992fc31ad81ff86173f9cdbc8143a0/everalgo_parser-0.3.0.tar.gz", hash = "sha256:cac8d920c171d94a410d0120330d7804942e9d79a8720389d99e16ed66137904", size = 696548, upload-time = "2026-11-13T07:18:16.655Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3f/6d/0a79a847e48d4417846916229ad90b0f13e7d348f31c84af30f31a7e0607/everalgo_parser-0.2.1-py3-none-any.whl", hash = "sha256:3876c898d835e2ae4e3bd7f2f61585de9ff84c13da54f7bbd658f795f8df007f", size = 30954, upload-time = "2026-06-15T06:15:12.102Z" },
+    { url = "https://files.pythonhosted.org/packages/13/35/73f78957fd2e53ad3a58d7707605708796f43689ec6a31123f6e426141de/everalgo_parser-0.3.0-py3-none-any.whl", hash = "sha256:0855618754e701f08ae8afb21abac359cb71d4233e681f0397df23caac076e3a", size = 34279, upload-time = "2026-11-13T07:18:15.622Z" },
 ]
 
 [package.optional-dependencies]
@@ -1080,20 +1080,21 @@ svg = [
 
 [[package]]
 name = "everalgo-rank"
-version = "0.4.1"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asgiref" },
     { name = "everalgo-core" },
+    { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4e/1d/138ca9dd92e916e840f2b00e9ce4fe2f06aba49bf0b2412bb1cdefe295af/everalgo_rank-0.4.1.tar.gz", hash = "sha256:0c4c0e72f11530ac2bcc7bca3aa1eaecbee1b5667811fd88ea15c12a1fb7cf19", size = 56960, upload-time = "2026-06-24T02:53:33.106Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/16/69/9a762bb81b5fd0b7f71b3d50ef19b6a494181482d6431857b26afd1fb281/everalgo_rank-0.5.0.tar.gz", hash = "sha256:9cbcba6125192ce9730d044a2acbc294df1dc38267b97639944926d695e1325f", size = 80533, upload-time = "2026-11-13T07:21:39.52Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bb/1c/5e829ef1176a3e5d030b4a34ff5a0475dcc480d30fdcad7055d48b003e1e/everalgo_rank-0.4.1-py3-none-any.whl", hash = "sha256:675a8189d9ae3824c76d21d9bc409e0c62a3fc73023d02747bcff0b3982a2c92", size = 43021, upload-time = "2026-06-24T02:53:31.475Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/b7/60f65f078b709700b0e0538117512e89e0b3e2352dc34e18b9204c6e5397/everalgo_rank-0.5.0-py3-none-any.whl", hash = "sha256:5322bcf1f98f222d44f5c3c1958b83b5a158dc26ab4f3831ed17ee0a26525323", size = 52338, upload-time = "2026-11-13T07:21:38.432Z" },
 ]
 
 [[package]]
 name = "everalgo-user-memory"
-version = "0.4.0"
+version = "0.10.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asgiref" },
@@ -1101,14 +1102,14 @@ dependencies = [
     { name = "everalgo-core" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/50/dc/e28a9901c13b5399ebba2033fca4e152206528d20b1b8168d53ccf6a6da0/everalgo_user_memory-0.4.0.tar.gz", hash = "sha256:68dca5d49a8586caa734f862ae64ad63178f32c6b9d10341ba69c0a2f58b43b9", size = 74997, upload-time = "2026-07-30T07:02:34.204Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/17/50/37988d354f3b2efe14b71c19a0f7f1e7839c77fe9411d4112e6a3619f963/everalgo_user_memory-0.10.1.tar.gz", hash = "sha256:75ad0e4ddc847cf0e08e2e32b5cfa54b71d9163a5a8a488e52e630d7bc2efd96", size = 298593, upload-time = "2026-11-20T06:47:52.516Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cf/ba/5c7e65281efae449b01b92f37181c39445f763a31b32f798da740413f17a/everalgo_user_memory-0.4.0-py3-none-any.whl", hash = "sha256:a40cc3ba8aa8062942572ed50e3434887fbb9e73e31d31885124506534d9dc3e", size = 65307, upload-time = "2026-07-30T07:02:33.263Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/a9/a723fd270f484a5a302c369d84ffe60e0b90433eac5df00cdbebb1ae3f49/everalgo_user_memory-0.10.1-py3-none-any.whl", hash = "sha256:e81b536a3c4356f9cca99714580bcf1ae61a902d0d1f7192b3465d0cec5d0d0a", size = 144409, upload-time = "2026-11-20T06:47:50.681Z" },
 ]
 
 [[package]]
 name = "everos"
-version = "1.4.2"
+version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiosqlite" },
@@ -1121,6 +1122,7 @@ dependencies = [
     { name = "everalgo-clustering" },
     { name = "everalgo-core" },
     { name = "everalgo-knowledge" },
+    { name = "everalgo-parser" },
     { name = "everalgo-rank" },
     { name = "everalgo-user-memory" },
     { name = "fastapi" },
@@ -1144,9 +1146,9 @@ dependencies = [
     { name = "watchdog" },
     { name = "watchfiles" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ed/6d/34f2a5b0620ab7654e550c13b36acf28c69ba60e8b534eca2a14209a0d0a/everos-1.4.2.tar.gz", hash = "sha256:d032fba2a09aece98ebf1ba81449af46dd2031277c07bf4cc9253134ffc4b5ba", size = 1931163, upload-time = "2026-10-14T13:42:45.685Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/39/1c/9d5b7ecd00dffac01be7bd4905e8fb9e2628fd72182a1a5caf06383f624d/everos-1.8.0.tar.gz", hash = "sha256:e8d5a5ffca4cc72edfbc13bcc75b982292b14fcb5ce571880716ac68a0271ae0", size = 2639738, upload-time = "2026-11-25T11:59:45.16Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bb/11/8b303ea6e97d97929142fa26df5dcc145b725b571208142e7f4012bdd003/everos-1.4.2-py3-none-any.whl", hash = "sha256:1c55e43a73e117bad78106b3fbd501ef2330b3d0921351c64395621fe6e4a05d", size = 703787, upload-time = "2026-10-14T13:42:43.958Z" },
+    { url = "https://files.pythonhosted.org/packages/92/23/64f6276256b315ca6f47c07ece3f7f513758b25230146fe9370dfd02e799/everos-1.8.0-py3-none-any.whl", hash = "sha256:7dbd6913cb37f40daf897e550daa6f301aabc55c655b4c15cf166e3e8b8c8ad9", size = 2685106, upload-time = "2026-11-25T11:59:43.553Z" },
 ]
 
 [package.optional-dependencies]
@@ -1171,7 +1173,7 @@ requires-dist = [
 
 [[package]]
 name = "everos-memory"
-version = "1.4.2"
+version = "1.8.0"
 source = { editable = "plugins-dist/everos-memory" }
 dependencies = [
     { name = "everos", extra = ["multimodal"] },
@@ -1183,7 +1185,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "everos", extras = ["multimodal"], specifier = "==1.4.2" },
+    { name = "everos", extras = ["multimodal"], specifier = "==1.8.0" },
     { name = "httpx", specifier = ">=0.28.0,<1.0.0" },
     { name = "loguru", specifier = ">=0.7.3,<1.0.0" },
     { name = "raven", editable = "." },

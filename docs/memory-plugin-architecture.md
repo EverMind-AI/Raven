@@ -320,18 +320,22 @@ imported.
 
 ## 7. EverOS version pinning & upgrade SOP
 
-### 7.1 Exact pin is mandatory **[DONE: `everos[multimodal]==1.4.2`]**
+### 7.1 Exact pin is mandatory **[DONE: `everos[multimodal]==1.8.0`]**
 
 The adapter is written against EverOS **internal** APIs, not a stable
 public surface:
 
-- `everos.service.search.search`, `everos.service.memorize.memorize`
+- `everos.service.memory.MemoryService` (`add` / `flush` / `search` / `get`)
 - `everos.memory.search.dto.SearchRequest`
 - `everos.entrypoints.api.app.create_app` (embedded lifespan)
-- `everos.memory.extract.parser`, `everos.component.llm.client`
-- `everos.config.load_settings`; and for drain in tests/scripts:
-  `everos.service.memorize._get_engine`,
-  `everos.infra.persistence.sqlite.md_change_state_repo`
+- `everos.memory.extract.parser` and `everos.component.parser`
+  (the multimodal parse entry points), `everos.component.llm`
+  (`resolve_multimodal_config` / `build_llm_provider`)
+- `everos.infra.persistence` (`MemoryRoot`,
+  `factories.build_derived_index`) plus its `lancedb` / `markdown` /
+  `sqlite` facades for the repositories, writers and drain state
+- `everos.entrypoints.cli.commands.init` (the shipped config templates)
+- `everos.config.load_settings`
 
 Any release — even a patch — can move these symbols. Therefore EverOS
 is pinned to an exact version (`==X.Y.Z`), not a range: upgrades are
@@ -348,12 +352,12 @@ Single pin: EverOS is pinned in **one** place, the plugin's own
    (`~/.everos/.index/` sqlite + lancedb) changed.
 1. **Bump the pin (uv only — never hand-edit pyproject/lock)**:
    ```bash
-   uv add --package everos-memory 'everos[multimodal]==1.4.2' && uv sync
+   uv add --package everos-memory 'everos[multimodal]==1.8.0' && uv sync
    ```
    Always keep the `[multimodal]` extra. Skip `1.2.0`: it shipped a
    path-traversal regression fixed in `1.2.1`.
 2. **Adapt the adapter** if symbols/signatures changed — only
-   `raven/plugin/memory/everos/`. Re-check version assumptions
+   `plugins-dist/everos-memory/raven_everos/`. Re-check version assumptions
    written in adapter comments.
 3. **Test (all three layers)**:
    ```bash

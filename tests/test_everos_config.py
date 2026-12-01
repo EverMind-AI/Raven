@@ -660,7 +660,7 @@ class TestTheEnvironmentEverosCanActuallyLoad:
     def _root(self, tmp_path):
         import shutil
 
-        from everos.entrypoints.cli.commands.init_cmd import _EVEROS_TEMPLATE
+        from everos.entrypoints.cli.commands.init import _EVEROS_TEMPLATE
 
         root = tmp_path / "everos"
         root.mkdir()
