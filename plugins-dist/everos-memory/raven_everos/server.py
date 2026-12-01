@@ -94,7 +94,7 @@ def _probe_health(base_url: str) -> bool:
     return probe_health(base_url) is ProbeVerdict.OK
 
 
-def _speaks_our_api(base_url: str) -> bool:
+def _speaks_our_api(base_url: str) -> bool | None:
     """Whether the server on ``base_url`` serves the prefix our client uses.
 
     ``/health`` answers on every EverOS version, so it proves the port is alive
@@ -105,13 +105,17 @@ def _speaks_our_api(base_url: str) -> bool:
 
     Probed with a deliberately empty body: a served route rejects that with 422
     (or 400), a missing one answers 404. Either way no memory is written.
+    Returns ``None`` on timeout or transport error so callers do not mistake an
+    unresponsive server for an outdated one.
     """
     import httpx
 
     try:
         r = httpx.post(f"{base_url}{_API_PROBE_PATH}", json={}, timeout=3.0)
-    except Exception:  # noqa: BLE001 — an unreachable server is handled by the health probe
-        return False
+    except (httpx.TimeoutException, httpx.TransportError):
+        return None
+    except Exception:  # noqa: BLE001 — unexpected probe failure is transient, not proof of 404
+        return None
     return r.status_code != 404
 
 
@@ -1106,13 +1110,19 @@ async def ensure_everos_server(
     for.
     """
     if await asyncio.to_thread(_probe_health, base_url):
-        if not await asyncio.to_thread(_speaks_our_api, base_url):
+        speaks_api = await asyncio.to_thread(_speaks_our_api, base_url)
+        if speaks_api is False:
             # Alive, ours by address, and unable to serve us. Adopting it is what
             # makes the failure silent, so refuse instead and say which port.
             raise RuntimeError(
                 f"an EverOS server is running at {base_url} but does not serve "
                 f"{_API_PROBE_PATH}, so it is too old for this raven. Stop it and let "
                 f"raven start its own, or upgrade that server to match."
+            )
+        if speaks_api is None:
+            raise EverosStillStartingError(
+                f"EverOS server at {base_url} answered /health but timed out or failed "
+                f"on {_API_PROBE_PATH} probe."
             )
         from raven_everos.config import everos_root
 

@@ -1830,6 +1830,17 @@ class TestWriteBudgetFollowsTheCaller:
         assert await b.store("s", [{"role": "user", "content": "x"}]) is False
         assert b._state is ServiceState.READY
 
+    async def test_empty_timeout_error_logs_type_name(self) -> None:
+        adapter = MagicMock()
+        adapter.search = AsyncMock(side_effect=asyncio.TimeoutError())
+        b = self._backend(adapter)
+
+        assert await b.recall("hello", user_id="default", top_k=5) == []
+        args = b._logger.warning.call_args.args
+        formatted = args[0] % args[1:]
+        assert "(TimeoutError)" in formatted
+        assert "()" not in formatted
+
 
 class TestNotReadyStoresAllReportFalseTheSameWay:
     """The backend no longer keeps its own dropped-write count (that

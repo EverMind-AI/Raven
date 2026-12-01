@@ -397,6 +397,43 @@ class TestHttpAdapterMemorize:
                 ],
             )
 
+    async def test_chunks_over_500_messages_then_flushes(self, mock, http_client) -> None:
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        msgs = [
+            {"sender_id": "alice", "role": "user", "timestamp": i, "content": f"m{i}"}
+            for i in range(651)
+        ]
+        await adapter.memorize("session-big", msgs, is_final=True, app_id="app-1", project_id="proj-1")
+
+        paths = [r.url.path for r in mock.requests]
+        assert paths == [
+            "/api/v2/memory/add",
+            "/api/v2/memory/add",
+            "/api/v2/memory/flush",
+        ]
+        chunk1 = json.loads(mock.requests[0].content.decode())
+        chunk2 = json.loads(mock.requests[1].content.decode())
+        flush = json.loads(mock.requests[2].content.decode())
+        assert len(chunk1["messages"]) == 500
+        assert len(chunk2["messages"]) == 151
+        assert chunk1["messages"] + chunk2["messages"] == msgs
+        assert chunk1["session_id"] == chunk2["session_id"] == flush["session_id"] == "session-big"
+        assert chunk1["app_id"] == chunk2["app_id"] == flush["app_id"] == "app-1"
+        assert chunk1["project_id"] == chunk2["project_id"] == flush["project_id"] == "proj-1"
+
+    async def test_500_messages_stays_single_add_request(self, mock, http_client) -> None:
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        msgs = [
+            {"sender_id": "alice", "role": "user", "timestamp": i, "content": f"m{i}"}
+            for i in range(500)
+        ]
+        await adapter.memorize("session-500", msgs)
+
+        assert [r.url.path for r in mock.requests] == ["/api/v2/memory/add"]
+        body = json.loads(mock.requests[0].content.decode())
+        assert len(body["messages"]) == 500
+        assert body["messages"] == msgs
+
 
 class TestHttpAdapterLifecycle:
     async def test_aclose_idempotent(self) -> None:
