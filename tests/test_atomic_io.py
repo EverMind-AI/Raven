@@ -590,16 +590,89 @@ class TestAtomicReadRetry:
         monkeypatch.setattr(atomic_io, "file_lock", fail_if_locked)
         assert atomic_read_text(path) == '{"snapshot": 1}'
 
-    def test_locked_normalizes_path_case_for_reentrancy(self, tmp_path: Path):
-        """Mixed-case spellings of the same store path share the in-thread _held key."""
+    def test_locked_normalizes_path_case_for_reentrancy(self, tmp_path: Path, monkeypatch):
+        """Mixed-case spellings of the same store path share the in-thread _held key.
+
+        ``os.path.normcase`` is an identity on POSIX, so the Windows semantics are
+        emulated here; a key built without it (``str(lock_path)`` or a bare
+        ``abspath``) then diverges on every platform instead of only on Windows.
+        """
         import raven.utils.atomic_io as atomic_io
+
+        def windows_normcase(path: str) -> str:
+            return path.replace("/", "\\").lower()
+
+        monkeypatch.setattr(os.path, "normcase", windows_normcase)
 
         upper_path = tmp_path / "STORE.JSON"
         mixed_path = tmp_path / "store.json"
-        expected_key = os.path.normcase(os.path.abspath(upper_path.parent / ".lock" / (upper_path.name + ".lock")))
+        expected_key = windows_normcase(
+            os.path.abspath(upper_path.parent / ".lock" / (upper_path.name + ".lock"))
+        )
+        locks_taken: list[str] = []
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def counted_file_lock(lock_path):
+            locks_taken.append(str(lock_path))
+            yield
+
+        monkeypatch.setattr(atomic_io, "file_lock", counted_file_lock)
+
         with atomic_io._locked(upper_path):
             held = getattr(atomic_io._held, "paths", set())
             assert expected_key in held
-            if os.path.normcase("A") == os.path.normcase("a"):
-                mixed_key = os.path.normcase(os.path.abspath(mixed_path.parent / ".lock" / (mixed_path.name + ".lock")))
-                assert mixed_key in held
+            with atomic_io._locked(mixed_path):
+                assert len(locks_taken) == 1
+
+        assert len(locks_taken) == 1
+
+
+class TestSameProcessLockSerialization:
+    def test_locked_serializes_same_process_threads(self, tmp_path: Path, monkeypatch):
+        """The per-path RLock keeps same-process threads from overlapping.
+
+        The cross-process ``file_lock`` is neutralized so only the in-process guard
+        can serialize the two threads; on Linux separate flock handles happen to
+        serialize too, so the RLock's own effect must be isolated to observe it.
+        """
+        import threading
+        from contextlib import contextmanager
+
+        import raven.utils.atomic_io as atomic_io
+
+        path = tmp_path / "store.json"
+
+        @contextmanager
+        def unlocked(_path):
+            yield
+
+        monkeypatch.setattr(atomic_io, "file_lock", unlocked)
+
+        first_entered = threading.Event()
+        release_first = threading.Event()
+        second_entered = threading.Event()
+
+        def first() -> None:
+            with atomic_io._locked(path):
+                first_entered.set()
+                release_first.wait(5)
+
+        def second() -> None:
+            first_entered.wait(5)
+            with atomic_io._locked(path):
+                second_entered.set()
+
+        first_thread = threading.Thread(target=first)
+        second_thread = threading.Thread(target=second)
+        first_thread.start()
+        assert first_entered.wait(5)
+        second_thread.start()
+        assert not second_entered.wait(0.5)
+        release_first.set()
+        assert second_entered.wait(5)
+        first_thread.join(5)
+        second_thread.join(5)
+        assert not first_thread.is_alive()
+        assert not second_thread.is_alive()
