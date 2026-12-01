@@ -425,7 +425,7 @@ async def test_project_list_inspect_and_open_follow_project_boundary(
     listed = await skills_manage({"action": "project_list", "project_dir": str(sub)}, agent_loop_factory=factory)
     SkillsManageResult.model_validate(listed)
     assert listed["project_dir"] == str(sub.resolve())
-    assert listed["boundary"] == str(repo.resolve())
+    assert "boundary" not in listed and "roots" not in listed
     assert listed["project_skills_enabled"] is True
     assert [(s["name"], s["blocked"], s["source"]) for s in listed["project_skills"]] == [
         ("alpha-skill", False, "project"),
@@ -504,7 +504,7 @@ async def test_project_list_without_a_loop_reads_the_config_workspace(
 
     listed = await skills_manage({"action": "project_list", "project_dir": str(repo)}, agent_loop_factory=lambda: None)
     SkillsManageResult.model_validate(listed)
-    assert listed["boundary"] == str(repo.resolve())
+    assert listed["project_dir"] == str(repo.resolve())
     assert [s["name"] for s in listed["project_skills"]] == ["alpha-skill"]
     assert listed["project_skills_enabled"] is False
 

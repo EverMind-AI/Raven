@@ -58,8 +58,6 @@ function setup(data: SettingsSnapshot = snap(), over: Partial<SkillsToolsSource>
       calls.push(['projectSkills', projectDir])
       return {
         projectDir,
-        boundary: projectDir,
-        roots: [`${projectDir}/.agents/skills`],
         enabled: true,
         skills: [
           {

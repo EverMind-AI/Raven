@@ -7249,6 +7249,19 @@ class ShellExecResult(_Strict):
     stderr: str
 
 
+class ProjectSkillRow(_Strict):
+    """One project skill `project_list` found under the chosen folder."""
+
+    name: str
+    description: str = ""
+    source: str = "project"
+    path: str = ""
+    always: bool = False
+    hub: bool = False
+    hub_id: str = ""
+    blocked: bool = False
+
+
 class SkillsManageParams(_Strict):
     action: str = Field(
         ...,
@@ -7279,12 +7292,10 @@ class SkillsManageResult(_Strict):
     blocked: bool | None = Field(default=None, description="`block`/`unblock`: the state that was written.")
     blocklist: list[str] | None = Field(default=None, description="`block`/`unblock`: the list after the write.")
     project_dir: str | None = Field(default=None, description="`project_list`: resolved project directory.")
-    boundary: str | None = Field(default=None, description="`project_list`: resolved git root or project boundary.")
-    roots: list[str] | None = Field(default=None, description="`project_list`: discovered `.agents/skills` roots.")
     project_skills_enabled: bool | None = Field(
         default=None, description="`project_list`: whether `skillForge.projectSkills.enabled` is currently on."
     )
-    project_skills: list[dict[str, JsonValue]] | None = Field(
+    project_skills: list[ProjectSkillRow] | None = Field(
         default=None, description="`project_list`: discovered project skill rows."
     )
 

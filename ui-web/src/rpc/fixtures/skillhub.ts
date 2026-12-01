@@ -124,8 +124,6 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
           ]
           return {
             project_dir: dir,
-            boundary: dir,
-            roots: [`${dir}/.agents/skills`],
             project_skills_enabled: true,
             project_skills: projectSkills,
           }

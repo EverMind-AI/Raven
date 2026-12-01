@@ -870,6 +870,38 @@ export interface PlugLedger {
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "ProjectSkillRow".
+ */
+export interface ProjectSkillRow {
+  name: string;
+  /**
+   * Frontmatter description, clipped to 200 characters.
+   */
+  description?: string;
+  /**
+   * Always `project`; kept so a row reads like the registry's.
+   */
+  source?: string;
+  /**
+   * The skill's `SKILL.md` on disk.
+   */
+  path?: string;
+  /**
+   * Always false: project skills are never injected.
+   */
+  always?: boolean;
+  /**
+   * Always false: a project skill is not hub-installed.
+   */
+  hub?: boolean;
+  hub_id?: string;
+  /**
+   * Whether `skillForge.blocklist` matches this name.
+   */
+  blocked?: boolean;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "SkillhubItem".
  */
 export interface SkillhubItem {
@@ -8671,25 +8703,13 @@ export interface SkillsManageResult {
    */
   project_dir?: string | null;
   /**
-   * `project_list`: resolved git root or project boundary.
-   */
-  boundary?: string | null;
-  /**
-   * `project_list`: discovered `.agents/skills` roots.
-   */
-  roots?: string[] | null;
-  /**
    * `project_list`: whether `skillForge.projectSkills.enabled` is currently on.
    */
   project_skills_enabled?: boolean | null;
   /**
    * `project_list`: discovered project skill rows.
    */
-  project_skills?:
-    | {
-        [k: string]: JsonValue;
-      }[]
-    | null;
+  project_skills?: ProjectSkillRow[] | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

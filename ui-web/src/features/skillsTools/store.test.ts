@@ -171,8 +171,6 @@ describe('skillsTools store', () => {
  * decide the row's state itself and has to read the server's answer back. */
 const projectInfo = (blocked: boolean): ProjectSkillsInfo => ({
   projectDir: '/work/raven',
-  boundary: '/work/raven',
-  roots: ['/work/raven/.agents/skills'],
   enabled: true,
   skills: [{
     name: 'Straße',

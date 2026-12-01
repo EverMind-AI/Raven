@@ -376,8 +376,6 @@ export const settingsSource: SettingsSource = {
   projectSkills: (projectDir) => gateway().call('skills.manage', { action: 'project_list', project_dir: projectDir })
     .then((r) => ({
       projectDir: r.project_dir || projectDir,
-      boundary: r.boundary || r.project_dir || projectDir,
-      roots: Array.isArray(r.roots) ? r.roots : [],
       enabled: r.project_skills_enabled !== false,
       skills: (r.project_skills || []).map((item) => ({
         name: String(item.name || ''),

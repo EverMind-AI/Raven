@@ -208,7 +208,7 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
     from raven.config.loader import get_config_path, read_raw_or_raise
     from raven.skill_hub.policy import is_blocked
 
-    resolved, roots, metas = await _project_skills_for_dir(project_dir, factory)
+    resolved, _roots, metas = await _project_skills_for_dir(project_dir, factory)
     blocked_now = _blocklist(factory)
     try:
         enabled = project_skills_on(read_raw_or_raise(get_config_path()))
@@ -216,8 +216,6 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
         enabled = False
     return {
         "project_dir": str(resolved),
-        "boundary": str(roots.boundary) if roots is not None else str(resolved),
-        "roots": [str(r) for r in roots.dirs] if roots is not None else [],
         "project_skills_enabled": enabled,
         "project_skills": [
             {

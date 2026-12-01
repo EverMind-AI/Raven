@@ -10970,23 +10970,6 @@
               ],
               "description": "`project_list`: resolved project directory."
             },
-            "boundary": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "`project_list`: resolved git root or project boundary."
-            },
-            "roots": {
-              "type": [
-                "array",
-                "null"
-              ],
-              "items": {
-                "type": "string"
-              },
-              "description": "`project_list`: discovered `.agents/skills` roots."
-            },
             "project_skills_enabled": {
               "type": [
                 "boolean",
@@ -11000,10 +10983,7 @@
                 "null"
               ],
               "items": {
-                "additionalProperties": {
-                  "$ref": "#/components/schemas/JsonValue"
-                },
-                "type": "object"
+                "$ref": "#/components/schemas/ProjectSkillRow"
               },
               "description": "`project_list`: discovered project skill rows."
             }
@@ -14456,6 +14436,45 @@
           "pieces"
         ],
         "type": "object"
+      },
+      "ProjectSkillRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string",
+            "description": "Frontmatter description, clipped to 200 characters."
+          },
+          "source": {
+            "type": "string",
+            "description": "Always `project`; kept so a row reads like the registry's."
+          },
+          "path": {
+            "type": "string",
+            "description": "The skill's `SKILL.md` on disk."
+          },
+          "always": {
+            "type": "boolean",
+            "description": "Always false: project skills are never injected."
+          },
+          "hub": {
+            "type": "boolean",
+            "description": "Always false: a project skill is not hub-installed."
+          },
+          "hub_id": {
+            "type": "string"
+          },
+          "blocked": {
+            "type": "boolean",
+            "description": "Whether `skillForge.blocklist` matches this name."
+          }
+        }
       },
       "SkillhubItem": {
         "additionalProperties": false,

@@ -142,8 +142,6 @@ export interface ProjectSkillRow extends SkillRow {
 }
 export interface ProjectSkillsInfo {
   projectDir: string
-  boundary: string
-  roots: string[]
   enabled: boolean
   skills: ProjectSkillRow[]
 }
