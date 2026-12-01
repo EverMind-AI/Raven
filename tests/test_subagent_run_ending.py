@@ -38,8 +38,13 @@ def test_a_reply_whose_settle_did_not_see_the_work_end_is_unsettled(settle: str)
         None, _run(stop_reason="end_turn", settle=settle, still_running=["Sleep 40s then print marker"])
     )
     assert (ending.kind, ending.cause) == ("answered_unsettled", "settle")
-    assert ending.settle == settle
-    assert ending.still_running == ("Sleep 40s then print marker",)
+    assert ending.as_meta() == {
+        "kind": "answered_unsettled",
+        "cause": "settle",
+        "stop_reason": "end_turn",
+        "settle": settle,
+        "still_running": ["Sleep 40s then print marker"],
+    }
 
 
 @pytest.mark.parametrize("stop_reason", ["max_tokens", "cancelled", "refusal"])
