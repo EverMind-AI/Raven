@@ -26,7 +26,6 @@ from loguru import logger
 from raven.agent import workdir
 from raven.config.agent_names import GENERIC_AGENT
 from raven.i18n import zh_lexicon
-from raven.security.trust import wrap_untrusted
 from raven.spine.message import SOURCE_NAME_RE
 from raven.utils.images import ImagePart, detect_image_mime, image_block
 
@@ -865,28 +864,18 @@ def load_bootstrap_files(workspace: Path, bootstrap_files: list[str] | None = No
     return "\n\n".join(parts) if parts else ""
 
 
-def render_recalled_memory(memories: "list[Memory] | None") -> str:
-    """Render recall hits as bullet lines (segment 4, EverOS half).
-
-    Skips hits whose ``text`` is empty after stripping so noisy backends
-    can't insert blank bullets. Recalled memory can carry content distilled
-    from past untrusted input (poisoning), so the whole block is fenced as
-    unverified before it reaches the model.
-    """
-    if not memories:
-        return ""
-    lines: list[str] = []
-    for m in memories:
+def recalled_memory_bullets(memories: "list[Memory] | None") -> list[str]:
+    """One unfenced bullet per recall hit; hits with empty text are skipped."""
+    bullets: list[str] = []
+    for m in memories or []:
         text = (m.text or "").strip()
         if not text:
             continue
         # A hit can be multi-line -- the everos user profile renders as prose --
         # and without indenting the continuations they read as body text that
         # escaped the list rather than as part of that bullet.
-        lines.append("- " + text.replace("\n", "\n  "))
-    if not lines:
-        return ""
-    return wrap_untrusted("\n".join(lines), source="recalled memory")
+        bullets.append("- " + text.replace("\n", "\n  "))
+    return bullets
 
 
 # What a declared surface means for the person reading the reply. Glossed rather

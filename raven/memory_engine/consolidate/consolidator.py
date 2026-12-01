@@ -491,6 +491,33 @@ def parse_user_md_sections(content: str) -> dict[str, str]:
     return sections
 
 
+def _every_chunk(content: str) -> list[str]:
+    """Preamble (when it holds more than heading lines) and every H2 section of ``content``, in order, duplicates kept."""
+    chunks: list[str] = []
+    heading: str | None = None
+    buf: list[str] = []
+
+    def flush() -> None:
+        if heading is None:
+            text = "\n".join(buf).strip()
+            if all(line.startswith("#") for line in text.splitlines() if line.strip()):
+                text = ""
+        else:
+            text = f"{heading}\n\n{chr(10).join(buf).strip(chr(10))}".rstrip()
+        if text:
+            chunks.append(text)
+
+    for line in content.splitlines():
+        if line.startswith("## "):
+            flush()
+            heading = line.strip()
+            buf = []
+        else:
+            buf.append(line)
+    flush()
+    return chunks
+
+
 def _score_section_relevance(query: str, heading: str, body: str) -> float:
     """Lexical-overlap relevance: how much query vocabulary appears in
     heading or body. Heading hits weighted 3x because section titles are
@@ -934,20 +961,39 @@ class MemoryStore:
         long_term = self.read_long_term()
         if not long_term:
             return ""
-        if not current_message or not current_message.strip():
+        picked = self._picked_sections(long_term, current_message)
+        if not picked:
             return f"## Long-term Memory\n{long_term}"
+        body = "\n\n".join(f"{heading}\n\n{section_body}".rstrip() for heading, section_body in picked.items())
+        return f"## Long-term Memory\n\n{body}\n"
+
+    def memory_sections(self, current_message: str | None = None) -> list[str]:
+        """The sections :meth:`get_memory_context` would pick, one string each.
+
+        Falls back to the whole file, losing no text, when nothing is picked or
+        there is no query: a non-empty preamble before the first H2 is one item
+        and every H2 section is one item, in file order, duplicate headings kept.
+        """
+        long_term = self.read_long_term()
+        if not long_term or not long_term.strip():
+            return []
+        picked = self._picked_sections(long_term, current_message)
+        if not picked:
+            return _every_chunk(long_term)
+        return [f"{heading}\n\n{body}".rstrip() for heading, body in picked.items()]
+
+    def _picked_sections(self, long_term: str, current_message: str | None) -> dict[str, str]:
+        """Sections relevant to the query; empty when the caller should dump the file."""
+        if not current_message or not current_message.strip():
+            return {}
         sections = parse_user_md_sections(long_term)
         if not sections:
-            return f"## Long-term Memory\n{long_term}"
-        selected = self._select_relevant_sections(
+            return {}
+        return self._select_relevant_sections(
             current_message,
             sections,
             top_k=self._SECTION_READ_TOP_K,
         )
-        if not selected:
-            return f"## Long-term Memory\n{long_term}"
-        body = "\n\n".join(f"{heading}\n\n{section_body}".rstrip() for heading, section_body in selected.items())
-        return f"## Long-term Memory\n\n{body}\n"
 
     @classmethod
     def _select_relevant_sections(

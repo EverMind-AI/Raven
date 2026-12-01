@@ -1,5 +1,9 @@
 """Pull-mode skill discovery: fat/lean judgement, scent menu, find_skill."""
 
+import json
+import re
+from datetime import datetime
+
 from raven.agent.loop.failure_streak import loop_break_nudge
 from raven.agent.tools.skill_hub import FindSkillTool, ReadSkillTool
 from raven.agent.window.parts import SKILLS, measure_parts
@@ -13,9 +17,10 @@ from raven.context_engine.scent import (
     novelty,
     recent_user_window,
 )
+from raven.context_engine.scratch import TURN_SCRATCH_KEY, render_turn_scratch
 from raven.contracts.assembled import TokenBudget
-from raven.contracts.context import AssemblyContext
 from raven.skill_hub.policy import SkillPolicy
+from raven.utils.wire import TURN_SCRATCH_FIELD, TURN_SCRATCH_PARTS_KEY, WIRE_CONTENT_FIELD
 
 WINDOW = "这周的数据帮我整理个周报\n先按渠道分组"
 
@@ -173,34 +178,38 @@ async def test_menu_screens_against_the_list_on_disk_now():
 
 
 async def test_menu_survives_the_session_persist_strip():
-    # AgentLoop._save_turn keeps only what follows the envelope's first
-    # blank line, so the menu must live inside the first paragraph — a
-    # persisted menu would render as the user's own words on resume and
-    # feed the next turn's novelty window its own output.
-    router = _Router([_Hit("local/sql-weekly-agg", "按周聚合的 SQL 模式")])
-    res = await ScentMenu(router).build("统计一下每个渠道的数据覆盖率", [])
-    assert "\n\n" not in res.text
+    # The menu rides the turn scratch, which AgentLoop._save_turn cuts by the
+    # text recorded on the envelope and files beside the user's words -- a menu
+    # in the words would render as the user's own on resume and feed the next
+    # turn's novelty window its own output.
+    from raven.agent.loop.main import AgentLoop
+    from raven.session.manager import Session
 
-    assembler = ContextAssembler([], lambda: [])
-    ctx = AssemblyContext(
+    router = _Router([_Hit("local/sql-weekly-agg", "按周聚合的 SQL 模式")])
+    assembler = ContextAssembler([], lambda: [], scent=ScentMenu(router))
+    ac = await assembler.assemble(
         session_key="s",
-        current_message="统计一下每个渠道的数据覆盖率",
-        media=None,
-        channel=None,
-        chat_id=None,
         session_messages=[],
-        budget=None,
-        scent_text=res.text,
+        budget=TokenBudget(1000, 1, 1, 1, 1),
+        turn=TurnContext(current_message="统计一下每个渠道的数据覆盖率"),
     )
-    content = assembler._build_user(ctx)["content"]
-    stored = content.split("\n\n", 1)[1]
-    assert stored == "统计一下每个渠道的数据覆盖率"
-    assert "UNTRUSTED" not in stored
+    envelope = ac.messages[-1]
+    assert "UNTRUSTED" in envelope[TURN_SCRATCH_KEY]
+
+    loop = object.__new__(AgentLoop)
+    loop._now_fn = lambda: datetime(2026, 12, 1, 9, 0)
+    session = Session(key="cli:x")
+    AgentLoop._save_turn(loop, session, [envelope], 0)
+
+    [stored] = session.messages
+    assert stored["content"] == "统计一下每个渠道的数据覆盖率"
+    assert "UNTRUSTED" not in json.dumps([stored["content"], stored.get(WIRE_CONTENT_FIELD)], ensure_ascii=False)
+    assert stored[TURN_SCRATCH_FIELD] == envelope[TURN_SCRATCH_KEY]
 
 
 async def test_the_menu_is_recorded_for_the_windows_breakdown():
-    """The menu rides the user envelope, where the window's breakdown cannot
-    tell it from the talk; the assembler records the exact text it inserted."""
+    """The menu rides the turn scratch, where the window's breakdown cannot
+    tell it from the talk; the assembler records the exact text it appended."""
 
     class _Menu:
         async def build(self, message, history):
@@ -214,10 +223,13 @@ async def test_the_menu_is_recorded_for_the_windows_breakdown():
         turn=TurnContext(current_message="make a deck"),
     )
 
-    recorded = ac.metadata["window_parts"]["scent"]
-    assert recorded == "menu line one\nmenu line two"
-    assert recorded in ac.messages[-1]["content"]
-    assert measure_parts(ac.messages, [], ac.metadata["window_parts"])[SKILLS] > 0
+    assert "window_parts" not in ac.metadata
+    [[source, recorded]] = ac.messages[-1][TURN_SCRATCH_PARTS_KEY]
+    assert source == "scent"
+    assert recorded == "menu line one\n\nmenu line two"
+    assert ac.messages[-1][TURN_SCRATCH_KEY] == render_turn_scratch([recorded])
+    assert ac.messages[-1]["content"].endswith(ac.messages[-1][TURN_SCRATCH_KEY])
+    assert measure_parts(ac.messages, [])[SKILLS] > 0
 
 
 def test_second_turn_followup_is_lean_against_real_history():
@@ -355,3 +367,52 @@ def test_loop_break_nudge_mentions_find_skill_only_when_offered():
     assert "find_skill" not in plain
     hinted = loop_break_nudge("exec", 3, suggest_find_skill=True)
     assert "find_skill" in hinted
+
+
+# ---------------------------------------------------------------- menu as lines
+
+_MENU_QUERY = "summarize the weekly channel coverage numbers"
+
+
+def _mask_nonce(text):
+    return re.sub(r"#[0-9a-f]{8}", "#NONCE", text)
+
+
+async def _three_line_menu():
+    router = _Router([_Hit("local/a", "first"), _Hit("hub/b", "second"), _Hit("local/c", "third")])
+    return await ScentMenu(router).build(_MENU_QUERY, [])
+
+
+async def test_lines_and_ids_stay_parallel():
+    res = await _three_line_menu()
+    assert res.lines == ("- local/a: first", "- hub/b: second", "- local/c: third")
+    assert res.skill_ids == ["local/a", "hub/b", "local/c"]
+    assert all(line.startswith(f"- {sid}: ") for line, sid in zip(res.lines, res.skill_ids, strict=True))
+    assert res.query == _MENU_QUERY
+    for line in res.lines:
+        assert line in res.text
+
+
+async def test_keep_renders_only_the_kept_lines_and_ids():
+    res = await _three_line_menu()
+    kept = res.keep((res.lines[0], res.lines[2]))
+    assert kept.lines == ("- local/a: first", "- local/c: third")
+    assert kept.skill_ids == ["local/a", "local/c"]
+    assert "- hub/b: second" not in kept.text
+    assert "UNTRUSTED" in kept.text and "matched for" in kept.text and "read_skill" in kept.text
+    assert kept.query == res.query
+
+
+async def test_keep_nothing_is_silent():
+    res = await _three_line_menu()
+    silent = res.keep(())
+    assert not silent
+    assert silent.text == "" and silent.skill_ids == [] and silent.lines == ()
+
+
+async def test_keep_everything_renders_the_same_lines():
+    res = await _three_line_menu()
+    again = res.keep(res.lines)
+    assert again.lines == res.lines
+    assert again.skill_ids == res.skill_ids
+    assert _mask_nonce(again.text) == _mask_nonce(res.text)

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -122,8 +123,6 @@ class AssemblyContext:
     ``tui`` channel on purpose (see ``Source.surface``), so the channel alone
     cannot say whether the reader is at a prompt or in a browser.
     """
-    scent_text: str = ""
-    """Pull-mode skill hint for this turn; rendered into the user envelope."""
     # Carried through from ``TurnContext``: what this dispatch's Charter asked
     # of the turn. Empty on every turn that carried none, which is the string
     # every reader already appends to no effect. Appended last, like the pair on
@@ -152,11 +151,18 @@ class Segment:
       strategy's builder sets this (``None`` for every other builder).
     - ``meta`` — merged into ``AssembledContext.metadata`` (e.g.
       ``injected_skill_ids`` / ``memory_hits`` / ``path``).
+    - ``items`` — what ``text`` is made of, for a turn-scoped segment that can
+      say so; ``()`` when it cannot.
+    - ``render`` — renders the part from a subset of ``items``, kept in their
+      original order; returns ``""`` for an empty subset. ``None`` when the
+      segment declares no items.
     """
 
     text: str = ""
     history: list[dict[str, Any]] | None = None
     meta: dict[str, Any] = field(default_factory=dict)
+    items: tuple[str, ...] = ()
+    render: Callable[[tuple[str, ...]], str] | None = None
 
 
 @runtime_checkable

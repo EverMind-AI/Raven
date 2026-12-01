@@ -21,6 +21,7 @@ from raven.context_engine.segments import (
 from raven.contracts.assembled import TokenBudget
 from raven.contracts.context import AssemblyContext
 from raven.contracts.memory import Memory
+from raven.security.trust import wrap_untrusted
 
 
 def _ctx(tmp_path: Path, msg: str = "hi", session=None, **over) -> AssemblyContext:
@@ -377,6 +378,109 @@ class TestMemory:
         # Empty workspace + no recall → no memory block.
         assert seg.text == ""
         assert seg.meta["memory_hits"] == 0
+
+
+def _unnonced(text: str) -> str:
+    """The fence nonce is random per render, so compare with it blanked."""
+    import re
+
+    return re.sub(r"#[0-9a-f]{8}", "#NONCE", text)
+
+
+_USER_MD = (
+    "# Long-term Memory\n\n## Habits\n\n- Goes to gym Wed\n\n## Preferences\n\n- Uses uv\n\n## Notes\n\n- Terse\n"
+)
+
+
+class TestMemoryDeclaresItems:
+    def _builder(self, tmp_path: Path, hits, user_md: str = _USER_MD) -> MemorySegmentBuilder:
+        store = ContextBuilder(workspace=tmp_path).memory
+        store.write_long_term(user_md)
+        return MemorySegmentBuilder(store, backend=_Backend(hits))
+
+    async def test_memory_declares_sections_then_hits_as_items(self, tmp_path: Path) -> None:
+        b = self._builder(tmp_path, [Memory(text="likes espresso"), Memory(text="  "), Memory(text="a\nb")])
+        seg = await b.build(_ctx(tmp_path, "gym habits"))
+        assert seg.items == (
+            "## Habits\n\n- Goes to gym Wed",
+            "## Notes\n\n- Terse",
+            "- likes espresso",
+            "- a\n  b",
+        )
+
+    async def test_memory_render_of_all_items_is_its_text(self, tmp_path: Path) -> None:
+        seg = await self._builder(tmp_path, [Memory(text="likes espresso")]).build(_ctx(tmp_path, "gym habits"))
+        assert seg.render is not None
+        assert _unnonced(seg.render(seg.items)) == _unnonced(seg.text)
+        assert _unnonced(seg.text) == (
+            "# Memory\n\n## Long-term Memory\n\n## Habits\n\n- Goes to gym Wed\n\n## Notes\n\n- Terse\n\n"
+            + _unnonced(wrap_untrusted("- likes espresso", source="recalled memory"))
+        )
+
+    async def test_memory_render_of_a_subset_keeps_order_and_drops_empty_parts(self, tmp_path: Path) -> None:
+        seg = await self._builder(tmp_path, [Memory(text="one"), Memory(text="two")]).build(
+            _ctx(tmp_path, "gym habits")
+        )
+        assert seg.render is not None
+        only_hits = seg.render(("- one", "- two"))
+        assert "## Long-term Memory" not in only_hits
+        assert _unnonced(only_hits) == "# Memory\n\n" + _unnonced(
+            wrap_untrusted("- one\n- two", source="recalled memory")
+        )
+        mixed = seg.render((seg.items[1], seg.items[3]))
+        assert mixed.index("## Notes") < mixed.index("- two")
+        assert "## Habits" not in mixed
+        assert "- one" not in mixed
+
+    async def test_memory_render_of_nothing_is_empty(self, tmp_path: Path) -> None:
+        seg = await self._builder(tmp_path, [Memory(text="one")]).build(_ctx(tmp_path, "gym habits"))
+        assert seg.render is not None
+        assert seg.render(()) == ""
+
+    async def test_no_memory_declares_no_items(self, tmp_path: Path) -> None:
+        seg = await MemorySegmentBuilder(ContextBuilder(workspace=tmp_path).memory).build(_ctx(tmp_path))
+        assert seg.text == ""
+        assert seg.items == ()
+
+
+class TestMemorySections:
+    def _store(self, tmp_path: Path, text: str):
+        store = ContextBuilder(workspace=tmp_path).memory
+        store.write_long_term(text)
+        return store
+
+    def test_memory_sections_picked_with_a_query(self, tmp_path: Path) -> None:
+        sections = self._store(tmp_path, _USER_MD).memory_sections("gym habits")
+        assert sections == ["## Habits\n\n- Goes to gym Wed", "## Notes\n\n- Terse"]
+
+    def test_memory_sections_all_when_nothing_scores(self, tmp_path: Path) -> None:
+        sections = self._store(tmp_path, "## A\n\n- one\n\n## B\n\n- two\n").memory_sections("zzzz qqqq")
+        assert sections == ["## A\n\n- one", "## B\n\n- two"]
+
+    def test_memory_sections_all_without_a_query(self, tmp_path: Path) -> None:
+        assert len(self._store(tmp_path, _USER_MD).memory_sections(None)) == 3
+
+    def test_memory_sections_whole_text_without_h2(self, tmp_path: Path) -> None:
+        assert self._store(tmp_path, "# T\n\nsome prose\n").memory_sections("prose") == ["# T\n\nsome prose"]
+
+    def test_memory_sections_empty_for_empty_file(self, tmp_path: Path) -> None:
+        assert self._store(tmp_path, "").memory_sections("anything") == []
+
+    def test_memory_sections_fallback_keeps_the_preamble_first(self, tmp_path: Path) -> None:
+        got = self._store(tmp_path, "# T\n\nintro line\n\n## A\n\n- one\n").memory_sections(None)
+        assert got == ["# T\n\nintro line", "## A\n\n- one"]
+
+    def test_memory_sections_fallback_keeps_duplicate_headings_in_order(self, tmp_path: Path) -> None:
+        text = "## A\n\nfirst\n\n## A\n\nsecond\n\n## B\n\nthird\n"
+        assert self._store(tmp_path, text).memory_sections(None) == ["## A\n\nfirst", "## A\n\nsecond", "## B\n\nthird"]
+
+    def test_memory_sections_fallback_drops_a_title_only_preamble(self, tmp_path: Path) -> None:
+        got = self._store(tmp_path, "# Profile\n\n## A\n\na").memory_sections(None)
+        assert got == ["## A\n\na"]
+
+    def test_memory_sections_fallback_keeps_a_preamble_with_text_under_the_title(self, tmp_path: Path) -> None:
+        got = self._store(tmp_path, "# Profile\nI like tea.\n\n## A\n\na").memory_sections(None)
+        assert got == ["# Profile\nI like tea.", "## A\n\na"]
 
 
 class TestRecallHasATurnBudget:

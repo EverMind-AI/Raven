@@ -61,7 +61,47 @@ this key so a later withdrawal note can still name the tool and the round. The
 reader puts them back on ``_image_sources``.
 """
 
+TURN_SCRATCH_KEY = "_turn_scratch"
+"""Set on the envelope the scratch was appended to, holding the appended text.
+
+The history projection sets it on each row it rebuilds with a filed scratch, so
+readers strip a replayed one by it too. Underscored so no provider payload
+carries it (every transport sends an allowlist of keys). ``_save_turn`` pops it,
+so it never reaches the session.
+"""
+
+TURN_SCRATCH_PARTS_KEY = "_turn_scratch_parts"
+"""Live twin of ``TURN_SCRATCH_PARTS_FIELD``: ``[source, text]`` per part, in slot order.
+
+Set beside ``TURN_SCRATCH_KEY`` wherever it is, and popped by ``_save_turn``.
+"""
+
+RECALLED_ITEMS_KEY = "_recalled_items"
+"""Live twin of ``RECALLED_ITEMS_FIELD``: the item keys this turn's scratch carried."""
+
+TURN_SCRATCH_FIELD = "turn_scratch"
+"""The scratch text a user row was sent with, filed apart from ``content``.
+
+The history projection puts it back in place so the replay is byte-identical.
+"""
+
+TURN_SCRATCH_TAIL_FIELD = "turn_scratch_tail"
+"""What followed the scratch in the sent content: characters for a string, blocks for a list."""
+
+TURN_SCRATCH_PARTS_FIELD = "turn_scratch_parts"
+"""``[source, length]`` per scratch part, in slot order, so the parts can be rebuilt."""
+
+RECALLED_ITEMS_FIELD = "recalled_items"
+"""Keys of the recalled items the row's scratch told the model about."""
+
 __all__ = [
+    "RECALLED_ITEMS_FIELD",
+    "RECALLED_ITEMS_KEY",
+    "TURN_SCRATCH_FIELD",
+    "TURN_SCRATCH_KEY",
+    "TURN_SCRATCH_PARTS_FIELD",
+    "TURN_SCRATCH_PARTS_KEY",
+    "TURN_SCRATCH_TAIL_FIELD",
     "WIRE_AFTER_FIELD",
     "WIRE_ATTACHED_NOTICE_FIELD",
     "WIRE_ATTACHED_IMAGE_FIELD",

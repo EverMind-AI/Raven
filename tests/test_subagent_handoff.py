@@ -468,13 +468,20 @@ async def _run_direct_turn(loop, text: str, *, target: tuple[str, str]) -> None:
 
 @pytest.mark.asyncio
 async def test_an_ordinary_turn_carries_the_pending_block(tmp_path, monkeypatch):
-    """The block reaches the model, prepended to the user's own text."""
+    """The block reaches the model, prepended to the user's own text.
+
+    The turn scratch the assembler appends after the user's words (the scent
+    menu, recalled memory) is cut by the text recorded on the message: it is
+    not part of the question.
+    """
+    from raven.context_engine.scratch import strip_turn_scratch
+
     loop = _loop_with_handoff(tmp_path, monkeypatch)
     loop._direct_handoff.record("s1", _meta())
 
     seen = await _run_ordinary_turn(loop, "what did you find?")
 
-    user_text = seen[-1]["content"]
+    user_text = strip_turn_scratch(seen[-1])
     assert user_text.startswith("[subagent direct chat activity since your last turn]")
     assert user_text.endswith("what did you find?")
     assert loop._direct_handoff.pending_count("s1") == 0

@@ -313,6 +313,24 @@ alive for whoever uses it next.
 
 Measured at 3,828.
 
+
+And once more, 3,850 -> 3,870 (2026-12-01), for ``Segment.items`` and
+``Segment.render`` on the context paper. A turn-scoped segment can now declare
+the recalled items it carries and render itself from a subset of them, so the
+turn scratch can dedup them against the history a turn replays: what an
+earlier turn already told the model is left out and the rest is sent. Both
+default to declaring nothing, so every existing builder is unchanged -- a
+segment that declares no items is one item, its whole text. Eight lines, the
+two fields, their docstring and the ``Callable`` import that types the
+second, and they are the whole cost. The same change removes
+``AssemblyContext.scent_text``, which carried the scent menu into the user
+envelope; the menu now rides the turn scratch, so the field had no reader left,
+and that gives two lines back. Trimming another paper's prose to stay under
+the old number was not taken: it buys the same room while hiding that the
+papers grew.
+
+Measured at 3,856.
+
 """
 
 from __future__ import annotations
@@ -323,7 +341,7 @@ import sys
 from pathlib import Path
 
 LINE_CEILING = 2_000
-CONTRACTS_LINE_CEILING = 3_850
+CONTRACTS_LINE_CEILING = 3_870
 THIRD_PARTY_ALLOWED = frozenset({"loguru"})
 DEBT_MARKER = re.compile(r"\b(TODO|FIXME|HACK)\b")
 

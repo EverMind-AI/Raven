@@ -278,15 +278,14 @@ def _marker_failure(reason: str | None) -> str:
 def _display_tokens(message: dict[str, Any]) -> int:
     """What one row costs the annotator, which reads the display form.
 
-    ``wire_content`` and ``wire_after`` are replay-only: the reader-facing body
+    ``wire_content``, ``wire_after`` and the filed turn scratch are replay-only: the reader-facing body
     is ``content``, so counting the forms the model was sent against this budget
     would trim a tail the annotator never sees.
     """
-    from raven.utils.wire import WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD
+    from raven.utils.wire import TURN_SCRATCH_FIELD, WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD
 
-    return estimate_message_tokens(
-        {key: value for key, value in message.items() if key not in (WIRE_CONTENT_FIELD, WIRE_AFTER_FIELD)}
-    )
+    replay_only = (WIRE_CONTENT_FIELD, WIRE_AFTER_FIELD, TURN_SCRATCH_FIELD)
+    return estimate_message_tokens({key: value for key, value in message.items() if key not in replay_only})
 
 
 def _first_turns_within(messages: list[dict[str, Any]], budget: int) -> tuple[list[dict[str, Any]], bool]:
@@ -355,10 +354,11 @@ def _turns_a_person_opened(messages: list[dict[str, Any]]) -> list[dict[str, Any
 
 def _after_turn_view(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The turn as the after-turn pipeline should read it: its envelope without
-    the recall the assembler appended, and its rows without the scaffolding the
-    model was sent after them (``wire_after``: the recovery placeholder, nudge
-    and continuation, and the archived pictures a tool result's attachment
-    message carried). Both are this turn's input, not its record.
+    the recall the assembler appended or the records of it (the parts repeat
+    the recalled text), and its rows without the scaffolding the model was sent
+    after them (``wire_after``: the recovery placeholder, nudge and
+    continuation, and the archived pictures a tool result's attachment message
+    carried). Both are this turn's input, not its record.
 
     ``wire_content`` is deliberately left in place: it belongs to the row
     itself, the pipeline reads ``content``, and stripping it would rewrite a
@@ -367,11 +367,15 @@ def _after_turn_view(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     from raven.context_engine.runtime_context import WIRE_AFTER_FIELD
     from raven.context_engine.scratch import TURN_SCRATCH_KEY, strip_turn_scratch
+    from raven.utils.wire import RECALLED_ITEMS_KEY, TURN_SCRATCH_PARTS_KEY
 
+    scratch_records = frozenset({TURN_SCRATCH_KEY, TURN_SCRATCH_PARTS_KEY, RECALLED_ITEMS_KEY})
     out = []
     for m in messages:
         if m.get(TURN_SCRATCH_KEY):
-            m = {k: v for k, v in m.items() if k != TURN_SCRATCH_KEY} | {"content": strip_turn_scratch(m) or ""}
+            m = m | {"content": strip_turn_scratch(m) or ""}
+        if not scratch_records.isdisjoint(m):
+            m = {k: v for k, v in m.items() if k not in scratch_records}
         if WIRE_AFTER_FIELD in m:
             m = {k: v for k, v in m.items() if k != WIRE_AFTER_FIELD}
         out.append(m)
@@ -644,6 +648,51 @@ def _file_attached_notice(entry: dict[str, Any], mark: Any) -> None:
     entry.pop(WIRE_ATTACHED_NOTICE_FIELD, None)
     if (found := attached_notice_in(entry.get("content"), mark)) is not None:
         entry[WIRE_ATTACHED_NOTICE_FIELD] = {"at": found[0], "images": found[1]}
+
+
+def _cut_sent_scratch(content: Any, scratch: str) -> tuple[Any, tuple[str, int] | None]:
+    """``content`` without the turn ``scratch``, and the scratch to file with what followed it.
+
+    What followed is read before the cut, so the replay puts the scratch back in
+    place. Content a rewrite had already taken the scratch out of files none, so
+    the replay invents nothing the model was not shown.
+    """
+    from raven.context_engine.scratch import cut_turn_scratch, turn_scratch_tail
+
+    tail = turn_scratch_tail(content, scratch)
+    cut = cut_turn_scratch(content, scratch)
+    return cut, ((scratch, tail) if cut != content else None)
+
+
+def _file_turn_scratch(
+    entry: dict[str, Any],
+    sent: tuple[str, int] | None,
+    parts: Any,
+    recalled: Any,
+) -> None:
+    """File the turn scratch a user row was sent with beside its words.
+
+    ``sent`` is what :func:`_cut_sent_scratch` cut, or ``None`` when there is
+    nothing to file. The parts are filed by length, since their text is the
+    scratch's own, and the item keys as recorded.
+    """
+    from raven.context_engine.runtime_context import (
+        RECALLED_ITEMS_FIELD,
+        TURN_SCRATCH_FIELD,
+        TURN_SCRATCH_PARTS_FIELD,
+        TURN_SCRATCH_TAIL_FIELD,
+    )
+
+    if sent is None:
+        return
+    scratch, tail = sent
+    entry[TURN_SCRATCH_FIELD] = scratch
+    if tail:
+        entry[TURN_SCRATCH_TAIL_FIELD] = tail
+    if parts:
+        entry[TURN_SCRATCH_PARTS_FIELD] = [[source, len(text)] for source, text in parts]
+    if recalled:
+        entry[RECALLED_ITEMS_FIELD] = list(recalled)
 
 
 def _file_wire_content(entry: dict[str, Any], wire_content: Any) -> None:
@@ -5006,8 +5055,9 @@ class TurnPathMixin:
             WIRE_CONTENT_FIELD,
             carries_runtime_context,
         )
-        from raven.context_engine.scratch import TURN_SCRATCH_KEY, cut_turn_scratch
+        from raven.context_engine.scratch import TURN_SCRATCH_KEY
         from raven.utils.image_store import IMAGE_REFS_KEY, capture_images
+        from raven.utils.wire import RECALLED_ITEMS_KEY, TURN_SCRATCH_PARTS_KEY
 
         # Both exits that persist a turn come through here, so a question noted
         # on the turn is filed once whichever exit runs. The early inbound write
@@ -5072,19 +5122,21 @@ class TurnPathMixin:
                 first_user_pending = False
             entry.pop(TURN_LOG_KEY, None)
             entry.pop(OPENING_KEY, None)
+            slot_parts = entry.pop(TURN_SCRATCH_PARTS_KEY, None)
+            recalled = entry.pop(RECALLED_ITEMS_KEY, None)
             runtime_lines = entry.pop(RUNTIME_CONTEXT_KEY, None)
             # Whether the model's own view carried the envelope. A hook can
             # rewrite the assembled question past it (or remove it), so this is
             # read from the live body, not from the display form the save keeps.
             saw_runtime = bool(runtime_lines) and carries_runtime_context(content, runtime_lines)
+            sent_scratch: tuple[str, int] | None = None
             if (scratch := entry.pop(TURN_SCRATCH_KEY, None)) and role == "user":
-                # The turn scratch (recalled memory, routed skills) is rebuilt
-                # from the query every turn. Recording it would turn the log
-                # from append-only into rewritten -- next turn's request would
-                # carry this turn's recall in its history -- and the recalled
-                # text would pile up in history forever. Cut before the rewrites
-                # below, which compare against the exact text that was appended.
-                content = cut_turn_scratch(content, scratch)
+                # The turn scratch (recalled memory, routed skills) is filed
+                # beside the user's words, never in them: every reader of
+                # ``content`` -- the transcript, memory extraction, the store --
+                # must not take recall for something the user said. Cut before
+                # the rewrites below, which compare against the words.
+                content, sent_scratch = _cut_sent_scratch(content, scratch)
                 if content is None:
                     continue
                 entry["content"] = content
@@ -5184,12 +5236,12 @@ class TurnPathMixin:
                 if isinstance(content, str) and content.startswith(ContextBuilder._RUNTIME_CONTEXT_TAG):
                     # Strip the runtime-context prefix, keep only the user text.
                     # The filed wire form starts at the body after the envelope,
-                    # not at the envelope: assembly rebuilds it every turn and the
-                    # scent menu inside it is never filed, so storing the sent
-                    # envelope would replay a stale one. A rewrite a hook makes
-                    # *inside* the envelope, or a whole duplicated envelope, is
-                    # therefore outside what this form captures -- a known limit,
-                    # accepted because the alternative files the rebuilt envelope.
+                    # not at the envelope: assembly rebuilds it every turn, so
+                    # storing the sent envelope would replay a stale one. A
+                    # rewrite a hook makes *inside* the envelope, or a whole
+                    # duplicated envelope, is therefore outside what this form
+                    # captures -- a known limit, accepted because the
+                    # alternative files the rebuilt envelope.
                     parts = content.split("\n\n", 1)
                     if len(parts) > 1 and parts[1].strip():
                         entry["content"] = parts[1]
@@ -5244,6 +5296,7 @@ class TurnPathMixin:
                 entry[RUNTIME_CONTEXT_FIELD] = runtime_lines
             else:
                 entry.pop(RUNTIME_CONTEXT_FIELD, None)
+            _file_turn_scratch(entry, sent_scratch, slot_parts, recalled)
             if stored is not None:
                 self._refile_stored_row(session, row_id, entry, stored)
                 continue

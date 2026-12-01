@@ -9,12 +9,19 @@ message array. Two phases:
   ``meta`` merges into the assembled metadata. Under turn scratch (the
   default) the text of a builder that declares ``stable = False`` goes to
   the end of the turn's user message instead (:mod:`.scratch`), so the
-  system prompt holds nothing that moves with the query.
+  system prompt holds nothing that moves with the query. The scent menu
+  opens that scratch whatever the switch says.
 - **Phase B (serial)** — builders with ``needs_prefix=True`` (the
   history strategy's builder) run with ``ctx.prefix`` populated (the
   assembled prefix + user message + tool defs), so they size ``*history``
   against the exact fixed overhead. That builder contributes the history
   slot and, when it has one, its own segment 6 text.
+
+Phase B budgets with the whole turn scratch, a ceiling of what is sent. Once
+it has built the history, the scratch drops every item a replayed user row
+already carries (:func:`.scratch.told_items`), and the envelope is rebuilt
+from what is left: that is both what the turn sends and what the session
+files.
 
 The user message is a structural built-in (every turn has exactly one),
 not a pluggable builder. Tools are a side channel — passed to the LLM
@@ -25,7 +32,6 @@ segment.
 from __future__ import annotations
 
 import asyncio
-import re
 import sys
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -41,12 +47,13 @@ from raven.context_engine.runtime_context import (
     told_notices,
     with_runtime_context,
 )
-from raven.context_engine.scent import ScentMenu
-from raven.context_engine.scratch import mark_turn_scratch, render_turn_scratch
+from raven.context_engine.scent import ScentMenu, ScentResult
+from raven.context_engine.scratch import mark_turn_scratch, recall_item_key, render_turn_scratch, told_items
 from raven.context_engine.segments import render
 from raven.contracts.assembled import AssembledContext, TokenBudget
-from raven.contracts.context import AssembledPrefix, AssemblyContext, ContextEngine, SegmentBuilder
+from raven.contracts.context import AssembledPrefix, AssemblyContext, ContextEngine, Segment, SegmentBuilder
 from raven.providers.prompt_cache import STABLE_PREFIX_KEY
+from raven.utils.wire import RECALLED_ITEMS_KEY, TURN_SCRATCH_PARTS_KEY
 
 if TYPE_CHECKING:
     from raven.contracts.context import OverflowOutcome, TurnContext
@@ -195,7 +202,7 @@ class ContextAssembler(ContextEngine):
                 logger.opt(exception=seg).error("segment builder {} failed; assembling without it", builder.name)
         meta: dict[str, Any] = {}
         prefix_parts: list[tuple[int, str, bool]] = []
-        scratch_parts: list[tuple[int, str]] = []
+        scratch_segs: list[tuple[int, str, Segment]] = []
         window_parts: dict[str, str] = {}
         for builder, seg in zip(self._phase_a, a_segs):
             if seg is None or isinstance(seg, Exception):
@@ -205,9 +212,9 @@ class ContextAssembler(ContextEngine):
                 continue
             turn_scoped = self._is_turn_scoped(builder)
             if self._turn_scratch and turn_scoped:
-                scratch_parts.append((builder.order, seg.text))
-            else:
-                prefix_parts.append((builder.order, seg.text, bool(getattr(builder, "stable", False))))
+                scratch_segs.append((builder.order, builder.name, seg))
+                continue
+            prefix_parts.append((builder.order, seg.text, bool(getattr(builder, "stable", False))))
             if turn_scoped or builder.name in _WINDOW_SEGMENTS:
                 window_parts[builder.name] = seg.text
         # Channel and surface hold for the whole conversation, so they close the
@@ -216,36 +223,22 @@ class ContextAssembler(ContextEngine):
         if conversation := render.build_conversation_context(ctx.channel, ctx.surface):
             prefix_parts.append((_CONVERSATION_ORDER, conversation, True))
         prefix_parts.sort(key=lambda t: t[0])
-        scratch_parts.sort(key=lambda t: t[0])
+        scratch_segs.sort(key=lambda t: t[0])
         system_prefix = _SEG_SEP.join(text for _, text, _ in prefix_parts)
 
-        if self._scent is not None:
-            scent = await self._scent.build(ctx.current_message, ctx.session_messages)
-            if scent:
-                ctx = replace(ctx, scent_text=scent.text)
-                # The menu is the only writer of this key: the after-turn
-                # backend feedback receives the skills the model was offered.
-                meta |= {"injected_skill_ids": list(scent.skill_ids)}
-                window_parts["scent"] = _scent_in_envelope(scent.text)
-        # What fills the window, by name, so a reader can tell the parts apart:
-        # the memory this turn added on top of the talk, the always-on skill
-        # digest that rides the system prompt, and the scent menu. Each is
-        # recorded wherever it rode, so the breakdown can cut it out of its
-        # default bucket.
-        if window_parts:
-            meta["window_parts"] = window_parts
-        scratch = render_turn_scratch([text for _, text in scratch_parts])
+        menu = await self._scent.build(ctx.current_message, ctx.session_messages) if self._scent is not None else None
+        slot = [_menu_part(menu)] if menu else []
+        slot.extend(_SlotPart.of(name, seg.text, seg.items, seg.render) for _, name, seg in scratch_segs)
         # Tool notices are sent as changes against what the history this turn
-        # replays already says, and that history exists only after phase B,
-        # which budgets with this envelope. So phase B gets the ceiling of what
-        # the changes can be, and the envelope is rebuilt with the changes once
-        # the history is known: the budget never counts less than is sent.
+        # replays already says, and recalled items only when it does not carry
+        # them yet; that history exists only after phase B, which budgets with
+        # this envelope. So phase B gets the ceiling -- every notice the changes
+        # can hold and the whole slot -- and the envelope is rebuilt once the
+        # history is known: the budget never counts less than is sent.
         notices = self.get_tool_notices() if self.get_tool_notices is not None else []
         parts = self._user_parts(ctx)
         ceiling = notice_ceiling(notices, ctx.session_messages)
-        # Appended after the envelope is built, and recorded on it: what the
-        # session write and every other reader strip is exactly this text.
-        user_msg = mark_turn_scratch(self._envelope(ctx, parts, ceiling), scratch)
+        user_msg = _mark_slot(self._envelope(ctx, parts, ceiling), slot)
 
         # ── Phase B — prefix-dependent builders (history), serial ───
         ctx_b = replace(
@@ -281,8 +274,32 @@ class ContextAssembler(ContextEngine):
         for _, text in seg6_parts:
             system = system + "\n\n---\n\n" + text
         changes = notice_changes(notices, told_notices(history))
-        if changes != ceiling:
-            user_msg = mark_turn_scratch(self._envelope(ctx, parts, changes), scratch)
+        told = told_items(history)
+        deduped: list[_SlotPart] = []
+        for part in slot:
+            try:
+                kept = part.untold(told)
+            except Exception:
+                logger.exception("recall dedup of {} failed; sending it whole", part.source)
+                kept = part
+                names = meta.setdefault("degraded_segments", [])
+                if part.source not in names:
+                    names.append(part.source)
+            if kept is not None:
+                deduped.append(kept)
+        slot = deduped
+        user_msg = _mark_slot(self._envelope(ctx, parts, changes), slot)
+        for part in slot:
+            if part.source == "scent" and menu:
+                # The menu is the only writer of this key: the after-turn
+                # backend feedback receives the skills the model was shown.
+                meta["injected_skill_ids"] = _shown_skill_ids(menu, part.items)
+        # What rides the system prompt and fills the window under its own name:
+        # the always-on skill digest, and the turn-scoped segments when the
+        # scratch switch is off. The scratch slot records its own parts on the
+        # message, so it is never recorded here as well.
+        if window_parts:
+            meta["window_parts"] = window_parts
 
         # Measured now, not after phase A: whether the stable run reaches the end
         # of the message depends on whether phase B appended anything to it.
@@ -296,7 +313,7 @@ class ContextAssembler(ContextEngine):
         messages = [system_msg, *_coalesce_assistant(history), user_msg]
         return AssembledContext(
             messages=messages,
-            metadata=meta | {"engine": self.name, "turn_scratch": bool(scratch)},
+            metadata=meta | {"engine": self.name, "turn_scratch": bool(slot)},
         )
 
     @staticmethod
@@ -391,23 +408,13 @@ class ContextAssembler(ContextEngine):
     def _build_user(self, ctx: AssemblyContext) -> dict[str, Any]:
         """The single structural user message: runtime context + content.
 
-        The scent menu (skill discovery) rides the same envelope
-        as the clock: per-turn material belongs at the sequence tail, where
-        appending never invalidates the cached prefix.
-
-        The menu must stay inside the envelope's *first* paragraph: the
-        session persist (``AgentLoop._save_turn``) strips the runtime-context
-        block from a stored user message by dropping everything before the
-        first blank line, and the menu is per-turn material that must go with
-        it — stored as the user's own text it would render as such on resume
-        and feed the next turn's novelty window its own output. Hence the
-        single-newline join and the collapse of any blank lines within.
-
-        The runtime-context lines themselves, without the menu, are recorded
-        on the message (``RUNTIME_CONTEXT_KEY``). The persist files them beside
-        the user's words and the history projection joins them back through
-        the same ``with_runtime_context``, so a later turn replays the block
-        this turn sent and the provider's cached prefix still matches.
+        The envelope is exactly the runtime-context lines, recorded on the
+        message (``RUNTIME_CONTEXT_KEY``). The persist files them beside the
+        user's words and the history projection joins them back through the
+        same ``with_runtime_context``, so a later turn replays the block this
+        turn sent and the provider's cached prefix still matches. The scent
+        menu is not part of it: it rides the turn scratch :meth:`assemble`
+        appends after the user's words.
 
         Built with the tool-notice ceiling: the changes against the replayed
         history are worked out in :meth:`assemble`, once phase B has built it.
@@ -435,10 +442,9 @@ class ContextAssembler(ContextEngine):
             tool_notices=tool_notices,
             session_notices=parts.session_notices,
         )
-        runtime_ctx = f"{lines}\n{_scent_in_envelope(ctx.scent_text)}" if ctx.scent_text else lines
         message: dict[str, Any] = {
             "role": "user",
-            "content": with_runtime_context(runtime_ctx, parts.content),
+            "content": with_runtime_context(lines, parts.content),
             RUNTIME_CONTEXT_KEY: lines,
         }
         # The notes as they ride in the content, recorded the way the turn
@@ -459,16 +465,72 @@ class _UserParts:
     notes: list[str]
 
 
-def _scent_in_envelope(text: str) -> str:
-    """The menu as the envelope carries it: one paragraph, no blank lines.
+@dataclass(frozen=True)
+class _SlotPart:
+    """One part of the turn scratch: its source, its text, and the items it is made of.
 
-    The session persist keeps only what follows the envelope's first blank
-    line, so the menu has to stay inside it -- stored as the user's own text it
-    would render as such on resume and feed the next turn's novelty window its
-    own output. One function for both the envelope and the recorded breakdown,
-    so a menu the reader measures is the text the model saw.
+    ``render`` renders the part from a subset of ``items`` in their original
+    order. A part that cannot (a segment that declares no items, a menu with no
+    lines) is one item, its whole text, and is sent or left out whole.
     """
-    return re.sub(r"\n{2,}", "\n", text.strip())
+
+    source: str
+    text: str
+    items: tuple[str, ...]
+    render: Callable[[tuple[str, ...]], str] | None = None
+
+    @classmethod
+    def of(
+        cls, source: str, text: str, items: tuple[str, ...], render: Callable[[tuple[str, ...]], str] | None
+    ) -> _SlotPart:
+        if items and render is not None:
+            return cls(source, text, tuple(items), render)
+        return cls(source, text, (text,))
+
+    def untold(self, told: frozenset[str]) -> _SlotPart | None:
+        """This part without the items whose key is in ``told``; ``None`` when none is left.
+
+        A part that keeps every item keeps the text phase B was budgeted with.
+        """
+        kept = tuple(item for item in self.items if recall_item_key(self.source, item) not in told)
+        if kept == self.items:
+            return self
+        if not kept or self.render is None:
+            return None
+        text = self.render(kept)
+        if not isinstance(text, str):
+            raise TypeError(f"render of {self.source} returned {type(text).__name__}, not str")
+        return _SlotPart(self.source, text, kept, self.render) if text else None
+
+
+def _menu_part(menu: ScentResult) -> _SlotPart:
+    """The scent menu as the slot's part: its lines are its items, re-rendered by ``keep``."""
+    return _SlotPart.of("scent", menu.text, menu.lines, lambda kept: menu.keep(kept).text)
+
+
+def _shown_skill_ids(menu: ScentResult, shown: tuple[str, ...]) -> list[str]:
+    """The ids of the menu lines in ``shown``; a menu with no lines is shown whole."""
+    if not menu.lines:
+        return list(menu.skill_ids)
+    return [skill_id for line, skill_id in zip(menu.lines, menu.skill_ids) if line in shown]
+
+
+def _mark_slot(message: dict[str, Any], slot: list[_SlotPart]) -> dict[str, Any]:
+    """Append the turn scratch ``slot`` renders to ``message`` and record what it carries.
+
+    Rendered once per envelope, so the appended text, its record
+    (``mark_turn_scratch``: what the session write and every other reader strip)
+    and each part recorded as ``[source, text]`` in slot order agree. The key of
+    every item the parts send is recorded too: a later turn reads it to know
+    what was recalled. An empty slot sends no scratch and leaves no record.
+    """
+    scratch = render_turn_scratch([part.text for part in slot])
+    if not scratch:
+        return message
+    mark_turn_scratch(message, scratch)
+    message[TURN_SCRATCH_PARTS_KEY] = [[part.source, part.text] for part in slot]
+    message[RECALLED_ITEMS_KEY] = [recall_item_key(part.source, item) for part in slot for item in part.items]
+    return message
 
 
 def _coalesce_assistant(history: list[dict[str, Any]]) -> list[dict[str, Any]]:

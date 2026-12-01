@@ -557,3 +557,20 @@ def test_a_reused_count_with_long_runs_matches_a_fresh_one() -> None:
             tokens.estimate_prompt_tokens(a)
             reused = tokens.estimate_prompt_tokens(b)
         assert reused == tokens.estimate_prompt_tokens(b)
+
+
+def test_a_filed_scratch_costs_tokens() -> None:
+    """The replay puts the filed scratch back into the content; its parts and keys are never sent."""
+    from raven.context_engine.scratch import render_turn_scratch
+    from raven.utils.wire import RECALLED_ITEMS_FIELD, TURN_SCRATCH_FIELD, TURN_SCRATCH_PARTS_FIELD
+
+    memory = "# Memory\n\n" + "\n".join(f"- recalled fact {n}" for n in range(40))
+    scratch = render_turn_scratch([memory])
+    bare = {"role": "user", "content": "q"}
+    filed = {**bare, TURN_SCRATCH_FIELD: scratch}
+    with_records = {**filed, TURN_SCRATCH_PARTS_FIELD: [["memory", len(memory)]], RECALLED_ITEMS_FIELD: ["k" * 16] * 40}
+    replayed = {"role": "user", "content": f"q\n\n{scratch}"}
+
+    assert tokens.estimate_message_tokens(filed) > tokens.estimate_message_tokens(bare)
+    assert abs(tokens.estimate_message_tokens(filed) - tokens.estimate_message_tokens(replayed)) <= 2
+    assert tokens.estimate_message_tokens(with_records) == tokens.estimate_message_tokens(filed)

@@ -27,11 +27,18 @@ from typing import Any, Callable
 
 from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY, attached_notice_in
 from raven.context_engine.runtime_context import PROVIDER_MESSAGE_KEYS, WIRE_AFTER_FIELD, replayed_content
+from raven.context_engine.scratch import split_turn_scratch
 from raven.contracts.llm_provider import LLMProvider
 from raven.providers.binding import ModelBinding, active_window, resolve
 from raven.providers.capabilities import attached_image_notice, blind_image_note, replay_gates
 from raven.utils.tokens import estimate_prompt_tokens_chain, reuse_prompt_tokenization
 from raven.utils.wire import (
+    RECALLED_ITEMS_FIELD,
+    RECALLED_ITEMS_KEY,
+    TURN_SCRATCH_FIELD,
+    TURN_SCRATCH_KEY,
+    TURN_SCRATCH_PARTS_FIELD,
+    TURN_SCRATCH_PARTS_KEY,
     WIRE_ATTACHED_IMAGE_FIELD,
     WIRE_ATTACHED_NOTICE_FIELD,
     WIRE_IMAGE_PROVENANCE_FIELD,
@@ -82,6 +89,23 @@ def _replayed_wire_row(
         if isinstance(sources := extra.get(WIRE_IMAGE_PROVENANCE_FIELD), list):
             row[IMAGE_SOURCES_KEY] = list(sources)
     return row
+
+
+def _mark_replayed_scratch(row: dict[str, Any], filed: dict[str, Any]) -> None:
+    """Put the live turn-scratch marks on a rebuilt user row whose filed scratch it replays.
+
+    The same marks the assembler leaves on the envelope it sends, so every reader
+    that strips the scratch by its private key, or reads what was recalled, does
+    so on history rows too. Added after the row is reduced to provider keys:
+    every transport's allowlist drops them, like :data:`WIRE_REPLAYED_MARK`.
+    """
+    scratch = filed.get(TURN_SCRATCH_FIELD)
+    if row.get("role") != "user" or "content" not in row or not isinstance(scratch, str) or not scratch:
+        return
+    lengths = filed.get(TURN_SCRATCH_PARTS_FIELD)
+    row[TURN_SCRATCH_KEY] = scratch
+    row[TURN_SCRATCH_PARTS_KEY] = split_turn_scratch(scratch, lengths if isinstance(lengths, list) else [])
+    row[RECALLED_ITEMS_KEY] = list(filed.get(RECALLED_ITEMS_FIELD) or ())
 
 
 def _blind_carrier_text(text: str, mark: Any) -> str:
@@ -236,10 +260,14 @@ class HistoryTrimmer:
     ) -> list[dict[str, Any]]:
         """Project the selected messages down to provider-safe keys.
 
-        A user message is replayed with the runtime-context lines it was sent
-        with (:mod:`raven.context_engine.runtime_context`): the session keeps the
-        user's words and the lines apart, and the request has to carry them
-        joined as they were sent for the provider's cached prefix to match.
+        A user message is replayed with the runtime-context lines and the turn
+        scratch it was sent with (:mod:`raven.context_engine.runtime_context`):
+        the session keeps the user's words, the lines and the scratch apart, and
+        the request has to carry them joined as they were sent for the
+        provider's cached prefix to match. A row that replays a scratch carries
+        the live marks the envelope did (``TURN_SCRATCH_KEY`` and its parts and
+        item keys), never the runtime-context one, which marks the turn's own
+        question.
 
         Archived pictures are expanded only when the receiving model and
         transport can take them; a false gate leaves the archived placeholder.
@@ -294,6 +322,7 @@ class HistoryTrimmer:
                         )
                 if messages[mid].get(STORED_MID_TURN_KEY):
                     clean[STORED_MID_TURN_KEY] = True
+                _mark_replayed_scratch(clean, messages[mid])
                 history.append(clean)
                 row_sources.append(position)
                 for extra in messages[mid].get(WIRE_AFTER_FIELD) or ():

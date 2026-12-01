@@ -17,7 +17,7 @@ import tiktoken
 
 from raven.utils.image_store import image_tokens
 from raven.utils.images import estimate_content_part_tokens
-from raven.utils.wire import WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD
+from raven.utils.wire import TURN_SCRATCH_FIELD, WIRE_AFTER_FIELD, WIRE_CONTENT_FIELD
 
 # A cl100k regex piece cannot cross a newline followed by non-whitespace.
 # These boundaries preserve full-prompt tokenization, unlike message boundaries.
@@ -205,11 +205,13 @@ def estimate_message_tokens(message: dict[str, Any]) -> int:
             parts.append(value)
     if message.get("tool_calls"):
         parts.append(json.dumps(message["tool_calls"], ensure_ascii=False))
-    # Filed beside a user message's words and joined back when it is replayed
-    # (raven.context_engine.runtime_context), so a filed message costs them too.
-    runtime_lines = message.get("runtime_context")
-    if isinstance(runtime_lines, str) and runtime_lines:
-        parts.append(runtime_lines)
+    # The runtime lines and the turn scratch are filed beside a user message's
+    # words and put back when it is replayed (raven.context_engine.runtime_context),
+    # so a filed message costs them too. The scratch's parts and item keys are
+    # records of it, never sent.
+    for filed in (message.get("runtime_context"), message.get(TURN_SCRATCH_FIELD)):
+        if isinstance(filed, str) and filed:
+            parts.append(filed)
     reasoning = message.get("reasoning_content")
     if isinstance(reasoning, str) and reasoning:
         parts.append(reasoning)

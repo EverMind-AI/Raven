@@ -8,8 +8,8 @@ is purely additive at the tail; the rest of the prompt is byte-identical.
 Invariant 2 — one owner per segment: each memory / skill block has
 exactly one home. The transitional ``# Recalled memory`` and
 ``# Retrieved skills`` blocks are gone; recall merges into ``# Memory``
-and router hits reach the model only as the scent menu in the turn's user
-envelope — one of each, no duplicates.
+and router hits reach the model only as the scent menu in the turn's
+scratch — one of each, no duplicates.
 
 Invariant 3 — the cacheable prefix: under turn scratch nothing
 query-conditioned sits in the system slot, and nothing from the turn
@@ -27,6 +27,7 @@ from raven.config.raven import ContextConfig
 from raven.context_engine import ContextAssembler, TurnContext
 from raven.context_engine.history.compacting import CompactingHistoryBuilder
 from raven.context_engine.scent import ScentMenu
+from raven.context_engine.scratch import TURN_SCRATCH_KEY
 from raven.context_engine.segments import (
     ActiveSkillsSegmentBuilder,
     BootstrapSegmentBuilder,
@@ -76,9 +77,9 @@ async def _assemble(builder: ContextBuilder, history_builder, **kw):
 def _full_prompt(ac) -> str:
     """System slot plus the turn's user content.
 
-    ``# Memory`` rides in the user message's turn-scratch tail and the scent
-    menu in its envelope, rather than the system prompt, so an assertion about "the prompt" has to
-    read both slots to keep meaning what it used to.
+    ``# Memory`` and the scent menu ride in the user message's turn-scratch
+    tail rather than the system prompt, so an assertion about "the prompt" has
+    to read both slots to keep meaning what it used to.
     """
     parts = [ac.messages[0]["content"]]
     content = ac.messages[-1]["content"]
@@ -365,7 +366,8 @@ class TestCacheablePrefix:
         system = ac.messages[0]["content"]
         assert "# Memory" in system
         assert f"recalled for {_ESPRESSO}" in system
-        # The menu is per-turn material either way: it rides the user envelope.
+        # The menu is per-turn material either way: the scratch carries it alone.
         assert "local/e" not in system
-        assert "local/e" in _user_text(ac)
-        assert ac.metadata["turn_scratch"] is False
+        assert "local/e" in ac.messages[-1][TURN_SCRATCH_KEY]
+        assert "# Memory" not in ac.messages[-1][TURN_SCRATCH_KEY]
+        assert ac.metadata["turn_scratch"] is True

@@ -12,11 +12,14 @@ system prompt:
 
 With ``context.cache.turn_scratch`` on (the default), ``# Memory``, the section
 that moves with the query, is appended to the turn's user message instead of
-the system prompt.
+the system prompt. The scratch is filed with the turn and replayed as sent,
+and an item the replayed history already carries is not sent again. With the
+switch off the segments go back to the system prompt, while the skill menu
+still rides the turn scratch.
 
 Retrieved skills never enter a segment. A :class:`SkillForgeRouter` over 1-4
-sources feeds the :class:`ScentMenu`, a few name and description lines in the
-turn's user envelope, and the ``find_skill`` tool; the model reads a body with
+sources feeds the :class:`ScentMenu`, a few name and description lines that
+open the turn scratch, and the ``find_skill`` tool; the model reads a body with
 ``read_skill``. The router is assembled from up to four sources:
 
 - :class:`LocalSkillSource` — always; wraps the builder's existing

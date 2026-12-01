@@ -25,12 +25,14 @@ from raven.agent.window.parts import (
     TOOLS,
     measure_parts,
 )
+from raven.context_engine.scratch import TURN_SCRATCH_TAG
 from raven.utils.images import estimate_content_part_tokens
 from raven.utils.tokens import estimate_prompt_tokens
+from raven.utils.wire import TURN_SCRATCH_PARTS_KEY
 
 # The turn scratch as the assembler builds it: the tag, then the memory and
 # the skills, joined. The envelope carries the text it appended.
-SCRATCH_TAG = "[Turn Scratch — recalled for this turn only, not conversation history]"
+SCRATCH_TAG = TURN_SCRATCH_TAG
 MEMORY_TEXT = "# Memory\n\nthe reader likes short answers"
 SKILLS_TEXT = "# Skills\n\nuse the deck engine for a deck"
 
@@ -71,16 +73,26 @@ def test_the_conversation_is_everything_that_is_not_the_system_prompt() -> None:
     assert parts[TOOLS] == 0
 
 
+def _envelope(question: str, scratch_parts: list[list[str]]) -> dict:
+    """A user row as the assembler and the replay build it: the scratch rides the
+    content and each of its parts is recorded beside it."""
+    scratch = SCRATCH_TAG + "\n\n" + "\n\n---\n\n".join(text for _, text in scratch_parts)
+    return {
+        "role": "user",
+        "content": f"{question}\n\n{scratch}",
+        "_turn_scratch": scratch,
+        TURN_SCRATCH_PARTS_KEY: scratch_parts,
+    }
+
+
 def test_the_memory_and_the_skills_are_the_segments_the_turn_scratch_carried() -> None:
     """What the assembler split the scratch into, measured as its own parts."""
     scratch = f"{SCRATCH_TAG}\n\n{MEMORY_TEXT}\n\n---\n\n{SKILLS_TEXT}"
     parts = measure_parts(
         [
             {"role": "system", "content": "you are raven"},
-            {"role": "user", "content": f"hello there\n\n{scratch}", "_turn_scratch": scratch},
+            _envelope("hello there", [["memory", MEMORY_TEXT], ["skills", SKILLS_TEXT]]),
         ],
-        None,
-        {"memory": MEMORY_TEXT, "skills": SKILLS_TEXT},
     )
 
     assert parts[MEMORY] > 0
@@ -89,16 +101,58 @@ def test_the_memory_and_the_skills_are_the_segments_the_turn_scratch_carried() -
     assert parts[SYSTEM] > 0
 
 
+def test_scratch_parts_in_history_rows_count_in_their_buckets() -> None:
+    """Every row that sent a scratch carries its own parts, so an earlier turn's
+    recall is memory and skills, not conversation."""
+    rows = [
+        _envelope("first question", [["scent", SCENT_TEXT], ["memory", MEMORY_TEXT]]),
+        {"role": "assistant", "content": "an answer"},
+        _envelope("second question", [["scent", SCENT_TEXT], ["memory", MEMORY_TEXT]]),
+    ]
+    bare = [
+        {**row, "content": row["content"].replace(SCENT_TEXT, "").replace(MEMORY_TEXT, "")}
+        if row["role"] == "user"
+        else row
+        for row in rows
+    ]
+
+    parts = measure_parts(rows)
+
+    assert parts[SKILLS] == 2 * estimate_prompt_tokens([{"role": "user", "content": SCENT_TEXT}])
+    assert parts[MEMORY] == 2 * estimate_prompt_tokens([{"role": "user", "content": MEMORY_TEXT}])
+    assert parts[CONVERSATION] == measure_parts(bare)[CONVERSATION]
+
+
+def test_an_unknown_part_stays_conversation() -> None:
+    """A part whose source maps to no bucket is not cut."""
+    note = "# Notes\n\nsome other recalled text"
+    parts = measure_parts([_envelope("hello there", [["notes", note]])])
+
+    assert parts[MEMORY] == 0
+    assert parts[SKILLS] == 0
+    assert parts[CONVERSATION] >= estimate_prompt_tokens([{"role": "user", "content": note}])
+
+
+def test_each_part_is_counted_once() -> None:
+    """The envelope carries its parts and no turn-scoped ``window_parts`` entry:
+    the slot's text is counted from the parts alone."""
+    messages = [{"role": "system", "content": "you are raven"}, _envelope("hello", [["memory", MEMORY_TEXT]])]
+
+    parts = measure_parts(messages, None, {})
+
+    assert parts[MEMORY] == estimate_prompt_tokens([{"role": "user", "content": MEMORY_TEXT}])
+    whole = estimate_prompt_tokens(messages)
+    assert abs(sum(parts.values()) - whole) <= 5
+
+
 def test_the_recalled_text_is_not_counted_twice() -> None:
     """The conversation is what the user said, not the memory and the skills as well."""
     scratch = f"{SCRATCH_TAG}\n\n{MEMORY_TEXT}\n\n---\n\n{SKILLS_TEXT}"
     with_recall = measure_parts(
         [
             {"role": "system", "content": "you are raven"},
-            {"role": "user", "content": f"hello there\n\n{scratch}", "_turn_scratch": scratch},
+            _envelope("hello there", [["memory", MEMORY_TEXT], ["skills", SKILLS_TEXT]]),
         ],
-        None,
-        {"memory": MEMORY_TEXT, "skills": SKILLS_TEXT},
     )
     without_recall = measure_parts(
         [
@@ -169,7 +223,7 @@ def test_an_empty_prompt_has_no_parts() -> None:
 
 
 # The always-on digest a pull-mode turn carries in its system prompt, and the
-# menu the same discovery adds to the user envelope.
+# menu the same discovery puts first in the turn scratch.
 ACTIVE_SKILLS_TEXT = "# Active Skills\n\n### Skill: deck-engine\n\nBuild a deck from an outline."
 SCENT_TEXT = "Possibly relevant skills (matched for: 'deck'):\n- local/deck-engine: build a deck"
 
@@ -193,9 +247,9 @@ def test_the_always_on_digest_is_skill_bytes() -> None:
 def test_the_pull_menu_is_skill_bytes() -> None:
     """The scent menu is pull discovery's per-turn skill material, so it is the
     skills row's, not the conversation's."""
-    messages = [{"role": "user", "content": f"make a deck\n{SCENT_TEXT}"}]
-    without = measure_parts(messages)
-    parts = measure_parts(messages, None, {"scent": SCENT_TEXT})
+    messages = [_envelope("make a deck", [["scent", SCENT_TEXT]])]
+    without = measure_parts([{**messages[0], TURN_SCRATCH_PARTS_KEY: []}])
+    parts = measure_parts(messages)
 
     assert parts[SKILLS] > 0
     assert parts[CONVERSATION] < without[CONVERSATION]
@@ -253,10 +307,10 @@ SUM_CASES = [
         id="resident-digest-in-the-system-prompt",
     ),
     pytest.param(
-        [{"role": "user", "content": f"make a deck\n{SCENT_TEXT}"}],
+        [_envelope("make a deck", [["scent", SCENT_TEXT]])],
         [{"type": "function", "function": {"name": "exec", "description": "run a command"}}],
-        {"scent": SCENT_TEXT},
-        id="pull-menu-in-the-user-envelope",
+        None,
+        id="pull-menu-in-the-turn-scratch",
     ),
     pytest.param(
         [
@@ -270,10 +324,10 @@ SUM_CASES = [
     pytest.param(
         [
             {"role": "system", "content": "you are raven"},
-            {"role": "user", "content": f"hello there\n\n{SCRATCH_TAG}\n\n{MEMORY_TEXT}\n\n---\n\n{SKILLS_TEXT}"},
+            _envelope("hello there", [["memory", MEMORY_TEXT], ["skills", SKILLS_TEXT]]),
         ],
         None,
-        {"memory": MEMORY_TEXT, "skills": SKILLS_TEXT},
+        None,
         id="turn-scratch-memory-and-routing-segment",
     ),
 ]
@@ -295,7 +349,7 @@ def test_the_sum_guard_catches_a_recorded_segment_the_prompt_does_not_carry() ->
     written into the prompt moves the same bytes twice, so the sum drifts far
     past the bound and the guard has something to catch."""
     messages = [{"role": "user", "content": "hello there"}]
-    parts = measure_parts(messages, None, {"scent": SCENT_TEXT})
+    parts = measure_parts(messages, None, {"active_skills": SCENT_TEXT})
 
     whole = estimate_prompt_tokens(messages)
     assert abs(sum(parts.values()) - whole) > 5

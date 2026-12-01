@@ -302,6 +302,122 @@ async def test_compare_preserves_assistant_thinking_blocks() -> None:
     assert mismatch.field == "messages[0]"
 
 
+def _recorded_turns(*user_contents) -> dict:
+    """A recorded request whose user rows went through the trace, so none carries the private key."""
+    messages: list[dict] = [{"role": "system", "content": "sys"}]
+    for index, content in enumerate(user_contents):
+        if index:
+            messages.append({"role": "assistant", "content": f"answer {index}"})
+        messages.append({"role": "user", "content": content})
+    return {"model": "stub", "messages": messages, "tools": []}
+
+
+def _live_turns(*user_messages: dict) -> list[dict]:
+    messages: list[dict] = [{"role": "system", "content": "sys"}]
+    for index, message in enumerate(user_messages):
+        if index:
+            messages.append({"role": "assistant", "content": f"answer {index}"})
+        messages.append(message)
+    return messages
+
+
+async def test_every_user_row_is_compared_without_its_scratch() -> None:
+    """Recalled text is environmental on every user row: a history row replays its own
+    turn's scratch, and the recording carries whatever that run recalled."""
+    from raven.context_engine.scratch import LEGACY_TURN_SCRATCH_TAGS, TURN_SCRATCH_KEY, render_turn_scratch
+
+    recalled = render_turn_scratch(["# Memory\n\nwhat the recording recalled"])
+    legacy = f"{LEGACY_TURN_SCRATCH_TAGS[0]}\n\nwhat an older build recalled"
+    third = [{"type": "text", "text": "third"}, {"type": "text", "text": "[image]"}]
+    recorded = _recorded_turns(
+        f"first\n\n{recalled}",
+        f"second\n\n{legacy}",
+        [*third, {"type": "text", "text": recalled}],
+    )
+    live = _live_turns(
+        {"role": "user", "content": "first"},
+        {"role": "user", "content": "second"},
+        {"role": "user", "content": third},
+    )
+    replayed = render_turn_scratch(["# Memory\n\nwhat this run recalled"])
+    keyed = _live_turns(
+        {"role": "user", "content": f"first\n\n{replayed}", TURN_SCRATCH_KEY: replayed},
+        {"role": "user", "content": "second"},
+        {"role": "user", "content": third},
+    )
+
+    assert compare_llm_request(recorded, live, [], "stub") is None
+    assert compare_llm_request(recorded, keyed, [], "stub") is None
+
+
+async def test_a_different_question_still_diverges() -> None:
+    from raven.context_engine.scratch import render_turn_scratch
+
+    recalled = render_turn_scratch(["# Memory\n\nwhat the recording recalled"])
+    recorded = _recorded_turns(f"first\n\n{recalled}", "second")
+    live = _live_turns({"role": "user", "content": "another"}, {"role": "user", "content": "second"})
+
+    mismatch = compare_llm_request(recorded, live, [], "stub")
+
+    assert mismatch is not None and mismatch.field == "messages[1]"
+
+
+def _noted(question: str, scratch: str, note: str = "[hook note]") -> str:
+    """A user row whose scratch a hook's note landed after."""
+    return f"{question}\n\n{scratch}\n\n{note}"
+
+
+async def test_a_hook_note_after_a_scratch_only_the_live_row_marks_still_matches() -> None:
+    """The trace drops the mark, so the recorded row can only be cut at its tag;
+    the live row is cut the same way, or the note would be left on one side."""
+    from raven.context_engine.scratch import TURN_SCRATCH_KEY, render_turn_scratch
+
+    scratch = render_turn_scratch(["# Memory\n\n- A"])
+    recorded = _recorded_turns(_noted("q", scratch), "next")
+    live = _live_turns(
+        {"role": "user", "content": _noted("q", scratch), TURN_SCRATCH_KEY: scratch},
+        {"role": "user", "content": "next"},
+    )
+
+    assert compare_llm_request(recorded, live, [], "stub") is None
+
+
+async def test_a_different_question_before_a_noted_scratch_still_diverges() -> None:
+    from raven.context_engine.scratch import TURN_SCRATCH_KEY, render_turn_scratch
+
+    scratch = render_turn_scratch(["# Memory\n\n- A"])
+    recorded = _recorded_turns(_noted("q", scratch), "next")
+    live = _live_turns(
+        {"role": "user", "content": _noted("another", scratch), TURN_SCRATCH_KEY: scratch},
+        {"role": "user", "content": "next"},
+    )
+
+    mismatch = compare_llm_request(recorded, live, [], "stub")
+
+    assert mismatch is not None and mismatch.field == "messages[1]"
+
+
+async def test_both_rows_marked_keep_what_followed_the_scratch_in_the_comparison() -> None:
+    """Each side is cut by the text its own mark records, so the scratches may
+    differ while the notes after them are still compared."""
+    from raven.context_engine.scratch import TURN_SCRATCH_KEY, render_turn_scratch
+
+    recalled = render_turn_scratch(["# Memory\n\nwhat the recording recalled"])
+    replayed = render_turn_scratch(["# Memory\n\nwhat this run recalled"])
+    recorded = _recorded_turns(_noted("q", recalled), "next")
+    recorded["messages"][1][TURN_SCRATCH_KEY] = recalled
+
+    def live(note: str) -> list[dict]:
+        return _live_turns(
+            {"role": "user", "content": _noted("q", replayed, note), TURN_SCRATCH_KEY: replayed},
+            {"role": "user", "content": "next"},
+        )
+
+    assert compare_llm_request(recorded, live("[hook note]"), [], "stub") is None
+    mismatch = compare_llm_request(recorded, live("[another note]"), [], "stub")
+    assert mismatch is not None and mismatch.field == "messages[1]"
+
+
 # ── ReplayProvider ─────────────────────────────────────────────────────
 
 
