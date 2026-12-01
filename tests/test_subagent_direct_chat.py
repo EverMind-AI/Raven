@@ -683,6 +683,26 @@ async def test_chat_records_a_failure(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_chat_turn_records_its_ending_beside_its_status(tmp_path, monkeypatch):
+    manager = _direct_chat_manager(tmp_path, monkeypatch)
+    _, meta = await manager.chat(session_key="s1", agent="raven", handle="notes", text="hi")
+
+    record = json.loads((meta.directory / "meta.json").read_text())
+    assert (record["status"], record["ending"]["kind"]) == ("completed", "answered")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_chat_turn_records_its_ending_beside_its_status(tmp_path, monkeypatch):
+    manager = _direct_chat_manager(tmp_path, monkeypatch, fail=True)
+    with pytest.raises(DirectChatError) as raised:
+        await manager.chat(session_key="s1", agent="raven", handle="notes", text="hi")
+
+    record = json.loads((raised.value.meta.directory / "meta.json").read_text())
+    assert record["status"] == "failed"
+    assert record["ending"] == {"kind": "failed", "cause": "RuntimeError", "detail": "backend exploded"}
+
+
+@pytest.mark.asyncio
 async def test_chat_failure_raises_direct_chat_error_carrying_the_record_meta(tmp_path, monkeypatch):
     """A failed turn's meta must reach the caller, or the handoff never learns
     about it (F7). ``DirectChatError`` is what carries it out.

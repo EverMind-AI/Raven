@@ -197,7 +197,16 @@ class DirectChatRecord:
         )
         return record
 
-    def finish(self, *, status: str, output: str | None = None, error: str | None = None, activity: Any = None) -> None:
+    def finish(
+        self,
+        *,
+        status: str,
+        output: str | None = None,
+        error: str | None = None,
+        activity: Any = None,
+        ending: Any = None,
+    ) -> None:
+        """Record the turn's outcome; ``ending`` is its Run Ending, kept beside ``status``."""
         try:
             if not self.dir.is_dir():
                 return
@@ -210,6 +219,8 @@ class DirectChatRecord:
                 (self.dir / "error.md").write_text(error, encoding="utf-8")
             meta = self._read_meta()
             meta.update(status=status, ended_at_ms=int(time.time() * 1000))
+            if ending is not None:
+                meta["ending"] = ending.as_meta()
             if activity is not None:
                 meta.update(getattr(activity, "as_meta", dict)() or {})
                 transcript = getattr(activity, "transcript", None)

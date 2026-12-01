@@ -144,6 +144,7 @@ async def test_a_picked_up_reply_finishes_the_dispatch_s_record_and_is_announced
 
     meta = json.loads((nodes_root(tmp_path / "s1") / "n1.meta.json").read_text(encoding="utf-8"))
     assert meta["status"] == "completed" and meta["agent"] == "stub@box"
+    assert meta["ending"] == {"kind": "answered", "cause": "picked_up", "delivered": True}
     assert (nodes_root(tmp_path / "s1") / "n1.out.md").read_text(encoding="utf-8").startswith("pong")
     assert manager.finalized == ["n1"] and manager.remembered == ["tui:s1"]
     assert registry.committed == [("tui:s1", "stub@box", "t1", "sess-1", "acp")]
@@ -181,6 +182,12 @@ async def test_a_run_that_could_not_be_picked_up_is_announced_as_an_error_and_it
 
     meta = json.loads((nodes_root(tmp_path / "s1") / "n1.meta.json").read_text(encoding="utf-8"))
     assert meta["status"] == "failed"
+    assert meta["ending"] == {
+        "kind": "failed",
+        "cause": "picked_up",
+        "delivered": True,
+        "detail": "machine 'Lab box' (box) no longer has the run",
+    }
     assert (nodes_root(tmp_path / "s1") / "n1.error.md").read_text(encoding="utf-8").startswith("Error: machine")
     assert registry.statuses == [("tui:s1", "stub@box", "t1", "failed")] and registry.committed == []
     (said,) = manager.announced

@@ -11010,7 +11010,15 @@ async def test_a_graph_without_branches_carries_only_the_base_keys() -> None:
     }
     record = {"subagent", "depends_on", "instance", "instance_auto", "status", "started_at", "ended_at"}
     record |= {"prompt_file", "output_file", "error"}
-    assert {frozenset(entry) for entry in _manifest_of(result, store).values()} == {frozenset(record)}
+    # The Run Ending is the manifest's alone: the tool result the model reads stays as it
+    # was. `d` was skipped, so no run of it ended.
+    ran = frozenset(record | {"ending"})
+    assert {nid: frozenset(entry) for nid, entry in _manifest_of(result, store).items()} == {
+        "a": ran,
+        "b": ran,
+        "c": ran,
+        "d": frozenset(record),
+    }
     assert {frozenset(entry) for entry in result.files} == {frozenset(record | {"node"})}
 
 
@@ -13014,7 +13022,7 @@ async def test_a_run_without_a_reassignment_stores_and_returns_the_keys_it_alway
 
     manifest = json.loads((Path(result.dir) / "manifest.json").read_text(encoding="utf-8"))
     plain = [entry for entry in result.files if entry["node"] == "fix"][0]
-    assert set(plain) - {"node"} == set(manifest["fix"])
+    assert set(plain) - {"node"} == set(manifest["fix"]) - {"ending"}
     assert "attempt_agents" not in plain
     assert set(plain) == {
         "node",

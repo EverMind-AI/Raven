@@ -369,6 +369,7 @@ class SpawnRecord:
         output: str | None = None,
         error: str | None = None,
         activity: Any = None,
+        ending: Any = None,
     ) -> None:
         """Record the outcome. ``output`` and ``error`` are written as files.
 
@@ -377,6 +378,10 @@ class SpawnRecord:
         which tools it called, what it cost. Merged into ``meta.json`` rather than
         given a file of its own: it is a handful of scalars and a short list, and a
         reader already opens meta.json for every row it draws.
+
+        ``ending`` is the run's :class:`~raven.agent.subagent.run_ending.RunEnding`,
+        kept under ``ending`` beside ``status``; the first outcome's ending stands
+        with it.
 
         Typed loosely on purpose. The record is written from the manager and read
         by the RPC layer, and neither should have to import the other's module to
@@ -400,6 +405,8 @@ class SpawnRecord:
                 self.file("error.md").write_text(error, encoding="utf-8")
             meta = self._read_meta()
             meta.update(status=status, ended_at_ms=int(time.time() * 1000))
+            if ending is not None:
+                meta["ending"] = ending.as_meta()
             if activity is not None:
                 meta.update(getattr(activity, "as_meta", dict)() or {})
                 # The run's own transcript, one provider-shaped message per

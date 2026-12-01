@@ -23,6 +23,7 @@ from raven.acp_client.unprompted import UnpromptedRecorder
 from raven.agent.subagent import activity
 from raven.agent.subagent.backends import build_third_party_backend
 from raven.agent.subagent.instances import InstanceRegistry
+from raven.agent.subagent.run_ending import classify_ending
 from raven.config.schema import ThirdPartyAcpSubagentConfig
 from raven.utils.commands import command_quote
 from tests.acp_frames import CLAUDE_SETTLE_BASH_MONITOR, CLAUDE_SETTLE_SUBAGENT
@@ -580,6 +581,51 @@ async def test_deadline_bounds_prompt_and_settle_together(tmp_path):
 async def test_connection_lost_during_settle_returns_the_reply(tmp_path):
     out = await _go(_scenario("settle-dies", "dies"), tmp_path)
     assert out == "started\n\n[raven] the connection to settle-dies closed before its background work ended."
+
+
+async def _go_watched(backend: AcpAgentBackend, workspace: Path) -> activity.RunActivity:
+    with activity.collecting() as run:
+        await _go(backend, workspace)
+    return run
+
+
+async def test_a_settled_run_reports_the_facts_its_ending_reads(tmp_path):
+    run = await _go_watched(_scenario("ending-bash", "bash"), tmp_path)
+    assert (run.delivered, run.stop_reason, run.settle, run.still_running) == (True, "end_turn", "done", [])
+    assert classify_ending(None, run).kind == "answered"
+
+
+async def test_a_run_cut_at_the_ceiling_reports_the_tasks_still_live(tmp_path, monkeypatch):
+    monkeypatch.setattr(background_settle, "SETTLE_CEILING_S", 1.0)
+    run = await _go_watched(_scenario("ending-ceiling", "forever"), tmp_path)
+    assert (run.settle, run.still_running) == ("ceiling", ["sleep job"])
+    assert classify_ending(None, run).kind == "answered_unsettled"
+
+
+@pytest.mark.usefixtures("_one_second_deadline")
+async def test_a_run_cut_at_its_deadline_reports_the_deadline(tmp_path):
+    run = await _go_watched(_scenario("ending-deadline", "forever"), tmp_path)
+    assert (run.settle, run.still_running) == ("deadline", ["sleep job"])
+
+
+async def test_a_connection_lost_during_the_settle_is_reported(tmp_path):
+    run = await _go_watched(_scenario("ending-dies", "dies"), tmp_path)
+    assert run.settle == "connection"
+
+
+async def test_a_run_whose_adapter_reports_no_state_has_no_settle(tmp_path):
+    run = await _go_watched(_scenario("ending-no-state", "no_state"), tmp_path)
+    assert (run.delivered, run.settle) == (True, None)
+
+
+async def test_an_agent_that_never_started_never_received_the_task(tmp_path):
+    config = ThirdPartyAcpSubagentConfig(
+        name="ending-missing", command=command_quote(str(tmp_path / "no-such-agent")), ready_timeout_ms=2000
+    )
+    with activity.collecting() as run, pytest.raises(Exception) as raised:
+        await _go(build_third_party_backend(config), tmp_path)
+    assert run.delivered is False
+    assert classify_ending(raised.value, run).kind == "not_started"
 
 
 def _seen_by_settle(monkeypatch: pytest.MonkeyPatch, seen: list[_TurnCollector]) -> None:

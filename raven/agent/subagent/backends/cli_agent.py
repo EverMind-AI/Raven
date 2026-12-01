@@ -574,6 +574,7 @@ class CliAgentBackend:
             # is the only reliable point to read it, before the launcher can
             # exit and have its pid recycled by the OS.
             pgid = proc.pid
+            activity.note_delivered(True)
             stdin_bytes = None if used_placeholder else task.encode("utf-8")
             # Always the line pump, never buffered `communicate()`: the live
             # activity console watches every run now, not only the ones whose
@@ -600,6 +601,7 @@ class CliAgentBackend:
                 raise
             stdout = out.decode("utf-8", "replace")
             stderr = err.decode("utf-8", "replace")
+            activity.note_exit_code(proc.returncode)
             # Recorded before the exit-code check, so a *failed* invocation is
             # kept too -- that is the one whose output is worth having, and it is
             # exactly what used to be reduced to a 2000-char tail in an exception
@@ -713,6 +715,7 @@ class CliAgentBackend:
             # The prompt after the launch, and the end of stdin either way. A
             # quick command may have left already, having read none of it: its
             # own output and exit code are the report, as they are here.
+            activity.note_delivered(True)
             try:
                 await endpoint.send_input("" if used_placeholder else task, eof=True)
             except BrokenPipeError:
@@ -757,6 +760,7 @@ class CliAgentBackend:
             raise RuntimeError(f"CLI agent {self.name!r}: {why}")
         stdout = "".join(f"{line}\n" for line in out_lines)
         stderr = "".join(f"{line}\n" for line in err_lines)
+        activity.note_exit_code(rc)
         if attempts is not None:
             attempts.append(
                 {
@@ -859,6 +863,7 @@ class CliAgentBackend:
         # the DAG runner has to pass anything down.
         attempts: list[dict[str, Any]] = []
         output = ""
+        activity.note_delivered(False)
         grant = mcp_grant if mcp_grant is not None else self.resolve_mcp_grant(mcps)
         mcp_path: str | None = None
         wants_mcp_file = "{mcp_file}" in self.command or bool(

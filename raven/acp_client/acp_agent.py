@@ -1806,6 +1806,7 @@ class AcpAgentBackend:
         # during its first startup even after the WebUI session switches.
         skey = session_key or "default"
         handle = instance or task_id
+        activity.note_delivered(False)
         # Two directories, deliberately not one. `launch_cwd` is where the server
         # process starts and is part of the pool's launch key, so it has to stay
         # constant across workspaces or every new one relaunches the server and
@@ -2024,6 +2025,7 @@ class AcpAgentBackend:
 
                     def heard_sent(request_id: int) -> None:
                         prompt_out.append(request_id)
+                        activity.note_delivered(True)
                         if tracker is not None:
                             tracker.prompt_sent(request_id)
 
@@ -2195,6 +2197,7 @@ class AcpAgentBackend:
                         responder.cancel()
 
                 stop_reason = (result or {}).get("stopReason") if isinstance(result, dict) else None
+                activity.note_stop_reason(stop_reason)
                 # The agent's own metadata on the response, kept for the run
                 # record as sent; the host reads none of it.
                 result_meta = result.get("_meta") if isinstance(result, dict) else None
@@ -2418,6 +2421,7 @@ class AcpAgentBackend:
             return None
         finally:
             logger.info("acp agent {!r}: session {} settle ended: {}", self.name, session_id, why)
+            activity.note_settle(why, [] if why == "done" else settle.running_tasks())
 
     async def _on_machine(self, handle: str) -> _OnMachine:
         """This dispatch's place on its machine, or a connection error that says why not.

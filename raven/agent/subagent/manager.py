@@ -41,6 +41,7 @@ from raven.agent.subagent.live_control import LiveDelegation, controlling
 from raven.agent.subagent.mode_tiers import resolve_tier, turn_tier_in_force
 from raven.agent.subagent.prompt_backend import LocalFileBackend
 from raven.agent.subagent.registry import AgentRegistry, AgentRow
+from raven.agent.subagent.run_ending import classify_ending
 from raven.agent.subagent_memory import (
     TRACE_BUDGET_S,
     MemoryScope,
@@ -1316,18 +1317,20 @@ class SubagentManager:
                             **optional_keyword(backend, "authored_task", text),
                             **kwargs,
                         )
-                except asyncio.CancelledError:
+                except asyncio.CancelledError as exc:
                     cancelled = True
                     await _write_spawn_status(session_key, agent, handle, "cancelled")
-                    record.finish(status="cancelled", activity=did)
+                    record.finish(status="cancelled", activity=did, ending=classify_ending(exc, did))
                     raise
                 except Exception as exc:
                     await _write_spawn_status(session_key, agent, handle, "failed")
-                    record.finish(status="failed", error=f"Error: {exc}", activity=did)
+                    record.finish(
+                        status="failed", error=f"Error: {exc}", activity=did, ending=classify_ending(exc, did)
+                    )
                     raise DirectChatError(record.meta()) from exc
                 else:
                     await _write_spawn_status(session_key, agent, handle, "completed")
-                    record.finish(status="completed", output=reply, activity=did)
+                    record.finish(status="completed", output=reply, activity=did, ending=classify_ending(None, did))
                     return reply, record.meta()
                 finally:
                     # Not for a cancelled call: this poller would be created
@@ -2053,7 +2056,7 @@ class SubagentManager:
                     origin, task_id, task_summary, "completed", call_id=call_id, ended_at=int(time.time() * 1000)
                 )
                 _mark_outcome("completed")
-                record.finish(status="completed", output=final_result, activity=did)
+                record.finish(status="completed", output=final_result, activity=did, ending=classify_ending(None, did))
                 taken = await self._announce_result(
                     task_id,
                     task_summary,
@@ -2066,7 +2069,7 @@ class SubagentManager:
                     **({"reported_early": True} if did.reported_early else {}),
                 )
                 announced = taken is not False
-            except asyncio.CancelledError:
+            except asyncio.CancelledError as exc:
                 cancelled = True
                 reason = self._cancel_reasons.pop(task_id, UNEXPLAINED_CANCEL)
                 if remote_runs.was_left(task_id):
@@ -2089,7 +2092,12 @@ class SubagentManager:
                     origin, task_id, task_summary, "cancelled", call_id=call_id, ended_at=int(time.time() * 1000)
                 )
                 _mark_outcome("cancelled")
-                record.finish(status="cancelled", error=f"Cancelled: {reason}", activity=did)
+                record.finish(
+                    status="cancelled",
+                    error=f"Cancelled: {reason}",
+                    activity=did,
+                    ending=classify_ending(exc, did, reason=reason),
+                )
                 await self._announce_cancelled(
                     task_id,
                     task_summary,
@@ -2100,14 +2108,16 @@ class SubagentManager:
                     dispatch_link=link,
                 )
                 raise
-            except SubagentActionAbortedError:
+            except SubagentActionAbortedError as exc:
                 await _write_spawn_status(session_key, agent, handle, "failed")
                 self._emit_status(
                     origin, task_id, task_summary, "failed", call_id=call_id, ended_at=int(time.time() * 1000)
                 )
                 logger.info("Subagent [{}] stopped on a terminal safety decision", task_id)
                 _mark_outcome("aborted")
-                record.finish(status="aborted", output=ABORTED_ACTION_RESULT, activity=did)
+                record.finish(
+                    status="aborted", output=ABORTED_ACTION_RESULT, activity=did, ending=classify_ending(exc, did)
+                )
                 taken = await self._announce_result(
                     task_id,
                     task_summary,
@@ -2127,7 +2137,7 @@ class SubagentManager:
                 error_msg = f"Error: {str(e)}"
                 logger.error("Subagent [{}] failed: {}", task_id, e)
                 _mark_outcome("failed")
-                record.finish(status="failed", error=error_msg, activity=did)
+                record.finish(status="failed", error=error_msg, activity=did, ending=classify_ending(e, did))
                 # As for a reply: a failure the draining scheduler refused to
                 # announce keeps the run's record on its machine, when the
                 # backend left one, for the next start to report.

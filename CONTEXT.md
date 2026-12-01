@@ -4239,6 +4239,25 @@ the part that is cut. Kept rather than raised because a partial answer is worth 
 noticed rather than returned bare because neither the main agent nor a person in a Direct
 Chat can otherwise tell the text simply stops.
 
+**Run Ending** (`raven/agent/subagent/run_ending.py`; `ending` in a run record's `meta.json`
+and in a DAG manifest node entry):
+How one delegated run -- a spawn, a direct chat turn, a DAG node attempt, a remote pick-up
+-- ended, written once where the run ends, from the exception or the returned reply and
+the facts its lane reported on its `RunActivity` (whether the task reached the agent, the
+Stop Reason, how the Background Settle ended and what it left running, a CLI exit code).
+Its kind says what a reader can do next: `answered`, `answered_unsettled` (the settle did
+not see the work end), `partial` (a Stop Reason other than `end_turn`), `no_answer`,
+`agent_error`, `not_started` (the task never reached the agent), `lost`, `timed_out`,
+`aborted`, `cancelled`, `handed_off`, or `failed` for an exception no rule names. A fact
+the lane cannot report is absent, never `false`; with delivery unknown the record names
+neither `not_started` nor `lost`. It sits beside the status each surface already writes and
+changes none of them, nor any announce text: a DAG node's ending is the manifest's alone
+and stays out of the tool result the model reads. It describes how the attempt's run ended,
+before the verdict, so a node the verdict fails can still read `answered`.
+_Avoid_: "turn stop" -- a sub-agent run is not a **Turn**; "stop reason" for the whole
+record -- that is the ACP field and one input; "outcome" alone -- the span attribute
+`subagent.outcome` and a DAG attempt's outcome already use the word.
+
 **Node id** (`raven/agent/subagent/dag_graph.py`, `dag_store.py`):
 The model's own name for one delegated task, and the address a *later* task in the same
 conversation uses to read what it produced — `{{ <id>.output }}`, needing no `depends_on`,
