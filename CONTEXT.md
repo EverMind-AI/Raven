@@ -434,7 +434,7 @@ guide follow the tools out on their own, both being conditional on a live dispat
 tests hold the two in agreement. A config `env` entry outranks the host's, which is how one
 agent is handed back a full registry.
 A role may carry a **sub-agent name** (`RAVEN_SUBAGENT_NAME`, read by `subagent_name()` in
-`raven/home.py`): the roster row the process serves as, written by
+`raven/agent/subagent/role.py`): the roster row the process serves as, written by
 `raven acp --as-subagent <name>`, which also forces the role on so a named child can never
 hold `spawn`. Only a package seed name is accepted; the read resolves the value against the
 same vocabulary too, so a name written into the environment by another process reads as
@@ -814,9 +814,11 @@ announcement carry the open-decision rule the same way, together with the reply 
 gives each task a reply covers its own heading, since the host writes its closing text right
 after reading one. Rendered only in a process that is
 not a **Sub-agent role** and on a turn holding a dispatch path -- elsewhere the identity
-stays "a helpful AI assistant", byte for byte. The reply rules (`## How you reply`) say the
-open-decision rule again, the declined offer included, on every turn outside a
-**Sub-agent role**, so a turn without a dispatch path keeps it. **Ownership** names each
+stays "a helpful AI assistant", byte for byte, except that a named sub-agent's line names
+it instead: "You are <name>, a sub-agent working for Raven." The reply rules
+(`## How you reply`) say the open-decision rule again, the declined offer included, on every
+turn outside a **Sub-agent role**, so a turn without a dispatch path keeps it.
+**Ownership** names each
 agent's territory; this says what the host itself does and does not do.
 
 **Subagent working directory** (`workspace=` on every backend's `run`):

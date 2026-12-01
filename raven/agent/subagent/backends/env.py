@@ -168,7 +168,7 @@ def _without_inherited_role_name(source: Mapping[str, str]) -> dict[str, str]:
     carries ``RAVEN_SUBAGENT=1`` and make it adopt that name. A row's own ``env``
     is merged after this capture, so a name the row sets still reaches its child.
     """
-    from raven.home import SUBAGENT_NAME_ENV_VAR
+    from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR
 
     inherited = dict(source)
     inherited.pop(SUBAGENT_NAME_ENV_VAR, None)

@@ -20,10 +20,11 @@ from loguru import logger
 from raven.acp.server import install_crash_handlers, serve
 from raven.acp.stdio import claim_stdout
 from raven.acp.stdio import open_stdin as _open_stdin
+from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR
 from raven.cli._log_file import redirect_loguru_to_file
 from raven.config.agent_names import BUILTIN_AGENT_NAMES, canonical_agent_name, is_builtin_agent_name
 from raven.config.loader import set_config_path
-from raven.home import SUBAGENT_ENV_VAR, SUBAGENT_NAME_ENV_VAR, is_subagent_process
+from raven.home import SUBAGENT_ENV_VAR, is_subagent_process
 from raven.providers.relay import target as relay_target
 from raven.utils import asyncio_runner as bounded_asyncio
 from raven.utils.heap import start_trimmer

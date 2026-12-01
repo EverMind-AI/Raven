@@ -335,8 +335,9 @@ def _acp_host_override(cfg: Any, *, name: str) -> Any:
     propagating regardless would serve that row the host's model and provider
     under its own name. Neither flag is ever appended to a remote command.
     """
+    from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR
     from raven.contracts.path_policy import CONFIG_FILENAME, HOME_ENV_VAR
-    from raven.home import SUBAGENT_NAME_ENV_VAR, raven_home
+    from raven.home import raven_home
 
     home = raven_home()
     env = dict(getattr(cfg, "env", None) or {})

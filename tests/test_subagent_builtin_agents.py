@@ -438,8 +438,8 @@ class TestAnAcpRowCanReplaceTheSeed:
         assert merged[0].env["RAVEN_HOME"] == str(home)
 
     def test_a_machine_row_does_not_inherit_the_host_raven_home(self, monkeypatch, tmp_path) -> None:
+        from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR
         from raven.config.schema import ThirdPartyAcpSubagentConfig
-        from raven.home import SUBAGENT_NAME_ENV_VAR
 
         monkeypatch.setenv("RAVEN_HOME", str(tmp_path / "host"))
         row = ThirdPartyAcpSubagentConfig.model_validate(
@@ -460,8 +460,8 @@ class TestAnAcpRowCanReplaceTheSeed:
         """A remote row's command belongs to that machine, so ``--as-subagent``
         cannot be appended to it. Its name travels in ``env`` instead, where the
         child's own ``raven acp`` reads it and answers with the same identity."""
+        from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR
         from raven.config.schema import ThirdPartyAcpSubagentConfig
-        from raven.home import SUBAGENT_NAME_ENV_VAR
 
         monkeypatch.setenv("RAVEN_HOME", "/host/home")
         row = ThirdPartyAcpSubagentConfig.model_validate(
@@ -483,8 +483,8 @@ class TestAnAcpRowCanReplaceTheSeed:
         that hands one agent back its full registry. The row name is only the
         fallback a remote row writes when its ``env`` names nothing, so an
         explicit value is handed to the child untouched."""
+        from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR
         from raven.config.schema import ThirdPartyAcpSubagentConfig
-        from raven.home import SUBAGENT_NAME_ENV_VAR
 
         row = ThirdPartyAcpSubagentConfig.model_validate(
             {
@@ -505,8 +505,9 @@ class TestAnAcpRowCanReplaceTheSeed:
         command and ``env`` belong to that machine, and this host rewrites
         neither. So there an ``env`` of ``RAVEN_SUBAGENT=0`` keeps the role off,
         and the name it carries is inert rather than a way back in."""
+        from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR, subagent_name
         from raven.config.schema import ThirdPartyAcpSubagentConfig
-        from raven.home import SUBAGENT_ENV_VAR, SUBAGENT_NAME_ENV_VAR, subagent_name
+        from raven.home import SUBAGENT_ENV_VAR
 
         row = ThirdPartyAcpSubagentConfig.model_validate(
             {
@@ -529,8 +530,8 @@ class TestAnAcpRowCanReplaceTheSeed:
         assert subagent_name() == ""
 
     def test_a_machine_row_keeps_its_declared_raven_home(self) -> None:
+        from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR
         from raven.config.schema import ThirdPartyAcpSubagentConfig
-        from raven.home import SUBAGENT_NAME_ENV_VAR
 
         row = ThirdPartyAcpSubagentConfig.model_validate(
             {
