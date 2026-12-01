@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from raven.memory_engine.skill_forge.project_skills import (
         project_skill_roots,
         read_project_skills,
+        shared_project_skill_cache,
     )
     from raven.memory_engine.skill_forge.types import RouterHit
     from raven.memory_engine.skill_local.registry import (
@@ -101,6 +102,7 @@ __all__ = [
     "read_project_skills",
     "render_folded_block",
     "render_skill_body",
+    "shared_project_skill_cache",
     "slice_after_day",
     "upsert_section",
     "LifecycleContractTests",
@@ -132,6 +134,7 @@ _FACE: dict[str, str] = {
     "parse_user_md_sections": "raven.memory_engine.consolidate.consolidator",
     "project_skill_roots": "raven.memory_engine.skill_forge.project_skills",
     "read_project_skills": "raven.memory_engine.skill_forge.project_skills",
+    "shared_project_skill_cache": "raven.memory_engine.skill_forge.project_skills",
     "render_folded_block": "raven.memory_engine.consolidate.behaviors",
     "render_skill_body": "raven.memory_engine.skill_forge.catalog",
     "slice_after_day": "raven.memory_engine.consolidate.behaviors",

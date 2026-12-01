@@ -153,8 +153,7 @@ async def _project_skills_for_dir(project_dir: str, factory: "AgentLoopFactory |
     because a page waiting on a cold project is waiting for exactly this answer,
     and the shared cache makes the next caller find it built.
     """
-    from raven.memory_engine import project_skill_roots
-    from raven.memory_engine.skill_forge.project_skills import shared_project_skill_cache
+    from raven.memory_engine import project_skill_roots, shared_project_skill_cache
 
     def _roots() -> Any:
         return project_skill_roots(resolved, agent_home=_agent_home(factory))
