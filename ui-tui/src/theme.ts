@@ -387,49 +387,42 @@ const LIGHT_256_COLORS: ThemeColors = {
   shellDollar: 'ansi256(136)'
 }
 
-// ── Tier 1: 16-color (per design tokens, docs/tui-color-problem/tokens.md) ──
+// ── Tier 1: 16-color ────────────────────────────────────────────────────────
 //
-// Three caveats vs the token spec, which a single color string can't encode:
-//   - completion current rows use brightYellow plus a completionCurrentFg
-//     drawn on top of it: `label`/`muted` already occupy brightBlack, and no
-//     background can carry brightBlack text at 4.5:1.
-//   - the selection is a saturated background plus a selectionFg drawn on
-//     top of it, instead of a background that merely differs from the text
-//     color. The tier has no shade between the ground and brightBlack, so a
-//     muted (brightBlack) foreground would vanish into a brightBlack
-//     highlight; replacing the foreground keeps the highlight readable
-//     whatever role the selected text had.
-//   - statusCritical's `+ bold` is dropped (bold is a text style, not a
-//     color), leaving it `red` like the spec's base.
+// Dark palettes can put `blackBright` close to the ground. Its contrast
+// drops from 5.2:1 in xterm to 1.7:1 in Nord and 1:1 in Solarized Dark,
+// where the slot matches the ground. Using `white` for dim text keeps it
+// readable across all four tested palettes, with a low of 5.3:1 in Gruvbox
+// Dark. Body text uses `whiteBright` to stay above it.
 //
-// The 16-color selection pair measures 10.6:1 (dark) and 6.7:1 (light)
-// against the xterm default palette, the completion row pair (black on
-// brightYellow) measures 19.6:1 in both schemes, and black on any standard
-// cyan (#008080 and brighter) stays at 4.4:1 or better; the numbers are
-// checked by the contrast table in src/__tests__/theme.test.ts.
+// Selection and current completion rows override the foreground so the
+// saturated backgrounds can carry text from any role. On the xterm palette,
+// black on cyan gives dark selection 10.6:1, and black on `magentaBright`
+// gives light selection 6.7:1. Black on `yellowBright` gives both the current
+// completion label and its metadata 19.6:1 in either scheme.
 
 const DARK_16_COLORS: ThemeColors = {
   detailBg: 'ansi:black',
   primary: 'ansi:yellowBright',
   accent: 'ansi:yellowBright',
   border: 'ansi:blackBright',
-  text: 'ansi:white',
-  muted: 'ansi:blackBright',
+  text: 'ansi:whiteBright',
+  muted: 'ansi:white',
   completionBg: 'ansi:black',
   userBg: 'ansi:blackBright',
   completionCurrentBg: 'ansi:yellowBright',
   completionCurrentFg: 'ansi:black',
   completionMetaBg: 'ansi:black',
   completionMetaCurrentBg: 'ansi:yellowBright',
-  label: 'ansi:blackBright',
+  label: 'ansi:white',
   ok: 'ansi:greenBright',
   error: 'ansi:redBright',
   warn: 'ansi:yellow',
   prompt: 'ansi:yellowBright',
-  sessionLabel: 'ansi:blackBright',
+  sessionLabel: 'ansi:white',
   sessionBorder: 'ansi:blackBright',
   statusBg: 'ansi:black',
-  statusFg: 'ansi:blackBright',
+  statusFg: 'ansi:white',
   statusGood: 'ansi:greenBright',
   statusWarn: 'ansi:yellow',
   statusBad: 'ansi:redBright',
