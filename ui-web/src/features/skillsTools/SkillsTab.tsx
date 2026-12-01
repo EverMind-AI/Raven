@@ -33,6 +33,10 @@ function SkillCard({ row, projectDir }: { row: SkillRow; projectDir?: string }):
     void store.toggleSkillBlocked(row.name, !on)
   }
   const open = (): void => { void store.openSkill(row.name, projectDir) }
+  /* A card in the project section reads as scoped to that project, but its
+     switch writes the operator blocklist, which matches the name in every
+     scope. Saying so on the control is the cheapest honest fix. */
+  const blockHint = projectDir ? t('gui.skillsTools.skills.block_scope_hint') : undefined
   return (
     <div
       className={cardCls}
@@ -51,7 +55,7 @@ function SkillCard({ row, projectDir }: { row: SkillRow; projectDir?: string }):
               {projectDir ? <Pill tone="teal">.agents/skills</Pill> : null}
             </div>
           </div>
-          <Switch on={!off} label={row.name} stop onChange={flip} />
+          <Switch on={!off} label={row.name} hint={blockHint} stop onChange={flip} />
         </div>
         <p className="skillsTools-cdesc">{row.description}</p>
       </div>
@@ -93,8 +97,15 @@ export function SkillsTab(): JSX.Element {
   const globalAll = rows.filter((r) => !isBuiltin(r))
   const hasProject = Boolean(s.projectDir)
   const projectAll = hasProject && s.projectInfo ? s.projectInfo.skills : []
+  /* The master switch is global: with it off the runtime offers no project
+     skill at all, so none of them is active however the blocklist reads. */
+  const projectOn = s.projectInfo ? s.projectInfo.enabled : s.snap.projectSkillsOn !== false
   const totalAll = builtinAll.length + globalAll.length + projectAll.length
-  const enabledAll = [...builtinAll, ...globalAll, ...projectAll].filter((r) => !r.blocked).length
+  const enabledAll = [
+    ...builtinAll,
+    ...globalAll,
+    ...(projectOn ? projectAll : []),
+  ].filter((r) => !r.blocked).length
 
   const matches = (r: SkillRow): boolean =>
     !q || r.name.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q)

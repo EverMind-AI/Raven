@@ -264,10 +264,14 @@ export function ProjectContextBar(): JSX.Element {
 
       <div className="skillsTools-proj-right">
         <div className="skillsTools-proj-toggle">
-          <span>{t('gui.skillsTools.skills.project_switch')}</span>
+          <span className="skillsTools-proj-toggle-lbl">
+            <span>{t('gui.skillsTools.skills.project_switch')}</span>
+            <span className="skillsTools-proj-toggle-hint">{t('gui.skillsTools.skills.project_switch_scope')}</span>
+          </span>
           <Switch
             on={enabled}
             label={t('gui.skillsTools.skills.project_switch')}
+            hint={t('gui.skillsTools.skills.project_switch_scope')}
             onChange={(next) => void store.toggleProjectSkillsEnabled(next)}
           />
         </div>

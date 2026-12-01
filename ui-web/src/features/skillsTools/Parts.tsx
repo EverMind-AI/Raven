@@ -19,12 +19,15 @@ import type { TileTone } from './helpers'
 import type { SkillsToolsTab } from './types'
 import type { JSX, ReactNode } from 'react'
 
-export function Switch({ on, onChange, label, disabled, stop }: {
+export function Switch({ on, onChange, label, disabled, stop, hint }: {
   on: boolean
   onChange(v: boolean): void
   label: string
   disabled?: boolean
   stop?: boolean
+  /* What the switch reaches that its label does not say: a control inside one
+     section may write a setting every section reads. */
+  hint?: string
 }): JSX.Element {
   return (
     <button
@@ -32,7 +35,8 @@ export function Switch({ on, onChange, label, disabled, stop }: {
       className="skillsTools-swi"
       role="switch"
       aria-checked={on}
-      aria-label={label}
+      aria-label={hint ? `${label}: ${hint}` : label}
+      title={hint}
       disabled={disabled}
       onClick={(e) => {
         if (stop) e.stopPropagation()

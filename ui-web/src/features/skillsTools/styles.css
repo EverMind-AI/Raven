@@ -422,6 +422,8 @@
   background: color-mix(in srgb, var(--paper) 75%, transparent);
   border: 1px solid var(--line-soft); font-size: 12px; color: var(--muted);
 }
+.skillsTools-proj-toggle-lbl { display: flex; flex-direction: column; line-height: 1.2; }
+.skillsTools-proj-toggle-hint { font-size: 10px; color: var(--faint); }
 .skillsTools-proj-picker { position: relative; }
 .skillsTools-proj-pop {
   position: absolute; top: calc(100% + 6px); right: 0; width: 320px; max-width: calc(100vw - 48px);

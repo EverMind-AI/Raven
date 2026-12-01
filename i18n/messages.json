@@ -14229,6 +14229,10 @@
       "en": "Injected every turn",
       "zh": "每轮注入"
     },
+    "gui.skillsTools.skills.block_scope_hint": {
+      "en": "Blocks this name in every scope, other projects included",
+      "zh": "在所有范围屏蔽此名称，包括其他项目"
+    },
     "gui.skillsTools.skills.builtin": {
       "en": "Built-in",
       "zh": "内置"
@@ -14378,12 +14382,16 @@
       "zh": "最近使用的项目目录"
     },
     "gui.skillsTools.skills.project_sub": {
-      "en": "Only in the selected project",
-      "zh": "仅对所选项目生效"
+      "en": "From the selected project's .agents/skills",
+      "zh": "来自所选项目的 .agents/skills"
     },
     "gui.skillsTools.skills.project_switch": {
       "en": "Project skills",
       "zh": "项目技能"
+    },
+    "gui.skillsTools.skills.project_switch_scope": {
+      "en": "Applies to every project",
+      "zh": "对所有项目生效"
     },
     "gui.skillsTools.skills.safety": {
       "en": "Safety {n}",

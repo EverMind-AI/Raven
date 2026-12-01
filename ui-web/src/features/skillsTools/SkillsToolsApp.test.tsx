@@ -295,4 +295,55 @@ describe('SkillsToolsApp', () => {
     await act(async () => { fireEvent.click(openBtn) })
     expect(calls).toContainEqual(['openSkillFile', { name: 'proj-lint', file: 'SKILL.md', projectDir: '/work/raven' }])
   })
+
+  it('says the project master switch and a project card switch reach every project', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+
+    const master = document.querySelector<HTMLButtonElement>('.skillsTools-proj-toggle .skillsTools-swi')!
+    expect(master.getAttribute('aria-label'))
+      .toBe('gui.skillsTools.skills.project_switch: gui.skillsTools.skills.project_switch_scope')
+    expect(master.getAttribute('title')).toBe('gui.skillsTools.skills.project_switch_scope')
+    expect(screen.getByText('gui.skillsTools.skills.project_switch_scope')).toBeTruthy()
+
+    const cardSwitch = screen.getByRole('switch', { name: /proj-lint/ })
+    expect(cardSwitch.getAttribute('aria-label'))
+      .toBe('proj-lint: gui.skillsTools.skills.block_scope_hint')
+    expect(cardSwitch.getAttribute('title')).toBe('gui.skillsTools.skills.block_scope_hint')
+
+    const builtinSwitch = screen.getByRole('switch', { name: 'sql-style' })
+    expect(builtinSwitch.getAttribute('title')).toBeNull()
+  })
+
+  it('counts no project skill as active while the project master switch is off', async () => {
+    setup(snap(), {
+      projectSkills: async (projectDir) => ({
+        projectDir,
+        enabled: false,
+        skills: [{
+          name: 'proj-lint',
+          description: 'Repository lint skill',
+          source: 'project',
+          path: `${projectDir}/.agents/skills/proj-lint/SKILL.md`,
+          always: false,
+          hub: false,
+          hub_id: '',
+          blocked: false,
+        }],
+      }),
+    })
+    await mountPage('skills')
+    const ratio = (): string => document.querySelector('.skillsTools-summary-ratio')?.textContent || ''
+    expect(ratio()).toBe('2 / 3')
+
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+    expect(ratio()).toBe('2 / 4')
+
+    await act(async () => {
+      store.set({ projectInfo: { ...store.get().projectInfo!, enabled: true } })
+    })
+    expect(ratio()).toBe('3 / 4')
+  })
+
 })
