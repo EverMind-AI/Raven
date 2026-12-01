@@ -6899,6 +6899,31 @@ async def test_a_direct_chat_left_on_its_machine_is_not_recorded_cancelled(tmp_p
     assert rows and rows[0]["status"] == "running"
     assert captured["task_id"] not in remote_runs._LEFT, "the manager reads the marker once, for the pickup"
 
+    from raven.agent.subagent import resume_remote
+
+    monkeypatch.setattr(resume_remote, "get_registry", lambda: registry)
+    run = remote_runs.RemoteRun(
+        machine="box",
+        task="remote-task",
+        agent="Pi",
+        session_key="cli",
+        handle="h1",
+        task_id=captured["task_id"],
+        session_id="session",
+        prompt_id=1,
+        next_id=2,
+        initialize={},
+        launch_key="",
+        config_key="",
+        session_cwd="/tmp",
+        stateful=False,
+    )
+    assert await resume_remote._conclude(mgr, run, "ok", "recovered reply")
+    assert json.loads(meta_path.read_text(encoding="utf-8"))["status"] == "completed"
+    assert (meta_path.parent / "out.md").read_text(encoding="utf-8") == "recovered reply"
+    rows = [r for r in registry.list_instances("cli") if r.get("handle") == "h1"]
+    assert rows[0]["status"] == "completed"
+
 
 def test_an_agent_that_advertises_no_modes_takes_no_tier_and_no_mode_override(tmp_path, monkeypatch) -> None:
     """The Mirasim adapter's shape, as its handshake is measured: effort as a

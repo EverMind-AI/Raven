@@ -14,6 +14,7 @@ import pytest
 from raven.acp_client import remote_resume, remote_runs
 from raven.acp_client.acp_agent import AcpAgentBackend
 from raven.agent.subagent import resume_remote
+from raven.agent.subagent.direct_chat import DirectChatRecord
 from raven.agent.subagent.history import SpawnRecord, nodes_root
 
 
@@ -120,6 +121,40 @@ def _run(**kw) -> remote_runs.RemoteRun:
 def _open_record(session_dir: Path, *, agent: str = "stub@box", handle: str = "t1", node_id: str = "n1") -> SpawnRecord:
     meta = {"call_id": node_id, "session_key": "tui:s1", "agent": agent, "handle": handle, "task_summary": "say hi"}
     return SpawnRecord.open(session_dir, task_id="t1", task="say hi to the machine", meta=meta, node_id=node_id)
+
+
+@pytest.mark.parametrize(
+    ("status", "expected", "filename"), [("ok", "completed", "out.md"), ("error", "failed", "error.md")]
+)
+async def test_pickup_finishes_the_matching_direct_chat_without_touching_other_records(
+    tmp_path, monkeypatch, status, expected, filename
+):
+    session_dir = tmp_path / "s1"
+    manager = _Manager(_backend(), session_dir)
+    registry = _Registry()
+    monkeypatch.setattr(resume_remote, "get_registry", lambda: registry)
+    direct = DirectChatRecord.open(session_dir, agent="stub@box", handle="t1", task_id="direct1", task="hello")
+    other = DirectChatRecord.open(session_dir, agent="stub@box", handle="t1", task_id="direct2", task="later")
+    spawn = _open_record(session_dir)
+    run = _run(task_id="direct1")
+
+    async def picked(got_run, backend, *, pool=None):
+        return remote_resume.PickedUp(status, "recovered")
+
+    monkeypatch.setattr(remote_resume, "pick_up", picked)
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    assert json.loads((direct.dir / "meta.json").read_text())["status"] == expected
+    assert (direct.dir / filename).read_text() == ("recovered" if status == "ok" else "Error: recovered")
+    assert json.loads((other.dir / "meta.json").read_text())["status"] == "running"
+    assert json.loads(spawn.file("meta.json").read_text())["status"] == "running"
+    assert manager.finalized == []
+    assert manager.announced[0]["record"] == str(direct.dir / filename)
+    assert remote_runs.pending() == []
+
+    assert await resume_remote._conclude(manager, run, status, "recovered again")
+    assert (direct.dir / filename).read_text() == ("recovered" if status == "ok" else "Error: recovered")
+    assert json.loads(spawn.file("meta.json").read_text())["status"] == "running"
+    assert manager.finalized == []
 
 
 async def test_a_picked_up_reply_finishes_the_dispatch_s_record_and_is_announced_to_its_conversation(
