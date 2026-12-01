@@ -492,7 +492,7 @@ def parse_user_md_sections(content: str) -> dict[str, str]:
 
 
 def _every_chunk(content: str) -> list[str]:
-    """Preamble (when non-empty) and every H2 section of ``content``, in order, duplicates kept."""
+    """Preamble (when it holds more than heading lines) and every H2 section of ``content``, in order, duplicates kept."""
     chunks: list[str] = []
     heading: str | None = None
     buf: list[str] = []
@@ -500,6 +500,8 @@ def _every_chunk(content: str) -> list[str]:
     def flush() -> None:
         if heading is None:
             text = "\n".join(buf).strip()
+            if all(line.startswith("#") for line in text.splitlines() if line.strip()):
+                text = ""
         else:
             text = f"{heading}\n\n{chr(10).join(buf).strip(chr(10))}".rstrip()
         if text:

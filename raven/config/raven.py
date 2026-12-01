@@ -93,12 +93,11 @@ class ContextCacheConfig(_Base):
     automatic prefix cache hits either way. Takes effect only while ``tokenWise.cacheOptimization`` places
     the marks.
 
-    Off by default. The flag takes the rolling window's oldest slot, and on a
-    turn's first request that slot holds the last history message -- the mark
-    the next turn reads its history back through. On Anthropic every
-    turn past the target then writes its history to cache again; a review
-    measured 1.07x to 2.0x the cost across window sizes, with or without a
-    summary ever firing. Turn it on once the mark has a slot of its own.
+    Off by default. The flag takes the rolling window's oldest slot. A review
+    measured 1.07x to 2.0x the cost across window sizes on Anthropic, with or
+    without a summary ever firing, but that measurement predates byte-identical
+    replay of the turn's message and has not been re-measured since. Turn it on
+    once it has been.
     """
 
 

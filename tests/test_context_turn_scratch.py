@@ -1489,6 +1489,23 @@ def _sent_with(message: dict[str, Any], *parts: str) -> Any:
     return f"{with_runtime_context(message[RUNTIME_CONTEXT_KEY], 'q')}\n\n{render_turn_scratch(list(parts))}"
 
 
+class _BrokenRender:
+    """A turn-scoped builder whose ``render`` raises, so it cannot drop a told item."""
+
+    name, order, needs_prefix, stable = "broken", 5, False, False
+
+    def __init__(self, render: Any) -> None:
+        self._render = render
+
+    async def build(self, ctx: AssemblyContext) -> Segment:
+        items = ("- A", "- B")
+        return Segment(text="\n".join(items), items=items, render=self._render)
+
+
+def _raise(_items: tuple[str, ...]) -> str:
+    raise RuntimeError("render failed")
+
+
 class TestRecallDedup:
     """Phase B is budgeted with the whole slot; the envelope then sends, and
     records, only the items the replayed history does not already carry."""
@@ -1503,6 +1520,17 @@ class TestRecallDedup:
         assert message["content"] == _sent_with(message, kept)
         assert message[RECALLED_ITEMS_KEY] == [_memory_key("- B")]
         assert "window_parts" not in ac.metadata
+
+    @pytest.mark.parametrize("render", [_raise, lambda items: 42], ids=["raises", "non_str"])
+    async def test_a_failing_render_sends_the_part_whole(self, render: Any) -> None:
+        keys = [recall_item_key("broken", item) for item in ("- A", "- B")]
+
+        ac = await _dedup_turn(_GivenHistory(_told(keys[0])), _BrokenRender(render))
+
+        message = ac.messages[-1]
+        assert message[TURN_SCRATCH_PARTS_KEY] == [["broken", "- A\n- B"]]
+        assert message[RECALLED_ITEMS_KEY] == keys
+        assert ac.metadata["degraded_segments"] == ["broken"]
 
     async def test_nothing_new_sends_no_scratch(self) -> None:
         told = _told(_memory_key("- A"), _memory_key("- B"), _line_key("a"))

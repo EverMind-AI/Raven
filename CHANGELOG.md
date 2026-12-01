@@ -68,9 +68,11 @@ All notable changes to Raven are documented here.
   than by turns. The skill menu now follows your words, inside the same turn
   scratch as the recalled memory, instead of riding with the runtime-context
   lines. Your message, the transcript and memory extraction still carry only
-  what you wrote. A session open across the
-  upgrade pays one full cache miss, because the scratch wording and the menu's
-  place changed. `CONTRACTS_VERSION` moves to 45.
+  what you wrote. The upgrade adds no cache miss with the default settings.
+  The first turn after the upgrade sends everything it recalls once again,
+  because rows filed before carry no item keys. With `context.cache.turnScratch`
+  off, the memory block in the system prompt changes layout once.
+  `CONTRACTS_VERSION` moves to 45.
 
 - A local `Raven-General` ACP row no longer runs the command config gives it.
   The row always launches this installation's own `raven acp --as-subagent

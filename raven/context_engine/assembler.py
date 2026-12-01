@@ -275,7 +275,19 @@ class ContextAssembler(ContextEngine):
             system = system + "\n\n---\n\n" + text
         changes = notice_changes(notices, told_notices(history))
         told = told_items(history)
-        slot = [kept for part in slot if (kept := part.untold(told)) is not None]
+        deduped: list[_SlotPart] = []
+        for part in slot:
+            try:
+                kept = part.untold(told)
+            except Exception:
+                logger.exception("recall dedup of {} failed; sending it whole", part.source)
+                kept = part
+                names = meta.setdefault("degraded_segments", [])
+                if part.source not in names:
+                    names.append(part.source)
+            if kept is not None:
+                deduped.append(kept)
+        slot = deduped
         user_msg = _mark_slot(self._envelope(ctx, parts, changes), slot)
         for part in slot:
             if part.source == "scent" and menu:
@@ -486,6 +498,8 @@ class _SlotPart:
         if not kept or self.render is None:
             return None
         text = self.render(kept)
+        if not isinstance(text, str):
+            raise TypeError(f"render of {self.source} returned {type(text).__name__}, not str")
         return _SlotPart(self.source, text, kept, self.render) if text else None
 
 

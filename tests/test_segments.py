@@ -458,7 +458,7 @@ class TestMemorySections:
         assert sections == ["## A\n\n- one", "## B\n\n- two"]
 
     def test_memory_sections_all_without_a_query(self, tmp_path: Path) -> None:
-        assert len(self._store(tmp_path, _USER_MD).memory_sections(None)) == 4
+        assert len(self._store(tmp_path, _USER_MD).memory_sections(None)) == 3
 
     def test_memory_sections_whole_text_without_h2(self, tmp_path: Path) -> None:
         assert self._store(tmp_path, "# T\n\nsome prose\n").memory_sections("prose") == ["# T\n\nsome prose"]
@@ -473,6 +473,14 @@ class TestMemorySections:
     def test_memory_sections_fallback_keeps_duplicate_headings_in_order(self, tmp_path: Path) -> None:
         text = "## A\n\nfirst\n\n## A\n\nsecond\n\n## B\n\nthird\n"
         assert self._store(tmp_path, text).memory_sections(None) == ["## A\n\nfirst", "## A\n\nsecond", "## B\n\nthird"]
+
+    def test_memory_sections_fallback_drops_a_title_only_preamble(self, tmp_path: Path) -> None:
+        got = self._store(tmp_path, "# Profile\n\n## A\n\na").memory_sections(None)
+        assert got == ["## A\n\na"]
+
+    def test_memory_sections_fallback_keeps_a_preamble_with_text_under_the_title(self, tmp_path: Path) -> None:
+        got = self._store(tmp_path, "# Profile\nI like tea.\n\n## A\n\na").memory_sections(None)
+        assert got == ["# Profile\nI like tea.", "## A\n\na"]
 
 
 class TestRecallHasATurnBudget:
