@@ -21,42 +21,64 @@ publishing if needed).
 ## Release notes
 
 Notes are hand-written and curated. The CI draft prefills the boilerplate
-(Install, Release Status, Notes); a human writes the one-line summary and the
-Highlights before publishing. Structure:
+(Install, Upgrade, Release Status, Notes) and leaves the rest as TODO comments,
+which GitHub does not render; a human writes the summary, the Highlights, the
+Upgrade notes and the Other improvements before publishing. Structure:
 
 ```
-<one-line summary>
+Raven X.Y.Z is a <patch | minor | major> release. Its highlights include
+<the Highlights themes, in the same order>. Other additions include <...>.
+
+Review the [upgrade notes](#upgrade-notes) before updating: <one clause per
+Security and Breaking entry, then per changed default>.
 
 ## Highlights
-- <user-facing change>
+### <theme that names what the user gains; four or five, most important first>
+- **<The change, in one sentence.>** <What a user needs to use it> (<PR links>)
+
+## Upgrade notes
+- **Security - <topic>:** <what is no longer protected, and what to do>
+- **Breaking - <topic>:** <old and new behaviour, and what to do>
+- **<Topic>:** <a changed default or behaviour an existing install meets>
+
+## Other improvements and fixes
+### <area: Agents and sub-agents, Models and providers, Web UI, ...>
+- <one user-facing change> (<PR links>)
 
 ## Install
   install.sh one-liner for Linux / macOS / WSL2
   install.ps1 one-liner for native Windows (plus the PowerShell 5.1 direct URL)
   then: the installer ends on `raven web` (first-run setup is on that page);
   bare `raven` opens the page too, `raven tui` for the TUI, `raven onboard` to
-  reconfigure, `raven resources` for the knowledge models the Windows installer
-  does not download
+  reconfigure, `raven resources` for the knowledge models after
+  `RAVEN_MINIMAL=1` or a failed download
 
 ## Upgrade
   the sidebar's update row (a page served by 0.2.3 or later), or
   raven web --stop, raven upgrade, then raven web once the upgrade has finished,
   with its limits (latest stable unless on the beta channel, plugin wheels
   included, editable checkouts untouched, foreground on POSIX, external helper
-  on native Windows)
+  on native Windows, the knowledge models fetched only when the version doing
+  the upgrade is 0.2.9 or later)
 
 ## Release Status
-- Version: `X.Y.Z`
+- Version: `X.Y.Z` (<the version bump PR>)   # link by hand per release
 - Tag: `vX.Y.Z`
 - Release type: <patch | minor | major>   # fill by hand per release
 - Assets: wheel, source distribution, the four plugin wheels, locked
   constraints (`raven-constraints.txt`) and the plugin list (`raven-plugins.txt`)
 
 ## Notes
+- Full changelog: <previous stable tag>...vX.Y.Z   # link by hand per release
 - PyPI not enabled; install via the GitHub Release wheel
 ```
 
 Set `Release type` to the version change (patch / minor / major).
+
+Upgrade notes list every `Security` entry first, then every `Breaking` entry
+together, then the rest. When a change in the release makes a sentence of the
+Install or Upgrade boilerplate wrong, fix `.github/release-notes-template.md`
+in a PR as well as the draft, so the next release does not start from it.
 
 ## Flow
 
@@ -67,7 +89,8 @@ Set `Release type` to the version change (patch / minor / major).
    (`uv export --locked`, which fails the release if the lock is stale vs
    pyproject), and creates a **draft** GitHub Release with all of them attached,
    titled and prefilled from the template.
-4. Fill the summary + Highlights in the draft, then click **Publish**.
+4. Fill the summary, Highlights, Upgrade notes and Other improvements in the
+   draft, then click **Publish**.
    Publishing makes it `/releases/latest`, which `install.sh` serves.
 
 While a release is a draft, GitHub addresses it as
