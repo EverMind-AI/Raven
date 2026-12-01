@@ -119,6 +119,25 @@ def _project_skills_for_dir(project_dir: str, factory: "AgentLoopFactory | None"
     return resolved, roots, metas
 
 
+def _fenced_project_read(target: Path) -> Path:
+    """The project file the viewer would be allowed to read, or a typed refusal.
+
+    A project branch answers with the files of a folder the user picked, so it
+    reaches outside whatever fence ``tools.restrictToWorkspace`` draws around
+    the agent. ``inspect`` hands the same text ``fs.open`` renders and ``open``
+    launches it in the desktop's opener, so both go through the viewer's own
+    resolver: a file the page may not render is not one it may read or open.
+    The registry branch is deliberately not sent through this -- its skills live
+    under agent home and the fence would break them.
+    """
+    from raven.rpc.files import resolve_readable
+
+    try:
+        return resolve_readable(str(target))
+    except (ValueError, PermissionError, FileNotFoundError, IsADirectoryError, OSError) as e:
+        raise ConfigValidationError(str(e)) from None
+
+
 def _safe_project_files(skill_dir: Path, roots: Any) -> list[str]:
     if not skill_dir.is_dir():
         return []
@@ -210,7 +229,9 @@ async def _action_inspect(
                 "description": meta.description,
                 "category": "project",
                 "path": str(meta.path),
-                "body": body_path.read_text(encoding="utf-8") if body_path.is_file() else "",
+                "body": (
+                    _fenced_project_read(body_path).read_text(encoding="utf-8") if body_path.is_file() else ""
+                ),
                 "files": _safe_project_files(skill_dir, roots),
                 "always": False,
                 "hub": False,
@@ -318,6 +339,8 @@ async def _action_open(
     if roots is not None:
         if not target.is_relative_to(roots.boundary) or any(target.is_relative_to(g) for g in roots.guarded):
             raise ConfigValidationError("file must be a file inside the skill directory")
+    if project_dir:
+        target = _fenced_project_read(target)
     from raven.rpc.methods import console
 
     console._open_with_system(target)

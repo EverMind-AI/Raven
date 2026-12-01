@@ -623,6 +623,116 @@ async def test_open_refuses_a_project_file_outside_the_boundary(
         )
 
 
+async def test_project_inspect_and_open_are_fenced_by_restrict_to_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The project branch reads and launches a folder the user picked.
+
+    With ``tools.restrictToWorkspace`` on, ``fs.open`` refuses a file outside
+    the workspace. ``inspect`` hands the page the same text and ``open`` starts
+    the desktop opener on it, so both must answer like the viewer; fencing only
+    the project branch keeps the registry branch (built-in and Hub skills under
+    agent home) working.
+    """
+    from raven.config import loader as config_loader
+    from raven.rpc import files as files_module
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods import console as console_module
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"projectSkills": {"enabled": True}}}), encoding="utf-8")
+
+    def _config(restrict: bool) -> object:
+        loaded = config_loader.load_config()
+        loaded.agents.defaults.workspace = str(agent_home)
+        loaded.tools.restrict_to_workspace = restrict
+        return loaded
+
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(files_module, "load_config", lambda: _config(True))
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: alpha-skill\n---\n# Alpha\n", encoding="utf-8")
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    with pytest.raises(ConfigValidationError, match="outside allowed directories"):
+        await skills_manage(
+            {"action": "inspect", "query": "alpha-skill", "project_dir": str(repo)},
+            agent_loop_factory=factory,
+        )
+
+    opened: list[Path] = []
+    monkeypatch.setattr(console_module, "_open_with_system", lambda target, app="": opened.append(target))
+    with pytest.raises(ConfigValidationError, match="outside allowed directories"):
+        await skills_manage(
+            {"action": "open", "query": "alpha-skill", "file": "SKILL.md", "project_dir": str(repo)},
+            agent_loop_factory=factory,
+        )
+    assert opened == []
+
+    builtin = agent_home / "skills" / "builtin-skill"
+    builtin.mkdir(parents=True)
+    (builtin / "SKILL.md").write_text("# Built-in\n", encoding="utf-8")
+    registry = _Registry([_Meta("builtin-skill", "d", "builtin", str(builtin / "SKILL.md"))])
+    assert await skills_manage(
+        {"action": "open", "query": "builtin-skill", "file": "SKILL.md"},
+        agent_loop_factory=_factory(registry),
+    ) == {"opened": True}
+    assert opened == [(builtin / "SKILL.md").resolve()]
+
+
+async def test_project_inspect_and_open_read_freely_when_the_fence_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fence is the switch's, not a new workspace jail on the project picker."""
+    from raven.config import loader as config_loader
+    from raven.rpc import files as files_module
+    from raven.rpc.methods import console as console_module
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"projectSkills": {"enabled": True}}}), encoding="utf-8")
+
+    def _config() -> object:
+        loaded = config_loader.load_config()
+        loaded.agents.defaults.workspace = str(agent_home)
+        loaded.tools.restrict_to_workspace = False
+        return loaded
+
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(files_module, "load_config", lambda: _config())
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: alpha-skill\n---\n# Alpha\n", encoding="utf-8")
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    inspected = await skills_manage(
+        {"action": "inspect", "query": "alpha-skill", "project_dir": str(repo)}, agent_loop_factory=factory
+    )
+    assert "# Alpha" in str(inspected["info"]["body"])
+
+    opened: list[Path] = []
+    monkeypatch.setattr(console_module, "_open_with_system", lambda target, app="": opened.append(target))
+    assert await skills_manage(
+        {"action": "open", "query": "alpha-skill", "file": "SKILL.md", "project_dir": str(repo)},
+        agent_loop_factory=factory,
+    ) == {"opened": True}
+    assert opened == [(sdir / "SKILL.md").resolve()]
+
+
 async def test_settings_set_rejects_a_non_boolean_project_switches_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
