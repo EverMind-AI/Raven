@@ -674,3 +674,20 @@ class TestSameProcessLockSerialization:
         second_thread.join(5)
         assert not first_thread.is_alive()
         assert not second_thread.is_alive()
+
+    def test_thread_lock_cache_evicts_released_entries(self, tmp_path: Path):
+        """Weak lock map shares active locks while held and evicts unused entries."""
+        import gc
+        import weakref
+
+        import raven.utils.atomic_io as atomic_io
+
+        key = os.path.normcase(os.path.abspath(tmp_path / ".lock" / "ephemeral.json.lock"))
+        lock = atomic_io._thread_lock_for(key)
+        assert atomic_io._thread_lock_for(key) is lock
+        assert key in atomic_io._thread_locks
+        lock_ref = weakref.ref(lock)
+        del lock
+        gc.collect()
+        assert lock_ref() is None
+        assert key not in atomic_io._thread_locks

@@ -12,6 +12,7 @@ import os
 import stat
 import threading
 import time
+import weakref
 from contextlib import contextmanager, suppress
 from functools import cache
 from pathlib import Path
@@ -23,7 +24,8 @@ T = TypeVar("T")
 
 _held = threading.local()
 _thread_locks_guard = threading.Lock()
-_thread_locks: dict[str, threading.RLock] = {}
+# Weak values let session-churned lock entries evict automatically once no thread holds or waits on them.
+_thread_locks: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 
 
 def _thread_lock_for(key: str) -> threading.RLock:
@@ -394,6 +396,9 @@ def atomic_read_text(path: Path, *, encoding: str = "utf-8") -> str | None:
     Writers publish via atomic temp-file replacement, so reads do not acquire
     the exclusive cross-process lock and rely on ``_read_text_with_retry`` for
     transient replace contention. Returns ``None`` when ``path`` does not exist.
+    Callers that must not block an event loop should reach this through a
+    thread (for example ``asyncio.to_thread``), as retry backoff may sleep up
+    to the retry budget on persistent ``PermissionError``.
     """
     return _read_text_with_retry(path, encoding=encoding)
 
