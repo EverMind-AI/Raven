@@ -617,7 +617,7 @@ async def test_open_refuses_a_project_file_outside_the_boundary(
     meta = type("_Meta", (), {"name": "alpha", "path": skill_dir / "SKILL.md", "description": "d"})()
     roots = ProjectRoots((skill_dir.parent,), tmp_path / "other-boundary", ())
 
-    def _fake_project_skills(project_dir: str, factory: object) -> tuple[Path, ProjectRoots, list[object]]:
+    async def _fake_project_skills(project_dir: str, factory: object) -> tuple[Path, ProjectRoots, list[object]]:
         return skill_dir.parent.parent.parent, roots, [meta]
 
     monkeypatch.setattr(skills_module, "_project_skills_for_dir", _fake_project_skills)
@@ -626,6 +626,52 @@ async def test_open_refuses_a_project_file_outside_the_boundary(
             {"action": "open", "query": "alpha", "file": "SKILL.md", "project_dir": str(skill_dir)},
             agent_loop_factory=lambda: None,
         )
+
+
+async def test_project_inspect_reads_the_shared_project_skill_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two reads of one project parse its ``SKILL.md`` files once.
+
+    The runtime already keeps one index per project in
+    ``shared_project_skill_cache``; a second parse here would put every project
+    skill's frontmatter back through the disk on each page click.
+    """
+    from raven.config import loader as config_loader
+    from raven.memory_engine.skill_forge import project_skills as project_skills_module
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"projectSkills": {"enabled": True}}}), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: alpha-skill\n---\n# Alpha\n", encoding="utf-8")
+
+    builds = 0
+    real_read = project_skills_module.read_project_skills
+
+    def _counting_read(roots: object) -> list[object]:
+        nonlocal builds
+        builds += 1
+        return real_read(roots)
+
+    monkeypatch.setattr(project_skills_module, "read_project_skills", _counting_read)
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    for _ in range(2):
+        inspected = await skills_manage(
+            {"action": "inspect", "query": "alpha-skill", "project_dir": str(repo)}, agent_loop_factory=factory
+        )
+        assert inspected["info"]["name"] == "alpha-skill"
+
+    assert builds == 1
 
 
 async def test_project_inspect_and_open_are_fenced_by_restrict_to_workspace(

@@ -118,13 +118,29 @@ def _resolve_project_dir(project_dir: str) -> Path:
         raise ConfigValidationError(f"project_dir unreadable: {exc}") from exc
 
 
-def _project_skills_for_dir(project_dir: str, factory: "AgentLoopFactory | None") -> tuple[Path, Any, list[Any]]:
-    from raven.memory_engine import project_skill_roots, read_project_skills
+async def _project_skills_for_dir(
+    project_dir: str, factory: "AgentLoopFactory | None"
+) -> tuple[Path, Any, list[Any]]:
+    """The project's skill roots and parsed skills, through the shared cache.
 
-    resolved = _resolve_project_dir(project_dir)
-    roots = project_skill_roots(resolved, agent_home=_agent_home(factory))
-    metas = read_project_skills(roots) if roots is not None else []
-    return resolved, roots, metas
+    The runtime already builds one BM25 index per project in
+    ``shared_project_skill_cache``; rebuilding the same parse here would read
+    every ``SKILL.md`` again on every ``inspect`` and ``open``. ``wait_s=None``
+    because a page waiting on a cold project is waiting for exactly this answer,
+    and the shared cache makes the next caller find it built.
+    """
+    from raven.memory_engine import project_skill_roots
+    from raven.memory_engine.skill_forge.project_skills import shared_project_skill_cache
+
+    def _roots() -> Any:
+        return project_skill_roots(resolved, agent_home=_agent_home(factory))
+
+    resolved = await asyncio.to_thread(_resolve_project_dir, project_dir)
+    roots = await asyncio.to_thread(_roots)
+    if roots is None:
+        return resolved, None, []
+    index = await shared_project_skill_cache().index_for(roots, wait_s=None)
+    return resolved, roots, list(index.metas) if index is not None else []
 
 
 def _fenced_project_read(target: Path) -> Path:
@@ -175,7 +191,7 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
     from raven.config.loader import get_config_path, read_raw_or_raise
     from raven.skill_hub.policy import is_blocked
 
-    resolved, roots, metas = await asyncio.to_thread(_project_skills_for_dir, project_dir, factory)
+    resolved, roots, metas = await _project_skills_for_dir(project_dir, factory)
     blocked_now = _blocklist(factory)
     try:
         enabled = project_skills_on(read_raw_or_raise(get_config_path()))
@@ -222,7 +238,7 @@ async def _action_inspect(
     reads a missing ``info.name`` as "unknown skill" and says so itself.
     """
     if project_dir:
-        _, roots, metas = await asyncio.to_thread(_project_skills_for_dir, project_dir, factory)
+        _, roots, metas = await _project_skills_for_dir(project_dir, factory)
         meta = next((m for m in metas if m.name == query), None)
         if meta is None:
             lowered = query.lower()
@@ -333,7 +349,7 @@ async def _action_open(
     """
     roots = None
     if project_dir:
-        _, roots, metas = await asyncio.to_thread(_project_skills_for_dir, project_dir, factory)
+        _, roots, metas = await _project_skills_for_dir(project_dir, factory)
         meta = next((m for m in metas if m.name == query), None)
     else:
         registry = _registry(factory)
