@@ -112,6 +112,16 @@ Hub search, on and off;
 its **Add** button leads into the chat with the request half written, because
 a skill is installed by asking Raven, under the consent setting above.
 
+The Skills page's **Project** section lists the selected folder's
+`.agents/skills`; pick that folder with its folder control. Two switches there
+reach further than the section suggests. **Project skills** in that bar is the
+global `skillForge.projectSkills.enabled` setting, so it turns project skills off
+for every project, not only the one on screen. A card's own switch writes the
+by-name blocklist, which matches a skill of that name in every scope: turning off
+a project `lint` also turns off a Global or Built-in `lint`, and every other
+project's copy. A gateway too old to answer `skills.manage project_list` leaves
+the section out instead of drawing its error.
+
 ## Memory and learning boundaries
 
 EverOS is the default memory-backend plugin, distributed separately from the

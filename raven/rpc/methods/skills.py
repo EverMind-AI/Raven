@@ -3,10 +3,18 @@
 One method with an ``action`` discriminator, because that is the shape ui-tui
 already calls from both ``slash/commands/ops.ts`` and ``components/skillsHub.tsx``.
 
-Two backing sources, and the split matters:
+Three surfaces, and the splits matter:
 
 * ``list`` / ``inspect`` read the on-disk :class:`SkillRegistry` -- what this
   agent can actually load this turn, grouped by physical origin.
+* ``project_list``, and ``inspect`` / ``open`` when they carry ``project_dir``,
+  read a folder the user picked instead: the ``.agents/skills`` directories from
+  there to its git root, served through the shared project index. That branch
+  reaches outside the agent's own tree, so the text ``inspect`` returns and the
+  file ``open`` launches pass the viewer's fence
+  (:func:`raven.rpc.files.resolve_readable`) first, exactly as ``fs.open`` does.
+  The registry branch does not: its skills live under agent home, which that
+  fence is not written for.
 * ``browse`` / ``install`` are Skill Hub calls, and are only available when a
   hub endpoint is configured. ``search`` spans both, because a user looking for
   a skill by name does not care which side of that line it is on yet.
