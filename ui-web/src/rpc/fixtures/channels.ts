@@ -64,6 +64,10 @@ export function createChannels(_env: FixtureEnv): ChannelsFixture {
       running: on.has(id),
       connected: qrLogin ? false : undefined,
       qr_login: qrLogin,
+      /* The demo's dependencies are installed, so no row here is refused at
+         start; the field still rides the row, as a live gateway sends it. */
+      cannot_start: false,
+      cannot_start_reason: undefined,
     }
   }
 
