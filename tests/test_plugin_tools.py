@@ -515,6 +515,35 @@ class TestEverosParserContract:
         f.write_bytes(b"payload")
         return f
 
+    def test_build_multimodal_llm_reads_the_multimodal_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The contract tests above stub this builder out, so its real body --
+        # including the everos imports that replaced get_multimodal_llm_client --
+        # would otherwise go unexercised.
+        import everos.component.llm as llm_component
+        import everos.config as everos_config
+
+        import raven_everos.multimodal as multimodal
+
+        settings = object()
+        config = object()
+        provider = object()
+        seen: dict[str, object] = {}
+
+        def resolve(settings_arg: object) -> object:
+            seen["settings"] = settings_arg
+            return config
+
+        def build(config_arg: object) -> object:
+            seen["config"] = config_arg
+            return provider
+
+        monkeypatch.setattr(everos_config, "load_settings", lambda: settings)
+        monkeypatch.setattr(llm_component, "resolve_multimodal_config", resolve)
+        monkeypatch.setattr(llm_component, "build_llm_provider", build)
+
+        assert multimodal._build_multimodal_llm() is provider
+        assert seen == {"settings": settings, "config": config}
+
     async def test_local_file_parses_through_real_enrich(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from raven_everos.multimodal import understand_files
 
