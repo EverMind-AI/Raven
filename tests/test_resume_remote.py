@@ -124,10 +124,19 @@ def _open_record(session_dir: Path, *, agent: str = "stub@box", handle: str = "t
 
 
 @pytest.mark.parametrize(
-    ("status", "expected", "filename"), [("ok", "completed", "out.md"), ("error", "failed", "error.md")]
+    ("status", "expected", "filename", "ending"),
+    [
+        ("ok", "completed", "out.md", {"kind": "answered", "cause": "picked_up", "delivered": True}),
+        (
+            "error",
+            "failed",
+            "error.md",
+            {"kind": "failed", "cause": "picked_up", "delivered": True, "detail": "recovered"},
+        ),
+    ],
 )
 async def test_pickup_finishes_the_matching_direct_chat_without_touching_other_records(
-    tmp_path, monkeypatch, status, expected, filename
+    tmp_path, monkeypatch, status, expected, filename, ending
 ):
     session_dir = tmp_path / "s1"
     manager = _Manager(_backend(), session_dir)
@@ -143,7 +152,9 @@ async def test_pickup_finishes_the_matching_direct_chat_without_touching_other_r
 
     monkeypatch.setattr(remote_resume, "pick_up", picked)
     assert await resume_remote.resume_remote_runs(manager) == 1
-    assert json.loads((direct.dir / "meta.json").read_text())["status"] == expected
+    direct_meta = json.loads((direct.dir / "meta.json").read_text())
+    assert direct_meta["status"] == expected
+    assert direct_meta["ending"] == ending
     assert (direct.dir / filename).read_text() == ("recovered" if status == "ok" else "Error: recovered")
     assert json.loads((other.dir / "meta.json").read_text())["status"] == "running"
     assert json.loads(spawn.file("meta.json").read_text())["status"] == "running"
