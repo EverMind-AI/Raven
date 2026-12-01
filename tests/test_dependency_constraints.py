@@ -33,14 +33,17 @@ def _locked_versions() -> dict[str, str]:
     return {p["name"]: p["version"] for p in lock["package"] if "version" in p}
 
 
-def test_everalgo_boundary_is_kept_below_the_breaking_release() -> None:
-    """0.3.0 added a required third field to the `DetectionResult` NamedTuple
-    while `everalgo-agent-memory` still builds it with two, so everos answers
-    500 from /memory/add and any sub-agent on the everos backend fails outright.
+def test_everalgo_boundary_carries_no_ceiling() -> None:
+    """everos 1.8.0 pins `everalgo-boundary==0.5.0`, which no `<0.3` ceiling can
+    satisfy, so a ceiling here makes dependency resolution unsolvable.
+
+    0.3.0's breaking third `DetectionResult` field is also behind us:
+    `everalgo-agent-memory` 0.6.0 re-exports `BoundaryDetector` instead of
+    constructing `DetectionResult`, and 0.5.0 dropped the field again. The
+    ceiling goes when everos moves to 1.8.0; do not add it back.
     """
     req = _constraints().get("everalgo-boundary")
-    assert req is not None, "the everalgo-boundary ceiling was removed from constraint-dependencies"
-    assert not req.specifier.contains("0.3.0"), f"0.3.0 must stay excluded, got {req}"
+    assert req is None, f"an everalgo-boundary ceiling breaks the everos 1.8.0 pin, got {req}"
 
 
 def test_every_constraint_is_satisfied_by_the_locked_version() -> None:
