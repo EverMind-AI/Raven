@@ -86,20 +86,22 @@ function FolderBrowser({ at, loading, err, asked }: {
           }}
         />
       </div>
-      <div className="skillsTools-proj-blist" role="list">
-        {at.entries.map((entry) => (
-          <button
-            key={entry.path}
-            type="button"
-            role="listitem"
-            className={entry.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
-            title={entry.ok ? entry.path : t('gui.skillsTools.skills.dir_blocked')}
-            onClick={() => void store.browseProjectDir(entry.path)}
-          >
-            <Icon icon={Folder01Icon} size={14} />
-            <span className="skillsTools-proj-bname">{entry.name}</span>
-          </button>
-        ))}
+      <div className="skillsTools-proj-blist">
+        <ul className="skillsTools-proj-brows">
+          {at.entries.map((entry) => (
+            <li key={entry.path}>
+              <button
+                type="button"
+                className={entry.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
+                title={entry.ok ? entry.path : t('gui.skillsTools.skills.dir_blocked')}
+                onClick={() => void store.browseProjectDir(entry.path)}
+              >
+                <Icon icon={Folder01Icon} size={14} />
+                <span className="skillsTools-proj-bname">{entry.name}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
         {!at.entries.length && !loading ? <div className="skillsTools-proj-bnote">{t('gui.skillsTools.skills.dir_empty')}</div> : null}
         {loading ? <div className="skillsTools-proj-bnote">{t('gui.skillsTools.skills.dir_loading')}</div> : null}
         {err ? <div className="skillsTools-proj-berr" role="alert">{err}</div> : null}
@@ -128,20 +130,22 @@ function DrivesList({ roots, err }: {
 }): JSX.Element {
   return (
     <div className="skillsTools-proj-browser">
-      <div className="skillsTools-proj-blist" role="list">
-        {roots.map((root) => (
-          <button
-            key={root.path}
-            type="button"
-            role="listitem"
-            className={root.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
-            title={root.ok ? root.path : t('gui.skillsTools.skills.dir_blocked')}
-            onClick={() => void store.browseProjectDir(root.path)}
-          >
-            <Icon icon={HardDriveIcon} size={14} />
-            <span className="skillsTools-proj-bname">{root.name}</span>
-          </button>
-        ))}
+      <div className="skillsTools-proj-blist">
+        <ul className="skillsTools-proj-brows">
+          {roots.map((root) => (
+            <li key={root.path}>
+              <button
+                type="button"
+                className={root.ok ? 'skillsTools-proj-brow' : 'skillsTools-proj-brow skillsTools-proj-brow-off'}
+                title={root.ok ? root.path : t('gui.skillsTools.skills.dir_blocked')}
+                onClick={() => void store.browseProjectDir(root.path)}
+              >
+                <Icon icon={HardDriveIcon} size={14} />
+                <span className="skillsTools-proj-bname">{root.name}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
         {err ? <div className="skillsTools-proj-berr" role="alert">{err}</div> : null}
       </div>
       <div className="skillsTools-proj-bfoot">
@@ -180,6 +184,21 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
     }
   }, [s.pickerOpen])
 
+  /* A dialog the keyboard can open has to be where the keyboard goes: without
+     this the focus stays on the button behind the popover and Escape closes
+     something the reader never entered. The first control inside takes focus;
+     the popover itself is the fallback when it holds none. The listing is a
+     dependency because the browse view replaces the menu after the fetch, and
+     the replaced markup took the focus with it. */
+  useEffect(() => {
+    if (!s.pickerOpen) return
+    const node = popRef.current
+    if (!node) return
+    if (node.contains(document.activeElement)) return
+    const first = node.querySelector<HTMLElement>('button:not([disabled]), input')
+    ;(first ?? node).focus()
+  }, [s.pickerOpen, s.pickerView, s.pickerListing])
+
   if (!s.pickerOpen) return null
   const recents = store.recentProjectFolders()
 
@@ -189,6 +208,7 @@ function PickerPopover({ currentDir }: { currentDir: string | null }): JSX.Eleme
       className="skillsTools-proj-pop"
       role="dialog"
       aria-label={t('gui.skillsTools.skills.project_choose')}
+      tabIndex={-1}
     >
       {s.pickerView === 'browse' && s.pickerListing ? (
         <FolderBrowser at={s.pickerListing} loading={s.pickerLoading} err={s.pickerErr} asked={s.pickerAsked} />

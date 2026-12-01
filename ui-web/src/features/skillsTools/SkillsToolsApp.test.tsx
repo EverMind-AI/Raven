@@ -346,4 +346,25 @@ describe('SkillsToolsApp', () => {
     expect(ratio()).toBe('3 / 4')
   })
 
+  it('keeps the folder rows operable and moves focus into the picker', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+
+    const pop = document.querySelector('.skillsTools-proj-pop')!
+    expect(pop.getAttribute('role')).toBe('dialog')
+    expect(pop.contains(document.activeElement)).toBe(true)
+
+    const rows = document.querySelectorAll('.skillsTools-proj-brows > li')
+    expect(rows.length).toBeGreaterThan(0)
+    for (const li of Array.from(rows)) {
+      const btn = li.querySelector('button')!
+      expect(btn.getAttribute('role')).toBeNull()
+      expect(btn.tagName).toBe('BUTTON')
+      expect(li.tagName).toBe('LI')
+    }
+    expect(screen.getAllByRole('listitem').every((el) => el.tagName === 'LI')).toBe(true)
+    expect(screen.getByRole('button', { name: 'raven' })).toBeTruthy()
+  })
+
 })

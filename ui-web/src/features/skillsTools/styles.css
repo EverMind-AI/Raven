@@ -470,6 +470,10 @@
 .skillsTools-proj-blist {
   max-height: 210px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
 }
+.skillsTools-proj-brows {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 2px;
+}
 .skillsTools-proj-brow {
   width: 100%; padding: 6px 8px; border-radius: 7px; border: 0; background: transparent;
   color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer;
