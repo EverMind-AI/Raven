@@ -206,6 +206,43 @@ def test_login_shell_env_falls_back_on_nonzero_exit(
     assert login_shell_env()["RAVEN_ENV_PROBE"] == "inherited"
 
 
+def test_login_shell_env_drops_a_subagent_name_the_profile_exports(
+    monkeypatch: pytest.MonkeyPatch, _clear_login_env_cache: None
+) -> None:
+    """``RAVEN_SUBAGENT_NAME`` names one roster row, not the user's shell.
+
+    Every child this host launches already carries ``RAVEN_SUBAGENT=1``, so an
+    export in the profile would otherwise make each of them adopt that name.
+    """
+    monkeypatch.setattr(
+        env_mod.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv, 0, b"PATH=/usr/bin\0RAVEN_SUBAGENT_NAME=Raven-General\0", b""
+        ),
+    )
+
+    assert "RAVEN_SUBAGENT_NAME" not in login_shell_env()
+    assert "RAVEN_SUBAGENT_NAME" not in login_shell_env(), "the cached capture is filtered too"
+    assert login_shell_env()["PATH"] == "/usr/bin"
+
+
+def test_login_shell_env_drops_the_name_from_its_fallback_to_raven_s_environment(
+    monkeypatch: pytest.MonkeyPatch, _clear_login_env_cache: None
+) -> None:
+    def boom(argv, **kwargs):
+        raise OSError("no bash")
+
+    monkeypatch.setattr(env_mod.subprocess, "run", boom)
+    monkeypatch.setenv("RAVEN_SUBAGENT_NAME", "Raven-General")
+    monkeypatch.setenv("RAVEN_ENV_PROBE", "inherited")
+
+    env = login_shell_env()
+
+    assert "RAVEN_SUBAGENT_NAME" not in env
+    assert env["RAVEN_ENV_PROBE"] == "inherited"
+
+
 def test_login_shell_env_cache_hit_returns_a_copy(
     monkeypatch: pytest.MonkeyPatch, _clear_login_env_cache: None
 ) -> None:

@@ -478,6 +478,56 @@ class TestAnAcpRowCanReplaceTheSeed:
         assert merged[0].env[SUBAGENT_NAME_ENV_VAR] == GENERIC_AGENT
         assert commands.command_argv(merged[0].command) == ["/opt/remote-raven/bin/raven", "acp"]
 
+    def test_a_machine_row_env_name_outranks_the_name_the_row_derives(self) -> None:
+        """A config ``env`` entry outranks what the host derives, the same rule
+        that hands one agent back its full registry. The row name is only the
+        fallback a remote row writes when its ``env`` names nothing, so an
+        explicit value is handed to the child untouched."""
+        from raven.config.schema import ThirdPartyAcpSubagentConfig
+        from raven.home import SUBAGENT_NAME_ENV_VAR
+
+        row = ThirdPartyAcpSubagentConfig.model_validate(
+            {
+                "name": GENERIC_AGENT,
+                "kind": "acp",
+                "machine": "box1",
+                "command": "/opt/remote-raven/bin/raven acp",
+                "env": {SUBAGENT_NAME_ENV_VAR: "raven"},
+            }
+        )
+
+        merged = merge_builtin_seeds([row])
+
+        assert merged[0].env[SUBAGENT_NAME_ENV_VAR] == "raven"
+
+    def test_a_machine_row_env_can_still_switch_the_role_off(self, monkeypatch) -> None:
+        """A local row forces the role on with the generated flag; a remote row's
+        command and ``env`` belong to that machine, and this host rewrites
+        neither. So there an ``env`` of ``RAVEN_SUBAGENT=0`` keeps the role off,
+        and the name it carries is inert rather than a way back in."""
+        from raven.config.schema import ThirdPartyAcpSubagentConfig
+        from raven.home import SUBAGENT_ENV_VAR, SUBAGENT_NAME_ENV_VAR, subagent_name
+
+        row = ThirdPartyAcpSubagentConfig.model_validate(
+            {
+                "name": GENERIC_AGENT,
+                "kind": "acp",
+                "machine": "box1",
+                "command": "/opt/remote-raven/bin/raven acp",
+                "env": {SUBAGENT_ENV_VAR: "0"},
+            }
+        )
+
+        merged = merge_builtin_seeds([row])
+
+        assert merged[0].env[SUBAGENT_ENV_VAR] == "0", "the row's env is what the remote child reads"
+        assert merged[0].env[SUBAGENT_NAME_ENV_VAR] == GENERIC_AGENT
+
+        for key, value in merged[0].env.items():
+            monkeypatch.setenv(key, value)
+
+        assert subagent_name() == ""
+
     def test_a_machine_row_keeps_its_declared_raven_home(self) -> None:
         from raven.config.schema import ThirdPartyAcpSubagentConfig
         from raven.home import SUBAGENT_NAME_ENV_VAR
