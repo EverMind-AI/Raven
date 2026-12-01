@@ -1199,13 +1199,13 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         default_model="xiaomi-mimo/mimo-v2.5",
     ),
     # === Self-hosted servers reached through OpenAI's driver ===============
-    # Two more local deployments alongside vLLM, LM Studio and Ollama above,
+    # Three more local deployments alongside vLLM, LM Studio and Ollama above,
     # differing in one way that matters: LiteLLM carries a driver for those
     # three and none for these, so each borrows OpenAI's and is distinguished
-    # by its address. Both take a key optionally -- a server on someone else's
-    # machine usually sits behind one -- and neither counts as configured until
-    # an address is set, which is what keeps a borrowed driver from posting to
-    # api.openai.com on a key meant for a box on the LAN.
+    # by its address. All three take a key optionally -- a server on someone
+    # else's machine usually sits behind one -- and none counts as configured
+    # until an address is set, which is what keeps a borrowed driver from
+    # posting to api.openai.com on a key meant for a box on the LAN.
     ProviderSpec(
         name="gpustack",
         keywords=("gpustack",),
@@ -1231,6 +1231,17 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         is_local=True,
         accepts_optional_api_key=True,
         default_api_base="http://localhost:8000/v3",
+    ),
+    ProviderSpec(
+        name="splash",
+        keywords=("splash",),
+        env_key="OPENAI_API_KEY",
+        display_name="Splash",
+        homepage="https://github.com/incoai/splash",
+        via_driver="openai",
+        is_local=True,
+        accepts_optional_api_key=True,
+        default_api_base="http://127.0.0.1:8000/v1",
     ),
     # === Auxiliary (not a primary LLM provider) ============================
     # Groq: mainly used for Whisper voice transcription, also usable for LLM.

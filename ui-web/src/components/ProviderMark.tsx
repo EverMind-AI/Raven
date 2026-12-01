@@ -64,6 +64,7 @@ const ICONS: Record<string, string> = {
   qiniu: 'qiniu',
   siliconflow: 'siliconcloud',
   sophnet: 'sophnet',
+  splash: 'splash',
   stepfun: 'stepfun',
   together_ai: 'together',
   /* Tencent Cloud's product, and its mark is the one it ships under. */

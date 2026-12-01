@@ -171,6 +171,7 @@ _CURATED_GROUPS: list[dict[str, Any]] = [
             {"name": "hosted_vllm", "label": "vLLM / self-hosted"},
             {"name": "gpustack", "label": "GPUStack (local)"},
             {"name": "ovms", "label": "OpenVINO Model Server (local)"},
+            {"name": "splash", "label": "Splash (local)"},
         ],
     },
     {

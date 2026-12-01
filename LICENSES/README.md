@@ -25,6 +25,12 @@ history.
   that row on the same nominative basis. It is drawn in `currentColor`, so the
   dark theme inverts it the way it does `vllm.svg`. Neither icon set below
   carries an Opper mark, which is why this one comes straight from the vendor.
+- Splash's mark, `ui-web/src/assets/providers/splash.svg`, is the file Splash
+  serves for itself at `server/favicon.svg` in incoai/splash (Apache-2.0),
+  copied byte for byte and shown to identify the Splash row on the same
+  nominative basis. It is Inco AI's trademark rather than a licensed work. The
+  drawing carries its own dark-scheme colour, so neither icon set below carries
+  a Splash mark.
 - The channel marks under `ui-web/src/assets/channels/` come straight from the
   vendors too, on the same nominative basis: each identifies the channel row it
   sits on. Nine are the app icons the vendors publish on their App Store
