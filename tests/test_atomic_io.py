@@ -606,9 +606,7 @@ class TestAtomicReadRetry:
 
         upper_path = tmp_path / "STORE.JSON"
         mixed_path = tmp_path / "store.json"
-        expected_key = windows_normcase(
-            os.path.abspath(upper_path.parent / ".lock" / (upper_path.name + ".lock"))
-        )
+        expected_key = windows_normcase(os.path.abspath(upper_path.parent / ".lock" / (upper_path.name + ".lock")))
         locks_taken: list[str] = []
 
         from contextlib import contextmanager
