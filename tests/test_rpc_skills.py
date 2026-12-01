@@ -571,7 +571,7 @@ def test_blocklist_prefers_the_running_catalog(tmp_path: Path, monkeypatch: pyte
         ({"skill_forge": {"blocklist": ["Snake"]}}, {"snake"}),
         (
             {"skillForge": {"blocklist": ["Camel"]}, "skill_forge": {"blocklist": ["Snake"]}},
-            {"camel"},
+            {"camel", "snake"},
         ),
         ({"skillForge": {"other": 1}, "skill_forge": {"blocklist": ["Snake"]}}, {"snake"}),
         ({"skillForge": {"blocklist": ["Camel"]}, "skill_forge": {"other": 1}}, {"camel"}),
@@ -580,11 +580,13 @@ def test_blocklist_prefers_the_running_catalog(tmp_path: Path, monkeypatch: pyte
 def test_blocklist_merges_both_skill_forge_spellings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: dict, expected: set[str]
 ) -> None:
-    """A file holding both spellings is read as one block.
+    """A file holding both spellings is read as one setting.
 
-    The loader's migrations walk ``skillForge`` and ``skill_forge`` alike, so a
-    reader that took whichever came first silently ignored the other spelling's
-    blocklist. Camel case wins a key both set.
+    The loader's migrations walk ``skillForge`` and ``skill_forge`` alike, and
+    the runtime unions both blocklists before it folds them
+    (``config.live.skill_blocklist``). Reading one block here would report a
+    skill as on while the runtime refuses it, so the two are unioned the same
+    way -- a name only one block lists is still blocked.
     """
     from raven.config import loader as config_loader
     from raven.rpc.methods.skills import _blocklist
@@ -594,6 +596,32 @@ def test_blocklist_merges_both_skill_forge_spellings(
     monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
 
     assert _blocklist(lambda: None) == frozenset(expected)
+
+
+def test_blocklist_matches_the_runtime_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page's answer and the runtime's must name the same blocked set.
+
+    ``config.live.skill_blocklist`` is what refuses a skill at advertising time,
+    so a page that read the file differently would draw a switch as on for a
+    skill the agent never offers. Both spellings carry entries here on purpose.
+    """
+    from raven.config import loader as config_loader
+    from raven.config.live import LiveConfig, skill_blocklist
+    from raven.rpc.methods.skills import _blocklist
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "skillForge": {"blocklist": ["Camel", "STRASSE"]},
+                "skill_forge": {"blocklist": ["Snake"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    assert _blocklist(lambda: None) == skill_blocklist(LiveConfig(cfg))
 
 
 def test_resolve_project_dir_rejects_empty_and_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

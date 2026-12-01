@@ -88,22 +88,24 @@ def _agent_home(agent_loop_factory: "AgentLoopFactory | None") -> Path:
     return load_config().workspace_path.resolve()
 
 
-def _skill_forge_block(raw: Any) -> dict[str, Any]:
-    """The ``skillForge`` settings, whichever spelling the file carries.
+def _blocklist_names(raw: Any) -> list[str]:
+    """Every name on ``skillForge.blocklist``, whichever spelling holds it.
 
-    A file may hold both spellings, and the loader's migrations walk each one,
-    so reading a single block silently dropped whatever the other held. Camel
-    case wins a key both set; a key only the snake_case block has is still read.
+    A file may carry both spellings, and the runtime reads them as one setting
+    (:func:`raven.config.live.skill_blocklist` extends both lists before it
+    folds them). Replacing one block with the other would report a skill as on
+    while the runtime refuses it, so this unions them the same way.
     """
-    merged: dict[str, Any] = {}
+    names: list[str] = []
     if isinstance(raw, dict):
-        snake = raw.get("skill_forge")
-        camel = raw.get("skillForge")
-        if isinstance(snake, dict):
-            merged.update(snake)
-        if isinstance(camel, dict):
-            merged.update(camel)
-    return merged
+        for block_key in ("skillForge", "skill_forge"):
+            block = raw.get(block_key)
+            if not isinstance(block, dict):
+                continue
+            items = block.get("blocklist")
+            if isinstance(items, list):
+                names.extend(str(x) for x in items if isinstance(x, str))
+    return names
 
 
 def _blocklist(agent_loop_factory: "AgentLoopFactory | None") -> frozenset[str]:
@@ -118,10 +120,7 @@ def _blocklist(agent_loop_factory: "AgentLoopFactory | None") -> frozenset[str]:
         raw = read_raw_or_raise(get_config_path())
     except Exception:
         return frozenset()
-    items = _skill_forge_block(raw).get("blocklist")
-    return (
-        normalize_blocklist([str(x) for x in items if isinstance(x, str)]) if isinstance(items, list) else frozenset()
-    )
+    return normalize_blocklist(_blocklist_names(raw))
 
 
 def _resolve_project_dir(project_dir: str) -> Path:
