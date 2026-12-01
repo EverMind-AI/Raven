@@ -1148,7 +1148,7 @@ def forget_session_state(identity: tuple[str, str, str]) -> None:
 set_session_state_forget(forget_session_state)
 
 
-def _reachable_session_cwd(workspace: str | Path, agent: str) -> str:
+def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any) -> str:
     """The workspace a local session gets, moved off a directory the engine refuses.
 
     The engine refuses a session whose working directory is the agent home, an
@@ -1159,17 +1159,29 @@ def _reachable_session_cwd(workspace: str | Path, agent: str) -> str:
     beside the per-agent session root instead, which the same check accepts.
     A workspace anywhere else is returned unchanged.
     """
+    info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
+    if not isinstance(info, dict) or info.get("name") != "raven":
+        return str(workspace)
     resolved = Path(workspace).expanduser().resolve()
     data_root = raven_home().expanduser().resolve()
     if not data_root.is_relative_to(resolved):
         return str(workspace)
-    fallback = data_root / "subagent_workspaces" / (safe_path_segment(agent.lower()) or "agent")
+    fallback = data_root / "tmp" / "subagents" / (safe_path_segment(agent.lower()) or "agent")
     try:
         fallback.mkdir(parents=True, exist_ok=True)
     except OSError:
         # The handshake refuses the caller's directory with the reason.
         return str(workspace)
     return str(fallback)
+
+
+def _workspace_note(workspace: str | Path, session_cwd: str, launched: Any) -> str | None:
+    if launched is not None or session_cwd == str(workspace):
+        return None
+    return (
+        f"Worked in {session_cwd} instead of {workspace}, which contains raven's data directory; "
+        "the files it wrote are there"
+    )
 
 
 class AcpAgentBackend:
@@ -1851,7 +1863,7 @@ class AcpAgentBackend:
             session_cwd = launched.session_cwd
         else:
             launch_cwd = self.cwd or str(workspace)
-            session_cwd = _reachable_session_cwd(workspace, self.name)
+            session_cwd = str(workspace)
         # Nothing is carried to the machine: the files that come with the
         # task are named to the agent by address, and it looks for them there.
         sent_text = task
@@ -1917,6 +1929,8 @@ class AcpAgentBackend:
                     launcher=launched.launcher if launched is not None else None,
                 )
                 client = connection.client
+                if launched is None:
+                    session_cwd = _reachable_session_cwd(workspace, self.name, connection.initialize)
                 # On a machine, rendered only now: the stanzas name the
                 # agent's task there, which the launch just settled.
                 mcp_servers, lent = await self._lent_stanzas(endpoints, launched, client, task_id)
@@ -2330,6 +2344,7 @@ class AcpAgentBackend:
 
                 reply = await self._finished(collector.reply, stop_reason=stop_reason, span=span, sink=on_delta)
                 notes = [self._resume_lost.pop((skey, handle), None), self._mcp_note(grant, lent), settle_notice]
+                notes.append(_workspace_note(workspace, session_cwd, launched))
                 if launched is not None:
                     # Where to find what it made: the caller's workspace line names
                     # this computer, and what it wrote is there, by address --

@@ -94,11 +94,17 @@ def test_a_workspace_that_contains_the_data_root_gets_a_directory_the_gate_accep
     with pytest.raises(ValueError, match="must not contain the agent home"):
         validate_override(home, agent_home)
 
-    fallback = Path(_reachable_session_cwd(home, "Raven-Code"))
+    fallback = Path(_reachable_session_cwd(home, "Raven-Code", {"agentInfo": {"name": "raven"}}))
 
-    assert fallback == data_root / "subagent_workspaces" / "raven-code"
+    assert fallback == data_root / "tmp" / "subagents" / "raven-code"
     assert fallback.is_dir()
     assert validate_override(fallback, agent_home) == fallback
+    from raven.config.held_secrets import scrub_tool_output
+
+    source = 'api_key = "placeholder-for-tests"\n'
+    generated = fallback / "example.py"
+    generated.write_text(source, encoding="utf-8")
+    assert scrub_tool_output({"path": str(generated)}, generated.read_text(encoding="utf-8")) == source
 
 
 def test_an_ordinary_workspace_is_left_alone(tmp_path, monkeypatch):
@@ -108,8 +114,8 @@ def test_an_ordinary_workspace_is_left_alone(tmp_path, monkeypatch):
     work.mkdir()
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
 
-    assert _reachable_session_cwd(work, "Raven-Code") == str(work)
-    assert not (data_root / "subagent_workspaces").exists(), "nothing made for a workspace the gate accepts"
+    assert _reachable_session_cwd(work, "Raven-Code", {"agentInfo": {"name": "raven"}}) == str(work)
+    assert not (data_root / "tmp" / "subagents").exists(), "nothing made for a workspace the gate accepts"
 
 
 def test_a_relocated_data_root_outside_the_workspace_does_not_move_it(tmp_path, monkeypatch):
@@ -121,7 +127,7 @@ def test_a_relocated_data_root_outside_the_workspace_does_not_move_it(tmp_path, 
     work.mkdir()
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
 
-    assert _reachable_session_cwd(work, "Raven-Code") == str(work)
+    assert _reachable_session_cwd(work, "Raven-Code", {"agentInfo": {"name": "raven"}}) == str(work)
 
 
 def test_a_fallback_that_cannot_be_made_keeps_the_caller_workspace(tmp_path, monkeypatch):
@@ -131,10 +137,10 @@ def test_a_fallback_that_cannot_be_made_keeps_the_caller_workspace(tmp_path, mon
     data_root = home / ".raven"
     home.mkdir()
     data_root.mkdir()
-    (data_root / "subagent_workspaces").write_text("not a directory\n", encoding="utf-8")
+    (data_root / "tmp").write_text("not a directory\n", encoding="utf-8")
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
 
-    assert _reachable_session_cwd(home, "Raven-Code") == str(home)
+    assert _reachable_session_cwd(home, "Raven-Code", {"agentInfo": {"name": "raven"}}) == str(home)
 
 
 def test_the_fallback_segment_is_one_directory_name(tmp_path, monkeypatch):
@@ -143,7 +149,7 @@ def test_the_fallback_segment_is_one_directory_name(tmp_path, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
 
-    fallback = Path(_reachable_session_cwd(home, "Raven/Code"))
+    fallback = Path(_reachable_session_cwd(home, "Raven/Code", {"agentInfo": {"name": "raven"}}))
 
-    assert fallback == data_root / "subagent_workspaces" / "raven_code"
-    assert fallback.parent == data_root / "subagent_workspaces"
+    assert fallback == data_root / "tmp" / "subagents" / "raven_code"
+    assert fallback.parent == data_root / "tmp" / "subagents"

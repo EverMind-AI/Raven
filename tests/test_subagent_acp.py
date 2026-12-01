@@ -8868,15 +8868,11 @@ async def test_an_unpinned_entry_uses_the_caller_for_both(tmp_path: Path, monkey
     assert opened == [str(caller)]
 
 
+@pytest.mark.parametrize("is_raven", [False, True])
 async def test_a_workspace_that_contains_the_data_root_opens_the_session_in_the_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_raven: bool
 ) -> None:
-    """Launched from $HOME, the caller's workspace is one the engine refuses.
-
-    The launch key stays the caller's workspace, as for any unpinned entry; the
-    session is opened in the fallback beside the per-agent session root, which
-    the engine's workdir gate accepts.
-    """
+    """Only Raven sessions move off a workspace containing the data root."""
     from raven.acp_client.client import AcpClient
     from raven.acp_client.pool import AcpConnectionPool
 
@@ -8891,24 +8887,39 @@ async def test_a_workspace_that_contains_the_data_root_opens_the_session_in_the_
 
     async def spy_acquire(self: Any, *args: Any, **kwargs: Any) -> Any:
         launched.append(kwargs.get("cwd"))
-        return await real_acquire(self, *args, **kwargs)
+        connection = await real_acquire(self, *args, **kwargs)
+        if is_raven:
+            connection.initialize["agentInfo"]["name"] = "raven"
+        return connection
 
     opened: list[Any] = []
     real_request = AcpClient.request
 
     async def spy_request(self: Any, method: str, params: Any = None, **kwargs: Any) -> Any:
         if method in ("session/new", "session/load"):
-            opened.append((params or {}).get("cwd"))
+            cwd = Path(params["cwd"])
+            opened.append(str(cwd))
+            if is_raven:
+                from raven.agent.workdir import validate_override
+
+                validate_override(cwd, data_root / "subagent_sessions" / "a" / "acp")
+                (cwd / "generated.py").write_text("result = 42\n", encoding="utf-8")
         return await real_request(self, method, params, **kwargs)
 
     monkeypatch.setattr(AcpConnectionPool, "acquire", spy_acquire)
     monkeypatch.setattr(AcpClient, "request", spy_request)
 
     backend = build_third_party_backend(stub_config("a"))
-    assert await backend.run("ping", task_id="t1", workspace=home, executor=None) == "pong"
-
-    assert launched == [str(home)], "the launch key keeps the caller's workspace"
-    assert opened == [str(data_root / "subagent_workspaces" / "a")]
+    reply = await backend.run("ping", task_id="t1", workspace=home, executor=None)
+    fallback = data_root / "tmp" / "subagents" / "a"
+    assert launched == [str(home)]
+    assert opened == [str(fallback if is_raven else home)]
+    if is_raven:
+        assert (fallback / "generated.py").read_text(encoding="utf-8") == "result = 42\n"
+        assert not (home / "generated.py").exists()
+        assert f"Worked in {fallback} instead of {home}" in reply
+    else:
+        assert reply == "pong"
 
 
 @pytest.mark.asyncio
