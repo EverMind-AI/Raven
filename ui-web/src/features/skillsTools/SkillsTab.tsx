@@ -118,12 +118,18 @@ export function SkillsTab(): JSX.Element {
     { id: 'all', label: t('gui.skillsTools.skills.filter_all'), count: String(totalAll) },
     { id: 'builtin', label: t('gui.skillsTools.skills.builtin'), count: String(builtinAll.length) },
     { id: 'global', label: t('gui.skillsTools.skills.global'), count: String(globalAll.length) },
-    { id: 'project', label: t('gui.skillsTools.skills.project'), count: hasProject ? String(projectAll.length) : '—' },
+    ...(s.projectUnsupported
+      ? []
+      : [{
+        id: 'project' as SkillScopeFilter,
+        label: t('gui.skillsTools.skills.project'),
+        count: hasProject ? String(projectAll.length) : '—',
+      }]),
   ]
 
   const showBuiltin = s.skillFilter === 'all' || s.skillFilter === 'builtin'
   const showGlobal = s.skillFilter === 'all' || s.skillFilter === 'global'
-  const showProject = s.skillFilter === 'all' || s.skillFilter === 'project'
+  const showProject = !s.projectUnsupported && (s.skillFilter === 'all' || s.skillFilter === 'project')
 
   const hubLabel = t('gui.skillsTools.skills.hub_title')
   const countOf = (list: SkillRow[]): string => {
@@ -182,8 +188,8 @@ export function SkillsTab(): JSX.Element {
               </div>
             </div>
             <div className="skillsTools-stat-cell">
-              <div className={hasProject ? 'skillsTools-stat-n' : 'skillsTools-stat-n skillsTools-stat-dim'}>
-                {hasProject ? projectAll.length : '—'}
+              <div className={hasProject && !s.projectUnsupported ? 'skillsTools-stat-n' : 'skillsTools-stat-n skillsTools-stat-dim'}>
+                {hasProject && !s.projectUnsupported ? projectAll.length : '—'}
               </div>
               <div className="skillsTools-stat-l">
                 <span className="skillsTools-scope-dot" data-scope="project" aria-hidden="true" />

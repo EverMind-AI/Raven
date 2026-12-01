@@ -58,6 +58,9 @@ export interface SkillsToolsState {
   projectInfo: ProjectSkillsInfo | null
   projectLoading: boolean
   projectErr: string
+  /* A gateway that answers `project_list` with an unknown action predates the
+     project section; the page then hides it rather than drawing that error. */
+  projectUnsupported: boolean
   pickerOpen: boolean
   pickerView: 'menu' | 'browse' | 'drives'
   pickerListing: DirListing | null
@@ -102,6 +105,7 @@ const initial = (): SkillsToolsState => ({
   projectInfo: null,
   projectLoading: false,
   projectErr: '',
+  projectUnsupported: false,
   pickerOpen: false,
   pickerView: 'menu',
   pickerListing: null,
@@ -267,6 +271,14 @@ export async function loadProjectSkills(dir: string): Promise<void> {
     const msg = (e as { data?: { detail?: string }; message?: string })?.data?.detail
       || (e as Error)?.message
       || String(e)
+    /* One older gateway answers `unknown skills action` for a method it never
+       knew. That is a page talking to the wrong server, not a folder the
+       reader picked wrong, so the section leaves quietly instead of drawing
+       the raw error. */
+    if (/unknown skills action/i.test(msg)) {
+      set({ projectInfo: null, projectLoading: false, projectErr: '', projectUnsupported: true })
+      return
+    }
     set({ projectInfo: null, projectLoading: false, projectErr: msg })
   }
 }

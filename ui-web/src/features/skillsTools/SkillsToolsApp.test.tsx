@@ -367,4 +367,20 @@ describe('SkillsToolsApp', () => {
     expect(screen.getByRole('button', { name: 'raven' })).toBeTruthy()
   })
 
+  it('hides the project section when the gateway does not know project_list', async () => {
+    const unknown = 'unknown skills action: project_list'
+    setup(snap(), {
+      projectSkills: async () => {
+        throw Object.assign(new Error(unknown), { data: { detail: unknown } })
+      },
+    })
+    await mountPage('skills')
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+
+    expect(store.get().projectUnsupported).toBe(true)
+    expect(document.querySelector('.skillsTools-proj-empty')).toBeNull()
+    expect(document.querySelector('.skillsTools-proj-bar')).toBeNull()
+    expect(document.querySelectorAll('.skillsTools-filter-pill')).toHaveLength(3)
+    expect(screen.queryByText(unknown)).toBeNull()
+  })
 })
