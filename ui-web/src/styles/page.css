@@ -3106,6 +3106,10 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   font-family: var(--mono); font-size: 11px; color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+/* Waiting follows an answer that already landed, and that answer's footer takes
+   the turn's bottom. The column's 12px gap would then read as a blank line
+   between the two rows, so this state takes the footer's own 6px lead instead. */
+.turnlive[data-waiting] { margin-top: -6px; }
 /* The words sit in a slot as wide as their widest spelling -- the longest
    verb, the separator and the widest clock (`59m 59s`) -- so the orbs after it
    keep one x while the word rotates, the clock grows and the row turns into
