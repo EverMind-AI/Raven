@@ -1530,12 +1530,13 @@ _SHIM_COMMANDS: dict[str, str] = {
 # Where each retired-pin floor moves its rows, by floor. Its own table, not read
 # from _SHIM_COMMANDS: a floor's destination must reopen the sessions its rows
 # already hold, and raising a pin measures nothing against the older sources
-# those floors carry. Keyed by floor, and the earlier floors' entries are chain
-# links rather than destinations of their own: _shim_pin_final_destinations
-# chains a row forward through the floors it passes, so floor 11's 0.66.0 row
-# lands on floor 21's 0.113.0. Only that final destination needs a measured
-# edge from the floor's own sources; an earlier entry only has to be a command
-# a later floor retires.
+# those floors carry. Keyed by floor. A destination a later floor retires is a
+# chain link, not a destination of its own: _shim_pin_final_destinations chains
+# a row forward through the floors it passes, so floor 11's 0.66.0 row lands on
+# floor 21's 0.113.0. A destination no later floor retires -- floor 21's pins
+# and floor 15's pi pin -- is final, and needs a measured edge from each of that
+# floor's own sources; a chain link only has to be a command a later floor
+# retires.
 # The pi floor takes the new pin because 0.0.35 was
 # measured against a session written before 0.0.34 shipped; the claude and codex
 # floors reach a new pin only through a new floor added beside its measurement in
