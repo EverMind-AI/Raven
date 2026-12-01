@@ -414,6 +414,32 @@ async def test_a_stateful_cli_agent_resumes_its_session_on_the_machine(box, tmp_
     assert (box.home / "raven-work" / "r1").is_dir(), "one directory per handle, both turns in it"
 
 
+async def test_a_machine_resume_that_exits_nonzero_drops_the_binding_and_creates_fresh(box, tmp_path):
+    """A resume that exits non-zero on the machine is the one failure that drops the binding.
+
+    The local lane's ``CliAgentExitedError`` was already pinned; the machine lane's
+    ``_exec_there`` raises the same type on ``rc != 0``, and without a case here a
+    later edit could quietly stop a pruned session id on a machine from being
+    dropped, leaving every dispatch to that handle resuming the dead id.
+    """
+    cfg = cli_config(
+        "sh -c 'echo created {agent_id}'",
+        resume_command="sh -c 'echo resumed {agent_id}; exit 3'",
+    )
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+
+    first, _ = _split(await _run(cfg, "hi", tmp_path, registry=registry, instance="r1", task_id="t1"))
+    first_id = first.removeprefix("created ").strip()
+    assert await registry.lookup("default", "where@box", "r1") == first_id
+
+    second, _ = _split(await _run(cfg, "again", tmp_path, registry=registry, instance="r1", task_id="t2"))
+
+    assert second.startswith("created "), "the failed resume is retried as a fresh create"
+    second_id = second.removeprefix("created ").strip()
+    assert second_id != first_id
+    assert await registry.lookup("default", "where@box", "r1") == second_id
+
+
 async def test_the_files_that_came_with_the_task_are_named_by_address_and_not_copied(box, tmp_path):
     data = tmp_path / "sales.csv"
     data.write_text("day,amount\n1,3\n", encoding="utf-8")
