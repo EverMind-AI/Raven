@@ -509,6 +509,45 @@ async def test_project_list_without_a_loop_reads_the_config_workspace(
     assert listed["project_skills_enabled"] is False
 
 
+async def test_project_list_reads_the_loop_workspace_not_the_config_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop's own workspace is what says where agent home is.
+
+    A gateway serves sessions whose working directories are not the config's
+    workspace, and ``project_skill_roots`` never collects agent home or its
+    ancestors. Reading the config here would hand one workspace's roots to a
+    loop bound elsewhere: the repository containing agent home would become a
+    project of its own.
+    """
+    from types import SimpleNamespace
+
+    from raven.config import loader as config_loader
+    from raven.rpc.models import SkillsManageResult
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: alpha-skill\n---\n", encoding="utf-8")
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_loader, "load_config", lambda: SimpleNamespace(workspace_path=elsewhere))
+
+    (repo / "sub").mkdir()
+    loop = type("_Loop", (), {"context": None, "workspace": repo / "sub", "_skill_hub_client": None})()
+
+    listed = await skills_manage(
+        {"action": "project_list", "project_dir": str(repo / "sub")}, agent_loop_factory=lambda: loop
+    )
+    SkillsManageResult.model_validate(listed)
+    assert listed["project_skills"] == []
+
+
 def test_blocklist_prefers_the_running_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 
@@ -584,6 +623,7 @@ def test_resolve_project_dir_rejects_empty_and_unreadable(tmp_path: Path, monkey
 def test_safe_project_files_skips_escaping_and_guarded_entries(tmp_path: Path) -> None:
     from raven.memory_engine.skill_forge.project_skills import ProjectRoots
     from raven.rpc.methods.skills import _safe_project_files
+    from tests.test_skill_forge_project_skills import _symlink_to
 
     repo = tmp_path / "repo"
     skill_dir = repo / ".agents" / "skills" / "alpha"
@@ -593,8 +633,13 @@ def test_safe_project_files_skips_escaping_and_guarded_entries(tmp_path: Path) -
     (skill_dir / "sub").mkdir()
     outside = tmp_path / "outside.txt"
     outside.write_text("x", encoding="utf-8")
-    (skill_dir / "escape.txt").symlink_to(outside)
-    (skill_dir / "loop").symlink_to(skill_dir / "loop")
+    _symlink_to(skill_dir / "escape.txt", outside)
+    _symlink_to(skill_dir / "loop", skill_dir / "loop")
+    # The repo's own file, inside the boundary but outside the skill directory:
+    # only the directory check drops it, so a row listed here is a row `open`
+    # then refuses.
+    (repo / "README.md").write_text("x", encoding="utf-8")
+    _symlink_to(skill_dir / "readme.txt", repo / "README.md")
 
     assert _safe_project_files(tmp_path / "missing", None) == []
     assert _safe_project_files(skill_dir, ProjectRoots((skill_dir,), repo, ())) == ["SKILL.md"]
