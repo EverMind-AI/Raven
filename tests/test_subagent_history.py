@@ -19,6 +19,7 @@ from raven.agent.subagent.history import (
     session_history_root,
 )
 from raven.agent.subagent.instance_log import instance_title
+from raven.agent.subagent.run_ending import classify_ending
 from raven.session.manager import SessionManager
 
 
@@ -113,6 +114,25 @@ def test_spawn_record_finish_records_the_output(tmp_path: Path) -> None:
     assert meta["status"] == "completed"
     assert meta["agent"] == "Coder"
     assert meta["ended_at_ms"] >= meta["started_at_ms"]
+    assert "ending" not in meta
+
+
+def test_spawn_record_finish_keeps_the_run_ending_beside_the_status(tmp_path: Path) -> None:
+    """The status stays what the lane wrote; the ending says what it cannot."""
+    record = SpawnRecord.open(_session_dir(tmp_path, "web:abc"), task_id="t1", task="ask", meta={"agent": "Coder"})
+    with activity.collecting() as run:
+        activity.note_delivered(False)
+    record.finish(
+        status="failed",
+        error="Error: spawn failed",
+        activity=run,
+        ending=classify_ending(RuntimeError("no agent"), run),
+    )
+    record.finish(status="completed", output="late", ending=classify_ending(None, run))
+
+    meta = json.loads(record.file("meta.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "failed"
+    assert meta["ending"] == {"kind": "not_started", "cause": "RuntimeError", "delivered": False, "detail": "no agent"}
 
 
 def test_spawn_record_finish_keeps_the_closing_beside_the_whole_output(tmp_path: Path) -> None:

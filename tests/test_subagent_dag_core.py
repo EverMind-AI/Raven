@@ -5558,3 +5558,50 @@ async def test_successor_holding_follows_carried_links_only(tmp_path) -> None:
 
     missing = "20261108T000000Z-000000f1"
     assert await tool.successor_holding(missing, "r1", None) == missing
+
+
+class _DropsAfterThePrompt:
+    """A node backend whose connection goes away once the task has reached the agent."""
+
+    async def run(self, task: str, *, task_id: str, **_: Any) -> str:
+        from raven.acp_client.protocol import AcpConnectionError
+        from raven.agent.subagent import activity
+
+        activity.note_delivered(True)
+        raise AcpConnectionError("the connection closed")
+
+
+class _NeverReached:
+    """A node backend that fails before its task reaches the agent."""
+
+    async def run(self, task: str, *, task_id: str, **_: Any) -> str:
+        from raven.agent.subagent import activity
+
+        activity.note_delivered(False)
+        raise RuntimeError("the agent is not installed")
+
+
+async def test_the_manifest_keeps_each_node_s_run_ending_beside_its_status() -> None:
+    from raven.agent.subagent.dag_runner import run_dag
+
+    backends = {"answers": _EchoAgent(), "drops": _DropsAfterThePrompt(), "missing": _NeverReached()}
+    be = _FakeBackend()
+    spec = parse_dag_spec({"task_summary": "three", "nodes": [_node(nid) for nid in backends]})
+    result = await run_dag(
+        spec,
+        resolve=lambda node: backends[node.id],
+        backend=be,
+        workdir="/w",
+        run_root="/hist/mas_dag",
+        nodes_root="/hist/nodes",
+        history_root="/hist",
+    )
+
+    manifest = json.loads(be.files[f"{result.dir}/manifest.json"])
+    written = {nid: (entry["status"], entry["ending"]["kind"]) for nid, entry in manifest.items()}
+    assert written == {
+        "answers": ("completed", "answered"),
+        "drops": ("failed", "lost"),
+        "missing": ("failed", "not_started"),
+    }
+    assert all("ending" not in entry for entry in result.files), "the tool result the model reads is unchanged"

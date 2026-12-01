@@ -179,6 +179,16 @@ class RunActivity:
     # known to have been cut" -- a transport that cannot report it says nothing
     # -- and never "ran to completion".
     output_limited: bool = False
+    # The facts the Run Ending is classified from (`run_ending.classify_ending`).
+    # Each stays None (empty) for a lane that cannot report it, which is a
+    # different fact from False: a lane that never says whether its task reached
+    # the agent must not read as one whose task did not. Not in `as_meta`: they
+    # reach the record only through the ending, so each is written once.
+    delivered: bool | None = None
+    stop_reason: str | None = None
+    settle: str | None = None
+    still_running: list[str] = field(default_factory=list)
+    exit_code: int | None = None
 
     @property
     def tokens(self) -> int | None:
@@ -713,6 +723,40 @@ def note_output_limit() -> None:
     activity = _current.get()
     if activity is not None:
         activity.output_limited = True
+
+
+def note_delivered(delivered: bool) -> None:
+    """Record whether this run's task has reached its agent.
+
+    A lane that can tell says ``False`` when its run starts and ``True`` once the
+    task is on its way to the agent, so a failure in between reads as a task the
+    agent never saw. A lane that cannot tell never calls this.
+    """
+    activity = _current.get()
+    if activity is not None:
+        activity.delivered = delivered
+
+
+def note_stop_reason(reason: Any) -> None:
+    """Record the agent's own Stop Reason, as the prompt answer carried it."""
+    activity = _current.get()
+    if activity is not None and isinstance(reason, str):
+        activity.stop_reason = reason
+
+
+def note_settle(why: str, running: list[str]) -> None:
+    """Record how the Background Settle ended and which tasks were still live then."""
+    activity = _current.get()
+    if activity is not None:
+        activity.settle = why
+        activity.still_running = list(running)
+
+
+def note_exit_code(code: int | None) -> None:
+    """Record a CLI agent's exit code; the last invocation of the run stands."""
+    activity = _current.get()
+    if activity is not None and code is not None:
+        activity.exit_code = code
 
 
 def note_response_meta(meta: Any) -> None:

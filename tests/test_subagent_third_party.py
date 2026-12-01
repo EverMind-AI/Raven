@@ -24,6 +24,7 @@ import pytest
 from aiohttp import web
 
 import raven.agent.subagent.backends.env as env_mod
+from raven.agent.subagent import activity
 from raven.agent.subagent import instances as instances_mod
 from raven.agent.subagent.acp_registry_presets import ACP_REGISTRY_PRESETS
 from raven.agent.subagent.backends import (
@@ -44,6 +45,7 @@ from raven.agent.subagent.presets import (
     third_party_subagent_preset,
     third_party_subagent_presets,
 )
+from raven.agent.subagent.run_ending import classify_ending
 from raven.agent.subagent.spawn_tool import SpawnTool
 from raven.config.schema import (
     ACP_UNSUPPORTED_FIELDS,
@@ -764,6 +766,29 @@ async def test_cli_backend_nonzero_exit_raises(tmp_path: Path) -> None:
     be = CliAgentBackend(name="boom", command="false")
     with pytest.raises(RuntimeError):
         await be.run("x", task_id="t4", workspace=tmp_path, executor=None)
+
+
+async def test_a_cli_that_exited_non_zero_ends_as_an_agent_error(tmp_path: Path) -> None:
+    be = CliAgentBackend(name="boom", command="false")
+    with activity.collecting() as run, pytest.raises(RuntimeError) as raised:
+        await be.run("x", task_id="t4", workspace=tmp_path, executor=None)
+    assert (run.delivered, run.exit_code) == (True, 1)
+    assert classify_ending(raised.value, run).kind == "agent_error"
+
+
+async def test_a_cli_that_answered_reports_delivery_and_a_clean_exit(tmp_path: Path) -> None:
+    be = CliAgentBackend(name="echo", command="cat")
+    with activity.collecting() as run:
+        await be.run("hello", task_id="t1", workspace=tmp_path, executor=None)
+    assert (run.delivered, run.exit_code) == (True, 0)
+
+
+async def test_a_cli_that_could_not_be_launched_never_received_the_task(tmp_path: Path) -> None:
+    be = CliAgentBackend(name="missing", command=str(tmp_path / "no-such-cli"))
+    with activity.collecting() as run, pytest.raises(Exception) as raised:
+        await be.run("x", task_id="t5", workspace=tmp_path, executor=None)
+    assert run.delivered is False
+    assert classify_ending(raised.value, run).kind == "not_started"
 
 
 async def test_cli_failure_says_the_one_line_and_not_the_transcript(tmp_path: Path) -> None:

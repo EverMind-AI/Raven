@@ -41,7 +41,7 @@ from raven.config.schema import (
     ThirdPartyOpenAISubagentConfig,
 )
 from raven.contracts.memory import Memory
-from raven.contracts.subagent_backend import SubagentActionAbortedError
+from raven.contracts.subagent_backend import SubagentActionAbortedError, SubagentNoAnswerError
 from raven.providers.base import LLMResponse, ToolCallRequest
 from raven.providers.litellm_provider import LiteLLMProvider
 from raven.sandbox import ExecResult, SandboxExecutor
@@ -697,6 +697,49 @@ async def test_a_spawned_run_records_how_it_ended(run_spans, monkeypatch, tmp_pa
     await asyncio.wait({task})
 
     assert _run_records(run_spans, task_id)[-1]["attributes"]["subagent.outcome"] == outcome
+    await mgr.cancel_all()
+
+
+@pytest.mark.parametrize(
+    ("error", "stop", "status", "kind"),
+    [
+        (None, None, "completed", "answered"),
+        (RuntimeError("the run failed"), None, "failed", "failed"),
+        (SubagentNoAnswerError("nothing came back"), None, "failed", "no_answer"),
+        (SubagentActionAbortedError("stopped"), None, "aborted", "aborted"),
+        (None, _cancel_the_session, "cancelled", "cancelled"),
+    ],
+    ids=["completed", "failed", "no_answer", "aborted", "cancelled"],
+)
+async def test_a_spawned_run_keeps_its_status_and_records_its_ending(monkeypatch, tmp_path, error, stop, status, kind):
+    backend = _GatedBackend(error)
+    mgr = _traced_manager(monkeypatch, tmp_path, backend)
+    task_id, _, task = await _spawn_in_a_turn(mgr)
+    await asyncio.wait_for(backend.started.wait(), timeout=5)
+    if stop is None:
+        backend.release.set()
+    else:
+        await stop(mgr, task_id, task)
+    await asyncio.wait({task})
+
+    (meta,) = tmp_path.rglob(f"{task_id}.meta.json")
+    record = json.loads(meta.read_text(encoding="utf-8"))
+    assert (record["status"], record["ending"]["kind"]) == (status, kind)
+    await mgr.cancel_all()
+
+
+async def test_a_run_left_on_its_machine_records_no_ending_until_it_is_picked_up(monkeypatch, tmp_path):
+    backend = _GatedBackend()
+    mgr = _traced_manager(monkeypatch, tmp_path, backend)
+    task_id, _, task = await _spawn_in_a_turn(mgr)
+    await asyncio.wait_for(backend.started.wait(), timeout=5)
+    await _leave_it_on_its_machine(mgr, task_id, task)
+    await asyncio.wait({task})
+
+    (meta,) = tmp_path.rglob(f"{task_id}.meta.json")
+    record = json.loads(meta.read_text(encoding="utf-8"))
+    assert record["status"] == "running"
+    assert "ending" not in record
     await mgr.cancel_all()
 
 

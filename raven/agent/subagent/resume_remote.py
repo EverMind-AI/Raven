@@ -30,6 +30,7 @@ from raven.acp_client.acp_agent import AcpAgentBackend
 from raven.agent.subagent.backends.cli_agent import CliAgentBackend
 from raven.agent.subagent.history import SpawnRecord, nodes_root
 from raven.agent.subagent.instances import get_registry
+from raven.agent.subagent.run_ending import picked_up_ending
 
 #: How long after start the pick-up begins: the channels and the page are up by then, so an announce has a reader.
 START_DELAY_S = 2.0
@@ -155,9 +156,9 @@ async def _conclude(manager: Any, run: remote_runs.RemoteRun, status: str, reply
     record, meta = _spawn_record(session_dir, run)
     if record is not None:
         if ok:
-            record.finish(status="completed", output=reply)
+            record.finish(status="completed", output=reply, ending=picked_up_ending(True, reply))
         else:
-            record.finish(status="failed", error=f"Error: {reply}")
+            record.finish(status="failed", error=f"Error: {reply}", ending=picked_up_ending(False, reply))
         await manager._finalize_node_claim(run.session_key, record)
     try:
         if ok and run.stateful and run.session_id:

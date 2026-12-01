@@ -67,6 +67,7 @@ from raven.agent.subagent.instance_log import message_rows
 from raven.agent.subagent.instances import get_registry, hold_handle
 from raven.agent.subagent.live_control import LiveDelegation, controlling
 from raven.agent.subagent.prompt_errors import DagValidationError
+from raven.agent.subagent.run_ending import RunEnding, classify_ending
 from raven.agent.subagent_memory import (
     TRACE_BUDGET_S,
     MemoryScope,
@@ -4219,6 +4220,7 @@ async def _attempt_node(
         # retry still attached. Only reached when this attempt returned, so a
         # real failure of this attempt is recorded after it, not lost.
         errors.pop(node.id, None)
+        _note_ending(node_activity, node.id, classify_ending(None, did))
     except Exception as exc:  # noqa: BLE001 - record and continue
         if seed_dispatch and not dispatched:
             # Nothing reached the session behind the seed, so the next attempt
@@ -4237,6 +4239,11 @@ async def _attempt_node(
             logger.opt(exception=True).warning("DAG node {} failed: {}", node.id, exc)
             status[node.id] = "failed"
             errors[node.id] = str(exc)
+        _note_ending(
+            node_activity,
+            node.id,
+            classify_ending(exc, did, host_interrupted=interrupt.expired(), dispatched=dispatched),
+        )
     # Written before the verdict, not after: the production judge reads this
     # file back through `store.transcript_path` to build its evidence, so
     # writing it later meant a first attempt was always judged with no
@@ -4311,6 +4318,16 @@ async def _attempt_node(
         session_key, store.run_id, node.id, node.subagent, status[node.id], **selection, assignment=assignment
     )
     return _AttemptEnd(outcome, reason, turn)
+
+
+def _note_ending(node_activity: dict[str, dict], node_id: str, ending: RunEnding) -> None:
+    """Put an attempt's Run Ending on the node's manifest entry, as the last attempt's, like ``error``.
+
+    A new dict rather than a key set in place: the entry this replaces may be the
+    one ``activity.record_settled`` holds for a live reader, which this must not
+    change under it.
+    """
+    node_activity[node_id] = {**node_activity.get(node_id, {}), "ending": ending.as_meta()}
 
 
 def _memory_backend():
