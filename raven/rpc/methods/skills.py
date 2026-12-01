@@ -119,7 +119,9 @@ def _blocklist(agent_loop_factory: "AgentLoopFactory | None") -> frozenset[str]:
     except Exception:
         return frozenset()
     items = _skill_forge_block(raw).get("blocklist")
-    return normalize_blocklist([str(x) for x in items if isinstance(x, str)]) if isinstance(items, list) else frozenset()
+    return (
+        normalize_blocklist([str(x) for x in items if isinstance(x, str)]) if isinstance(items, list) else frozenset()
+    )
 
 
 def _resolve_project_dir(project_dir: str) -> Path:
@@ -143,9 +145,7 @@ def _resolve_project_dir(project_dir: str) -> Path:
         raise ConfigValidationError(f"project_dir unreadable: {exc}") from exc
 
 
-async def _project_skills_for_dir(
-    project_dir: str, factory: "AgentLoopFactory | None"
-) -> tuple[Path, Any, list[Any]]:
+async def _project_skills_for_dir(project_dir: str, factory: "AgentLoopFactory | None") -> tuple[Path, Any, list[Any]]:
     """The project's skill roots and parsed skills, through the shared cache.
 
     The runtime already builds one BM25 index per project in
@@ -276,9 +276,7 @@ async def _action_inspect(
                 "description": meta.description,
                 "category": "project",
                 "path": str(meta.path),
-                "body": (
-                    _fenced_project_read(body_path).read_text(encoding="utf-8") if body_path.is_file() else ""
-                ),
+                "body": (_fenced_project_read(body_path).read_text(encoding="utf-8") if body_path.is_file() else ""),
                 "files": _safe_project_files(skill_dir, roots),
                 "always": False,
                 "hub": False,
