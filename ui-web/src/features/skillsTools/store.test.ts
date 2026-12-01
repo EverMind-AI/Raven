@@ -250,21 +250,29 @@ describe('blocking a project skill', () => {
   it('re-reads the rows only for a write that landed while a project is open', async () => {
     document.body.innerHTML = PAGE_SHELL
     const projectSkills = vi.fn(async () => projectInfo(false))
-    /* The write is what a settings page cannot fake: `run` swallows the error
-       and answers false, and a failed write leaves the rows as they were. */
-    const blockSkill = vi.fn(async () => { throw new Error('write refused') })
+    /* The write is what a page cannot fake: `run` swallows the error and
+       answers false, and a failed write leaves the rows as they were. */
+    let refuse = false
+    const blockSkill = vi.fn(async () => {
+      if (refuse) throw new Error('write refused')
+      return snap()
+    })
     setSources({ skillsTools: sourceOf({ blockSkill, projectSkills }) })
-
-    expect(await store.toggleSkillBlocked('Straße', true)).toBe(false)
-    expect(projectSkills).not.toHaveBeenCalled()
-
-    setSources({ skillsTools: sourceOf({ blockSkill: async () => snap(), projectSkills }) })
-    expect(await store.toggleSkillBlocked('Straße', true)).toBe(true)
-    expect(projectSkills).not.toHaveBeenCalled()
 
     await store.loadProjectSkills('/work/raven')
     projectSkills.mockClear()
+
+    refuse = true
+    expect(await store.toggleSkillBlocked('Straße', true)).toBe(false)
+    expect(projectSkills).not.toHaveBeenCalled()
+
+    refuse = false
     expect(await store.toggleSkillBlocked('Straße', true)).toBe(true)
     expect(projectSkills).toHaveBeenCalledWith('/work/raven')
+
+    await store.selectProjectDir(null)
+    projectSkills.mockClear()
+    expect(await store.toggleSkillBlocked('Straße', false)).toBe(true)
+    expect(projectSkills).not.toHaveBeenCalled()
   })
 })
