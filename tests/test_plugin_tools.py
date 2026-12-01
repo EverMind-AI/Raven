@@ -501,12 +501,13 @@ class TestEverosParserContract:
 
     @staticmethod
     def _stub_boundaries(monkeypatch: pytest.MonkeyPatch, parse) -> None:
-        import everos.component.llm.client as llm_client
         import everos.component.parser as component_parser
+
+        import raven_everos.multimodal as multimodal
 
         monkeypatch.setattr(component_parser, "parser_available", lambda: True)
         monkeypatch.setattr(component_parser, "aparse_file", parse)
-        monkeypatch.setattr(llm_client, "get_multimodal_llm_client", lambda: object())
+        monkeypatch.setattr(multimodal, "_build_multimodal_llm", lambda: object())
 
     @staticmethod
     def _png(tmp_path: Path, name: str = "shot.png") -> Path:
@@ -517,7 +518,7 @@ class TestEverosParserContract:
     async def test_local_file_parses_through_real_enrich(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from raven_everos.multimodal import understand_files
 
-        async def parse(raw_file):
+        async def parse(raw_file, *, llm=None):
             assert raw_file.content == b"payload"
             assert raw_file.extension == "png"
             return types.SimpleNamespace(text="a diagram")
@@ -535,7 +536,7 @@ class TestEverosParserContract:
             understand_files,
         )
 
-        async def parse(raw_file):
+        async def parse(raw_file, *, llm=None):
             raise TypeError("unexpected keyword argument")
 
         self._stub_boundaries(monkeypatch, parse)
@@ -548,7 +549,7 @@ class TestEverosParserContract:
     ) -> None:
         from raven_everos.multimodal import understand_files
 
-        async def parse(raw_file):
+        async def parse(raw_file, *, llm=None):
             if raw_file.content == b"payload":
                 raise ValueError("cannot decode")
             return types.SimpleNamespace(text="second one")
@@ -568,7 +569,7 @@ class TestEverosParserContract:
 
         from raven_everos.multimodal import understand_files
 
-        async def parse(raw_file):
+        async def parse(raw_file, *, llm=None):
             if raw_file.content == b"payload":
                 raise UnsupportedModalityError("video is not supported")
             return types.SimpleNamespace(text="fine")
@@ -585,8 +586,9 @@ class TestEverosParserContract:
         # The reason understand_files probes the client up front: without it
         # the parser resolves its own client per file and the same failure
         # would come back once per attachment.
-        import everos.component.llm.client as llm_client
+        import everos.component.llm as llm_mod
 
+        import raven_everos.multimodal as multimodal
         from raven_everos.multimodal import (
             MultimodalUnavailableError,
             understand_files,
@@ -594,16 +596,16 @@ class TestEverosParserContract:
 
         parsed: list[object] = []
 
-        async def parse(raw_file):
+        async def parse(raw_file, *, llm=None):
             parsed.append(raw_file)
             return types.SimpleNamespace(text="never")
 
         self._stub_boundaries(monkeypatch, parse)
 
         def unconfigured():
-            raise llm_client.LLMNotConfiguredError("multimodal LLM not configured")
+            raise llm_mod.LLMNotConfiguredError("multimodal LLM not configured")
 
-        monkeypatch.setattr(llm_client, "get_multimodal_llm_client", unconfigured)
+        monkeypatch.setattr(multimodal, "_build_multimodal_llm", unconfigured)
         with pytest.raises(MultimodalUnavailableError, match="not configured"):
             await understand_files([str(self._png(tmp_path))])
         assert parsed == []
@@ -623,12 +625,12 @@ class TestEverosParserContract:
     async def test_llm_failure_reads_back_parse_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         # everos degrades an LLMError in place (parse_error set, no
         # parsed_content); understand_files must surface that as the error.
-        from everalgo.llm import LLMError
+        from everos.component.llm import LLMCallError
 
         from raven_everos.multimodal import understand_files
 
-        async def parse(raw_file):
-            raise LLMError("upstream 500")
+        async def parse(raw_file, *, llm=None):
+            raise LLMCallError("upstream 500", reason="transport")
 
         self._stub_boundaries(monkeypatch, parse)
         f = self._png(tmp_path)
@@ -637,7 +639,7 @@ class TestEverosParserContract:
     async def test_missing_file_is_reported_not_fatal(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from raven_everos.multimodal import understand_files
 
-        async def parse(raw_file):
+        async def parse(raw_file, *, llm=None):
             return types.SimpleNamespace(text="fine")
 
         self._stub_boundaries(monkeypatch, parse)

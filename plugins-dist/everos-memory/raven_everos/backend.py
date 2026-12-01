@@ -54,6 +54,22 @@ _PATH_TRAVERSAL_IDS = frozenset({".", ".."})
 _STALE_IDENTITY_KEYS = ("user_id", "agent_id")
 
 
+def _derived_index_repositories() -> Any:
+    """The derived index's per-table repositories for the configured root.
+
+    everos 1.6 dropped the module-level ``episode_repo`` / ``agent_skill_repo``
+    singletons in favour of repositories owned by ``LanceIndexBackend``, so
+    there is no import path to reach them any more. Building the index through
+    the application's own factory is the supported replacement: construction
+    opens nothing, and a repository opens its table on first use.
+    """
+    from everos.config import load_settings
+    from everos.infra.persistence import MemoryRoot
+    from everos.infra.persistence.factories import build_derived_index
+
+    return build_derived_index(load_settings(), MemoryRoot.resolve()).repositories
+
+
 # ---------------------------------------------------------------------------
 # Adapter layer — swappable shim around the underlying EverOS
 # ---------------------------------------------------------------------------
@@ -1599,11 +1615,10 @@ class EverosBackend:
 
     async def _deprecate_episode(self, memory_id: str) -> bool:
         """Mark one episode entry deprecated in the md file that owns it."""
-        from everos.core.persistence import MemoryRoot
-        from everos.infra.persistence.lancedb import episode_repo
+        from everos.infra.persistence import MemoryRoot
         from everos.infra.persistence.markdown import EpisodeWriter
 
-        row = await episode_repo.get_by_id(memory_id)
+        row = await _derived_index_repositories().episode.get_by_id(memory_id)
         md_path = getattr(row, "md_path", None) if row else None
         entry_id = getattr(row, "entry_id", None) if row else None
         if not (md_path and entry_id):
@@ -1617,11 +1632,10 @@ class EverosBackend:
 
     async def _delete_agent_skill(self, memory_id: str) -> bool:
         """Remove the skill directory the row names."""
-        from everos.core.persistence import MemoryRoot
-        from everos.infra.persistence.lancedb import agent_skill_repo
+        from everos.infra.persistence import MemoryRoot
         from everos.infra.persistence.markdown import AgentSkillWriter
 
-        row = await agent_skill_repo.get_by_id(memory_id)
+        row = await _derived_index_repositories().agent_skill.get_by_id(memory_id)
         owner_id = getattr(row, "owner_id", None) if row else None
         name = getattr(row, "name", None) if row else None
         if not (owner_id and name):

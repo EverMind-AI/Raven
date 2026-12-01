@@ -361,7 +361,7 @@ def ensure_everos_home(root: Path | str | None = None) -> None:
     # Steps 2-3: copy shipped templates for any missing config file.
     try:
         # Deferred: everos may not be installed.
-        from everos.entrypoints.cli.commands.init_cmd import (
+        from everos.entrypoints.cli.commands.init import (
             _EVEROS_TEMPLATE,
             _OME_TEMPLATE,
         )

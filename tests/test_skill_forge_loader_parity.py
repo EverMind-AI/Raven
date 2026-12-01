@@ -705,7 +705,7 @@ class TestThirdPartyFrontmatter:
     def test_a_description_everos_writes_is_read_whole(self, tmp_path):
         """EverOS dumps an evolved skill with ``yaml.safe_dump``, which wraps a
         long description onto a second line; the registry must read it back."""
-        everos_frontmatter = pytest.importorskip("everos.core.persistence.markdown.frontmatter")
+        everos_frontmatter = pytest.importorskip("everos.infra.persistence.markdown")
         description = (
             "Use when a deploy to staging fails health checks after a schema migration; "
             "collects the failing probes, the migration id and the rollback command before asking."

@@ -33,15 +33,12 @@ _SECTION_TO_CAPABILITY = {
     "multimodal": "multimodal_llm",
 }
 
-# Nothing works without the llm: extraction needs it, and everos 1.2.1 will not
-# even boot without `[llm]` configured.
-#
-# Which is also why nothing reaches this branch on 1.2.1: its `/health` reports
-# `llm` as a hardcoded True (`entrypoints/api/routes/health.py`) precisely
-# because a server that got that far must have one. An llm that fails at boot
-# surfaces as an unreachable server instead. Kept because everos' own comment
-# says that literal may become a real probe, and because the section list is the
-# contract, not a description of one release's behaviour.
+# Nothing works without the llm: extraction needs it, and everos will not even
+# boot without `[llm]` configured. Up to 1.5 its `/health` reported `llm` as a
+# hardcoded True precisely because a server that got that far must have one;
+# 1.6 removed the field for the same reason. A capability map that answers at
+# all but has no `llm` key therefore says the server is 1.6+ and its llm built,
+# not that the question is unanswerable -- see `capability_available`.
 REQUIRED_SECTIONS = ("llm",)
 
 # Configured but unbuilt, these cost some part of memory rather than memory
@@ -90,7 +87,14 @@ def capability_available(capabilities: dict[str, bool], section: str) -> bool | 
     if key is None:
         return None
     value = capabilities.get(key)
-    return value if isinstance(value, bool) else None
+    if isinstance(value, bool):
+        return value
+    # everos 1.6 dropped `llm` because a server cannot boot without one. Read
+    # its absence from a map that answered as "built", which is what the
+    # hardcoded True meant, instead of as silence about a required role.
+    if section == "llm" and capabilities:
+        return True
+    return None
 
 
 def base_url_from_slice(slice_: dict[str, Any] | None) -> str:

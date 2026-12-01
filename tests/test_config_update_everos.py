@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from everos.entrypoints.cli.commands.init_cmd import _EVEROS_TEMPLATE
+from everos.entrypoints.cli.commands.init import _EVEROS_TEMPLATE
 
 from raven_everos import config as ue
 from tests._everos_env import forget_everos_binding
@@ -532,7 +532,7 @@ class TestWhereEmbeddingsEndpointLives:
         """
         import shutil
 
-        from everos.entrypoints.cli.commands.init_cmd import _EVEROS_TEMPLATE
+        from everos.entrypoints.cli.commands.init import _EVEROS_TEMPLATE
 
         everos_home.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(_EVEROS_TEMPLATE, everos_home)
@@ -570,7 +570,7 @@ class TestWhereEmbeddingsEndpointLives:
         """
         import shutil
 
-        from everos.entrypoints.cli.commands.init_cmd import _EVEROS_TEMPLATE
+        from everos.entrypoints.cli.commands.init import _EVEROS_TEMPLATE
 
         everos_home.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(_EVEROS_TEMPLATE, everos_home)
@@ -597,7 +597,7 @@ class TestWhereEmbeddingsEndpointLives:
         complete endpoint replaces the fragment instead."""
         import shutil
 
-        from everos.entrypoints.cli.commands.init_cmd import _EVEROS_TEMPLATE
+        from everos.entrypoints.cli.commands.init import _EVEROS_TEMPLATE
 
         everos_home.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(_EVEROS_TEMPLATE, everos_home)
@@ -625,7 +625,7 @@ class TestWhereEmbeddingsEndpointLives:
         """
         import shutil
 
-        from everos.entrypoints.cli.commands.init_cmd import _EVEROS_TEMPLATE
+        from everos.entrypoints.cli.commands.init import _EVEROS_TEMPLATE
 
         everos_home.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(_EVEROS_TEMPLATE, everos_home)
