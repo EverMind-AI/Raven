@@ -18,6 +18,7 @@ from typing import Any
 
 from raven.utils.images import estimate_content_part_tokens, is_image_part
 from raven.utils.tokens import estimate_prompt_tokens
+from raven.utils.wire import TURN_SCRATCH_PARTS_KEY
 
 SYSTEM = "system"
 TOOLS = "tools"
@@ -42,9 +43,10 @@ the assembler built. Persisted with the message only while the notes are still
 in its content, so a later turn counts what the request actually carried.
 """
 
-# The segment names the assembler records, by the part they answer for. A
-# skill is skill bytes wherever it rides: the always-on digest sits in the
-# system prompt and the scent menu in the user envelope. ``skills`` is the
+# The segment names, by the part they answer for: the sources a user row's
+# scratch parts carry and the names ``window_parts`` records for the system
+# prompt. A skill is skill bytes wherever it rides: the always-on digest sits in
+# the system prompt and the scent menu in the turn scratch. ``skills`` is the
 # routed segment older builds rode in the turn scratch; a message recorded then
 # still carries it. Each is cut out of its default bucket and counted here.
 SEGMENTS = {
@@ -72,36 +74,49 @@ def measure_parts(
 
     The system prompt is the request's system message; the tools are the
     schemas sent beside the messages; the memory and the skills are the
-    segments ``window_parts`` names, each measured on its own text; the
-    files are the attachment notes recorded on the messages that carry them
-    plus the pictures sent as image blocks; and the conversation is what the
-    rest of the prompt is, with the skill results and both taken out.
+    recalled texts, each measured on its own text; the files are the
+    attachment notes recorded on the messages that carry them plus the
+    pictures sent as image blocks; and the conversation is what the rest of
+    the prompt is, with the skill results and both taken out.
 
-    ``window_parts`` carries the text of every segment that answers for a part
-    of its own, keyed by segment name (see :data:`SEGMENTS`). The text is taken
-    out of wherever it rides: the turn's scratch at the end of the user message
-    by default, the system prompt for the always-on digest and when
-    ``context.cache.turn_scratch`` is off.
+    A user row that sent a turn scratch carries its own parts
+    (:data:`TURN_SCRATCH_PARTS_KEY`, ``[source, text]`` pairs): the current
+    turn's envelope and every replayed history row alike, so an earlier turn's
+    recall is not counted as conversation. Each part whose source is a segment
+    name (see :data:`SEGMENTS`) is cut from that row and counted in the
+    segment's part; a part of any other source stays conversation, as do the
+    scratch tag and the separators between parts.
+
+    ``window_parts`` answers for what rides the system prompt instead: the
+    always-on skill digest, and the turn-scoped segments when
+    ``context.cache.turnScratch`` is off. Those texts are cut from wherever they
+    ride; the scratch slot is never recorded there, or it would count twice.
 
     The attachment notes come out only where the assembler recorded them
     (:data:`ATTACHMENT_NOTES_KEY`), on the message that carries the record
     alone: a note-shaped line the user typed, or the same text quoted in a
-    later message, stays conversation. The memory and the skills differ: they
-    are the request's, so their text is cut wherever it rides.
+    later message, stays conversation.
 
     A part that is not there is zero rather than missing: an empty prompt has
     no tools, and a reader asking what is filling the window is answered the
     same way either way.
     """
     scoped = window_parts or {}
-    memory_texts = _texts(scoped, MEMORY)
-    skill_texts = _texts(scoped, SKILLS)
+    memory_texts = list(_texts(scoped, MEMORY))
+    skill_texts = list(_texts(scoped, SKILLS))
     marks = [t for t in (_mark(m) for m in messages) if t]
     shared_cut = (*memory_texts, *skill_texts)
     kept = []
     for message in messages:
-        own = _mark(message)
-        kept.append(_cut(message, (*shared_cut, own) if own else shared_cut))
+        own = [_mark(message)]
+        for source, text in _scratch_parts(message):
+            if source in SEGMENTS[MEMORY]:
+                memory_texts.append(text)
+                own.append(text)
+            elif source in SEGMENTS[SKILLS]:
+                skill_texts.append(text)
+                own.append(text)
+        kept.append(_cut(message, (*shared_cut, *own)))
     system_messages = [m for m in kept if m.get("role") == "system"]
     rest = [_without_images(m) for m in kept if m.get("role") != "system"]
     skill_results = [m for m in rest if _is_skill_result(m)]
@@ -111,14 +126,30 @@ def measure_parts(
         TOOLS: estimate_prompt_tokens([], tools) if tools else 0,
         CONVERSATION: estimate_prompt_tokens(conversation) if conversation else 0,
         FILES: _texts_tokens(marks) + _image_tokens(messages),
-        MEMORY: _texts_tokens(memory_texts),
-        SKILLS: _texts_tokens(skill_texts) + (estimate_prompt_tokens(skill_results) if skill_results else 0),
+        MEMORY: _texts_tokens(tuple(memory_texts)),
+        SKILLS: _texts_tokens(tuple(skill_texts)) + (estimate_prompt_tokens(skill_results) if skill_results else 0),
     }
 
 
 def _texts(scoped: dict[str, str], part: str) -> tuple[str, ...]:
     """The recorded texts that answer for one part, empty ones dropped."""
     return tuple(text for name in SEGMENTS[part] if (text := scoped.get(name)))
+
+
+def _scratch_parts(message: dict[str, Any]) -> list[tuple[str, str]]:
+    """The ``(source, text)`` parts ``message`` recorded, malformed entries dropped."""
+    recorded = message.get(TURN_SCRATCH_PARTS_KEY)
+    if not isinstance(recorded, list):
+        return []
+    return [
+        (entry[0], entry[1])
+        for entry in recorded
+        if isinstance(entry, (list, tuple))
+        and len(entry) == 2
+        and isinstance(entry[0], str)
+        and isinstance(entry[1], str)
+        and entry[1]
+    ]
 
 
 def _texts_tokens(texts: tuple[str, ...]) -> int:

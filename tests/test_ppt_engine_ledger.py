@@ -70,7 +70,8 @@ def test_the_loop_authored_keys_are_the_trunks_own() -> None:
 
 def test_the_turn_scratch_and_runtime_header_are_the_trunks_own() -> None:
     from raven.agent.context import ContextBuilder
-    from raven.context_engine.scratch import TURN_SCRATCH_KEY, TURN_SCRATCH_TAG
+    from raven.context_engine.scratch import TURN_SCRATCH_TAG
+    from raven.utils.wire import TURN_SCRATCH_KEY
 
     assert ledger.TURN_SCRATCH_KEY == TURN_SCRATCH_KEY
     assert ledger.TURN_SCRATCH_TAG == TURN_SCRATCH_TAG

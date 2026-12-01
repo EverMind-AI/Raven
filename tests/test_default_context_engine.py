@@ -35,9 +35,9 @@ from raven.memory_engine.skill_forge import RouterHit, SkillForgeRouter
 def _full_prompt(ac) -> str:
     """System slot plus the turn's user content.
 
-    ``# Memory`` rides in the user message's turn-scratch tail and the scent
-    menu in its envelope, rather than the system prompt, so an assertion about
-    "the prompt" has to read both slots to keep meaning what it used to.
+    ``# Memory`` and the scent menu ride in the user message's turn-scratch
+    tail rather than the system prompt, so an assertion about "the prompt" has
+    to read both slots to keep meaning what it used to.
     """
     parts = [ac.messages[0]["content"]]
     content = ac.messages[-1]["content"]

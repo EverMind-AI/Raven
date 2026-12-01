@@ -51,11 +51,12 @@ content or tool arguments still counts as a real divergence:
 - prompt-cache breakpoints, removed from both sides via
   ``providers.prompt_cache.strip`` — cache placement is a transport
   optimization, not conversation semantics;
-- the turn scratch at the end of the live turn's user message
-  (``context_engine.scratch``) — recalled memory and routed skills, the same
-  environmental material as the system prompt below, only placed in the user
-  slot so the system prompt stays cacheable. It is cut where the assembler
-  marked it, and off the recorded twin of that message only.
+- the turn scratch on every user message (``context_engine.scratch``) —
+  recalled memory and routed skills, the same environmental material as the
+  system prompt below, only placed in the user slot so the system prompt stays
+  cacheable, and replayed with each history row that filed one. Both sides of
+  every user pair go through the same cut: by the text each mark records when
+  both carry the mark, otherwise both at the last tag (current or legacy).
 
 System-role message *content* is deliberately not compared: it is assembled
 from the live environment (workspace paths, current time, memory state) that
@@ -514,23 +515,34 @@ def _canonical_message(msg: Any) -> Any:
 
 
 def _without_turn_scratch(recorded: Any, live: Any) -> tuple[Any, Any]:
-    """The pair with the turn scratch taken off, when the live one is the envelope.
+    """The pair with the turn scratch taken off both sides, when they are user messages.
 
-    Only the live message the assembler marked is cut, by the text the mark
-    records, and only its recorded twin with it: through the trace the recorded
-    one may have lost the mark, so it is cut at its last tag instead. Every
-    other message is compared as it is, so a tag a user pasted is just text.
+    Every user row can carry one: the envelope's own, or the one a history row
+    replays from its filed form. The two sides always go through the same cut.
+    When both carry the mark, each is cut by the text its own mark records,
+    which leaves whatever followed the scratch -- a hook's note -- in the
+    comparison. Otherwise both are cut at their last tag, current or legacy,
+    which drops everything from the tag on: a recorded request loses the mark in
+    the trace, and cutting only the live side by its mark would leave the note on
+    that side alone. A tag a user pasted takes the same text out of each side,
+    and what came before it is still compared. Every other message is compared
+    as it is.
     """
     from raven.context_engine.scratch import TURN_SCRATCH_KEY, strip_turn_scratch, strip_turn_scratch_by_tag
 
-    if not (isinstance(live, dict) and isinstance(recorded, dict) and live.get(TURN_SCRATCH_KEY)):
+    if not (
+        isinstance(live, dict)
+        and isinstance(recorded, dict)
+        and live.get("role") == "user"
+        and recorded.get("role") == "user"
+    ):
         return recorded, live
-    recorded_content = (
-        strip_turn_scratch(recorded)
-        if recorded.get(TURN_SCRATCH_KEY)
-        else strip_turn_scratch_by_tag(recorded.get("content"))
+    if live.get(TURN_SCRATCH_KEY) and recorded.get(TURN_SCRATCH_KEY):
+        return {**recorded, "content": strip_turn_scratch(recorded)}, {**live, "content": strip_turn_scratch(live)}
+    return (
+        {**recorded, "content": strip_turn_scratch_by_tag(recorded.get("content"))},
+        {**live, "content": strip_turn_scratch_by_tag(live.get("content"))},
     )
-    return {**recorded, "content": recorded_content}, {**live, "content": strip_turn_scratch(live)}
 
 
 def _dump(value: Any) -> str:

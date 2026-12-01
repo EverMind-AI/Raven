@@ -766,6 +766,15 @@ class TestTheTemplate:
 
         assert RUNTIME_CONTEXT_TAG in COMPACTION_INSTRUCTION
 
+    def test_the_instruction_says_the_turn_scratch_is_not_conversation(self) -> None:
+        """A replayed user message ends with the turn scratch it was sent with:
+        recalled skills and memory. A summary that folded it in would carry recall
+        forward as something said in the conversation.
+        """
+        from raven.context_engine.scratch import TURN_SCRATCH_TAG
+
+        assert TURN_SCRATCH_TAG in COMPACTION_INSTRUCTION
+
     def test_every_heading_carries_the_line_that_says_what_belongs_under_it(self) -> None:
         """The one shape claim worth asserting about the request.
 

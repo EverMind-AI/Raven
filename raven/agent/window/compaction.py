@@ -28,6 +28,7 @@ from collections.abc import Callable
 
 from raven.context_engine.history.markers import HISTORY_PRIVATE_KEYS
 from raven.context_engine.runtime_context import RUNTIME_CONTEXT_KEY
+from raven.context_engine.scratch import TURN_SCRATCH_KEY, strip_turn_scratch
 from raven.utils.wire import WIRE_REPLAYED_MARK
 
 SUMMARY_MARKER = "[Context summary — earlier steps were compacted to fit the context window]"
@@ -242,12 +243,18 @@ def select_split(
 
 
 def render_transcript(messages: list[dict]) -> str:
-    """Flatten the head into role-labeled text for the summary request."""
+    """Flatten the head into role-labeled text for the summary request.
+
+    A user row's turn scratch is left out, cut by the text its mark records: it
+    is recall, not something said, and a summary that restated it would hand it
+    back as conversation. This request is new rather than a cached prefix, so
+    the cut costs no cache.
+    """
     lines: list[str] = []
     for m in messages:
         role = m.get("role", "?")
         parts: list[str] = []
-        content = m.get("content")
+        content = strip_turn_scratch(m) if m.get(TURN_SCRATCH_KEY) else m.get("content")
         if content:
             text = str(content)
             if len(text) > _TRANSCRIPT_MSG_CAP:

@@ -337,16 +337,24 @@ async def test_the_wrap_up_on_an_exhausted_turn_is_sized_like_any_call(workspace
 
 def test_the_after_turn_pipeline_reads_the_envelope_without_its_recall():
     from raven.agent.loop.turn_path import _after_turn_view
-    from raven.context_engine.scratch import TURN_SCRATCH_KEY
+    from raven.context_engine.scratch import TURN_SCRATCH_KEY, TURN_SCRATCH_TAG
+    from raven.utils.wire import RECALLED_ITEMS_KEY, TURN_SCRATCH_PARTS_KEY
 
-    scratch = "[Turn Scratch — recalled for this turn only, not conversation history]\n\n# Memory\n\n- a recalled fact"
-    envelope = {"role": "user", "content": f"the question\n\n{scratch}", TURN_SCRATCH_KEY: scratch}
+    part = "# Memory\n\n- a recalled fact"
+    scratch = f"{TURN_SCRATCH_TAG}\n\n{part}"
+    envelope = {
+        "role": "user",
+        "content": f"the question\n\n{scratch}",
+        TURN_SCRATCH_KEY: scratch,
+        TURN_SCRATCH_PARTS_KEY: [["memory", part]],
+        RECALLED_ITEMS_KEY: ["k1"],
+    }
 
     out = _after_turn_view([envelope, {"role": "assistant", "content": "answer"}])
 
-    assert out[0]["content"] == "the question"
-    assert TURN_SCRATCH_KEY not in out[0]
+    assert out[0] == {"role": "user", "content": "the question"}
     assert TURN_SCRATCH_KEY in envelope, "the record itself is left alone"
+    assert TURN_SCRATCH_PARTS_KEY in envelope
 
 
 @pytest.mark.asyncio

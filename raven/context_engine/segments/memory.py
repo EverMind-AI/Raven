@@ -15,6 +15,7 @@ from loguru import logger
 from raven.context_engine.segments import render
 from raven.contracts.context import AssemblyContext, Segment
 from raven.observability import semconv
+from raven.security.trust import wrap_untrusted
 from raven.tracing import trace
 
 if TYPE_CHECKING:
@@ -65,15 +66,26 @@ class MemorySegmentBuilder:
         # bounded and degrades to no hits: memory enhances an answer, it does
         # not gate one, and an outage must not hold the turn before the model
         # call.
-        host = self._memory_store.get_memory_context(current_message=ctx.current_message)
+        sections = tuple(self._memory_store.memory_sections(current_message=ctx.current_message))
         recall_hits = await self._recall(ctx.current_message)
-        recall_bullets = render.render_recalled_memory(recall_hits)
-
-        sections = [s for s in (host, recall_bullets) if s]
+        hits = tuple(render.recalled_memory_bullets(recall_hits))
+        items = (*sections, *hits)
         meta: dict[str, Any] = {"memory_hits": len(recall_hits)}
-        if not sections:
+        if not items:
             return Segment(text="", meta=meta)
-        return Segment(text="# Memory\n\n" + "\n\n".join(sections), meta=meta)
+
+        def render_items(kept: tuple[str, ...]) -> str:
+            kept_set = set(kept)
+            parts: list[str] = []
+            kept_sections = [s for s in sections if s in kept_set]
+            if kept_sections:
+                parts.append("## Long-term Memory\n\n" + "\n\n".join(kept_sections))
+            kept_hits = [h for h in hits if h in kept_set]
+            if kept_hits:
+                parts.append(wrap_untrusted("\n".join(kept_hits), source="recalled memory"))
+            return "# Memory\n\n" + "\n\n".join(parts) if parts else ""
+
+        return Segment(text=render_items(items), meta=meta, items=items, render=render_items)
 
     @trace.instrument("memory.recall", extract=semconv.memory_recall)
     async def _recall(self, query: str) -> list[Any]:

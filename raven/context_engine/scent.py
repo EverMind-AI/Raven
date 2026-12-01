@@ -2,15 +2,15 @@
 
 Rules and a cheap lookup, no model: on a *fat* turn, one ``router.select``
 over Local, the memory backend, Hub and Project renders a few name+description
-lines into the turn's user envelope. No bodies, no system-prefix bytes, no LLM
+lines into the turn scratch. No bodies, no system-prefix bytes, no LLM
 calls. The model pulls what it wants through ``find_skill`` / ``read_skill``.
 
 Judgement errors are engineered to be near-free in both directions: a turn
 wrongly judged fat costs one sub-millisecond local lookup (plus one light
 Hub query when wired); a turn wrongly judged lean costs only that turn's
-menu, with ``find_skill`` as the backstop. (The menu is stripped from the
-persisted session, so it never carries over between turns; the runtime-context
-lines it rides with are filed apart and replayed, the menu is not.) That
+menu, with ``find_skill`` as the backstop. (The menu rides the turn
+scratch, which is filed and replayed as sent, and a line the replayed history
+already carries is not shown again.) That
 asymmetry is why the classifier below is
 a handful of rules and not a model.
 """
@@ -180,9 +180,17 @@ class ScentResult:
 
     text: str = ""
     skill_ids: list[str] = field(default_factory=list)
+    lines: tuple[str, ...] = ()
+    query: str = ""
 
     def __bool__(self) -> bool:
         return bool(self.text)
+
+    def keep(self, lines: tuple[str, ...]) -> "ScentResult":
+        """Re-render with only ``lines`` (those this result holds), ids following."""
+        by_line = dict(zip(self.lines, self.skill_ids, strict=True))
+        kept = tuple(line for line in lines if line in by_line)
+        return _render(kept, [by_line[line] for line in kept], self.query)
 
 
 _SILENT = ScentResult()
@@ -231,13 +239,20 @@ class ScentMenu:
             ids.append(h.qualified_id)
         if not lines:
             return _SILENT
-        shown_query = query.replace("\n", " / ")[:80]
-        header = f"Possibly relevant skills (matched for: {shown_query!r}):"
-        footer = "(If irrelevant, ignore. Read one with read_skill(id); search differently with find_skill.)"
-        return ScentResult(
-            text=wrap_untrusted("\n".join([header, *lines, footer]), source="skill catalog"),
-            skill_ids=ids,
-        )
+        return _render(tuple(lines), ids, query.replace("\n", " / ")[:80])
+
+
+def _render(lines: tuple[str, ...], ids: list[str], shown_query: str) -> ScentResult:
+    if not lines:
+        return _SILENT
+    header = f"Possibly relevant skills (matched for: {shown_query!r}):"
+    footer = "(If irrelevant, ignore. Read one with read_skill(id); search differently with find_skill.)"
+    return ScentResult(
+        text=wrap_untrusted("\n".join([header, *lines, footer]), source="skill catalog"),
+        skill_ids=ids,
+        lines=lines,
+        query=shown_query,
+    )
 
 
 def _refused_by_policy(hit: Any, policy: SkillPolicy) -> bool:

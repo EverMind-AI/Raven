@@ -2,15 +2,15 @@
 
 Covers the whole round trip through the default history strategy, the record
 the assembler leaves on the envelope, the session write that files the lines
-beside the user's own words, the history projection that puts them back, and
-the token estimate that has to count them.
+beside the user's own words, the history projection that puts them back (with
+the turn scratch filed beside them, under them), and the token estimate that
+has to count them.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,14 +24,23 @@ from raven.context_engine.runtime_context import (
     PROVIDER_MESSAGE_KEYS,
     RUNTIME_CONTEXT_FIELD,
     RUNTIME_CONTEXT_KEY,
+    replayed_content,
     with_runtime_context,
 )
+from raven.context_engine.scent import ScentResult
+from raven.context_engine.scratch import TURN_SCRATCH_KEY, recall_item_key, render_turn_scratch
 from raven.context_engine.segments import IdentitySegmentBuilder, render
 from raven.contracts.assembled import TokenBudget
 from raven.providers.litellm_provider import LiteLLMProvider
 from raven.session.manager import SessionManager
 from raven.utils.tokens import estimate_message_tokens
-from raven.utils.wire import WIRE_REPLAYED_MARK
+from raven.utils.wire import (
+    RECALLED_ITEMS_KEY,
+    TURN_SCRATCH_FIELD,
+    TURN_SCRATCH_PARTS_KEY,
+    TURN_SCRATCH_TAIL_FIELD,
+    WIRE_REPLAYED_MARK,
+)
 
 WINDOW = 32_768
 _TAG = ContextBuilder._RUNTIME_CONTEXT_TAG
@@ -123,9 +132,12 @@ class TestTheNextTurnReplaysWhatWasSent:
         assert session.messages[0]["content"] == "first question"
 
 
+_MENU = "Possibly relevant skills:\n- one: d"
+
+
 class _Scent:
-    async def build(self, message: str, session_messages: list[dict[str, Any]]) -> Any:
-        return SimpleNamespace(text="Possibly relevant skills:\n- one: d", skill_ids=["one"])
+    async def build(self, message: str, session_messages: list[dict[str, Any]]) -> ScentResult:
+        return ScentResult(text=_MENU, skill_ids=["one"], lines=("- one: d",))
 
 
 def _plain_engine(workspace: Path, clock: _Clock, **kw: Any) -> ContextAssembler:
@@ -157,13 +169,16 @@ class TestTheEnvelopeRecordsItsLines:
         assert message[RUNTIME_CONTEXT_KEY] == render.build_runtime_context(clock, "cli", "x")
         assert message["content"] == with_runtime_context(message[RUNTIME_CONTEXT_KEY], "hello")
 
-    async def test_the_scent_menu_is_sent_but_not_recorded(self, tmp_path: Path) -> None:
+    async def test_the_scent_menu_rides_the_scratch_and_not_the_runtime_context_record(self, tmp_path: Path) -> None:
+        """The menu rides the turn scratch after the user's words; the runtime-context
+        record holds only the lines that open the content."""
         clock = _Clock()
         message = await _envelope(_plain_engine(tmp_path, clock, scent=_Scent()))
 
-        assert "Possibly relevant skills" in message["content"]
-        assert message[RUNTIME_CONTEXT_KEY] == render.build_runtime_context(clock, "cli", "x")
-        assert "Possibly relevant skills" not in message[RUNTIME_CONTEXT_KEY]
+        lines = render.build_runtime_context(clock, "cli", "x")
+        assert message[RUNTIME_CONTEXT_KEY] == lines
+        assert message[TURN_SCRATCH_KEY] == render_turn_scratch([_MENU])
+        assert message["content"] == f"{with_runtime_context(lines, 'hello')}\n\n{message[TURN_SCRATCH_KEY]}"
 
     async def test_a_block_list_envelope_records_the_same_lines(self, tmp_path: Path) -> None:
         from PIL import Image
@@ -277,6 +292,38 @@ class TestTheHistoryPutsTheLinesBack:
         stored = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
 
         assert HistoryTrimmer.history_from_ids(stored, [0, 1]) == stored
+
+    def test_replay_inserts_the_scratch_at_its_tail(self) -> None:
+        scratch = render_turn_scratch(["# Memory\n\n- A"])
+        filed = {
+            "role": "user",
+            "content": "q\n\n[hook note]",
+            RUNTIME_CONTEXT_FIELD: _LINES,
+            TURN_SCRATCH_FIELD: scratch,
+            TURN_SCRATCH_TAIL_FIELD: len("\n\n[hook note]"),
+        }
+
+        assert replayed_content(filed) == with_runtime_context(_LINES, f"q\n\n{scratch}\n\n[hook note]")
+
+    def test_a_boolean_tail_is_ignored(self) -> None:
+        scratch = render_turn_scratch(["# Memory\n\n- A"])
+        filed = {
+            "role": "user",
+            "content": "q",
+            RUNTIME_CONTEXT_FIELD: _LINES,
+            TURN_SCRATCH_FIELD: scratch,
+            TURN_SCRATCH_TAIL_FIELD: True,
+        }
+
+        assert replayed_content(filed) == with_runtime_context(_LINES, f"q\n\n{scratch}")
+
+    def test_a_row_filed_before_the_fields_replays_as_before(self) -> None:
+        filed = {"role": "user", "content": "q", RUNTIME_CONTEXT_FIELD: _LINES}
+
+        [replayed] = HistoryTrimmer.history_from_ids([filed], [0])
+
+        assert replayed_content(filed) == with_runtime_context(_LINES, "q")
+        assert replayed == {"role": "user", "content": with_runtime_context(_LINES, "q")}
 
 
 class TestMemoryReadsTheWordsOnly:
@@ -515,8 +562,6 @@ class TestToolNoticesAreSentWhenTheyChange:
         assert _mcp_lines(messages[-1]) == [_HEADER, _AUTH]
 
     async def test_the_envelope_rebuilt_with_the_changes_keeps_its_turn_scratch(self, tmp_path: Path) -> None:
-        from raven.context_engine.scratch import TURN_SCRATCH_KEY
-
         class _Recall:
             name = "recall"
             order = 4
@@ -526,7 +571,9 @@ class TestToolNoticesAreSentWhenTheyChange:
             async def build(self, ctx: Any) -> Any:
                 from raven.contracts.context import Segment
 
-                return Segment(text="the user likes tea")
+                # Moves with the question: the replayed first turn already
+                # carries what it recalled, and that would not be sent again.
+                return Segment(text=f"the user likes tea ({ctx.current_message})")
 
         def engine() -> ContextAssembler:
             history = CompactingHistoryBuilder(
@@ -551,8 +598,10 @@ class TestToolNoticesAreSentWhenTheyChange:
         second = await _turn(engine(), session, "q1")
 
         assert _mcp_lines(second[-1]) == []
-        assert "the user likes tea" in second[-1][TURN_SCRATCH_KEY]
+        assert "the user likes tea (q1)" in second[-1][TURN_SCRATCH_KEY]
         assert second[-1]["content"].endswith(second[-1][TURN_SCRATCH_KEY])
+        assert second[-1][TURN_SCRATCH_PARTS_KEY] == [["recall", "the user likes tea (q1)"]]
+        assert second[-1][RECALLED_ITEMS_KEY] == [recall_item_key("recall", "the user likes tea (q1)")]
 
 
 class TestNotesAReclaimTookAwayAreToldAgain:

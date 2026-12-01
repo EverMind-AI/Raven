@@ -3,7 +3,7 @@
 These exercise the real functions (no mocking of the fencing point) so a
 regression that drops the trust boundary is caught:
 - tool results funnel through ContextBuilder.add_tool_result;
-- recalled memory through render.render_recalled_memory;
+- recalled memory through render.recalled_memory_bullets (the memory segment fences them; see test_segments);
 - subagent results through SubagentManager._announce_result;
 - the system prompt carries the anti-injection clause;
 - sentinel planner context fences memory/attention.
@@ -42,23 +42,15 @@ def test_empty_tool_result_not_fenced(tmp_path: Path) -> None:
     assert messages[0]["content"] == ""
 
 
-def test_recalled_memory_is_fenced() -> None:
-    out = render.render_recalled_memory([Memory(text="likes espresso")])
-    assert "- likes espresso" in out
-    assert out.startswith("[BEGIN UNTRUSTED recalled memory #")
-    assert "[END UNTRUSTED recalled memory #" in out
-
-
 def test_recalled_memory_multiline_hit_stays_one_bullet() -> None:
     """The everos user profile recalls as prose, so a hit is not always one
     line; unindented continuations read as text that escaped the list."""
-    out = render.render_recalled_memory([Memory(text="line one\nline two")])
-    assert "- line one\n  line two" in out
+    assert render.recalled_memory_bullets([Memory(text="line one\nline two")]) == ["- line one\n  line two"]
 
 
 def test_recalled_memory_empty_unchanged() -> None:
-    assert render.render_recalled_memory(None) == ""
-    assert render.render_recalled_memory([Memory(text="   ")]) == ""
+    assert render.recalled_memory_bullets(None) == []
+    assert render.recalled_memory_bullets([Memory(text="   ")]) == []
 
 
 def test_system_prompt_carries_anti_injection_clause(tmp_path: Path) -> None:

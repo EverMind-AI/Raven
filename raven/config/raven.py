@@ -71,11 +71,11 @@ class ContextCacheConfig(_Base):
     every provider's cache prefix, so each turn re-bills the whole history
     behind them; rendered at the end of the turn's user message they leave the
     system prompt byte-identical, so the tools and system marks are read back on
-    the next turn. The history itself reads back only through a provider's
-    look-back over earlier breakpoints: the turn's message is filed without the
-    scratch, so its stored form was never sent.
+    the next turn. The turn's message is filed with its scratch and replayed
+    byte for byte, so the history behind it reads back too.
 
-    ``False`` puts them back in the system prompt. Note that the segment order
+    ``False`` puts them back in the system prompt; the skill menu still rides
+    the turn scratch either way. Note that the segment order
     is normalised either way -- ``# Active Skills`` now precedes ``# Memory``,
     since it is the one of the two that does not move with the query.
     """
@@ -94,9 +94,8 @@ class ContextCacheConfig(_Base):
     the marks.
 
     Off by default. The flag takes the rolling window's oldest slot, and on a
-    turn's first request that slot holds the last history message -- the only
-    mark the next turn can read its history back through, since the turn's own
-    message is filed in a different form from the one sent. On Anthropic every
+    turn's first request that slot holds the last history message -- the mark
+    the next turn reads its history back through. On Anthropic every
     turn past the target then writes its history to cache again; a review
     measured 1.07x to 2.0x the cost across window sizes, with or without a
     summary ever firing. Turn it on once the mark has a slot of its own.
@@ -1240,7 +1239,7 @@ class SkillForgeConfig(_Base):
 
     Retrieved skills reach the model one way: a per-turn scent menu (a few
     name and description lines from the four-source router: Local, EverOS,
-    Hub and Project) rides the user envelope, and the model reads a body
+    Hub and Project) opens the turn scratch, and the model reads a body
     with ``read_skill`` or searches with ``find_skill``. No turn spends a
     model call choosing skills, and the system prefix carries only the
     always-on ones.

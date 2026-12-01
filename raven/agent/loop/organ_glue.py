@@ -376,13 +376,31 @@ class OrganGlueMixin:
 
         The replay-only wire forms are left in the local session record and
         never handed over: a backend indexes what a reader saw, and their
-        archived pictures are bytes that used to stay on this machine. Rows are
+        archived pictures are bytes that used to stay on this machine. The
+        filed turn scratch is one of them: recall written back into the store
+        it came from would come back as something the user said. Rows are
         rebuilt rather than edited in place, because the list can share its
         dicts with the session record.
         """
-        from raven.utils.wire import WIRE_AFTER_FIELD, WIRE_ATTACHED_NOTICE_FIELD, WIRE_CONTENT_FIELD
+        from raven.utils.wire import (
+            RECALLED_ITEMS_FIELD,
+            TURN_SCRATCH_FIELD,
+            TURN_SCRATCH_PARTS_FIELD,
+            TURN_SCRATCH_TAIL_FIELD,
+            WIRE_AFTER_FIELD,
+            WIRE_ATTACHED_NOTICE_FIELD,
+            WIRE_CONTENT_FIELD,
+        )
 
-        replay_only = (WIRE_AFTER_FIELD, WIRE_ATTACHED_NOTICE_FIELD, WIRE_CONTENT_FIELD)
+        replay_only = (
+            WIRE_AFTER_FIELD,
+            WIRE_ATTACHED_NOTICE_FIELD,
+            WIRE_CONTENT_FIELD,
+            TURN_SCRATCH_FIELD,
+            TURN_SCRATCH_TAIL_FIELD,
+            TURN_SCRATCH_PARTS_FIELD,
+            RECALLED_ITEMS_FIELD,
+        )
         rows: list[dict] = []
         for message in messages_slice:
             row = {key: value for key, value in message.items() if key not in replay_only}

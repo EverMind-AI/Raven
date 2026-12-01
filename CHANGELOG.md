@@ -60,6 +60,18 @@ All notable changes to Raven are documented here.
 
 ### Changed
 
+- A turn's recalled memory and skill menu are kept in the session and replayed
+  exactly as they were sent, so the provider's cached prefix now matches
+  through the previous turn's message instead of ending where it began. A
+  memory section, recall hit or skill menu line the conversation already
+  carries is not sent again, so the history grows by distinct items rather
+  than by turns. The skill menu now follows your words, inside the same turn
+  scratch as the recalled memory, instead of riding with the runtime-context
+  lines. Your message, the transcript and memory extraction still carry only
+  what you wrote. A session open across the
+  upgrade pays one full cache miss, because the scratch wording and the menu's
+  place changed. `CONTRACTS_VERSION` moves to 45.
+
 - A local `Raven-General` ACP row no longer runs the command config gives it.
   The row always launches this installation's own `raven acp --as-subagent
   Raven-General`; a configured command is ignored with a log warning, with no
