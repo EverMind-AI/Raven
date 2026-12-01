@@ -19,8 +19,16 @@ from typing import Any
 import pytest
 
 from raven.browser import driver as driver_module
-from raven.browser.driver import Browser, BrowserUnavailableError, _Owner, get_browser
+from raven.browser.driver import (
+    Browser,
+    BrowserUnavailableError,
+    _Owner,
+    _profile_dir,
+    _profile_lock_path,
+    get_browser,
+)
 from raven.rpc.methods import browser as rpc_browser
+from raven.utils.portable_lock import file_lock
 
 
 @pytest.fixture(autouse=True)
@@ -490,6 +498,71 @@ def _playwright_whose_persistent_launch_fails(
     monkeypatch.setitem(sys.modules, "playwright.async_api", fake_api)
 
 
+def _playwright_with_working_launches(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[str],
+    *,
+    fail_persistent: bool = False,
+    persistent_error: Exception | None = None,
+) -> None:
+    import sys
+    import types
+
+    class _Context:
+        def __init__(self) -> None:
+            self.pages = [object()]
+            self.closed = False
+
+        def on(self, *_args: Any) -> None:
+            pass
+
+        async def route(self, *_args: Any) -> None:
+            pass
+
+        async def close(self) -> None:
+            self.closed = True
+
+    class _Browser:
+        def __init__(self, context: _Context) -> None:
+            self._context = context
+
+        async def new_context(self, **_kwargs: Any) -> _Context:
+            return self._context
+
+        async def close(self) -> None:
+            pass
+
+    class _Chromium:
+        async def launch_persistent_context(self, *_args: Any, **_kwargs: Any) -> _Context:
+            calls.append("persistent")
+            if fail_persistent:
+                raise AssertionError("the held profile must not be launched")
+            if persistent_error is not None:
+                raise persistent_error
+            return _Context()
+
+        async def launch(self, **_kwargs: Any) -> _Browser:
+            calls.append("throwaway")
+            return _Browser(_Context())
+
+    class _Playwright:
+        chromium = _Chromium()
+
+        async def stop(self) -> None:
+            pass
+
+    class _Starter:
+        async def start(self) -> _Playwright:
+            return _Playwright()
+
+    fake_api = types.ModuleType("playwright.async_api")
+    fake_api.async_playwright = _Starter
+    fake_pkg = types.ModuleType("playwright")
+    fake_pkg.async_api = fake_api
+    monkeypatch.setitem(sys.modules, "playwright", fake_pkg)
+    monkeypatch.setitem(sys.modules, "playwright.async_api", fake_api)
+
+
 @pytest.mark.parametrize(
     ("report", "lacks"),
     [
@@ -630,6 +703,67 @@ async def test_the_profile_is_the_one_under_the_home_in_effect_at_launch(
         await get_browser()._ensure()
 
     assert profiles == [str(home / ".raven" / "browser-profile")]
+
+
+async def test_a_profile_held_by_another_process_launches_a_throwaway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    profile = _profile_dir()
+    profile.mkdir(parents=True)
+    calls: list[str] = []
+    _playwright_with_working_launches(monkeypatch, calls, fail_persistent=True)
+    b = get_browser()
+    b._wire = lambda _page: None  # type: ignore[method-assign]
+
+    with file_lock(_profile_lock_path(profile), blocking=False):
+        await b._ensure()
+
+    assert calls == ["throwaway"]
+    assert b._profile_lock is None
+
+
+async def test_a_failed_profile_launch_releases_the_lock_for_the_next_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    profile = _profile_dir()
+    profile.mkdir(parents=True)
+    calls: list[str] = []
+    _playwright_with_working_launches(monkeypatch, calls, persistent_error=RuntimeError("profile busy"))
+    b = get_browser()
+    b._wire = lambda _page: None  # type: ignore[method-assign]
+
+    await b._ensure()
+
+    assert calls == ["persistent", "throwaway"]
+    assert b._profile_lock is None
+    lease = Browser()._acquire_profile_lock(profile)
+    assert lease is not None
+    lease.close()
+
+
+async def test_the_profile_lock_is_released_with_the_browser(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    profile = _profile_dir()
+    profile.mkdir(parents=True)
+    calls: list[str] = []
+    _playwright_with_working_launches(monkeypatch, calls, fail_persistent=False)
+    b = get_browser()
+    b._wire = lambda _page: None  # type: ignore[method-assign]
+
+    await b._ensure()
+
+    assert calls == ["persistent"]
+    assert b._profile_lock is not None
+    other = Browser()
+    assert other._acquire_profile_lock(profile) is None
+
+    await b.close()
+
+    lease = other._acquire_profile_lock(profile)
+    assert lease is not None
+    lease.close()
 
 
 # ── tabs ────────────────────────────────────────────────────────────────

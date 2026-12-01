@@ -30,6 +30,7 @@ import re
 import shlex
 import sys
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ from typing import Any
 from loguru import logger
 
 from raven.browser.policy import NavigationRefusedError, check_navigation, navigation_refusal
+from raven.utils.portable_lock import LockTimeoutError, file_lock
 
 
 # sys.executable is the venv that has playwright in both install shapes -- a uv
@@ -118,6 +120,10 @@ def _cannot_start_at_all(text: str) -> bool:
 # test suite gives every test its own) must not open the profile it left.
 def _profile_dir() -> Path:
     return Path.home() / ".raven" / "browser-profile"
+
+
+def _profile_lock_path(profile: Path) -> Path:
+    return profile.parent / f"{profile.name}.lock"
 
 
 DEFAULT_VIEWPORT = (1280, 800)
@@ -288,6 +294,23 @@ class Browser:
         # moment two callers are most likely to collide. Separate from
         # `_act_lock(page)`, which the acting methods take after `_ensure`.
         self._launch_lock = asyncio.Lock()
+        # Held for the browser's life: launch-time exclusion alone lets a second
+        # Raven open the same profile once the first launch returns.
+        self._profile_lock: ExitStack | None = None
+
+    def _acquire_profile_lock(self, profile: Path) -> ExitStack | None:
+        stack = ExitStack()
+        try:
+            stack.enter_context(file_lock(_profile_lock_path(profile), blocking=False))
+        except LockTimeoutError:
+            stack.close()
+            return None
+        return stack
+
+    def _release_profile_lock(self) -> None:
+        if self._profile_lock is not None:
+            self._profile_lock.close()
+            self._profile_lock = None
 
     # ---- lifecycle ---------------------------------------------------------
 
@@ -353,27 +376,33 @@ class Browser:
         try:
             self._s.playwright = await async_playwright().start()
             context = None
-            try:
-                profile = _profile_dir()
-                profile.mkdir(parents=True, exist_ok=True)
-                context = await self._s.playwright.chromium.launch_persistent_context(
-                    str(profile), **launch, **ctx_opts
-                )
-            except Exception as exc:
-                # Another Raven (an old TUI, a second serve) may hold the
-                # profile's singleton lock; browsing must still work, just
-                # without the shared cookie jar. Chromium words that failure per
-                # platform and per locale, and only its English Linux words are
-                # known here, so every failure gets the one relaunch except
-                # those no profile can fix, where it would only bury the first
-                # error under the same one again.
-                text = str(exc)
-                if _cannot_start_at_all(text):
-                    raise
-                logger.warning(
-                    "browser: launch with the profile failed, retrying with a throwaway one ({})",
-                    text.partition("\n")[0] or type(exc).__name__,
-                )
+            profile = _profile_dir()
+            profile.mkdir(parents=True, exist_ok=True)
+            profile_lock = self._acquire_profile_lock(profile)
+            if profile_lock is None:
+                logger.info("browser: profile is in use; using a throwaway one")
+            else:
+                self._profile_lock = profile_lock
+                try:
+                    context = await self._s.playwright.chromium.launch_persistent_context(
+                        str(profile), **launch, **ctx_opts
+                    )
+                except Exception as exc:
+                    # Another Raven (an old TUI, a second serve) may hold the
+                    # profile's singleton lock; browsing must still work, just
+                    # without the shared cookie jar. Chromium words that failure per
+                    # platform and per locale, and only its English Linux words are
+                    # known here, so every failure gets the one relaunch except
+                    # those no profile can fix, where it would only bury the first
+                    # error under the same one again.
+                    text = str(exc)
+                    if _cannot_start_at_all(text):
+                        raise
+                    self._release_profile_lock()
+                    logger.warning(
+                        "browser: launch with the profile failed, retrying with a throwaway one ({})",
+                        text.partition("\n")[0] or type(exc).__name__,
+                    )
             if context is None:
                 self._s.browser = await self._s.playwright.chromium.launch(**launch)
                 context = await self._s.browser.new_context(**ctx_opts)
@@ -855,20 +884,23 @@ class Browser:
         return await self.state()
 
     async def close(self) -> None:
-        await self.stop_stream()
-        s = self._s
-        for name in ("context", "browser"):
-            obj = getattr(s, name)
-            if obj is not None:
+        try:
+            await self.stop_stream()
+            s = self._s
+            for name in ("context", "browser"):
+                obj = getattr(s, name)
+                if obj is not None:
+                    try:
+                        await obj.close()
+                    except Exception:
+                        pass
+            if s.playwright is not None:
                 try:
-                    await obj.close()
+                    await s.playwright.stop()
                 except Exception:
                     pass
-        if s.playwright is not None:
-            try:
-                await s.playwright.stop()
-            except Exception:
-                pass
+        finally:
+            self._release_profile_lock()
         self._s = _State()
         logger.info("browser: closed")
 
