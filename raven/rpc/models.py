@@ -7557,7 +7557,8 @@ class TrajectoryTurn(_Strict):
         None,
         description=(
             "What an error turn failed on: a model call's error category, or the kind of reply recovery "
-            "could not mend or was switched off for. Absent when the turn did not fail."
+            "could not mend or was switched off for. Absent when the turn did not fail, and when it left "
+            "the loop by an exception."
         ),
     )
 

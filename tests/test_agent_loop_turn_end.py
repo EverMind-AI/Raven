@@ -19,7 +19,7 @@ from raven.agent.loop.recovery import RecoveryLimits
 from raven.config.raven import CheckpointConfig, RuntimeConfig
 from raven.contracts.loop_hooks import AgentHook, HookDecision
 from raven.contracts.tool import Tool, ToolResult
-from raven.providers.base import ErrorClassification, LLMProvider, LLMResponse, ToolCallRequest
+from raven.providers.base import ChatDelta, ErrorClassification, LLMProvider, LLMResponse, ToolCallRequest
 from raven.rpc.methods.trajectory_export import _turn_row
 from raven.spine.message import ChatType, Source
 from raven.spine.turn import AnswerlessTurnError, Origin, TurnReport, TurnRequest
@@ -701,3 +701,57 @@ async def test_the_export_page_reads_why_the_turn_ended_off_the_turn_s_own_trace
     turns_entries = [entry for entry in entries if entry.span_id == closing["spanId"]]
     assert turns_entries and all(entry.meta.get("stopped_by") == "iteration_cap" for entry in turns_entries)
     assert not any("failure" in entry.meta for entry in turns_entries)
+
+
+class _Refused(LLMProvider):
+    """Every call is refused with a 401: the plain call answers with an error response, the streamed one raises."""
+
+    def __init__(self) -> None:
+        super().__init__(api_key="test")
+
+    @classmethod
+    def classify_error(cls, exc=None, content=None):
+        return ErrorClassification("auth", retryable=False, should_fallback=False)
+
+    async def chat(self, messages, **_kwargs) -> LLMResponse:
+        return LLMResponse(
+            content="Error calling LLM (auth): the key was refused",
+            finish_reason="error",
+            error_classification=ErrorClassification("auth", retryable=False, should_fallback=False),
+        )
+
+    async def chat_stream(self, **_kwargs):
+        raise PermissionError("401 invalid api key")
+        yield ChatDelta(content="")
+
+    def get_default_model(self) -> str:
+        return "stub"
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["unstreamed", "streamed"])
+async def test_a_refused_model_call_is_named_only_when_the_loop_can_return(tmp_path, streamed):
+    """The same refusal is recorded differently by transport. Unstreamed, the loop gets an error response and
+    names ``auth``. Streamed, the call raises and the loop re-raises it, so it builds no outcome and names
+    nothing: the span is an error and the marker says ``failed``, with no ``turn.failure`` on the span and no
+    ``failure`` on the row the export page lists -- absent, not null. The ``failure`` description on the wire
+    carves that out the way ``stopped_by``'s does: absent when the turn did not fail, and when it left the loop
+    by an exception."""
+    agent = _loop(tmp_path, _Refused(), [_Present()])
+
+    async def _sink(_delta: str) -> None:
+        return None
+
+    with pytest.raises(AnswerlessTurnError if not streamed else PermissionError):
+        await agent._process_message(_req(), session_key="s1", on_token_delta=_sink if streamed else None)
+
+    closing = _closing_turn_span()
+    assert closing["status"]["code"] == "ERROR"
+    [turn] = selection.session_turns("s1", answering=False)
+    row = _turn_row(turn)
+    if streamed:
+        assert "turn.failure" not in closing["attributes"]
+        assert "failure" not in row
+    else:
+        assert closing["attributes"]["turn.failure"] == "auth"
+        assert row["failure"] == "auth"
+    assert agent.sessions.get_or_create("s1").messages[-1]["turn_ended"]["status"] == "failed"
