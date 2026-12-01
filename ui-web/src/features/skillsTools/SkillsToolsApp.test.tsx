@@ -39,11 +39,48 @@ function setup(data: SettingsSnapshot = snap(), over: Partial<SkillsToolsSource>
     everosSet: async (section, model, provider, protocol) =>
       rec('everosSet', { section, model, provider, ...(protocol ? { protocol } : {}) }),
     addModel: async (slug, model, tags) => rec('addModel', { slug, model, tags }),
-    inspectSkill: async (name) => {
-      calls.push(['inspectSkill', name])
-      return { name, description: 'Skill details', path: `/skills/${name}`, body: '---\nname: test\n---\n# Heading\n\nBody text', files: ['SKILL.md', 'notes.md'], always: false, install: null }
+    inspectSkill: async (name, projectDir) => {
+      calls.push(['inspectSkill', projectDir ? { name, projectDir } : name])
+      return {
+        name,
+        description: 'Skill details',
+        path: projectDir ? `${projectDir}/.agents/skills/${name}/SKILL.md` : `/skills/${name}`,
+        body: '---\nname: test\n---\n# Heading\n\nBody text',
+        files: ['SKILL.md', 'notes.md'],
+        always: false,
+        install: null,
+      }
     },
-    openSkillFile: async (name, file) => { calls.push(['openSkillFile', { name, file }]) },
+    openSkillFile: async (name, file, projectDir) => {
+      calls.push(['openSkillFile', projectDir ? { name, file, projectDir } : { name, file }])
+    },
+    projectSkills: async (projectDir) => {
+      calls.push(['projectSkills', projectDir])
+      return {
+        projectDir,
+        enabled: true,
+        skills: [
+          {
+            name: 'proj-lint',
+            description: 'Repository lint skill',
+            source: 'project',
+            path: `${projectDir}/.agents/skills/proj-lint/SKILL.md`,
+            always: false,
+            hub: false,
+            hub_id: '',
+            blocked: false,
+          },
+        ],
+      }
+    },
+    listDirs: async (path) => ({
+      path: path || '/work/raven',
+      parent: '/work',
+      home: '/home/me',
+      ok: true,
+      entries: [{ name: 'raven', path: '/work/raven', ok: true }],
+    }),
+    pickDir: async () => ({ path: '/work/raven', ok: true }),
     uninstallSkill: async (name) => rec('uninstallSkill', name),
     blockSkill: async (name, blocked) => rec('blockSkill', { name, blocked }),
     serverDetail: async (name) => {
@@ -213,5 +250,137 @@ describe('SkillsToolsApp', () => {
     await act(async () => { fireEvent.click(screen.getByText('docs-kit')) })
     expect(detail.get().owner).toBe('skillsTools')
     expect(document.querySelector('#dBody .skillsTools-sheet')).toBeTruthy()
+  })
+
+  it('categorizes skills into Built-in, Global, and Project with project directory selection', async () => {
+    const { calls } = setup()
+    await mountPage('skills')
+
+    const filterBtns = document.querySelectorAll<HTMLButtonElement>('.skillsTools-filter-pill')
+    expect(filterBtns).toHaveLength(4)
+    expect(screen.getByText('gui.skillsTools.skills.builtin_sub')).toBeTruthy()
+    expect(screen.getByText('gui.skillsTools.skills.global_sub')).toBeTruthy()
+    expect(screen.getByText('gui.skillsTools.skills.project_sub')).toBeTruthy()
+    expect(screen.getByText('gui.skillsTools.skills.project_empty_title')).toBeTruthy()
+
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeTruthy()
+    await act(async () => { fireEvent.mouseDown(document.querySelector('.skillsTools-proj-pop')!) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeTruthy()
+    await act(async () => { fireEvent.mouseDown(document.body) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.dir_use')) })
+
+    expect(calls).toContainEqual(['projectSkills', '/work/raven'])
+    expect(screen.getByText('proj-lint')).toBeTruthy()
+
+    const changeBtn = document.querySelector<HTMLButtonElement>('.skillsTools-proj-picker > .skillsTools-btn')!
+    await act(async () => { fireEvent.click(changeBtn) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeTruthy()
+    await act(async () => { fireEvent.mouseDown(document.querySelector('.skillsTools-proj-name')!) })
+    expect(document.querySelector('.skillsTools-proj-pop')).toBeNull()
+
+    const projToggle = document.querySelector<HTMLButtonElement>('.skillsTools-proj-toggle .skillsTools-swi')!
+    await act(async () => { fireEvent.click(projToggle) })
+    expect(calls).toContainEqual(['set', { key: 'skillForge.projectSkills.enabled', value: false }])
+
+    await act(async () => { fireEvent.click(screen.getByText('proj-lint')) })
+    expect(calls).toContainEqual(['inspectSkill', { name: 'proj-lint', projectDir: '/work/raven' }])
+    expect(screen.queryByText('gui.skillsTools.skills.uninstall')).toBeNull()
+    expect(screen.getByText('gui.skillsTools.skills.project_foot_note')).toBeTruthy()
+
+    const openBtn = document.querySelector<HTMLButtonElement>('#dBody .skillsTools-fbtn')!
+    await act(async () => { fireEvent.click(openBtn) })
+    expect(calls).toContainEqual(['openSkillFile', { name: 'proj-lint', file: 'SKILL.md', projectDir: '/work/raven' }])
+  })
+
+  it('says the project master switch and a project card switch reach every project', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+
+    const master = document.querySelector<HTMLButtonElement>('.skillsTools-proj-toggle .skillsTools-swi')!
+    expect(master.getAttribute('aria-label'))
+      .toBe('gui.skillsTools.skills.project_switch: gui.skillsTools.skills.project_switch_scope')
+    expect(master.getAttribute('title')).toBe('gui.skillsTools.skills.project_switch_scope')
+    expect(screen.getByText('gui.skillsTools.skills.project_switch_scope')).toBeTruthy()
+
+    const cardSwitch = screen.getByRole('switch', { name: /proj-lint/ })
+    expect(cardSwitch.getAttribute('aria-label'))
+      .toBe('proj-lint: gui.skillsTools.skills.block_scope_hint')
+    expect(cardSwitch.getAttribute('title')).toBe('gui.skillsTools.skills.block_scope_hint')
+
+    const builtinSwitch = screen.getByRole('switch', { name: 'sql-style' })
+    expect(builtinSwitch.getAttribute('title')).toBeNull()
+  })
+
+  it('counts no project skill as active while the project master switch is off', async () => {
+    setup(snap(), {
+      projectSkills: async (projectDir) => ({
+        projectDir,
+        enabled: false,
+        skills: [{
+          name: 'proj-lint',
+          description: 'Repository lint skill',
+          source: 'project',
+          path: `${projectDir}/.agents/skills/proj-lint/SKILL.md`,
+          always: false,
+          hub: false,
+          hub_id: '',
+          blocked: false,
+        }],
+      }),
+    })
+    await mountPage('skills')
+    const ratio = (): string => document.querySelector('.skillsTools-summary-ratio')?.textContent || ''
+    expect(ratio()).toBe('2 / 3')
+
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+    expect(ratio()).toBe('2 / 4')
+
+    await act(async () => {
+      store.set({ projectInfo: { ...store.get().projectInfo!, enabled: true } })
+    })
+    expect(ratio()).toBe('3 / 4')
+  })
+
+  it('keeps the folder rows operable and moves focus into the picker', async () => {
+    setup()
+    await mountPage('skills')
+    await act(async () => { fireEvent.click(screen.getByText('gui.skillsTools.skills.project_choose')) })
+
+    const pop = document.querySelector('.skillsTools-proj-pop')!
+    expect(pop.getAttribute('role')).toBe('dialog')
+    expect(pop.contains(document.activeElement)).toBe(true)
+
+    const rows = document.querySelectorAll('.skillsTools-proj-brows > li')
+    expect(rows.length).toBeGreaterThan(0)
+    for (const li of Array.from(rows)) {
+      const btn = li.querySelector('button')!
+      expect(btn.getAttribute('role')).toBeNull()
+      expect(btn.tagName).toBe('BUTTON')
+      expect(li.tagName).toBe('LI')
+    }
+    expect(screen.getAllByRole('listitem').every((el) => el.tagName === 'LI')).toBe(true)
+    expect(screen.getByRole('button', { name: 'raven' })).toBeTruthy()
+  })
+
+  it('hides the project section when the gateway does not know project_list', async () => {
+    const unknown = 'unknown skills action: project_list'
+    setup(snap(), {
+      projectSkills: async () => {
+        throw Object.assign(new Error(unknown), { data: { detail: unknown } })
+      },
+    })
+    await mountPage('skills')
+    await act(async () => { await store.selectProjectDir('/work/raven') })
+
+    expect(store.get().projectUnsupported).toBe(true)
+    expect(document.querySelector('.skillsTools-proj-empty')).toBeNull()
+    expect(document.querySelector('.skillsTools-proj-bar')).toBeNull()
+    expect(document.querySelectorAll('.skillsTools-filter-pill')).toHaveLength(3)
+    expect(screen.queryByText(unknown)).toBeNull()
   })
 })

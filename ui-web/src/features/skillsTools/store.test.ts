@@ -9,7 +9,7 @@ import { resetSources, setSources } from '../../state/sources'
 import { pkgList, snap } from '../../test/settingsHarness'
 import * as store from './store'
 
-import type { SettingsSnapshot, SkillsToolsSource } from './types'
+import type { ProjectSkillsInfo, SettingsSnapshot, SkillsToolsSource } from './types'
 
 const PAGE_SHELL =
   '<div class="app"></div>'
@@ -160,5 +160,119 @@ describe('skillsTools store', () => {
     await Promise.all([first, second])
 
     expect(store.get().pkgs).toBe(fresh)
+  })
+})
+
+/* The many spellings a blocklist entry can be written in are one entry to the
+ * server: `raven.config.update.set_skill_blocked` trims and casefolds, and
+ * `skills.manage project_list` answers `blocked` from that same match. Python's
+ * casefold is not JS `toLowerCase` -- `STRASSE` and `Straße` are the same skill
+ * there while `"Straße".toLowerCase()` is still `straße` -- so the page cannot
+ * decide the row's state itself and has to read the server's answer back. */
+const projectInfo = (blocked: boolean): ProjectSkillsInfo => ({
+  projectDir: '/work/raven',
+  enabled: true,
+  skills: [{
+    name: 'Straße',
+    description: 'Street helper',
+    source: 'project',
+    path: '/work/raven/.agents/skills/Straße/SKILL.md',
+    always: false,
+    hub: false,
+    hub_id: '',
+    blocked,
+  }],
+})
+
+describe('blocking a project skill', () => {
+  it('re-reads the rows instead of folding the name in the page', async () => {
+    document.body.innerHTML = PAGE_SHELL
+    const calls: string[] = []
+    /* Stands in for the gateway. The real match is Python's casefold, proved
+       against the handler itself in tests/test_rpc_skills.py
+       (test_project_list_reports_a_block_written_with_another_spelling); the
+       fixture only needs the pair that differs from toLowerCase here. */
+    const casefold = (name: string): string => name.replace(/ß/g, 'ss').toLowerCase()
+    let blocklist: string[] = []
+    const projectSkills = vi.fn(async (dir: string) => {
+      calls.push(`list:${dir}`)
+      return projectInfo(blocklist.includes(casefold('Straße')))
+    })
+    const blockSkill = vi.fn(async (name: string, blocked: boolean) => {
+      calls.push(`block:${name}:${blocked}`)
+      const folded = casefold(name)
+      blocklist = blocked ? [...blocklist, folded] : blocklist.filter((n) => n !== folded)
+      return snap()
+    })
+    setSources({ skillsTools: sourceOf({ blockSkill, projectSkills }) })
+
+    await store.loadProjectSkills('/work/raven')
+    expect(store.get().projectInfo?.skills[0]?.blocked).toBe(false)
+
+    await store.toggleSkillBlocked('Straße', true)
+
+    /* The page sent the spelling it draws, and then asked the server what the
+       rows say -- the fold that turns STRASSE into Straße happened there. */
+    expect(calls.filter((call) => call.startsWith('block:'))).toEqual(['block:Straße:true'])
+    expect(projectSkills).toHaveBeenCalledTimes(2)
+    expect(store.get().projectInfo?.skills[0]).toMatchObject({ name: 'Straße', blocked: true })
+  })
+
+  it('drops a project-list answer that belongs to an older flip', async () => {
+    document.body.innerHTML = PAGE_SHELL
+    const answers: Array<(info: ProjectSkillsInfo) => void> = []
+    const projectSkills = vi.fn(() => new Promise<ProjectSkillsInfo>((resolve) => { answers.push(resolve) }))
+    setSources({ skillsTools: sourceOf({ blockSkill: async () => snap(), projectSkills }) })
+
+    const answer = (index: number, info: ProjectSkillsInfo): void => {
+      const resolve = answers[index]
+      if (!resolve) throw new Error(`no pending project_list read #${index}`)
+      resolve(info)
+    }
+
+    const seeded = store.loadProjectSkills('/work/raven')
+    answer(0, projectInfo(false))
+    await seeded
+
+    const firstFlip = store.toggleSkillBlocked('Straße', true)
+    const secondFlip = store.toggleSkillBlocked('other-skill', false)
+    await vi.waitFor(() => expect(answers.length).toBe(3))
+
+    /* The newer flip's answer lands first; the older one arrives after it and
+       must not put the rows it read back. */
+    answer(2, projectInfo(true))
+    answer(1, projectInfo(false))
+    await Promise.all([firstFlip, secondFlip])
+
+    expect(store.get().projectInfo?.skills[0]?.blocked).toBe(true)
+  })
+
+  it('re-reads the rows only for a write that landed while a project is open', async () => {
+    document.body.innerHTML = PAGE_SHELL
+    const projectSkills = vi.fn(async () => projectInfo(false))
+    /* The write is what a page cannot fake: `run` swallows the error and
+       answers false, and a failed write leaves the rows as they were. */
+    let refuse = false
+    const blockSkill = vi.fn(async () => {
+      if (refuse) throw new Error('write refused')
+      return snap()
+    })
+    setSources({ skillsTools: sourceOf({ blockSkill, projectSkills }) })
+
+    await store.loadProjectSkills('/work/raven')
+    projectSkills.mockClear()
+
+    refuse = true
+    expect(await store.toggleSkillBlocked('Straße', true)).toBe(false)
+    expect(projectSkills).not.toHaveBeenCalled()
+
+    refuse = false
+    expect(await store.toggleSkillBlocked('Straße', true)).toBe(true)
+    expect(projectSkills).toHaveBeenCalledWith('/work/raven')
+
+    await store.selectProjectDir(null)
+    projectSkills.mockClear()
+    expect(await store.toggleSkillBlocked('Straße', false)).toBe(true)
+    expect(projectSkills).not.toHaveBeenCalled()
   })
 })

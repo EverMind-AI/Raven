@@ -301,6 +301,50 @@ async def test_block_and_unblock_hand_the_fold_to_the_config_writer(
     SkillsManageResult.model_validate(blocked)
 
 
+async def test_project_list_reports_a_block_written_with_another_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switch the page draws comes back from the server, not from a fold of its own.
+
+    ``set_skill_blocked`` matches with Python's ``casefold``, where ``STRASSE``
+    and ``Straße`` are one entry, and Python's ``casefold`` is not JS
+    ``toLowerCase`` (``"Straße".toLowerCase()`` is still ``straße``). So a page
+    that asked for a block in one spelling has to read ``project_list`` back to
+    learn what the other spelling's row now says.
+    """
+    from raven.config import loader as config_loader
+    from raven.config import update as config_update
+    from raven.rpc.models import SkillsManageResult
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"blocklist": []}}), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_update, "get_config_path", lambda: cfg)
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "Straße"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: Straße\ndescription: Street helper\n---\n# Street\n", encoding="utf-8")
+
+    async def listed() -> bool:
+        result = await skills_manage(
+            {"action": "project_list", "project_dir": str(repo)}, agent_loop_factory=lambda: None
+        )
+        SkillsManageResult.model_validate(result)
+        shown = result["project_skills"]
+        assert [s["name"] for s in shown] == ["Straße"]
+        return bool(shown[0]["blocked"])
+
+    assert await listed() is False
+
+    await skills_manage({"action": "block", "query": "STRASSE"})
+    assert await listed() is True
+
+    await skills_manage({"action": "unblock", "query": "Straße"})
+    assert await listed() is False
+
+
 async def test_block_without_a_name_is_a_typed_error() -> None:
     from raven.rpc.errors import ConfigValidationError
 
@@ -343,3 +387,538 @@ async def test_open_of_an_unknown_skill_is_a_typed_error() -> None:
         await skills_manage(
             {"action": "open", "query": "nobody", "file": "SKILL.md"}, agent_loop_factory=_factory(_Registry([]))
         )
+
+
+async def test_project_list_inspect_and_open_follow_project_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config import loader as config_loader
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods import console as console_module
+    from raven.rpc.models import SkillsManageResult
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        json.dumps({"skillForge": {"blocklist": ["blocked-proj"], "projectSkills": {"enabled": True}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sub = repo / "packages" / "web"
+    sub.mkdir(parents=True)
+    for name, body in (
+        ("alpha-skill", "---\nname: alpha-skill\ndescription: Project helper\n---\n# Alpha\n\nDetails.\n"),
+        ("blocked-proj", "---\nname: blocked-proj\ndescription: Blocked one\n---\n# Blocked\n"),
+    ):
+        sdir = repo / ".agents" / "skills" / name
+        sdir.mkdir(parents=True)
+        (sdir / "SKILL.md").write_text(body, encoding="utf-8")
+        (sdir / "notes.md").write_text("notes\n", encoding="utf-8")
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    listed = await skills_manage({"action": "project_list", "project_dir": str(sub)}, agent_loop_factory=factory)
+    SkillsManageResult.model_validate(listed)
+    assert listed["project_dir"] == str(sub.resolve())
+    assert "boundary" not in listed and "roots" not in listed
+    assert listed["project_skills_enabled"] is True
+    assert [(s["name"], s["blocked"], s["source"]) for s in listed["project_skills"]] == [
+        ("alpha-skill", False, "project"),
+        ("blocked-proj", True, "project"),
+    ]
+
+    inspected = await skills_manage(
+        {"action": "inspect", "query": "alpha-skill", "project_dir": str(sub)},
+        agent_loop_factory=factory,
+    )
+    SkillsManageResult.model_validate(inspected)
+    assert inspected["info"]["category"] == "project"
+    assert inspected["info"]["files"] == ["SKILL.md", "notes.md"]
+    assert "# Alpha" in str(inspected["info"]["body"])
+
+    opened: list[Path] = []
+    monkeypatch.setattr(console_module, "_open_with_system", lambda target, app="": opened.append(target))
+    assert await skills_manage(
+        {"action": "open", "query": "alpha-skill", "file": "notes.md", "project_dir": str(sub)},
+        agent_loop_factory=factory,
+    ) == {"opened": True}
+    assert opened == [(repo / ".agents" / "skills" / "alpha-skill" / "notes.md").resolve()]
+
+    with pytest.raises(ConfigValidationError):
+        await skills_manage(
+            {"action": "open", "query": "alpha-skill", "file": "../blocked-proj/SKILL.md", "project_dir": str(sub)},
+            agent_loop_factory=factory,
+        )
+
+    with pytest.raises(ConfigValidationError, match="existing directory"):
+        await skills_manage(
+            {"action": "project_list", "project_dir": str(tmp_path / "missing")}, agent_loop_factory=factory
+        )
+
+
+async def test_settings_set_project_skills_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.config import loader as config_loader
+    from raven.config import update as config_update
+    from raven.rpc.methods.console import settings_get, settings_set
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_update, "get_config_path", lambda: cfg)
+
+    before = await settings_get({})
+    assert before["project_skills_on"] is True
+
+    res = await settings_set({"key": "skillForge.projectSkills.enabled", "value": False})
+    assert res == {"applied": True, "previous": True}
+    after = await settings_get({})
+    assert after["project_skills_on"] is False
+
+
+async def test_project_list_without_a_loop_reads_the_config_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gateway-less caller has no loop workspace, and an unreadable config is off, not fatal."""
+    from types import SimpleNamespace
+
+    from raven.config import loader as config_loader
+    from raven.rpc.models import SkillsManageResult
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_loader, "load_config", lambda: SimpleNamespace(workspace_path=agent_home))
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: alpha-skill\n---\n", encoding="utf-8")
+
+    listed = await skills_manage({"action": "project_list", "project_dir": str(repo)}, agent_loop_factory=lambda: None)
+    SkillsManageResult.model_validate(listed)
+    assert listed["project_dir"] == str(repo.resolve())
+    assert [s["name"] for s in listed["project_skills"]] == ["alpha-skill"]
+    assert listed["project_skills_enabled"] is False
+
+
+async def test_project_list_reads_the_loop_workspace_not_the_config_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop's own workspace is what says where agent home is.
+
+    A gateway serves sessions whose working directories are not the config's
+    workspace, and ``project_skill_roots`` never collects agent home or its
+    ancestors. Reading the config here would hand one workspace's roots to a
+    loop bound elsewhere: the repository containing agent home would become a
+    project of its own.
+    """
+    from types import SimpleNamespace
+
+    from raven.config import loader as config_loader
+    from raven.rpc.models import SkillsManageResult
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: alpha-skill\n---\n", encoding="utf-8")
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_loader, "load_config", lambda: SimpleNamespace(workspace_path=elsewhere))
+
+    (repo / "sub").mkdir()
+    loop = type("_Loop", (), {"context": None, "workspace": repo / "sub", "_skill_hub_client": None})()
+
+    listed = await skills_manage(
+        {"action": "project_list", "project_dir": str(repo / "sub")}, agent_loop_factory=lambda: loop
+    )
+    SkillsManageResult.model_validate(listed)
+    assert listed["project_skills"] == []
+
+
+def test_blocklist_prefers_the_running_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from raven.config import loader as config_loader
+    from raven.rpc.methods.skills import _blocklist
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"blocklist": ["from-config"]}}), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    loop = SimpleNamespace(
+        context=SimpleNamespace(skills=SimpleNamespace(blocklist=["FromCatalog"])), workspace=tmp_path
+    )
+    assert _blocklist(lambda: loop) == frozenset({"FromCatalog"})
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"skillForge": {"blocklist": ["Camel"]}}, {"camel"}),
+        ({"skill_forge": {"blocklist": ["Snake"]}}, {"snake"}),
+        (
+            {"skillForge": {"blocklist": ["Camel"]}, "skill_forge": {"blocklist": ["Snake"]}},
+            {"camel", "snake"},
+        ),
+        ({"skillForge": {"other": 1}, "skill_forge": {"blocklist": ["Snake"]}}, {"snake"}),
+        ({"skillForge": {"blocklist": ["Camel"]}, "skill_forge": {"other": 1}}, {"camel"}),
+    ],
+)
+def test_blocklist_merges_both_skill_forge_spellings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: dict, expected: set[str]
+) -> None:
+    """A file holding both spellings is read as one setting.
+
+    The loader's migrations walk ``skillForge`` and ``skill_forge`` alike, and
+    the runtime unions both blocklists before it folds them
+    (``config.live.skill_blocklist``). Reading one block here would report a
+    skill as on while the runtime refuses it, so the two are unioned the same
+    way -- a name only one block lists is still blocked.
+    """
+    from raven.config import loader as config_loader
+    from raven.rpc.methods.skills import _blocklist
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    assert _blocklist(lambda: None) == frozenset(expected)
+
+
+def test_blocklist_matches_the_runtime_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page's answer and the runtime's must name the same blocked set.
+
+    ``config.live.skill_blocklist`` is what refuses a skill at advertising time,
+    so a page that read the file differently would draw a switch as on for a
+    skill the agent never offers. Both spellings carry entries here on purpose.
+    """
+    from raven.config import loader as config_loader
+    from raven.config.live import LiveConfig, skill_blocklist
+    from raven.rpc.methods.skills import _blocklist
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "skillForge": {"blocklist": ["Camel", "STRASSE"]},
+                "skill_forge": {"blocklist": ["Snake"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    assert _blocklist(lambda: None) == skill_blocklist(LiveConfig(cfg))
+
+
+def test_resolve_project_dir_rejects_empty_and_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods.skills import _resolve_project_dir
+
+    with pytest.raises(ConfigValidationError, match="required"):
+        _resolve_project_dir("   ")
+
+    # The gateway's cwd is not the page's choice, so a relative path would name
+    # a folder nobody picked. ``fs.dirs`` refuses the same spelling.
+    with pytest.raises(ConfigValidationError, match="absolute"):
+        _resolve_project_dir("some/relative/project")
+
+    real_is_dir = Path.is_dir
+
+    def _raise_for_boom(self: Path) -> bool:
+        if self.name == "boom-dir":
+            raise OSError("permission denied")
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", _raise_for_boom)
+    with pytest.raises(ConfigValidationError, match="unreadable"):
+        _resolve_project_dir(str(tmp_path / "boom-dir"))
+
+
+def test_safe_project_files_skips_escaping_and_guarded_entries(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_forge.project_skills import ProjectRoots
+    from raven.rpc.methods.skills import _safe_project_files
+    from tests.test_skill_forge_project_skills import _symlink_to
+
+    repo = tmp_path / "repo"
+    skill_dir = repo / ".agents" / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("x", encoding="utf-8")
+    (skill_dir / ".hidden").write_text("x", encoding="utf-8")
+    (skill_dir / "sub").mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x", encoding="utf-8")
+    _symlink_to(skill_dir / "escape.txt", outside)
+    _symlink_to(skill_dir / "loop", skill_dir / "loop")
+    # The repo's own file, inside the boundary but outside the skill directory:
+    # only the directory check drops it, so a row listed here is a row `open`
+    # then refuses.
+    (repo / "README.md").write_text("x", encoding="utf-8")
+    _symlink_to(skill_dir / "readme.txt", repo / "README.md")
+
+    assert _safe_project_files(tmp_path / "missing", None) == []
+    assert _safe_project_files(skill_dir, ProjectRoots((skill_dir,), repo, ())) == ["SKILL.md"]
+    assert _safe_project_files(skill_dir, ProjectRoots((skill_dir,), tmp_path / "elsewhere", ())) == []
+    assert _safe_project_files(skill_dir, ProjectRoots((skill_dir,), repo, (skill_dir,))) == []
+
+
+async def test_project_inspect_matches_case_and_reports_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config import loader as config_loader
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"projectSkills": {"enabled": True}}}), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text(
+        "---\nname: alpha-skill\ndescription: Project helper\n---\n# Alpha\n", encoding="utf-8"
+    )
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    matched = await skills_manage(
+        {"action": "inspect", "query": "ALPHA-SKILL", "project_dir": str(repo)}, agent_loop_factory=factory
+    )
+    assert matched["info"]["name"] == "alpha-skill"
+    assert matched["info"]["category"] == "project"
+
+    unknown = await skills_manage(
+        {"action": "inspect", "query": "nobody", "project_dir": str(repo)}, agent_loop_factory=factory
+    )
+    assert unknown == {"info": {}}
+
+
+async def test_open_refuses_a_project_file_outside_the_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.memory_engine.skill_forge.project_skills import ProjectRoots
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods import skills as skills_module
+
+    skill_dir = tmp_path / "proj" / ".agents" / "skills" / "alpha"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("x", encoding="utf-8")
+    meta = type("_Meta", (), {"name": "alpha", "path": skill_dir / "SKILL.md", "description": "d"})()
+    roots = ProjectRoots((skill_dir.parent,), tmp_path / "other-boundary", ())
+
+    async def _fake_project_skills(project_dir: str, factory: object) -> tuple[Path, ProjectRoots, list[object]]:
+        return skill_dir.parent.parent.parent, roots, [meta]
+
+    monkeypatch.setattr(skills_module, "_project_skills_for_dir", _fake_project_skills)
+    with pytest.raises(ConfigValidationError, match="inside the skill directory"):
+        await skills_manage(
+            {"action": "open", "query": "alpha", "file": "SKILL.md", "project_dir": str(skill_dir)},
+            agent_loop_factory=lambda: None,
+        )
+
+
+async def test_project_inspect_reads_the_shared_project_skill_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two reads of one project parse its ``SKILL.md`` files once.
+
+    The runtime already keeps one index per project in
+    ``shared_project_skill_cache``; a second parse here would put every project
+    skill's frontmatter back through the disk on each page click.
+    """
+    from raven.config import loader as config_loader
+    from raven.memory_engine.skill_forge import project_skills as project_skills_module
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"projectSkills": {"enabled": True}}}), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: alpha-skill\n---\n# Alpha\n", encoding="utf-8")
+
+    builds = 0
+    real_read = project_skills_module.read_project_skills
+
+    def _counting_read(roots: object) -> list[object]:
+        nonlocal builds
+        builds += 1
+        return real_read(roots)
+
+    monkeypatch.setattr(project_skills_module, "read_project_skills", _counting_read)
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    for _ in range(2):
+        inspected = await skills_manage(
+            {"action": "inspect", "query": "alpha-skill", "project_dir": str(repo)}, agent_loop_factory=factory
+        )
+        assert inspected["info"]["name"] == "alpha-skill"
+
+    assert builds == 1
+
+
+async def test_project_inspect_and_open_are_fenced_by_restrict_to_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The project branch reads and launches a folder the user picked.
+
+    With ``tools.restrictToWorkspace`` on, ``fs.open`` refuses a file outside
+    the workspace. ``inspect`` hands the page the same text and ``open`` starts
+    the desktop opener on it, so both must answer like the viewer; fencing only
+    the project branch keeps the registry branch (built-in and Hub skills under
+    agent home) working.
+    """
+    from raven.config import loader as config_loader
+    from raven.rpc import files as files_module
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods import console as console_module
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"projectSkills": {"enabled": True}}}), encoding="utf-8")
+
+    def _config(restrict: bool) -> object:
+        loaded = config_loader.load_config()
+        loaded.agents.defaults.workspace = str(agent_home)
+        loaded.tools.restrict_to_workspace = restrict
+        return loaded
+
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(files_module, "load_config", lambda: _config(True))
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: alpha-skill\n---\n# Alpha\n", encoding="utf-8")
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    with pytest.raises(ConfigValidationError, match="outside allowed directories"):
+        await skills_manage(
+            {"action": "inspect", "query": "alpha-skill", "project_dir": str(repo)},
+            agent_loop_factory=factory,
+        )
+
+    opened: list[Path] = []
+    monkeypatch.setattr(console_module, "_open_with_system", lambda target, app="": opened.append(target))
+    with pytest.raises(ConfigValidationError, match="outside allowed directories"):
+        await skills_manage(
+            {"action": "open", "query": "alpha-skill", "file": "SKILL.md", "project_dir": str(repo)},
+            agent_loop_factory=factory,
+        )
+    assert opened == []
+
+    builtin = tmp_path / "registry_home" / "builtin-skill"
+    builtin.mkdir(parents=True)
+    (builtin / "SKILL.md").write_text("# Built-in\n", encoding="utf-8")
+    registry = _Registry([_Meta("builtin-skill", "d", "builtin", str(builtin / "SKILL.md"))])
+    assert await skills_manage(
+        {"action": "open", "query": "builtin-skill", "file": "SKILL.md"},
+        agent_loop_factory=_factory(registry),
+    ) == {"opened": True}
+    assert opened == [(builtin / "SKILL.md").resolve()]
+
+
+async def test_project_inspect_and_open_read_freely_when_the_fence_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fence is the switch's, not a new workspace jail on the project picker."""
+    from raven.config import loader as config_loader
+    from raven.rpc import files as files_module
+    from raven.rpc.methods import console as console_module
+
+    agent_home = tmp_path / "agent_home"
+    agent_home.mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"skillForge": {"projectSkills": {"enabled": True}}}), encoding="utf-8")
+
+    def _config() -> object:
+        loaded = config_loader.load_config()
+        loaded.agents.defaults.workspace = str(agent_home)
+        loaded.tools.restrict_to_workspace = False
+        return loaded
+
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(files_module, "load_config", lambda: _config())
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sdir = repo / ".agents" / "skills" / "alpha-skill"
+    sdir.mkdir(parents=True)
+    (sdir / "SKILL.md").write_text("---\nname: alpha-skill\n---\n# Alpha\n", encoding="utf-8")
+
+    loop = type("_Loop", (), {"context": None, "workspace": agent_home, "_skill_hub_client": None})()
+    factory = lambda: loop  # noqa: E731
+
+    inspected = await skills_manage(
+        {"action": "inspect", "query": "alpha-skill", "project_dir": str(repo)}, agent_loop_factory=factory
+    )
+    assert "# Alpha" in str(inspected["info"]["body"])
+
+    opened: list[Path] = []
+    monkeypatch.setattr(console_module, "_open_with_system", lambda target, app="": opened.append(target))
+    assert await skills_manage(
+        {"action": "open", "query": "alpha-skill", "file": "SKILL.md", "project_dir": str(repo)},
+        agent_loop_factory=factory,
+    ) == {"opened": True}
+    assert opened == [(sdir / "SKILL.md").resolve()]
+
+
+async def test_settings_set_rejects_a_non_boolean_project_switches_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.config import loader as config_loader
+    from raven.config import update as config_update
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods.console import settings_set
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_update, "get_config_path", lambda: cfg)
+
+    with pytest.raises(ConfigValidationError, match="boolean"):
+        await settings_set({"key": "skillForge.projectSkills.enabled", "value": "on"})
+
+
+@pytest.mark.parametrize("payload", [{"skillForge": 1}, {"skillForge": {"projectSkills": 1}}])
+async def test_settings_set_reports_a_malformed_project_skills_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: dict
+) -> None:
+    from raven.config import loader as config_loader
+    from raven.config import update as config_update
+    from raven.rpc.errors import ConfigValidationError
+    from raven.rpc.methods.console import settings_set
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+    monkeypatch.setattr(config_update, "get_config_path", lambda: cfg)
+
+    with pytest.raises(ConfigValidationError, match="must be an object"):
+        await settings_set({"key": "skillForge.projectSkills.enabled", "value": False})

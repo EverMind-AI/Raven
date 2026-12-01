@@ -3,10 +3,18 @@
 One method with an ``action`` discriminator, because that is the shape ui-tui
 already calls from both ``slash/commands/ops.ts`` and ``components/skillsHub.tsx``.
 
-Two backing sources, and the split matters:
+Three surfaces, and the splits matter:
 
 * ``list`` / ``inspect`` read the on-disk :class:`SkillRegistry` -- what this
   agent can actually load this turn, grouped by physical origin.
+* ``project_list``, and ``inspect`` / ``open`` when they carry ``project_dir``,
+  read a folder the user picked instead: the ``.agents/skills`` directories from
+  there to its git root, served through the shared project index. That branch
+  reaches outside the agent's own tree, so the text ``inspect`` returns and the
+  file ``open`` launches pass the viewer's fence
+  (:func:`raven.rpc.files.resolve_readable`) first, exactly as ``fs.open`` does.
+  The registry branch does not: its skills live under agent home, which that
+  fence is not written for.
 * ``browse`` / ``install`` are Skill Hub calls, and are only available when a
   hub endpoint is configured. ``search`` spans both, because a user looking for
   a skill by name does not care which side of that line it is on yet.
@@ -70,6 +78,167 @@ def _all_local(agent_loop_factory: "AgentLoopFactory | None") -> list[Any]:
     return list(_registry(agent_loop_factory).list_all())
 
 
+def _agent_home(agent_loop_factory: "AgentLoopFactory | None") -> Path:
+    loop = _loop(agent_loop_factory)
+    ws = getattr(loop, "workspace", None) if loop is not None else None
+    if ws is not None:
+        return Path(ws).resolve()
+    from raven.config.loader import load_config
+
+    return load_config().workspace_path.resolve()
+
+
+def _blocklist_names(raw: Any) -> list[str]:
+    """Every name on ``skillForge.blocklist``, whichever spelling holds it.
+
+    A file may carry both spellings, and the runtime reads them as one setting
+    (:func:`raven.config.live.skill_blocklist` extends both lists before it
+    folds them). Replacing one block with the other would report a skill as on
+    while the runtime refuses it, so this unions them the same way.
+    """
+    names: list[str] = []
+    if isinstance(raw, dict):
+        for block_key in ("skillForge", "skill_forge"):
+            block = raw.get(block_key)
+            if not isinstance(block, dict):
+                continue
+            items = block.get("blocklist")
+            if isinstance(items, list):
+                names.extend(str(x) for x in items if isinstance(x, str))
+    return names
+
+
+def _blocklist(agent_loop_factory: "AgentLoopFactory | None") -> frozenset[str]:
+    loop = _loop(agent_loop_factory)
+    catalog = getattr(getattr(loop, "context", None), "skills", None) if loop is not None else None
+    if catalog is not None and hasattr(catalog, "blocklist"):
+        return frozenset(catalog.blocklist)
+    from raven.config.loader import get_config_path, read_raw_or_raise
+    from raven.skill_hub.policy import normalize_blocklist
+
+    try:
+        raw = read_raw_or_raise(get_config_path())
+    except Exception:
+        return frozenset()
+    return normalize_blocklist(_blocklist_names(raw))
+
+
+def _resolve_project_dir(project_dir: str) -> Path:
+    """The chosen project directory, resolved from an absolute path.
+
+    Absolute for the same reason ``fs.dirs`` requires it: the gateway's own
+    working directory is not something the page chose, so a relative
+    ``project_dir`` would resolve against it and pick a folder nobody named.
+    """
+    raw = project_dir.strip()
+    if not raw:
+        raise ConfigValidationError("project_dir is required")
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        raise ConfigValidationError(f"project_dir must be absolute, got {raw!r}")
+    try:
+        if not p.is_dir():
+            raise ConfigValidationError(f"project_dir is not an existing directory: {raw}")
+        return p.resolve()
+    except OSError as exc:
+        raise ConfigValidationError(f"project_dir unreadable: {exc}") from exc
+
+
+async def _project_skills_for_dir(project_dir: str, factory: "AgentLoopFactory | None") -> tuple[Path, Any, list[Any]]:
+    """The project's skill roots and parsed skills, through the shared cache.
+
+    The runtime already builds one BM25 index per project in
+    ``shared_project_skill_cache``; rebuilding the same parse here would read
+    every ``SKILL.md`` again on every ``inspect`` and ``open``. ``wait_s=None``
+    because a page waiting on a cold project is waiting for exactly this answer,
+    and the shared cache makes the next caller find it built.
+    """
+    from raven.memory_engine import project_skill_roots, shared_project_skill_cache
+
+    def _roots() -> Any:
+        return project_skill_roots(resolved, agent_home=_agent_home(factory))
+
+    resolved = await asyncio.to_thread(_resolve_project_dir, project_dir)
+    roots = await asyncio.to_thread(_roots)
+    if roots is None:
+        return resolved, None, []
+    index = await shared_project_skill_cache().index_for(roots, wait_s=None)
+    return resolved, roots, list(index.metas) if index is not None else []
+
+
+def _fenced_project_read(target: Path) -> Path:
+    """The project file the viewer would be allowed to read, or a typed refusal.
+
+    A project branch answers with the files of a folder the user picked, so it
+    reaches outside whatever fence ``tools.restrictToWorkspace`` draws around
+    the agent. ``inspect`` hands the same text ``fs.open`` renders and ``open``
+    launches it in the desktop's opener, so both go through the viewer's own
+    resolver: a file the page may not render is not one it may read or open.
+    The registry branch is deliberately not sent through this -- its skills live
+    under agent home and the fence would break them.
+    """
+    from raven.rpc.files import resolve_readable
+
+    try:
+        return resolve_readable(str(target))
+    except (ValueError, PermissionError, FileNotFoundError, IsADirectoryError, OSError) as e:
+        raise ConfigValidationError(str(e)) from None
+
+
+def _safe_project_files(skill_dir: Path, roots: Any) -> list[str]:
+    if not skill_dir.is_dir():
+        return []
+    root = skill_dir.resolve()
+    out: list[str] = []
+    for p in sorted(skill_dir.iterdir(), key=lambda x: x.name):
+        if p.name.startswith("."):
+            continue
+        try:
+            resolved = p.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not resolved.is_file() or not resolved.is_relative_to(root):
+            continue
+        if roots is not None:
+            if not resolved.is_relative_to(roots.boundary):
+                continue
+            if any(resolved.is_relative_to(g) for g in roots.guarded):
+                continue
+        out.append(p.name)
+    return out
+
+
+async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | None") -> dict:
+    """List project skills discovered under ``.agents/skills`` for a chosen project directory."""
+    from raven.config.live import project_skills_on
+    from raven.config.loader import get_config_path, read_raw_or_raise
+    from raven.skill_hub.policy import is_blocked
+
+    resolved, _roots, metas = await _project_skills_for_dir(project_dir, factory)
+    blocked_now = _blocklist(factory)
+    try:
+        enabled = project_skills_on(read_raw_or_raise(get_config_path()))
+    except Exception:
+        enabled = False
+    return {
+        "project_dir": str(resolved),
+        "project_skills_enabled": enabled,
+        "project_skills": [
+            {
+                "name": m.name,
+                "description": (m.description or "")[:200],
+                "source": "project",
+                "path": str(m.path),
+                "always": False,
+                "hub": False,
+                "hub_id": "",
+                "blocked": is_blocked(blocked_now, m.name),
+            }
+            for m in metas
+        ],
+    }
+
+
 async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
     """Skill names grouped by origin -- the panel renders one section per group."""
     grouped: dict[str, list[str]] = {}
@@ -78,12 +247,41 @@ async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | Non
     return {"skills": {group: sorted(names) for group, names in sorted(grouped.items())}}
 
 
-async def _action_inspect(query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
+async def _action_inspect(
+    query: str,
+    _page: int,
+    factory: "AgentLoopFactory | None",
+    project_dir: str = "",
+) -> dict:
     """One skill's metadata.
 
     An unknown name returns an empty ``info`` rather than an error: the client
     reads a missing ``info.name`` as "unknown skill" and says so itself.
     """
+    if project_dir:
+        _, roots, metas = await _project_skills_for_dir(project_dir, factory)
+        meta = next((m for m in metas if m.name == query), None)
+        if meta is None:
+            lowered = query.lower()
+            meta = next((m for m in metas if m.name.lower() == lowered), None)
+        if meta is None:
+            return {"info": {}}
+        skill_dir = _skill_dir(meta)
+        body_path = Path(meta.path)
+        return {
+            "info": {
+                "name": meta.name,
+                "description": meta.description,
+                "category": "project",
+                "path": str(meta.path),
+                "body": (_fenced_project_read(body_path).read_text(encoding="utf-8") if body_path.is_file() else ""),
+                "files": _safe_project_files(skill_dir, roots),
+                "always": False,
+                "hub": False,
+                "hub_id": "",
+                "install": None,
+            }
+        }
     registry = _registry(factory)
     meta = registry.get(query)
     if meta is None:
@@ -156,21 +354,36 @@ def _install_meta(skill_dir: Path) -> dict | None:
     }
 
 
-async def _action_open(query: str, factory: "AgentLoopFactory | None", file: str) -> dict:
+async def _action_open(
+    query: str,
+    factory: "AgentLoopFactory | None",
+    file: str,
+    project_dir: str = "",
+) -> dict:
     """Open one file of a skill with the desktop's opener, on the gateway host.
 
     Only files inside the skill's own directory: the skill name picks the
     directory, ``file`` is relative to it, and a path that resolves outside is
     refused before anything is launched.
     """
-    registry = _registry(factory)
-    meta = registry.get(query)
+    roots = None
+    if project_dir:
+        _, roots, metas = await _project_skills_for_dir(project_dir, factory)
+        meta = next((m for m in metas if m.name == query), None)
+    else:
+        registry = _registry(factory)
+        meta = registry.get(query)
     if meta is None:
         raise ConfigValidationError(f"unknown skill {query!r}")
     root = _skill_dir(meta).resolve()
     target = (root / (file or "SKILL.md")).resolve()
     if not target.is_relative_to(root) or not target.is_file():
         raise ConfigValidationError("file must be a file inside the skill directory")
+    if roots is not None:
+        if not target.is_relative_to(roots.boundary) or any(target.is_relative_to(g) for g in roots.guarded):
+            raise ConfigValidationError("file must be a file inside the skill directory")
+    if project_dir:
+        target = _fenced_project_read(target)
     from raven.rpc.methods import console
 
     console._open_with_system(target)
@@ -293,9 +506,22 @@ async def skills_manage(
 ) -> dict:
     """``skills.manage`` -- dispatch on ``action``."""
     action = str(params.get("action") or "").strip().lower()
+    project_dir = str(params.get("project_dir") or "").strip()
+    if action == "project_list":
+        return await _action_project_list(project_dir, agent_loop_factory)
+    if action == "inspect":
+        return await _action_inspect(
+            str(params.get("query") or "").strip(),
+            1,
+            agent_loop_factory,
+            project_dir=project_dir,
+        )
     if action == "open":
         return await _action_open(
-            str(params.get("query") or "").strip(), agent_loop_factory, str(params.get("file") or "")
+            str(params.get("query") or "").strip(),
+            agent_loop_factory,
+            str(params.get("file") or ""),
+            project_dir=project_dir,
         )
     if action in ("block", "unblock"):
         return await _action_block(str(params.get("query") or "").strip(), action == "block")

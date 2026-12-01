@@ -610,11 +610,11 @@ jobs:
       - name: Install the test environment
         run: uv sync --frozen --extra browser --extra dev --dev --python 3.12
 
-      # A real-environment test, so it is wired to its own job: the unit shards
-      # leave tests/integration out, and happy-dom lays nothing out, so this is
-      # the only place the tasks board card's agent line is measured.
-      - name: Measure the tasks board card's agent line in Chromium
-        run: uv run --frozen --python 3.12 --no-sync pytest tests/integration/test_web_task_card_real_browser.py -m integration -q -n 0 --tb=short
+      # Real-environment tests, so they are wired to their own job: the unit
+      # shards leave tests/integration out, and happy-dom lays nothing out, so
+      # this is the only place these layout facts are measured.
+      - name: Measure the page's layout facts in Chromium
+        run: uv run --frozen --python 3.12 --no-sync pytest tests/integration/test_web_task_card_real_browser.py tests/integration/test_web_skills_page_real_browser.py -m integration -q -n 0 --tb=short
 
   page:
     name: page checks

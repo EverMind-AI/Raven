@@ -19,12 +19,15 @@ import type { TileTone } from './helpers'
 import type { SkillsToolsTab } from './types'
 import type { JSX, ReactNode } from 'react'
 
-export function Switch({ on, onChange, label, disabled, stop }: {
+export function Switch({ on, onChange, label, disabled, stop, hint }: {
   on: boolean
   onChange(v: boolean): void
   label: string
   disabled?: boolean
   stop?: boolean
+  /* What the switch reaches that its label does not say: a control inside one
+     section may write a setting every section reads. */
+  hint?: string
 }): JSX.Element {
   return (
     <button
@@ -32,7 +35,8 @@ export function Switch({ on, onChange, label, disabled, stop }: {
       className="skillsTools-swi"
       role="switch"
       aria-checked={on}
-      aria-label={label}
+      aria-label={hint ? `${label}: ${hint}` : label}
+      title={hint}
       disabled={disabled}
       onClick={(e) => {
         if (stop) e.stopPropagation()
@@ -75,7 +79,7 @@ export function StatusDot({ tone }: { tone: 'ok' | 'bad' | 'warn' | 'off' }): JS
 }
 
 export function Pill({ tone = 'neutral', children }: {
-  tone?: 'neutral' | 'hub' | 'ok' | 'bad' | 'warn' | 'mono'
+  tone?: 'neutral' | 'hub' | 'ok' | 'bad' | 'warn' | 'mono' | 'teal' | 'blue'
   children: ReactNode
 }): JSX.Element {
   return <span className="skillsTools-pill" data-tone={tone}>{children}</span>
@@ -263,12 +267,18 @@ export function WaitView({ tab }: { tab: SkillsToolsTab }): JSX.Element {
             </div>
           </div>
           <div className="skillsTools-summary-bento skillsTools-wcard">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="skillsTools-stat-cell">
-                <WBar w="48%" h={18} />
-                <WBar w="66%" h={10} />
-              </div>
-            ))}
+            <div className="skillsTools-summary-top">
+              <WBar w="32%" h={11} />
+              <WBar w="18%" h={11} />
+            </div>
+            <div className="skillsTools-summary-grid">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="skillsTools-stat-cell">
+                  <WBar w="48%" h={18} />
+                  <WBar w="66%" h={10} />
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       ) : null}
