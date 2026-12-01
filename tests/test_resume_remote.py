@@ -156,6 +156,13 @@ async def test_pickup_finishes_the_matching_direct_chat_without_touching_other_r
     assert json.loads(spawn.file("meta.json").read_text())["status"] == "running"
     assert manager.finalized == []
 
+    second_run = _run(task_id="direct2", task="stub@box-second")
+    assert await resume_remote._conclude(manager, second_run, "ok", "second reply")
+    assert json.loads((direct.dir / "meta.json").read_text())["status"] == expected
+    assert json.loads((other.dir / "meta.json").read_text())["status"] == "completed"
+    assert (other.dir / "out.md").read_text(encoding="utf-8") == "second reply"
+    assert json.loads(spawn.file("meta.json").read_text())["status"] == "running"
+
 
 async def test_a_spawn_run_and_unreadable_direct_metadata_fall_back_to_the_spawn_record(tmp_path, monkeypatch):
     session_dir = tmp_path / "s1"
@@ -190,6 +197,7 @@ async def test_direct_record_lookup_ignores_incomplete_metadata_and_matches_the_
     run.task_id = "direct1"
     found, matched = resume_remote._direct_record(session_dir, run)
     assert matched and found is not None and found.dir == direct.dir
+    assert found.task == "hello"
 
     (direct.dir / "meta.json").unlink()
     assert resume_remote._direct_record(session_dir, run) == (None, False)
