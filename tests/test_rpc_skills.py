@@ -677,7 +677,7 @@ async def test_project_inspect_and_open_are_fenced_by_restrict_to_workspace(
         )
     assert opened == []
 
-    builtin = agent_home / "skills" / "builtin-skill"
+    builtin = tmp_path / "registry_home" / "builtin-skill"
     builtin.mkdir(parents=True)
     (builtin / "SKILL.md").write_text("# Built-in\n", encoding="utf-8")
     registry = _Registry([_Meta("builtin-skill", "d", "builtin", str(builtin / "SKILL.md"))])
