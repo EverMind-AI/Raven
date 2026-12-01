@@ -525,6 +525,38 @@ def test_blocklist_prefers_the_running_catalog(tmp_path: Path, monkeypatch: pyte
     assert _blocklist(lambda: loop) == frozenset({"FromCatalog"})
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"skillForge": {"blocklist": ["Camel"]}}, {"camel"}),
+        ({"skill_forge": {"blocklist": ["Snake"]}}, {"snake"}),
+        (
+            {"skillForge": {"blocklist": ["Camel"]}, "skill_forge": {"blocklist": ["Snake"]}},
+            {"camel"},
+        ),
+        ({"skillForge": {"other": 1}, "skill_forge": {"blocklist": ["Snake"]}}, {"snake"}),
+        ({"skillForge": {"blocklist": ["Camel"]}, "skill_forge": {"other": 1}}, {"camel"}),
+    ],
+)
+def test_blocklist_merges_both_skill_forge_spellings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: dict, expected: set[str]
+) -> None:
+    """A file holding both spellings is read as one block.
+
+    The loader's migrations walk ``skillForge`` and ``skill_forge`` alike, so a
+    reader that took whichever came first silently ignored the other spelling's
+    blocklist. Camel case wins a key both set.
+    """
+    from raven.config import loader as config_loader
+    from raven.rpc.methods.skills import _blocklist
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(config_loader, "get_config_path", lambda: cfg)
+
+    assert _blocklist(lambda: None) == frozenset(expected)
+
+
 def test_resolve_project_dir_rejects_empty_and_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from raven.rpc.errors import ConfigValidationError
     from raven.rpc.methods.skills import _resolve_project_dir

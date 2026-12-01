@@ -80,6 +80,24 @@ def _agent_home(agent_loop_factory: "AgentLoopFactory | None") -> Path:
     return load_config().workspace_path.resolve()
 
 
+def _skill_forge_block(raw: Any) -> dict[str, Any]:
+    """The ``skillForge`` settings, whichever spelling the file carries.
+
+    A file may hold both spellings, and the loader's migrations walk each one,
+    so reading a single block silently dropped whatever the other held. Camel
+    case wins a key both set; a key only the snake_case block has is still read.
+    """
+    merged: dict[str, Any] = {}
+    if isinstance(raw, dict):
+        snake = raw.get("skill_forge")
+        camel = raw.get("skillForge")
+        if isinstance(snake, dict):
+            merged.update(snake)
+        if isinstance(camel, dict):
+            merged.update(camel)
+    return merged
+
+
 def _blocklist(agent_loop_factory: "AgentLoopFactory | None") -> frozenset[str]:
     loop = _loop(agent_loop_factory)
     catalog = getattr(getattr(loop, "context", None), "skills", None) if loop is not None else None
@@ -92,9 +110,8 @@ def _blocklist(agent_loop_factory: "AgentLoopFactory | None") -> frozenset[str]:
         raw = read_raw_or_raise(get_config_path())
     except Exception:
         return frozenset()
-    sf = raw.get("skillForge") if isinstance(raw.get("skillForge"), dict) else raw.get("skill_forge")
-    items = sf.get("blocklist") if isinstance(sf, dict) and isinstance(sf.get("blocklist"), list) else []
-    return normalize_blocklist([str(x) for x in items if isinstance(x, str)])
+    items = _skill_forge_block(raw).get("blocklist")
+    return normalize_blocklist([str(x) for x in items if isinstance(x, str)]) if isinstance(items, list) else frozenset()
 
 
 def _resolve_project_dir(project_dir: str) -> Path:
