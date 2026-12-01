@@ -50,9 +50,24 @@ function DeskTabs({ value, onChange }: { value: DeskTab; onChange: (tab: DeskTab
            the prototype's own count reads: a selected tab's badge would be
            telling the reader about the screen already in front of them. */
         const showBubble = fresh > 0 && value !== tab
+        const busy = tab === 'tasks' && tasksStore.boardUpdating()
         return (
-          <button key={tab} role="tab" aria-label={label} title={label} aria-selected={value === tab} onClick={() => onChange(tab)}>
-            <DeskIcon kind={tab} />
+          <button
+            key={tab}
+            role="tab"
+            aria-label={label}
+            title={busy ? `${label} · ${t('gui.tasks.updating')}` : label}
+            aria-busy={busy || undefined}
+            aria-selected={value === tab}
+            onClick={() => onChange(tab)}
+          >
+            {busy ? (
+              <svg className="desk-star" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 2.6c.7 5 4.4 8.7 9.4 9.4-5 .7-8.7 4.4-9.4 9.4-.7-5-4.4-8.7-9.4-9.4 5-.7 8.7-4.4 9.4-9.4z" />
+              </svg>
+            ) : (
+              <DeskIcon kind={tab} />
+            )}
             <span className="lb">{label}</span>
             {showBubble ? <i className="desk-count">{fresh}</i> : null}
           </button>

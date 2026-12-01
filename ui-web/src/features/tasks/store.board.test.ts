@@ -10,8 +10,8 @@ import * as store from './store'
 
 import type { TaskBoard, TaskGroup, TaskRow, TasksBoardResult, TasksSource } from './types'
 
-const group = (id: string, created: number, status: TaskGroup['status'] = 'idle', tasks: TaskGroup['steps'][number]['tasks'] = []): TaskGroup => ({
-  id, title: `Matter ${id}`, summary: `where ${id} stands`, status, created_at: created, updated_at: created,
+const group = (id: string, created: number, status: TaskGroup['status'] = 'idle', tasks: TaskGroup['steps'][number]['tasks'] = [], updated = created): TaskGroup => ({
+  id, title: `Matter ${id}`, summary: `where ${id} stands`, status, created_at: created, updated_at: updated,
   steps: [{ id: `s_${id}`, turn_at: '2026-10-29T10:02:13', turn_id: null, title: `step of ${id}`, summary: `what ${id} moved`, questions: [], tasks }],
 })
 
@@ -75,6 +75,50 @@ describe('onBoardUpdated', () => {
     expect(store.get().board).toBeNull()
     store.onBoardUpdated({ session_key: 's1', board: board([group('g_mine', 1)]), lineage: {} })
     expect(store.get().board?.groups[0]?.id).toBe('g_mine')
+  })
+})
+
+describe('the board updating flag', () => {
+  it('follows the updating events of the conversation on screen', () => {
+    store.onBoardUpdating({ session_key: 's1', updating: true })
+    expect(store.boardUpdating()).toBe(true)
+    store.onBoardUpdating({ session_key: 's2', updating: false })
+    expect(store.boardUpdating()).toBe(true)
+    store.onBoardUpdating({ session_key: 's1', updating: false })
+    expect(store.boardUpdating()).toBe(false)
+  })
+
+  it('adopts the flag from a board read asked after the last event', async () => {
+    answers.s1 = { board: board([]), lineage: {}, updating: true }
+    await store.refreshBoard()
+    expect(store.boardUpdating()).toBe(true)
+  })
+
+  it('does not let a read asked before the start event clear the flag', async () => {
+    let release: (v: TasksBoardResult) => void = () => {}
+    source.board = () => new Promise<TasksBoardResult>((resolve) => { release = resolve })
+    const read = store.refreshBoard()
+    store.onBoardUpdating({ session_key: 's1', updating: true })
+    release({ board: board([]), lineage: {}, updating: false })
+    await read
+    expect(store.boardUpdating()).toBe(true)
+  })
+
+  it('does not let a read asked before the end event raise the flag again', async () => {
+    store.onBoardUpdating({ session_key: 's1', updating: true })
+    let release: (v: TasksBoardResult) => void = () => {}
+    source.board = () => new Promise<TasksBoardResult>((resolve) => { release = resolve })
+    const read = store.refreshBoard()
+    store.onBoardUpdating({ session_key: 's1', updating: false })
+    release({ board: board([]), lineage: {}, updating: true })
+    await read
+    expect(store.boardUpdating()).toBe(false)
+  })
+
+  it('clears the flag when the conversation resets', () => {
+    store.onBoardUpdating({ session_key: 's1', updating: true })
+    store.reset()
+    expect(store.boardUpdating()).toBe(false)
   })
 })
 
@@ -157,10 +201,15 @@ describe('a read that fails', () => {
 })
 
 describe('ordering', () => {
-  it('orders open and completed groups by created_at, newest first', () => {
-    const b = board([group('a', 1), group('b', 3, 'completed'), group('c', 2, 'needs_you'), group('d', 4, 'completed')])
-    expect(store.openGroups(b).map((g) => g.id)).toEqual(['c', 'a'])
-    expect(store.completedGroups(b).map((g) => g.id)).toEqual(['d', 'b'])
+  it('orders open and completed groups by updated_at, newest first', () => {
+    const b = board([
+      group('a', 1, 'idle', [], 6),
+      group('b', 3, 'completed', [], 8),
+      group('c', 2, 'needs_you', [], 5),
+      group('d', 4, 'completed', [], 7),
+    ])
+    expect(store.openGroups(b).map((g) => g.id)).toEqual(['a', 'c'])
+    expect(store.completedGroups(b).map((g) => g.id)).toEqual(['b', 'd'])
   })
 })
 

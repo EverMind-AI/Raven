@@ -53,6 +53,7 @@ class TaskBoardService:
         self._generation: dict[str, int] = {}
         self._dropped: dict[str, set[str]] = {}
         self._shown: dict[str, list[Note]] = {}
+        self._updating: dict[str, int] = {}
         self._sink: Sink | None = None
         self.now_ms = now_ms
 
@@ -102,6 +103,40 @@ class TaskBoardService:
             await sink(session_key, {"type": "tasks.board_updated", "payload": payload})
         except Exception:
             logger.opt(exception=True).warning("Task board update for {} could not be announced", session_key)
+
+    def updating(self, session_key: str) -> bool:
+        """Whether a post-turn update for this conversation is queued or running."""
+        return self._updating.get(session_key, 0) > 0
+
+    async def begin_update(self, session_key: str) -> None:
+        """Count an update in, announcing the first; the count moves before the await so a
+        cancelled announcement still leaves an ``end_update`` to balance it."""
+        count = self._updating.get(session_key, 0)
+        self._updating[session_key] = count + 1
+        if count == 0:
+            await self._announce_updating(session_key, True)
+
+    async def end_update(self, session_key: str) -> None:
+        """Count an update out, announcing the end only when the last one leaves; an end
+        with no matching begin is ignored."""
+        count = self._updating.get(session_key, 0)
+        if count == 0:
+            return
+        if count > 1:
+            self._updating[session_key] = count - 1
+            return
+        self._updating.pop(session_key)
+        await self._announce_updating(session_key, False)
+
+    async def _announce_updating(self, session_key: str, updating: bool) -> None:
+        sink = self._sink
+        if sink is None:
+            return
+        payload = {"session_key": session_key, "updating": updating}
+        try:
+            await sink(session_key, {"type": "tasks.board_updating", "payload": payload})
+        except Exception:
+            logger.opt(exception=True).warning("Task board updating state for {} could not be announced", session_key)
 
     async def reset(self, session_key: str) -> None:
         """Empty the board and its derived recall cache, as clearing the conversation does."""

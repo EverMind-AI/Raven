@@ -296,8 +296,8 @@ describe('the tasks tab of a conversation with a board', () => {
     id: 'g_a', title: 'Fix bug A', summary: 'Cause found', status: 'needs_you', created_at: 1, updated_at: 1,
     steps: [{ id: 's_a', turn_at: '2026-10-29T10:02:13', turn_id: 't1', title: 'Found it', summary: 'Empty token.', questions: ['Which fix?'], tasks: [] }],
   }
-  const holding = (groups: TaskGroup[]): void => {
-    sources.tasks!.board = async () => ({ board: { version: 1, groups, unassigned: [] }, lineage: {} })
+  const holding = (groups: TaskGroup[], updating = false): void => {
+    sources.tasks!.board = async () => ({ board: { version: 1, groups, unassigned: [] }, lineage: {}, updating })
   }
   const tasksTab = async (): Promise<void> => {
     render(<DeskPalette />)
@@ -314,6 +314,29 @@ describe('the tasks tab of a conversation with a board', () => {
 
     expect(emptyOf()).toBeNull()
     expect([...document.querySelectorAll<HTMLElement>('.tkgroup')].map((b) => b.dataset.group)).toEqual(['g_a'])
+  })
+
+  it('turns the tasks glyph into the updating star, and back', async () => {
+    holding([waiting])
+    render(<DeskPalette />)
+    await act(async () => { desk.set({ paletteOpen: true, tab: 'deliverables' }) })
+    const btn = tabButton('tasks')!
+
+    await act(async () => { tasksStore.onBoardUpdating({ session_key: 's1', updating: true }) })
+    expect(btn.querySelector('.desk-star')).not.toBeNull()
+    expect(btn.getAttribute('aria-busy')).toBe('true')
+    expect(btn.getAttribute('title')).toContain('gui.tasks.updating')
+
+    await act(async () => { tasksStore.onBoardUpdating({ session_key: 's1', updating: false }) })
+    expect(btn.querySelector('.desk-star')).toBeNull()
+    expect(btn.getAttribute('aria-busy')).toBeNull()
+    expect(btn.querySelector('svg')).not.toBeNull()
+  })
+
+  it('shows the star from a board that answers an update is running', async () => {
+    holding([waiting], true)
+    await tasksTab()
+    expect(tabButton('tasks')!.querySelector('.desk-star')).not.toBeNull()
   })
 
   it('opens the group the Task Board page asked for, where no Task was dispatched', async () => {

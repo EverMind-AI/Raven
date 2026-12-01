@@ -89,7 +89,8 @@ export type TurnEvent =
   | MediaEvent
   | SessionTitledEvent
   | SessionNamingEndedEvent
-  | TasksBoardUpdatedEvent;
+  | TasksBoardUpdatedEvent
+  | TasksBoardUpdatingEvent;
 /**
  * Where a Task Group stands. needs_you: the reply asks the user to answer, confirm or decide about it, an error only the user can resolve included, even while a run it started still works. running: a run it started is still working. idle: nothing is in flight and nothing is asked. completed: finished, or dropped by the user -- nothing further moves it.
  *
@@ -2644,6 +2645,26 @@ export interface PendingDispatch {
   summary: string;
   turn_at: string;
   turn_id?: string | null;
+}
+/**
+ * A session's Task Board update started or ended. Not replayed: a client that connects mid-update reads tasks.board.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TasksBoardUpdatingEvent".
+ */
+export interface TasksBoardUpdatingEvent {
+  type: 'tasks.board_updating';
+  payload: TasksBoardUpdatingPayload;
+}
+/**
+ * Whether a post-turn Task Board update is queued or running for one conversation.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TasksBoardUpdatingPayload".
+ */
+export interface TasksBoardUpdatingPayload {
+  session_key: string;
+  updating: boolean;
 }
 /**
  * One base as the list view needs it.
@@ -8809,6 +8830,10 @@ export interface TasksBoardResult {
   lineage: {
     [k: string]: string;
   };
+  /**
+   * Whether a post-turn update for this conversation is queued or running.
+   */
+  updating?: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

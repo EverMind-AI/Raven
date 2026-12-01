@@ -77,6 +77,7 @@ UNSERVED_EVENT_TYPES = frozenset(
         # The page's task board. An ACP client draws none; the surfaces that do
         # read the board whole through ``tasks.board``.
         "tasks.board_updated",
+        "tasks.board_updating",
     }
 )
 

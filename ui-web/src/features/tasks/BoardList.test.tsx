@@ -135,6 +135,15 @@ describe('the task board', () => {
     expect($$('.tkgroup.tkdone').map((b) => b.dataset.group)).toEqual(['d', 'c'])
   })
 
+  it('puts a just-updated group above one that was updated earlier, even when created earlier', async () => {
+    const older = group('b', NOW - 2e6, 'idle')
+    const fresh = { ...group('a', NOW - 4e6, 'idle'), updated_at: NOW - 1e6 }
+    board.groups = [older, fresh]
+    await draw()
+
+    expect(groupButtons().map((b) => b.dataset.group)).toEqual(['a', 'b'])
+  })
+
   it('expands a group in place, aria-expanded true, its steps with no numbers', async () => {
     board.groups = [group('a', NOW - 3e6, 'idle', [], ['found it', 'fixed it']), group('b', NOW - 1e6, 'idle')]
     await draw()

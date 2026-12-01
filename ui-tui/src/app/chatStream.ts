@@ -536,6 +536,10 @@ const dispatch = (
       // The host's task board is the web page's tasks tab; the terminal draws
       // none. Named for the same reason `turn.started` is.
       return
+    case 'tasks.board_updating':
+      // The host's task board is the web page's tasks tab; the terminal draws
+      // none. Named for the same reason `turn.started` is.
+      return
     default: {
       // Exhaustiveness — if a new TurnEvent variant lands the type-checker
       // will complain here, forcing this file to be updated.

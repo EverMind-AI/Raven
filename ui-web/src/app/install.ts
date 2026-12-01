@@ -47,7 +47,8 @@ import { onBoardEvent, refresh as refreshBoards } from '../features/tasks/boards
 import { tasksSource } from '../features/tasks/source'
 import {
   byKey as taskByKey, lendAnswer as lendTaskAnswer, lendFocus as lendTaskFocus, onBoardUpdated,
-  onNodeUpdated, onRunCompleted, onRunReplanned, onRunStarted, onSubagentStatus, refresh as refreshTasks,
+  onBoardUpdating, onNodeUpdated, onRunCompleted, onRunReplanned, onRunStarted, onSubagentStatus,
+  refresh as refreshTasks,
   refreshBoard as refreshTaskBoard, reset as resetTasks, running as runningTasks,
   subscribe as subscribeTasks, takeMoveOn,
 } from '../features/tasks/store'
@@ -273,6 +274,7 @@ export function installSources(): void {
       onBoardUpdated(p)
       onBoardEvent()
     },
+    onBoardUpdating: (p) => { onBoardUpdating(p) },
   }
   sources.extAgents = extAgentsSource
   sources.machines = machinesSource

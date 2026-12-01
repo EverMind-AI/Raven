@@ -1766,6 +1766,7 @@ class TasksBoardsResult(_Strict):
 class TasksBoardResult(_Strict):
     board: TaskBoard
     lineage: dict[str, str]
+    updating: bool = False
 
 
 class TasksSetGroupStatusParams(_Strict):
@@ -1802,6 +1803,18 @@ class TasksBoardUpdatedEvent(_Strict):
 
     type: Literal["tasks.board_updated"]
     payload: TasksBoardUpdatedPayload
+
+
+class TasksBoardUpdatingPayload(_Strict):
+    session_key: str
+    updating: bool
+
+
+class TasksBoardUpdatingEvent(_Strict):
+    """A session's Task Board update started or ended. Not replayed: a client that connects mid-update reads tasks.board."""
+
+    type: Literal["tasks.board_updating"]
+    payload: TasksBoardUpdatingPayload
 
 
 class CronMissedItem(_Strict):
@@ -1949,6 +1962,7 @@ TurnEvent = Annotated[
         SessionTitledEvent,
         SessionNamingEndedEvent,
         TasksBoardUpdatedEvent,
+        TasksBoardUpdatingEvent,
     ],
     Field(discriminator="type"),
 ]

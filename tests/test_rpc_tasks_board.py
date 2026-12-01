@@ -97,7 +97,21 @@ def _dir(workspace: Path, key: str = KEY) -> Path:
 async def test_an_unknown_session_has_an_empty_board(workspace):
     for params in ({"session_key": ""}, {"session_key": "web:nobody"}):
         answer = await tasks_board(params)
-        assert answer == {"board": {"version": 1, "groups": [], "unassigned": []}, "lineage": {}}
+        assert answer == {"board": {"version": 1, "groups": [], "unassigned": []}, "lineage": {}, "updating": False}
+
+
+async def test_the_board_says_when_an_update_is_running(workspace):
+    loop = _Loop(workspace)
+    save_board(_dir(workspace), _board())
+    await loop.task_board.begin_update(KEY)
+
+    answer = await tasks_board({"session_key": KEY}, agent_loop_factory=lambda: loop)
+    assert answer["updating"] is True
+    TasksBoardResult.model_validate(answer)
+
+    await loop.task_board.end_update(KEY)
+    answer = await tasks_board({"session_key": KEY}, agent_loop_factory=lambda: loop)
+    assert answer["updating"] is False
 
 
 async def test_the_board_comes_with_its_lineage(workspace):
@@ -178,6 +192,7 @@ async def test_ignore_question_writes_and_emits_the_event(workspace):
     assert answer["board"]["groups"][0]["steps"][-1]["questions"] == ["Clear the session too?"]
     assert load_board(_dir(workspace)).groups[0].steps[-1].questions == ["Clear the session too?"]
     assert [e["type"] for e in loop.heard] == ["tasks.board_updated"]
+    assert "updating" not in answer
     TasksIgnoreQuestionResult.model_validate(answer)
 
 
@@ -207,6 +222,7 @@ async def test_set_group_status_writes_and_emits_the_event(workspace):
     assert answer["board"]["groups"][0]["status"] == "completed"
     assert load_board(_dir(workspace)).groups[0].status == "completed"
     assert [e["type"] for e in loop.heard] == ["tasks.board_updated"]
+    assert "updating" not in answer
     for board in (answer["board"], loop.heard[0]["payload"]["board"]):
         assert board["groups"][0]["steps"][0]["summary"] == "Read the diff; two findings so far."
     assert load_board(_dir(workspace)).groups[0].steps[0].summary == "Read the diff; two findings so far."
