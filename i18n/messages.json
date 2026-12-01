@@ -8481,6 +8481,10 @@
       "en": "Finished",
       "zh": "已结束"
     },
+    "gui.tasks.updating": {
+      "en": "Updating...",
+      "zh": "正在更新…"
+    },
     "gui.tasks.board.completed": {
       "en": "Completed · {n}",
       "zh": "已完成 · {n}"

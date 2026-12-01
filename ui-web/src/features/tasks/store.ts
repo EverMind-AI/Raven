@@ -17,7 +17,7 @@ import * as live from './live'
 import type { WsChange } from '../workspace/types'
 import type {
   ProgressStep, TaskBoard, TaskFile, TaskGroup, TaskKind, TaskLinkRef, TaskNode, TaskRow,
-  TasksBoardResult, TasksBoardUpdatedPayload, TasksSource,
+  TasksBoardResult, TasksBoardUpdatedPayload, TasksBoardUpdatingPayload, TasksSource,
 } from './types'
 
 export interface TasksState {
@@ -48,6 +48,9 @@ export interface TasksState {
   board: TaskBoard | null
   lineage: Record<string, string>
   boardLoaded: boolean
+  /* A post-turn Task Board update for this conversation is queued or running:
+     the desk's Tasks tab marks it while this is up. */
+  boardUpdating: boolean
   /* A Task Group the Task Board page asked the sidebar to open, in the
      conversation it belongs to: held until that conversation's board is
      drawn, then spent once (BoardList). */
@@ -61,7 +64,7 @@ export interface MoveOn { sessionKey: string; groupId: string; title: string; su
 
 const initial: TasksState = {
   rows: [], loaded: false, nodes: {}, tabByPane: {}, nodeVersions: {},
-  board: null, lineage: {}, boardLoaded: false, focus: null, moveOn: null,
+  board: null, lineage: {}, boardLoaded: false, boardUpdating: false, focus: null, moveOn: null,
 }
 
 const store = makeStore<TasksState>(initial)
@@ -119,6 +122,10 @@ export function clearFocus(): void {
    to merge. */
 let boardAsked = 0
 let boardShown = 0
+/* Every tasks.board_updating event moves this; a board read remembers it when it
+   asks and adopts the answer only if no event landed in between, so a stale
+   answer cannot overwrite a newer event. */
+let updateEpoch = 0
 /* The last read failed: the next change to the Tasks asks again (`noticeUnplaced`),
    since the panel's own effect runs once per load. */
 let boardFailed = false
@@ -136,6 +143,7 @@ export async function refreshBoard(): Promise<boolean> {
   const key = sessionCurrent()
   const n = ++boardAsked
   if (!src?.board || !key) { showBoard(n, null, {}); return true }
+  const epoch = updateEpoch
   let got: TasksBoardResult
   try {
     got = await src.board(key)
@@ -143,7 +151,10 @@ export async function refreshBoard(): Promise<boolean> {
     if (key === sessionCurrent() && n > boardShown) boardFailed = true
     return false
   }
-  if (key === sessionCurrent() && n > boardShown) showBoard(n, got.board, got.lineage)
+  if (key === sessionCurrent() && n > boardShown) {
+    showBoard(n, got.board, got.lineage)
+    if (epoch === updateEpoch) patch({ boardUpdating: got.updating ?? false })
+  }
   return true
 }
 
@@ -151,6 +162,14 @@ export function onBoardUpdated(p: TasksBoardUpdatedPayload): void {
   if (p.session_key !== sessionCurrent()) return
   showBoard(++boardAsked, p.board, p.lineage)
 }
+
+export function onBoardUpdating(p: TasksBoardUpdatingPayload): void {
+  if (p.session_key !== sessionCurrent()) return
+  updateEpoch += 1
+  patch({ boardUpdating: p.updating })
+}
+
+export const boardUpdating = (): boolean => store.get().boardUpdating
 
 /* What Answer puts in the composer for a group that needs the reader: the
    group named, then each question its latest event asked with a slot under
@@ -227,7 +246,7 @@ export function takeMoveOn(sessionKey: string | null, text: string): { text: str
   return { text: text.includes(head) ? text : `${head}\n${text}`, moveOn: held.groupId }
 }
 
-const newestFirst = (a: TaskGroup, b: TaskGroup): number => b.created_at - a.created_at
+const newestFirst = (a: TaskGroup, b: TaskGroup): number => b.updated_at - a.updated_at
 
 export const openGroups = (board: TaskBoard): TaskGroup[] =>
   board.groups.filter((g) => g.status !== 'completed').sort(newestFirst)

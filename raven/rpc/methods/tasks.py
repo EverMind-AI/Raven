@@ -113,8 +113,11 @@ async def tasks_list(
     return {"tasks": tasks}
 
 
-def _board_answer(session_dir: Path, board: Board) -> dict[str, Any]:
-    return {"board": board_to_dict(board), "lineage": board_lineage(session_dir, board)}
+def _board_answer(session_dir: Path, board: Board, updating: bool | None = None) -> dict[str, Any]:
+    answer: dict[str, Any] = {"board": board_to_dict(board), "lineage": board_lineage(session_dir, board)}
+    if updating is not None:
+        answer["updating"] = updating
+    return answer
 
 
 async def tasks_board(
@@ -128,14 +131,17 @@ async def tasks_board(
     absent or unknown session is an empty board, as ``tasks.list`` answers one.
     """
     session_key = str(params.get("session_key") or "")
-    empty = {"board": board_to_dict(Board([], [])), "lineage": {}}
+    empty = {"board": board_to_dict(Board([], [])), "lineage": {}, "updating": False}
     if not session_key:
         return empty
     try:
         session_dir = _session_dir(session_key, agent_loop_factory)
     except OSError:
         return empty
-    return _board_answer(session_dir, load_board(session_dir))
+    loop = _safe_invoke_factory(agent_loop_factory)
+    service = getattr(loop, "task_board", None) if loop is not None else None
+    updating = service.updating(session_key) if service is not None else False
+    return _board_answer(session_dir, load_board(session_dir), updating)
 
 
 @dataclass(frozen=True)

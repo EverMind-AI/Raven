@@ -815,21 +815,7 @@ async def run_post_turn(
     service: TaskBoardService,
     *,
     session_key: str,
-    call: Callable[[list[dict]], Awaitable[LLMResponse]],
-    window: list[dict],
-    dispatches: list[Dispatch],
-    turn_at: str,
-    turn_id: str | None,
-    now_ms: Callable[[], int],
-    generation: int,
-    reply_rows: Sequence[dict],
-    delegated: Sequence[str] = (),
-    moved_on: Sequence[str] = (),
-    opening: str = "",
-    mid_turn_messages: Sequence[dict] = (),
-    answered_message_calls: Collection[str] = (),
-    summarize: Callable[[list[dict]], Awaitable[str]] | None = None,
-    retrieve: Callable[[Board, str], Awaitable[Sequence[str]]] | None = None,
+    **rest: Any,
 ) -> Board | None:
     """Keep the board for the turn that just ended; the board written, or ``None`` when no update was had.
 
@@ -860,6 +846,34 @@ async def run_post_turn(
     update and before the write: an answer that never comes leaves the update as
     it was written, the way it stands today.
     """
+    try:
+        await service.begin_update(session_key)
+        return await _run_post_turn(service, session_key=session_key, **rest)
+    finally:
+        await service.end_update(session_key)
+
+
+async def _run_post_turn(
+    service: TaskBoardService,
+    *,
+    session_key: str,
+    call: Callable[[list[dict]], Awaitable[LLMResponse]],
+    window: list[dict],
+    dispatches: list[Dispatch],
+    turn_at: str,
+    turn_id: str | None,
+    now_ms: Callable[[], int],
+    generation: int,
+    reply_rows: Sequence[dict],
+    delegated: Sequence[str] = (),
+    moved_on: Sequence[str] = (),
+    opening: str = "",
+    mid_turn_messages: Sequence[dict] = (),
+    answered_message_calls: Collection[str] = (),
+    summarize: Callable[[list[dict]], Awaitable[str]] | None = None,
+    retrieve: Callable[[Board, str], Awaitable[Sequence[str]]] | None = None,
+) -> Board | None:
+    """The update itself; ``run_post_turn`` brackets it with the updating announcement."""
     async with service.queue(session_key):
         try:
             board = service.load(session_key)

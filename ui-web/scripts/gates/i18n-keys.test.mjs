@@ -126,6 +126,7 @@ const SHARED = {
   plug: 'an extension is installed from six places, and the wording is the extension\'s',
   sess: 'a conversation is listed on the rail, read in the transcript and filed in the workspace',
   set: 'the settings dialog\'s cards, three of which are another domain\'s to draw',
+  tasks: 'the desk\'s Tasks tab marks the board the tasks panel draws',
   time: 'ago, duration and clock words, said wherever a row carries a timestamp',
   ws: 'the workspace panel is shared ground: four domains draw views into it',
 }

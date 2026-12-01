@@ -250,7 +250,53 @@ async def test_an_accepted_update_is_written_and_announced(tmp_path):
 
     assert board is not None and board.groups[0].title == "Fix bug A"
     assert load_board(service.session_dir(KEY)).groups[0].steps[0].turn_at == "2026-10-29T10:02:13"
-    assert [e["type"] for e in heard] == ["tasks.board_updated"]
+    assert [e["type"] for e in heard] == [
+        "tasks.board_updating",
+        "tasks.board_updated",
+        "tasks.board_updating",
+    ]
+    assert [e["payload"]["updating"] for e in heard if e["type"] == "tasks.board_updating"] == [True, False]
+
+
+async def test_a_failed_update_still_lowers_the_flag(tmp_path):
+    service = _service(tmp_path)
+    heard = []
+
+    async def sink(conversation, event):
+        heard.append(event)
+
+    service.set_sink(sink)
+    await _run(service, Scripted(RuntimeError("boom")))
+
+    assert service.updating(KEY) is False
+    assert heard[-1]["type"] == "tasks.board_updating"
+    assert heard[-1]["payload"]["updating"] is False
+
+
+async def test_a_cancelled_update_still_lowers_the_flag(tmp_path):
+    service = _service(tmp_path)
+    heard = []
+
+    async def sink(conversation, event):
+        heard.append(event)
+
+    service.set_sink(sink)
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def call(rows):
+        entered.set()
+        await gate.wait()
+        return GOOD
+
+    task = asyncio.create_task(_run(service, call))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert service.updating(KEY) is False
+    assert [e["payload"]["updating"] for e in heard if e["type"] == "tasks.board_updating"] == [True, False]
 
 
 async def test_the_call_sees_the_window_then_one_instruction(tmp_path):
@@ -429,6 +475,39 @@ async def test_two_updates_of_one_session_run_in_order(tmp_path):
 
     assert "Fix bug A" in second_call.seen[0][-1]["content"]
     assert [g.title for g in load_board(service.session_dir(KEY)).groups] == ["Fix bug A", "Review PR"]
+
+
+async def test_two_updates_queued_back_to_back_keep_the_flag_up(tmp_path):
+    service = _service(tmp_path)
+    heard = []
+
+    async def sink(conversation, event):
+        heard.append(event)
+
+    service.set_sink(sink)
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+
+    class Blocking:
+        def __init__(self):
+            self.calls = 0
+
+        async def __call__(self, rows):
+            self.calls += 1
+            if self.calls == 1:
+                entered.set()
+                await gate.wait()
+            return GOOD
+
+    call = Blocking()
+    first = asyncio.create_task(_run(service, call))
+    await entered.wait()
+    second = asyncio.create_task(_run(service, call))
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.gather(first, second)
+
+    assert [e["payload"]["updating"] for e in heard if e["type"] == "tasks.board_updating"] == [True, False]
 
 
 def test_the_instruction_stays_bounded_on_a_long_session():
@@ -1330,11 +1409,19 @@ async def test_the_session_log_is_left_alone(tmp_path):
 
 async def test_nothing_dispatched_and_an_empty_update_writes_nothing(tmp_path):
     service = _service(tmp_path)
+    heard = []
 
+    async def sink(conversation, event):
+        heard.append(event)
+
+    service.set_sink(sink)
     board = await _run(service, Scripted(_update([])), dispatches=[])
 
     assert board is not None and board.groups == []
     assert not (service.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert [e["payload"]["updating"] for e in heard if e["type"] == "tasks.board_updating"] == [True, False]
+    assert not any(e["type"] == "tasks.board_updated" for e in heard)
+    assert service.updating(KEY) is False
 
 
 async def test_an_existing_board_is_extended_not_replaced(tmp_path):

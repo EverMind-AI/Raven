@@ -6851,6 +6851,15 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 .desk-tabs button[aria-selected="true"] { background: var(--text); color: var(--ink); }
 .desk-tabs button svg { width: 15px; height: 15px; flex: none; stroke-linecap: round; stroke-linejoin: round; }
 .desk-tabs button .lb { font-weight: 600; }
+/* The Tasks tab while its board is being written: a four-point star in the
+   glyph's box, turning slowly and breathing. It sits where the icon sits, so
+   the tab keeps its width and nothing beside it moves. */
+.desk-tabs .desk-star { width: 15px; height: 15px; flex: none; fill: currentColor;
+  transform-origin: 50% 50%;
+  animation: desk-star-turn 3.2s linear infinite, desk-star-breathe 1.6s ease-in-out infinite; }
+@keyframes desk-star-turn { to { transform: rotate(360deg); } }
+@keyframes desk-star-breathe { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .desk-tabs .desk-star { animation: none; opacity: 1; } }
 .desk-tabs .desk-count { position: static; }
 /* A palette pulled narrow keeps the selected tab's word and hands the other
    two back to their icons, so the strip never wraps. By class, not by

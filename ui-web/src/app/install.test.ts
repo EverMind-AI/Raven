@@ -78,7 +78,7 @@ describe('the tasks seam installSources grows', () => {
     const { set: setTasks } = await import('../features/tasks/store')
     setTasks({
       rows: [row], loaded: true, nodes: {}, tabByPane: {}, nodeVersions: {},
-      board: null, lineage: {}, boardLoaded: false, focus: null, moveOn: null,
+      board: null, lineage: {}, boardLoaded: false, boardUpdating: false, focus: null, moveOn: null,
     })
 
     const found = sources.tasks!.openByNode!('node-9')

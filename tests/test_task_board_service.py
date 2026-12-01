@@ -1,0 +1,69 @@
+"""The Task Board service's in-flight update count and the event it announces."""
+
+from __future__ import annotations
+
+from raven.agent.task_board.service import TaskBoardService
+from raven.session.manager import SessionManager
+
+KEY = "web:alpha"
+
+
+def _service(tmp_path) -> TaskBoardService:
+    return TaskBoardService(SessionManager(tmp_path), now_ms=lambda: 1)
+
+
+async def test_the_first_begin_and_the_last_end_announce(tmp_path):
+    service = _service(tmp_path)
+    heard: list[tuple[str, dict]] = []
+
+    async def sink(conversation: str, event: dict) -> None:
+        heard.append((conversation, event))
+
+    service.set_sink(sink)
+
+    await service.begin_update(KEY)
+    await service.begin_update(KEY)
+    assert service.updating(KEY)
+    assert [e["payload"]["updating"] for _, e in heard] == [True]
+
+    await service.end_update(KEY)
+    assert service.updating(KEY)
+    assert [e["payload"]["updating"] for _, e in heard] == [True]
+
+    await service.end_update(KEY)
+    assert not service.updating(KEY)
+    assert [e["payload"]["updating"] for _, e in heard] == [True, False]
+    assert all(c == KEY for c, _ in heard)
+    assert heard[0][1]["type"] == "tasks.board_updating"
+
+
+async def test_an_end_without_a_begin_announces_nothing(tmp_path):
+    service = _service(tmp_path)
+    heard: list[dict] = []
+
+    async def sink(_conversation: str, event: dict) -> None:
+        heard.append(event)
+
+    service.set_sink(sink)
+    await service.end_update(KEY)
+    assert not service.updating(KEY)
+    assert heard == []
+
+
+async def test_a_sink_that_raises_never_fails_the_update(tmp_path):
+    service = _service(tmp_path)
+
+    async def sink(_conversation: str, _event: dict) -> None:
+        raise RuntimeError("down")
+
+    service.set_sink(sink)
+    await service.begin_update(KEY)
+    await service.end_update(KEY)
+    assert not service.updating(KEY)
+
+
+async def test_no_sink_is_not_a_failure(tmp_path):
+    service = _service(tmp_path)
+    await service.begin_update(KEY)
+    await service.end_update(KEY)
+    assert not service.updating(KEY)

@@ -32,6 +32,7 @@ import type {
   TasksBoardsResult,
   TaskBoardCard,
   TasksBoardUpdatedEvent,
+  TasksBoardUpdatingEvent,
   TasksSetGroupStatusResult,
   TasksIgnoreQuestionResult,
   TranscriptMessage,
@@ -46,6 +47,9 @@ export type {
 
 /* The live event's payload: a conversation's board after a write. */
 export type TasksBoardUpdatedPayload = TasksBoardUpdatedEvent['payload']
+
+/* The live event's payload: a conversation's board update starting or ending. */
+export type TasksBoardUpdatingPayload = TasksBoardUpdatingEvent['payload']
 
 /* The row's own address: a spawn's id and a dag's run id are unique only
    inside their own kind's namespace, so a pane, a seen-mark or a live update
@@ -125,4 +129,5 @@ export interface TasksSource {
   /* One question the reader sets aside; a group asking nothing more goes idle. */
   ignoreQuestion?: (sessionKey: string, groupId: string, stepId: string, question: string) => Promise<TasksIgnoreQuestionResult>
   onBoardUpdated?: (p: TasksBoardUpdatedPayload) => void
+  onBoardUpdating?: (p: TasksBoardUpdatingPayload) => void
 }

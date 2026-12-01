@@ -483,6 +483,9 @@ export function createTasks(env: FixtureEnv): TasksFixture {
       'tasks.board': (p) => ({
         board: boards.get(p.session_key) ?? { version: 1, groups: [], unassigned: [] },
         lineage: {},
+        /* The offline library runs no post-turn update, so nothing is ever queued
+           or running behind this answer. */
+        updating: false,
       }),
       'tasks.boards': (p) => {
         const cards = [...boards.entries()].flatMap(([key, board]) => board.groups.map((g) => cardOf(key, g)))
