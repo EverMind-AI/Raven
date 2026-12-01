@@ -491,10 +491,15 @@ def channels_status():
     """Show channel status."""
     from raven.channels.registry import discover_channel_names
     from raven.config.loader import load_config
-    from raven.gateway.manager import missing_dep_hint, missing_dependency_reasons, needs_channel_sdk_hint
+    from raven.gateway.manager import (
+        missing_dep_hint,
+        missing_dependency_errors,
+        missing_dependency_reason,
+        needs_channel_sdk_hint,
+    )
 
     config = load_config()
-    missing = missing_dependency_reasons(config)
+    missing = missing_dependency_errors(config)
 
     table = Table(title="Channel Status")
     table.add_column("Channel", style="cyan")
@@ -517,7 +522,7 @@ def channels_status():
             "[dim](dependency not installed; the gateway disables these at startup)[/dim]"
         )
         for name in sorted(missing):
-            console.print(f"  {name}: {escape(missing[name])}", soft_wrap=True)
+            console.print(f"  {name}: {escape(missing_dependency_reason(missing[name]))}", soft_wrap=True)
         if needs_channel_sdk_hint(missing.values()):
             console.print(f"  {missing_dep_hint()}")
 

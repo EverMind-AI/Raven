@@ -202,6 +202,35 @@ def test_init_warning_carries_install_hint(monkeypatch, direct_url, platform, ex
     assert expected in warning
 
 
+def test_init_warning_replaces_the_generic_hint_for_a_missing_crypto_backend(monkeypatch):
+    """The umbrella extra installs the SDK, not its crypto backend, so re-running
+    the sync cannot fix this. The warning carries the backend's own remedy."""
+    from loguru import logger
+
+    from raven.channels.adapters.matrix.spec import MISSING_E2EE_BACKEND_REASON, MissingE2eeBackendError
+
+    _patch_direct_url(monkeypatch, _EDITABLE_JSON)
+
+    def boom(config):
+        raise MissingE2eeBackendError(MISSING_E2EE_BACKEND_REASON)
+
+    lines: list[str] = []
+    sink_id = logger.add(lambda m: lines.append(str(m)), level="WARNING")
+    try:
+        _manager(
+            monkeypatch,
+            {"matrix": _spec(boom)},
+            _config({"matrix": SimpleNamespace(enabled=True, allow_from=["*"])}),
+        )
+    finally:
+        logger.remove(sink_id)
+
+    warning = "".join(lines)
+    assert "matrix channel disabled" in warning
+    assert MISSING_E2EE_BACKEND_REASON in warning
+    assert "uv sync --inexact --extra channels" not in warning
+
+
 # ── status / accessors ────────────────────────────────────────────────
 
 
@@ -278,6 +307,67 @@ def test_missing_dependency_channels_probes_with_the_dispensed_view(monkeypatch)
     config = _config({"fake": SimpleNamespace(enabled=True, allow_from=["*"])})
 
     assert missing_dependency_channels(config) == ["fake"]
+
+
+def test_missing_dependency_probe_keeps_every_channel_in_registry_order(monkeypatch):
+    """Two enabled channels that cannot start each keep their own reason.
+
+    The E2EE channel must not swallow the other one's remedy: the generic SDK
+    hint is still owed because a second channel is genuinely missing its SDK,
+    and the order the probe answers in is the registry's, not sorted alphabetically.
+    """
+    from raven.channels.adapters.matrix.spec import MISSING_E2EE_BACKEND_REASON, MissingE2eeBackendError
+    from raven.gateway.manager import missing_dependency_channels, missing_dependency_errors, missing_dependency_reasons
+
+    def no_crypto(config):
+        raise MissingE2eeBackendError(MISSING_E2EE_BACKEND_REASON)
+
+    def no_sdk(config):
+        raise ImportError("No module named 'telegram'")
+
+    monkeypatch.setattr(
+        "raven.channels.registry.discover_specs",
+        lambda: {"zeta": _spec(no_crypto), "alpha": _spec(no_sdk)},
+    )
+    config = _config(
+        {
+            "zeta": SimpleNamespace(enabled=True, allow_from=["*"]),
+            "alpha": SimpleNamespace(enabled=True, allow_from=["*"]),
+        }
+    )
+
+    reasons = missing_dependency_reasons(config)
+    assert list(reasons) == ["zeta", "alpha"], "registry order, not sorted()"
+    assert list(missing_dependency_channels(config)) == ["zeta", "alpha"]
+    assert reasons["zeta"] == MISSING_E2EE_BACKEND_REASON
+    assert "telegram" in reasons["alpha"]
+
+    from raven.gateway.manager import needs_channel_sdk_hint
+
+    assert needs_channel_sdk_hint(missing_dependency_errors(config).values()) is True
+
+
+def test_sdk_hint_judges_the_error_type_not_the_message(monkeypatch):
+    """A rewording of the E2EE remedy must not turn the generic hint back on."""
+    from raven.channels.adapters.matrix.spec import MissingE2eeBackendError
+    from raven.gateway.manager import needs_channel_sdk_hint
+
+    assert needs_channel_sdk_hint([ImportError("No module named 'telegram'")]) is True
+    assert needs_channel_sdk_hint([MissingE2eeBackendError("some other wording")]) is False
+
+
+def test_missing_dependency_reason_has_a_placeholder_for_an_empty_message(monkeypatch):
+    """``str(ImportError())`` is "", which renders a bare ``channel:`` line."""
+
+    def silent(config):
+        raise ImportError()
+
+    monkeypatch.setattr("raven.channels.registry.discover_specs", lambda: {"fake": _spec(silent)})
+    config = _config({"fake": SimpleNamespace(enabled=True, allow_from=["*"])})
+
+    from raven.gateway.manager import missing_dependency_reasons
+
+    assert missing_dependency_reasons(config) == {"fake": "(no detail)"}
 
 
 # ── start_one / stop_one (a channel enabled while the gateway runs) ────
@@ -421,6 +511,37 @@ async def test_start_one_answers_rather_than_raising_for_every_refusal(monkeypat
     assert await mgr.start_one("deny") == "deny_all"
     assert mgr.enabled_channels == []
     assert await mgr.stop_one("fake") == "absent"
+
+
+@pytest.mark.asyncio
+async def test_hot_start_warning_replaces_the_generic_hint_for_a_missing_crypto_backend(monkeypatch):
+    """The switch pressed in the app reaches the same warning path as launch."""
+    from loguru import logger
+
+    from raven.channels.adapters.matrix.spec import MISSING_E2EE_BACKEND_REASON, MissingE2eeBackendError
+
+    def no_crypto(config):
+        raise MissingE2eeBackendError(MISSING_E2EE_BACKEND_REASON)
+
+    mgr = _hot(
+        monkeypatch,
+        {"matrix": _spec(no_crypto)},
+        _config({"matrix": SimpleNamespace(enabled=False, allow_from=["*"])}),
+        _config({"matrix": SimpleNamespace(enabled=True, allow_from=["*"])}),
+    )
+    _patch_direct_url(monkeypatch, _EDITABLE_JSON)
+
+    lines: list[str] = []
+    sink_id = logger.add(lambda m: lines.append(str(m)), level="WARNING")
+    try:
+        assert await mgr.start_one("matrix") == "missing_dep"
+    finally:
+        logger.remove(sink_id)
+
+    warning = "".join(lines)
+    assert "matrix channel not started" in warning
+    assert MISSING_E2EE_BACKEND_REASON in warning
+    assert "uv sync --inexact --extra channels" not in warning
 
 
 @pytest.mark.asyncio

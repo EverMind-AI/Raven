@@ -7,8 +7,13 @@ from raven.channels.contract import Capabilities, ChannelSpec
 
 MISSING_E2EE_BACKEND_REASON = (
     "end-to-end encryption is on but matrix-nio[e2e] is not installed; "
-    "install it, or set e2eeEnabled to false to send unencrypted"
+    "install matrix-nio[e2e] (pip install 'matrix-nio[e2e]'), "
+    "or set e2eeEnabled to false to send unencrypted"
 )
+
+
+class MissingE2eeBackendError(ImportError):
+    """The installed matrix-nio carries no crypto backend, so E2EE cannot start."""
 
 
 def _make(config):
@@ -20,7 +25,7 @@ def _make(config):
     # matrix-nio only raises for this once the client is built in start(), and
     # as an ImportWarning, which the missing-dependency probe cannot see.
     if channel.config.e2ee_enabled and not ENCRYPTION_ENABLED:
-        raise ImportError(MISSING_E2EE_BACKEND_REASON)
+        raise MissingE2eeBackendError(MISSING_E2EE_BACKEND_REASON)
     return channel
 
 

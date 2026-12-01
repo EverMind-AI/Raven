@@ -11805,6 +11805,10 @@
       "en": "Sign-in didn't finish. Open to scan again.",
       "zh": "登录没成功，点开重新扫码"
     },
+    "gui.conn.line_cannot_start": {
+      "en": "A dependency is missing, so it can't start. Open for the fix.",
+      "zh": "缺少依赖，无法启动，点开查看解决方法"
+    },
     "gui.conn.st_bad": {
       "en": "Couldn't connect",
       "zh": "没能连上"

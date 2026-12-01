@@ -344,6 +344,18 @@ def test_probe_reports_e2ee_without_crypto_backend(monkeypatch):
     assert "matrix-nio[e2e]" in reasons["matrix"]
 
 
+def test_probe_reports_missing_e2ee_as_its_own_error_type(monkeypatch):
+    """The remedy surface discriminates by type, so the probe has to hand one on."""
+    from raven.channels.adapters.matrix.spec import MissingE2eeBackendError
+    from raven.gateway.manager import missing_dependency_errors
+
+    monkeypatch.setattr("nio.crypto.ENCRYPTION_ENABLED", False)
+
+    errors = missing_dependency_errors(_matrix_config(monkeypatch))
+
+    assert isinstance(errors["matrix"], MissingE2eeBackendError)
+
+
 @pytest.mark.parametrize(("backend", "e2ee"), [(True, True), (False, False)])
 def test_probe_is_quiet_when_matrix_can_start(monkeypatch, backend, e2ee):
     monkeypatch.setattr("nio.crypto.ENCRYPTION_ENABLED", backend)

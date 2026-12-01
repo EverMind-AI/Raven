@@ -586,6 +586,14 @@ export interface ChannelStatusRow {
    * Why the channel's field list could not be read, when it could not.
    */
   error?: string;
+  /**
+   * Whether an enabled channel cannot start because its dependency is missing. The probe builds it the way the gateway does, so false covers both a channel that can start and one whose build failed for a reason other than a missing dependency.
+   */
+  cannot_start?: boolean;
+  /**
+   * Why it cannot start, when it cannot, with the remedy in the probe's own words.
+   */
+  cannot_start_reason?: string;
 }
 export interface DeckTemplateRow {
   /**

@@ -14091,6 +14091,14 @@
           "error": {
             "description": "Why the channel's field list could not be read, when it could not.",
             "type": "string"
+          },
+          "cannot_start": {
+            "description": "Whether an enabled channel cannot start because its dependency is missing. The probe builds it the way the gateway does, so false covers both a channel that can start and one whose build failed for a reason other than a missing dependency.",
+            "type": "boolean"
+          },
+          "cannot_start_reason": {
+            "description": "Why it cannot start, when it cannot, with the remedy in the probe's own words.",
+            "type": "string"
           }
         },
         "required": [

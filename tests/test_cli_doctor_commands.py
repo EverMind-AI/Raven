@@ -1602,5 +1602,6 @@ def test_doctor_uses_the_matching_channel_dependency_remedy(tmp_config, monkeypa
 
     doctor_commands._render_human_output(report)
     output = capsys.readouterr().out
+    assert "Cannot start: matrix" in output, "doctor uses the status table's wording, not a second one"
     assert f"matrix: {reason}" in output
     assert (missing_dep_hint() in output) is missing_sdk
