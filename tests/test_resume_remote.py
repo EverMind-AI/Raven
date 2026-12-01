@@ -157,6 +157,50 @@ async def test_pickup_finishes_the_matching_direct_chat_without_touching_other_r
     assert manager.finalized == []
 
 
+async def test_a_spawn_run_and_unreadable_direct_metadata_fall_back_to_the_spawn_record(tmp_path, monkeypatch):
+    session_dir = tmp_path / "s1"
+    manager = _Manager(_backend(), session_dir)
+    monkeypatch.setattr(resume_remote, "get_registry", lambda: _Registry())
+    direct = DirectChatRecord.open(session_dir, agent="stub@box", handle="t1", task_id="direct1", task="hello")
+    spawn = _open_record(session_dir)
+    (direct.dir / "meta.json").write_text("not json", encoding="utf-8")
+    (direct.dir / "prompt.md").unlink()
+    run = _run(task_id="direct1")
+    monkeypatch.setattr(remote_runs, "pending", lambda: [])
+
+    assert await resume_remote._conclude(manager, run, "ok", "pong")
+    assert json.loads(spawn.file("meta.json").read_text())["status"] == "completed"
+    assert manager.finalized == ["n1"]
+
+
+async def test_direct_record_lookup_ignores_incomplete_metadata_and_matches_the_dispatch(tmp_path):
+    from raven.agent.subagent.direct_chat import direct_root
+
+    session_dir = tmp_path / "s1"
+    direct = DirectChatRecord.open(session_dir, agent="stub@box", handle="t1", task_id="direct1", task="hello")
+    root = direct_root(session_dir, "stub@box", "t1")
+    wrong = root / "20000101T000000000000Z-wrong"
+    wrong.mkdir()
+    (wrong / "meta.json").write_text(
+        json.dumps({"agent": "other", "handle": "t1", "status": "running"}), encoding="utf-8"
+    )
+    run = _run(task_id="direct1")
+    run.task_id = ""
+    assert resume_remote._direct_record(session_dir, run) == (None, False)
+    run.task_id = "direct1"
+    found, matched = resume_remote._direct_record(session_dir, run)
+    assert matched and found is not None and found.dir == direct.dir
+
+    (direct.dir / "meta.json").unlink()
+    assert resume_remote._direct_record(session_dir, run) == (None, False)
+    (direct.dir / "meta.json").write_text(
+        json.dumps({"agent": "stub@box", "handle": "t1", "status": "running"}), encoding="utf-8"
+    )
+    (direct.dir / "prompt.md").unlink()
+    found, matched = resume_remote._direct_record(session_dir, run)
+    assert matched and found is not None and found.task == ""
+
+
 async def test_a_picked_up_reply_finishes_the_dispatch_s_record_and_is_announced_to_its_conversation(
     tmp_path, monkeypatch
 ):
