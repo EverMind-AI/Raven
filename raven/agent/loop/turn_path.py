@@ -1308,6 +1308,12 @@ class TurnPathMixin:
         # longest, so it is sized to the room beside it like any other call.
         if reply_room := self._reply_room(synth_messages, None, model):
             effort_kwargs["max_tokens"] = reply_room
+            if (
+                reply_room <= 8_192
+                and isinstance(reasoning_effort, str)
+                and reasoning_effort.strip().lower() in {"medium", "high", "xhigh", "max"}
+            ):
+                effort_kwargs["reasoning_effort"] = "low"
         if synthesis_policy is not None:
             if synthesis_policy.reasoning_effort is not None:
                 effort_kwargs["reasoning_effort"] = synthesis_policy.reasoning_effort
@@ -1316,16 +1322,43 @@ class TurnPathMixin:
                     reply_room or synthesis_policy.max_tokens, synthesis_policy.max_tokens
                 )
 
-            async def _call(rows: list[dict]) -> str:
-                with _llm_purpose("main"):
-                    response = await self.provider.chat_with_retry(
+        async def _invoke(rows: list[dict], call_kwargs: dict[str, Any], *, stream: bool) -> LLMResponse:
+            with _llm_purpose("main"):
+                if stream:
+                    return await self._llm_call_stream(
                         messages=rows,
                         tools=None,
                         model=model,
-                        fallback_models=fallback_models,
-                        **effort_kwargs,
+                        on_token_delta=on_token_delta,
+                        on_reasoning_delta=on_reasoning_delta,
+                        **call_kwargs,
                     )
-                return (self._strip_think(response.content) or "") if response.finish_reason != "error" else ""
+                return await self.provider.chat_with_retry(
+                    messages=rows,
+                    tools=None,
+                    model=model,
+                    fallback_models=fallback_models,
+                    **call_kwargs,
+                )
+
+        async def _call_with_length_retry(rows: list[dict], *, stream: bool) -> tuple[LLMResponse, str]:
+            response = await _invoke(rows, effort_kwargs, stream=stream)
+            text = (self._strip_think(response.content) or "") if response.finish_reason != "error" else ""
+            if not text and response.finish_reason == "length" and effort_kwargs.get("reasoning_effort"):
+                logger.warning(
+                    "Early-exit synthesis hit length with no visible text (reasoning_effort={}); retrying without reasoning_effort",
+                    effort_kwargs["reasoning_effort"],
+                )
+                retry_kwargs = {**effort_kwargs, "reasoning_effort": None}
+                response = await _invoke(rows, retry_kwargs, stream=stream)
+                text = (self._strip_think(response.content) or "") if response.finish_reason != "error" else ""
+            return response, text
+
+        if synthesis_policy is not None:
+
+            async def _call(rows: list[dict]) -> str:
+                _, result_text = await _call_with_length_retry(rows, stream=False)
+                return result_text
 
             try:
                 text = await _call(synth_messages)
@@ -1360,26 +1393,10 @@ class TurnPathMixin:
                 await on_token_delta(text)
             return text
         try:
-            if on_token_delta is not None or on_reasoning_delta is not None:
-                with _llm_purpose("main"):
-                    response = await self._llm_call_stream(
-                        messages=synth_messages,
-                        tools=None,
-                        model=model,
-                        on_token_delta=on_token_delta,
-                        on_reasoning_delta=on_reasoning_delta,
-                        **effort_kwargs,
-                    )
-            else:
-                with _llm_purpose("main"):
-                    response = await self.provider.chat_with_retry(
-                        messages=synth_messages,
-                        tools=None,
-                        model=model,
-                        fallback_models=fallback_models,
-                        **effort_kwargs,
-                    )
-            text = self._strip_think(response.content)
+            response, text = await _call_with_length_retry(
+                synth_messages,
+                stream=on_token_delta is not None or on_reasoning_delta is not None,
+            )
             if response.finish_reason != "error" and text:
                 return text
             logger.warning(
