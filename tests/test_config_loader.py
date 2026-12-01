@@ -6,6 +6,7 @@ configs, plus the default-config fallback path.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -1499,7 +1500,21 @@ def _pi_install(prefix: Path, version: str | None) -> str:
         cli = package / "dist" / "cli.js"
         cli.write_text("#!/usr/bin/env node\n")
         cli.chmod(0o755)
-        (bin_dir / "pi").symlink_to(os.path.relpath(cli, bin_dir))
+        try:
+            (bin_dir / "pi").symlink_to(os.path.relpath(cli, bin_dir))
+        except OSError:
+            # A non-elevated Windows account has no symlink privilege; npm's own
+            # layout there is a shim in bin beside a per-prefix node_modules,
+            # which the version read checks the same way.
+            shim_package = bin_dir / "node_modules" / _PI_PACKAGE
+            shim_package.mkdir(parents=True)
+            (shim_package / "package.json").write_text(
+                json.dumps({"name": _PI_PACKAGE, "version": version}), encoding="utf-8"
+            )
+            shim = bin_dir / "pi"
+            shim.write_text("#!/bin/sh\n", encoding="utf-8")
+            shim.chmod(0o755)
+            (bin_dir / "pi.cmd").write_text("@echo off\n", encoding="utf-8")
     return str(bin_dir)
 
 
@@ -1519,15 +1534,15 @@ _SECOND_RETIRED = (
 )
 
 
-def test_rows_on_a_retired_shim_pin_follow_their_preset_in_the_file(tmp_path: Path) -> None:
+def test_rows_on_a_retired_shim_pin_follow_their_floor_in_the_file(tmp_path: Path) -> None:
     """The shim pin decides which models the agent can reach -- codex-acp 1.1.14
     bundles a codex whose ``model/list`` stops at GPT-5.6, claude-agent-acp 0.66.0
     offers no Fable 5.1 -- and ``subagents.add`` copies the preset's command into
     the row, so a bumped pin reached new rows only. A config stamped 10 (the
-    literal a shipped build wrote) has each such row carried to the command its
-    preset ships now, in the file itself, and hears about each once; the rest of
+    literal a shipped build wrote) has each such row carried to the build its
+    floor moves to, in the file itself, and hears about each once; the rest of
     every row is left as it was."""
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
+    from raven.config import loader
 
     p = tmp_path / "config.json"
     rows = [_codex_row(_RETIRED_CODEX, description="Mine.", model="gpt-5.6-sol"), _claude_row(_RETIRED_CLAUDE[0])]
@@ -1537,8 +1552,8 @@ def test_rows_on_a_retired_shim_pin_follow_their_preset_in_the_file(tmp_path: Pa
     drain_migration_notices()
     cfg = load_config(p)
 
-    codex = THIRD_PARTY_SUBAGENT_PRESETS["codex"]["command"]
-    claude = THIRD_PARTY_SUBAGENT_PRESETS["claude_code"]["command"]
+    codex = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
+    claude = loader._SHIM_MIGRATION_COMMANDS[21]["claude_code"]
     assert [a.command for a in cfg.subagents.agents] == [codex, claude]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [
         _codex_row(codex, description="Mine.", model="gpt-5.6-sol"),
@@ -1566,11 +1581,10 @@ def test_the_shim_pin_migration_moves_only_a_stock_command_under_its_preset() ->
     The floors are literals, for the reason
     test_the_retired_deep_research_section_goes_and_its_disabled_entry_stays gives.
     """
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
     from raven.config import loader
 
-    current = THIRD_PARTY_SUBAGENT_PRESETS["codex"]["command"]
-    claude = THIRD_PARTY_SUBAGENT_PRESETS["claude_code"]["command"]
+    current = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
+    claude = loader._SHIM_MIGRATION_COMMANDS[21]["claude_code"]
     kept = [
         _codex_row("npx -y @agentclientprotocol/codex-acp@1.1.13", name="Codex-older"),
         _codex_row(_RETIRED_CODEX + " --debug", name="Codex-flagged"),
@@ -1606,17 +1620,15 @@ def test_the_shim_pin_migration_moves_only_a_stock_command_under_its_preset() ->
     assert loader.drain_migration_notices() == []
 
 
-def test_the_retired_pin_table_leads_to_the_command_its_preset_ships_now() -> None:
-    """The migration spells the preset's command rather than importing it --
+def test_the_shim_command_table_spells_the_command_each_preset_ships() -> None:
+    """The preset table and ``_SHIM_COMMANDS`` spell the same command twice --
     config does not reach up into the agent package, for the reason
     ``raven.config.agent_names`` gives -- so the two spellings are pinned equal
-    here. A pin bumped without this table would strand every row already
-    configured on the pin before it, which is how the codex rows came to keep a
-    menu that stopped at GPT-5.6.
-
-    The table is not a history of every pin: an entry needs the new build
-    measured reopening the old one's sessions, the property the migration rests
-    on, so a pin that moves without that measurement stays out of it."""
+    here. The floors have their own destinations (``_SHIM_MIGRATION_COMMANDS``),
+    frozen so a pin bump does not carry their rows onto an unmeasured build; a
+    floor's destination is not one of the pins that floor retires, so no floor
+    re-moves a row it just wrote. A later floor may retire a build an earlier
+    floor wrote, and then the row chains forward to the later destination."""
     from raven.agent.subagent.presets import SHIM_LAUNCHED_PRESETS, THIRD_PARTY_SUBAGENT_PRESETS
     from raven.config import loader
 
@@ -1624,30 +1636,194 @@ def test_the_retired_pin_table_leads_to_the_command_its_preset_ships_now() -> No
     for preset, current in loader._SHIM_COMMANDS.items():
         assert preset in SHIM_LAUNCHED_PRESETS, f"{preset} is not a shim: its row runs the user's own install"
         assert current == THIRD_PARTY_SUBAGENT_PRESETS[preset]["command"], (
-            f"the {preset} pin moved to {THIRD_PARTY_SUBAGENT_PRESETS[preset]['command']!r} without its "
-            f"migration: rows configured on {current!r} would keep it. Retire that command under a new "
-            "floor and point the preset's entry here at the new one."
+            f"the {preset} preset ships {THIRD_PARTY_SUBAGENT_PRESETS[preset]['command']!r}, but "
+            f"_SHIM_COMMANDS says {current!r}. `subagents.add` copies the preset; the pin watch and the "
+            "probe read this table, so the two must spell the same command."
         )
     for floor, retired in loader._RETIRED_SHIM_COMMANDS.items():
         for preset, commands in retired.items():
             assert preset in loader._SHIM_COMMANDS, (floor, preset)
+            assert preset in loader._SHIM_MIGRATION_COMMANDS[floor], (floor, preset)
             assert commands and loader._SHIM_COMMANDS[preset] not in commands, (floor, preset)
+            assert loader._SHIM_MIGRATION_COMMANDS[floor][preset] not in commands, (floor, preset)
 
 
-def test_a_config_past_the_first_pin_floor_moves_only_the_pins_the_next_floor_retired(tmp_path: Path) -> None:
-    """A config through floor 11 has had its rows moved once. A later floor moves
-    the pins it retired itself and no others: an older stock pin on such a config is
-    one its owner put back after the first move, which the watermark exists to let
-    stand. A config already at the new floor keeps even its stock row.
+def test_every_retired_pin_floor_moves_only_to_a_build_measured_reopening_that_row(tmp_path: Path) -> None:
+    """A floor carries rows from several pins, and its destination is its own
+    (``_SHIM_MIGRATION_COMMANDS``), not the preset's current pin.
+    ``_SHIM_REOPENS_MEASURED`` records each measured ``destination -> source``
+    edge; the final destination the migration writes must have a direct edge
+    from the exact source, so a source measured only against an intermediate
+    build fails instead of shipping."""
+    from raven.config import loader
+
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    rows = {"claude_code": _claude_row, "codex": _codex_row, "pi": _pi_row}
+    for floor, retired in loader._RETIRED_SHIM_COMMANDS.items():
+        for preset, sources in retired.items():
+            for source in sorted(sources):
+                data = {"subagents": {"agents": [rows[preset](source)]}}
+                loader._migrate_config(data, from_version=floor - 1)
+                destination = data["subagents"]["agents"][0]["command"]
+                measured = loader._SHIM_REOPENS_MEASURED.get(destination, frozenset())
+                assert source in measured, (
+                    f"floor {floor}'s {preset} row on {source!r} moves to {destination!r}, which no "
+                    "measurement records reopening that exact source. Measure the destination on one of "
+                    "those rows and add the edge to _SHIM_REOPENS_MEASURED before shipping the floor."
+                )
+
+
+# A floor may carry a source an earlier floor retired only where the earlier
+# floor's move was conditional on the local agent: floor 15 could leave
+# pi-acp 0.0.33 in place beside a pi too old to move, and floor 21 reads the pi
+# again, so the row moves once the pi is upgraded.
+_REPEATED_BY_A_LATER_FLOOR = {("pi", "npx -y pi-acp@0.0.33")}
+
+
+def test_a_floor_carries_only_the_pins_no_earlier_floor_carried() -> None:
+    """A floor carries the pins it retired itself. A config that already passed
+    an earlier floor had those moved once, so a pin still on such a config is
+    one its owner put back, and a later floor must leave it alone: a floor
+    carrying a pin an earlier floor retired would move that row a second time,
+    and the owner never asked for it.
+    """
+    from raven.config import loader
+
+    floors = sorted(loader._RETIRED_SHIM_COMMANDS)
+    for earlier, later in itertools.combinations(floors, 2):
+        for preset, retired in loader._RETIRED_SHIM_COMMANDS[later].items():
+            repeated = retired & loader._RETIRED_SHIM_COMMANDS[earlier].get(preset, frozenset())
+            allowed = {command for other, command in _REPEATED_BY_A_LATER_FLOOR if other == preset}
+            assert repeated <= allowed, (
+                f"floor {later} carries {sorted(repeated)} for {preset}, which floor {earlier} already "
+                "carried: a config past that floor had those rows moved once, and the pin on it now is "
+                "one its owner put back."
+            )
+
+
+def test_the_shipped_adapter_pin_is_a_measured_reopen_destination() -> None:
+    """A preset whose floor retires a pin ships a build that took over those
+    rows, and a row keeps its session only if that build opens it: the ledger
+    records the measured edges, so the shipped build must be one of them.
+    """
+    from raven.config import loader
+
+    for preset, shipped in loader._SHIM_COMMANDS.items():
+        if not any(preset in retired for retired in loader._RETIRED_SHIM_COMMANDS.values()):
+            continue
+        assert shipped in loader._SHIM_REOPENS_MEASURED, (
+            f"the {preset} preset ships {shipped!r}, which no measurement records as opening a session an "
+            "older build wrote; measure it and add the edge to _SHIM_REOPENS_MEASURED before shipping it."
+        )
+
+
+def test_the_newest_floor_moves_each_retired_pin_onto_a_measured_destination() -> None:
+    """A floor moves a row onto a build measured reopening the sessions that
+    pin wrote, and the measurement is of that pair: a floor whose destination
+    only reaches a retired pin through a chain moves a row onto a build nobody
+    opened that pin's sessions with.
+    """
+    from raven.config import loader
+
+    newest = max(loader._RETIRED_SHIM_COMMANDS)
+    for preset, retired in loader._RETIRED_SHIM_COMMANDS[newest].items():
+        destination = loader._SHIM_MIGRATION_COMMANDS[newest][preset]
+        measured = loader._SHIM_REOPENS_MEASURED.get(destination, frozenset())
+        assert retired <= measured, (
+            f"floor {newest} moves a {preset} row on {sorted(retired - measured)} onto {destination!r}, which "
+            "no measurement records as opening a session that pin wrote; measure the pair and add the edge "
+            "to _SHIM_REOPENS_MEASURED before shipping the floor."
+        )
+
+
+def test_every_edge_into_a_shipped_build_carries_the_measurement_it_rests_on() -> None:
+    """The ledger says which pairs hold; the measurements say what was run.
+
+    Every edge into a build the presets ship carries the day and the way it
+    was measured, so the next bump reads a dated claim instead of a comment,
+    and an edge that arrives without one fails here. The edges into the builds
+    the earlier floors shipped with carry none: those floors measured them
+    when they shipped.
+    """
+    import re
+
+    from raven.config import loader
+
+    shipped = set(loader._SHIM_COMMANDS.values())
+    for destination, sources in loader._SHIM_REOPENS_MEASURED.items():
+        if destination not in shipped:
+            continue
+        for source in sources:
+            record = loader._SHIM_REOPEN_MEASUREMENTS.get((destination, source))
+            assert record is not None, (
+                f"the edge {source!r} -> {destination!r} is in the ledger with no record of the "
+                "measurement behind it; add it to _SHIM_REOPEN_MEASUREMENTS before shipping the floor."
+            )
+            day, method = record
+            assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", day), (destination, source, day)
+            assert method, (destination, source)
+    for destination, source in loader._SHIM_REOPEN_MEASUREMENTS:
+        assert source in loader._SHIM_REOPENS_MEASURED.get(destination, frozenset()), (destination, source)
+
+
+def test_the_new_floor_moves_the_pins_this_bump_replaces(tmp_path: Path) -> None:
+    """Floor 21 retires the three pins this bump replaces, so a config stamped
+    at the previous generation upgrades its rows on the next load. Each
+    destination was measured reopening a session the old build wrote
+    (``_SHIM_REOPENS_MEASURED``)."""
+    from raven.config import loader
+
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    data = {
+        "subagents": {
+            "agents": [
+                _claude_row("npx -y @agentclientprotocol/claude-agent-acp@0.108.0"),
+                _codex_row("npx -y @agentclientprotocol/codex-acp@2.7.0"),
+                _pi_row("npx -y pi-acp@0.0.34"),
+            ]
+        }
+    }
+    loader._migration_notices.clear()
+
+    loader._migrate_config(data, from_version=20)
+
+    assert [row["command"] for row in data["subagents"]["agents"]] == [
+        "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
+        "npx -y @agentclientprotocol/codex-acp@2.12.1",
+        "npx -y pi-acp@0.0.35",
+    ]
+    assert len(loader.drain_migration_notices()) == 3
+
+
+def test_the_new_floor_finishes_a_pi_row_floor_fifteen_kept(tmp_path: Path) -> None:
+    """Floor 15 could leave a pi-acp 0.0.33 row on its pin beside a pi too old
+    to move. Floor 21 retires that pin too and moves it only beside a pi at the
+    floor now, so an upgraded pi completes the move the earlier floor deferred."""
+    from raven.config import loader
+
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    data = {"subagents": {"agents": [_pi_row("npx -y pi-acp@0.0.33")]}}
+    loader._migration_notices.clear()
+
+    loader._migrate_config(data, from_version=20)
+
+    assert data == {"subagents": {"agents": [_pi_row("npx -y pi-acp@0.0.35")]}}
+
+
+def test_a_config_past_the_first_pin_floor_moves_the_pins_later_floors_retired(tmp_path: Path) -> None:
+    """A config through floor 11 has had its rows moved once. Later floors move
+    the pins they retired themselves and no others: an older stock pin on such a
+    config is one its owner put back after the first move, which the watermark
+    exists to let stand. A config already at floor 15 keeps a stock row the later
+    floors do not retire.
 
     The floors are literals, for the reason
     test_the_retired_deep_research_section_goes_and_its_disabled_entry_stays gives.
     """
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
     from raven.config import loader
 
     _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
-    claude, codex, pi = (THIRD_PARTY_SUBAGENT_PRESETS[key]["command"] for key in ("claude_code", "codex", "pi"))
+    claude, codex, pi = (loader._SHIM_MIGRATION_COMMANDS[21][key] for key in ("claude_code", "codex", "pi"))
     put_back = _claude_row(_RETIRED_CLAUDE[1], name="Claude-put-back")
     loader._migration_notices.clear()
     data = {
@@ -1669,9 +1845,9 @@ def test_a_config_past_the_first_pin_floor_moves_only_the_pins_the_next_floor_re
         "Migrated: subagents.agents[Pi",
     ]
 
-    at_floor = {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}}
+    at_floor = {"subagents": {"agents": [_claude_row(_SECOND_RETIRED[0])]}}
     loader._migrate_config(at_floor, from_version=15)
-    assert at_floor == {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}}
+    assert at_floor == {"subagents": {"agents": [_claude_row(_SECOND_RETIRED[0])]}}
     assert loader.drain_migration_notices() == []
 
 
@@ -1683,19 +1859,18 @@ _THIRD_RETIRED = (
 )
 
 
-def test_a_config_past_the_second_pin_floor_moves_only_the_pins_the_third_floor_retired(tmp_path: Path) -> None:
+def test_a_config_past_the_second_pin_floor_moves_the_pins_later_floors_retired(tmp_path: Path) -> None:
     """The pins moved again for the reasons the table gives -- codex-acp 2.2.2's
     bundled codex 0.160.1 sits below 0.166.0, where the catalogue starts offering
     gpt-6.2 -- and a config already past floor 15 keeps an older stock pin its
-    owner put back. A config at the floor keeps even its stock row.
+    owner put back. A config at floor 19 keeps even its stock row.
 
     The floors are literals, for the reason
     test_the_retired_deep_research_section_goes_and_its_disabled_entry_stays gives.
     """
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
     from raven.config import loader
 
-    claude, codex = (THIRD_PARTY_SUBAGENT_PRESETS[key]["command"] for key in ("claude_code", "codex"))
+    claude, codex = (loader._SHIM_MIGRATION_COMMANDS[21][key] for key in ("claude_code", "codex"))
     put_back = _codex_row(_SECOND_RETIRED[1], name="Codex-put-back")
     loader._migration_notices.clear()
     data = {
@@ -1722,11 +1897,12 @@ def test_a_config_past_the_second_pin_floor_moves_only_the_pins_the_third_floor_
 
 
 def test_a_pi_row_stays_on_the_adapter_its_pi_can_answer(tmp_path: Path) -> None:
-    """pi-acp 0.0.34 asks pi for its model's thinking levels as a session opens, which a
-    pi older than 0.81.0 refuses as an unknown command, so no session opens (measured
-    2026-10-23 on pi 0.80.10). Moved over such a pi, a working row would stop working:
-    it stays on the build that works with it, and its owner is told what to upgrade."""
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS, upgrade_hint_for
+    """pi-acp 0.0.35 keeps the ask 0.0.34 made: it wants pi's model thinking
+    levels as a session opens, which a pi older than 0.81.0 refuses as an unknown
+    command, so no session opens (measured 2026-10-23 on pi 0.80.10). Moved over
+    such a pi, a working row would stop working: it stays on the build that works
+    with it, and its owner is told what to upgrade."""
+    from raven.agent.subagent.presets import upgrade_hint_for
     from raven.config import loader
 
     _launches_run_on(_pi_install(tmp_path / "pi", "0.80.10"))
@@ -1740,7 +1916,7 @@ def test_a_pi_row_stays_on_the_adapter_its_pi_can_answer(tmp_path: Path) -> None
     assert notice.startswith(f"Kept: subagents.agents[Pi] still launches `{_SECOND_RETIRED[2]}`")
     assert "pi 0.80.10" in notice
     assert f"`{upgrade_hint_for(SimpleNamespace(preset='pi'))}`" in notice
-    assert f"`{THIRD_PARTY_SUBAGENT_PRESETS['pi']['command']}`" in notice
+    assert f"`{loader._SHIM_MIGRATION_COMMANDS[15]['pi']}`" in notice
 
 
 @pytest.mark.parametrize("where", ["no pi on the launch PATH", "a pi npm did not install", "on a machine"])
@@ -1778,7 +1954,6 @@ def test_a_pi_row_whose_pi_cannot_be_read_stays_where_it_works(tmp_path: Path, w
 
 def test_a_pi_installed_beside_an_npm_shim_is_read_too(tmp_path: Path) -> None:
     """npm on Windows writes `pi.cmd` beside `node_modules` rather than linking into the package."""
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
     from raven.config import loader
 
     prefix = tmp_path / "npm"
@@ -1788,9 +1963,34 @@ def test_a_pi_installed_beside_an_npm_shim_is_read_too(tmp_path: Path) -> None:
     shim = prefix / "pi"
     shim.write_text("#!/bin/sh\n")
     shim.chmod(0o755)
+    # which() matches only PATHEXT names on Windows, so the cmd shim npm writes
+    # is what makes the install visible there; POSIX reads the extensionless one.
+    (prefix / "pi.cmd").write_text("@echo off\n")
     _launches_run_on(str(prefix))
     data = {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}}
 
+    loader._migrate_config(data, from_version=14)
+
+    assert data == {"subagents": {"agents": [_pi_row(loader._SHIM_MIGRATION_COMMANDS[15]["pi"])]}}
+
+
+def test_a_pi_install_is_still_read_where_a_symlink_needs_a_privilege(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A non-elevated Windows account has no ``SeCreateSymbolicLinkPrivilege``, so
+    the npm-style link raises ``OSError`` (WinError 1314) at setup. The helper
+    then lays out the shim npm writes on Windows instead, and the read the
+    migration makes of it must come out the same."""
+    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
+    from raven.config import loader
+
+    def denied(self: Path, target: object, *args: object, **kwargs: object) -> None:
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "symlink_to", denied)
+
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+    data = {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}}
     loader._migrate_config(data, from_version=14)
 
     assert data == {"subagents": {"agents": [_pi_row(THIRD_PARTY_SUBAGENT_PRESETS["pi"]["command"])]}}
@@ -1805,7 +2005,6 @@ def test_the_pi_read_is_the_one_a_launch_runs_not_ravens_own(
     """A launch runs on the login shell's PATH, not on raven's. Read off raven's, with the
     login shell's pi at 0.80.10 and raven's at 0.82.3, the row moved beside the pi that
     refuses it; the other way round it stayed, told to upgrade a pi already new."""
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
     from raven.config import loader
 
     monkeypatch.setenv("PATH", _pi_install(tmp_path / "ravens", ravens_own))
@@ -1814,13 +2013,12 @@ def test_the_pi_read_is_the_one_a_launch_runs_not_ravens_own(
 
     loader._migrate_config(data, from_version=14)
 
-    expected = THIRD_PARTY_SUBAGENT_PRESETS["pi"]["command"] if moves else _SECOND_RETIRED[2]
+    expected = loader._SHIM_MIGRATION_COMMANDS[15]["pi"] if moves else _SECOND_RETIRED[2]
     assert data == {"subagents": {"agents": [_pi_row(expected)]}}
 
 
 def test_a_row_that_sets_its_own_path_is_read_on_it(tmp_path: Path) -> None:
     """A launch lays the row's own env over the login shell's, so its PATH is the one that runs."""
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
     from raven.config import loader
 
     _launches_run_on(_pi_install(tmp_path / "login", "0.80.10"))
@@ -1829,7 +2027,7 @@ def test_a_row_that_sets_its_own_path_is_read_on_it(tmp_path: Path) -> None:
 
     loader._migrate_config(data, from_version=14)
 
-    assert data == {"subagents": {"agents": [_pi_row(THIRD_PARTY_SUBAGENT_PRESETS["pi"]["command"], env=own)]}}
+    assert data == {"subagents": {"agents": [_pi_row(loader._SHIM_MIGRATION_COMMANDS[15]["pi"], env=own)]}}
 
 
 @pytest.mark.parametrize(
@@ -1846,7 +2044,6 @@ def test_a_row_that_sets_its_own_path_is_read_on_it(tmp_path: Path) -> None:
 )
 def test_a_pi_row_moves_only_beside_a_pi_at_or_past_the_floor(tmp_path: Path, version: str, moves: bool) -> None:
     """Compared as versions: a pre-release of the floor comes before it, and 0.9 before 0.81."""
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
     from raven.config import loader
 
     _launches_run_on(_pi_install(tmp_path / "pi", version))
@@ -1854,7 +2051,7 @@ def test_a_pi_row_moves_only_beside_a_pi_at_or_past_the_floor(tmp_path: Path, ve
 
     loader._migrate_config(data, from_version=14)
 
-    expected = THIRD_PARTY_SUBAGENT_PRESETS["pi"]["command"] if moves else _SECOND_RETIRED[2]
+    expected = loader._SHIM_MIGRATION_COMMANDS[15]["pi"] if moves else _SECOND_RETIRED[2]
     assert data == {"subagents": {"agents": [_pi_row(expected)]}}
 
 
@@ -1862,9 +2059,9 @@ def test_a_pi_row_waits_for_a_launch_path_before_it_moves_or_stays(tmp_path: Pat
     """Before the first capture nothing here knows which pi a launch runs, and starting the
     login shell is not something loading a config does. So the row is left as it is,
     unannounced, and the floor stays open until a load that knows decides it once."""
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
+    from raven.config import loader
 
-    pi = THIRD_PARTY_SUBAGENT_PRESETS["pi"]["command"]
+    pi = loader._SHIM_MIGRATION_COMMANDS[15]["pi"]
     p = tmp_path / "config.json"
     _write(p, {"subagents": {"agents": [_pi_row(_SECOND_RETIRED[2])]}})
     _stamp_path(p).write_text(json.dumps({"version": 14}), encoding="utf-8")
@@ -1883,6 +2080,32 @@ def test_a_pi_row_waits_for_a_launch_path_before_it_moves_or_stays(tmp_path: Pat
     assert [n.split("]")[0] for n in drain_migration_notices()] == ["Migrated: subagents.agents[Pi"]
     load_config(p)
     assert drain_migration_notices() == []
+
+
+def test_a_pi_row_on_the_new_floor_waits_before_the_stamp_passes(tmp_path: Path) -> None:
+    """Floor 21 retires pi-acp 0.0.34. Before the launch PATH is known the row
+    stays and the stamp holds at 20, the floor before 21, so the load that
+    learns its pi decides it once instead of passing the floor on a guess."""
+    from raven.config import loader
+
+    p = tmp_path / "config.json"
+    _write(p, {"subagents": {"agents": [_pi_row("npx -y pi-acp@0.0.34")]}})
+    _stamp_path(p).write_text(json.dumps({"version": 20}), encoding="utf-8")
+    drain_migration_notices()
+
+    assert [a.command for a in load_config(p).subagents.agents] == ["npx -y pi-acp@0.0.34"]
+    assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [_pi_row("npx -y pi-acp@0.0.34")]
+    assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": 20}
+    assert drain_migration_notices() == []
+
+    _launches_run_on(_pi_install(tmp_path / "pi", "0.81.0"))
+
+    assert [a.command for a in load_config(p).subagents.agents] == [loader._SHIM_MIGRATION_COMMANDS[21]["pi"]]
+    assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [
+        _pi_row(loader._SHIM_MIGRATION_COMMANDS[21]["pi"])
+    ]
+    assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": CURRENT_CONFIG_VERSION}
+    assert [n.split("]")[0] for n in drain_migration_notices()] == ["Migrated: subagents.agents[Pi"]
 
 
 def test_a_row_kept_while_another_waits_is_announced_once_when_the_floor_passes(tmp_path: Path) -> None:
@@ -1953,7 +2176,7 @@ def test_each_adapter_floor_names_the_agent_its_preset_drives_and_how_to_upgrade
 
 def test_a_file_past_the_first_pin_floor_has_its_second_floor_pins_carried_in_the_file(tmp_path: Path) -> None:
     """The file pass gates on the same floors as the in-memory one, so the two owe each other nothing."""
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
+    from raven.config import loader
 
     p = tmp_path / "config.json"
     _write(p, {"subagents": {"agents": [_codex_row(_SECOND_RETIRED[1])]}})
@@ -1962,7 +2185,7 @@ def test_a_file_past_the_first_pin_floor_has_its_second_floor_pins_carried_in_th
     drain_migration_notices()
     cfg = load_config(p)
 
-    codex = THIRD_PARTY_SUBAGENT_PRESETS["codex"]["command"]
+    codex = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
     assert [a.command for a in cfg.subagents.agents] == [codex]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [_codex_row(codex)]
     assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": CURRENT_CONFIG_VERSION}
@@ -1972,13 +2195,13 @@ def test_a_file_past_the_second_pin_floor_has_its_third_floor_pins_carried_in_th
     """The file pass carries the same rows the in-memory pass does, and stamps the
     generation it passed.
 
-    The stamp is the literal generation this load must reach (21), not the floor
-    being exercised: a CURRENT left behind while a new floor is added would
+    The stamp is the current generation (``CURRENT_CONFIG_VERSION``), not the
+    floor being exercised: a CURRENT left behind while a new floor is added would
     stamp 19 here, and every later load would re-run the floor. The input side
     of the same lesson is
     ``test_a_stamped_seven_config_keeps_its_transition_row``.
     """
-    from raven.agent.subagent.presets import THIRD_PARTY_SUBAGENT_PRESETS
+    from raven.config import loader
 
     p = tmp_path / "config.json"
     _write(p, {"subagents": {"agents": [_codex_row(_THIRD_RETIRED[1])]}})
@@ -1987,7 +2210,7 @@ def test_a_file_past_the_second_pin_floor_has_its_third_floor_pins_carried_in_th
     drain_migration_notices()
     cfg = load_config(p)
 
-    codex = THIRD_PARTY_SUBAGENT_PRESETS["codex"]["command"]
+    codex = loader._SHIM_MIGRATION_COMMANDS[21]["codex"]
     assert [a.command for a in cfg.subagents.agents] == [codex]
     assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [_codex_row(codex)]
     assert json.loads(_stamp_path(p).read_text(encoding="utf-8")) == {"version": CURRENT_CONFIG_VERSION}
@@ -2321,13 +2544,28 @@ def _stale_shim_row(agent: str, **extra: object) -> dict:
     import sys
 
     shipped = _shipped_shim_command(agent)
+    # The row must carry an absolute path on the running platform: a POSIX path
+    # is not absolute on Windows, and the repair skips it as hand-written.
+    gone = (
+        "C:/nonexistent/opt/raven-old/bin/python.exe"
+        if sys.platform == "win32"
+        else "/nonexistent/opt/raven-old/bin/python"
+    )
     return {
         "name": "Mirasim Claude",
         "kind": "acp",
         "preset": agent,
-        "command": shipped.replace(sys.executable, "/nonexistent/opt/raven-old/bin/python"),
+        "command": shipped.replace(sys.executable, gone),
         **extra,
     }
+
+
+def _shipped_argv(agent: str) -> list[str]:
+    """The argv a repaired row must run, not its spelling: on Windows every
+    token the repair writes is quoted, so the same command has two string forms."""
+    from raven.utils.commands import command_argv
+
+    return command_argv(_shipped_shim_command(agent))
 
 
 def test_a_row_pinning_a_gone_raven_interpreter_follows_this_install(tmp_path: Path) -> None:
@@ -2340,6 +2578,7 @@ def test_a_row_pinning_a_gone_raven_interpreter_follows_this_install(tmp_path: P
     adapter is at hand. The rest of the row is left as it was, and it is silent --
     there is nothing for its owner to decide."""
     from raven.agent.subagent.presets import BUNDLED_SHIM_PRESETS
+    from raven.utils.commands import command_argv
 
     agent = sorted(BUNDLED_SHIM_PRESETS)[0]
     p = tmp_path / "config.json"
@@ -2349,11 +2588,16 @@ def test_a_row_pinning_a_gone_raven_interpreter_follows_this_install(tmp_path: P
     drain_migration_notices()
     cfg = load_config(p)
 
-    shipped = _shipped_shim_command(agent)
-    assert [a.command for a in cfg.subagents.agents] == [shipped]
-    assert json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"] == [
-        {"name": "Mirasim Claude", "kind": "acp", "preset": agent, "command": shipped, "model": "own:opus"}
-    ]
+    assert [command_argv(a.command) for a in cfg.subagents.agents] == [_shipped_argv(agent)]
+    on_disk = json.loads(p.read_text(encoding="utf-8"))["subagents"]["agents"]
+    assert len(on_disk) == 1
+    assert command_argv(on_disk[0]["command"]) == _shipped_argv(agent)
+    assert {k: v for k, v in on_disk[0].items() if k != "command"} == {
+        "name": "Mirasim Claude",
+        "kind": "acp",
+        "preset": agent,
+        "model": "own:opus",
+    }
     assert drain_migration_notices() == []
 
 
@@ -2403,7 +2647,11 @@ def test_the_interpreter_is_refreshed_only_on_a_stock_adapter_command_under_its_
     data = {"subagents": {"agents": [{"name": "stock", "kind": "acp", "preset": agent, "command": stale}, *kept]}}
 
     assert loader._refresh_bundled_shim_interpreters(data) is True
-    assert [row["command"] for row in data["subagents"]["agents"]] == [shipped, shipped + " --verbose", *untouched[1:]]
+    from raven.utils.commands import command_argv
+
+    after = [command_argv(row["command"]) for row in data["subagents"]["agents"]]
+    assert after[:2] == [_shipped_argv(agent), [*_shipped_argv(agent), "--verbose"]]
+    assert after[2:] == [command_argv(command) for command in untouched[1:]]
     assert loader._refresh_bundled_shim_interpreters(data) is False
 
 

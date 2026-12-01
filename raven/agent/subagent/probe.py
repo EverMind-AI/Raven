@@ -275,9 +275,9 @@ def _refusal_detail(cfg: Any, said: str, answer: str | None = None) -> str:
 
 
 _PI_TOO_OLD = re.compile(r"get_available_thinking_levels failed: Unknown command")
-"""pi-acp 0.0.34 asks pi for its model's thinking levels as a session opens, an RPC
-pi answers from 0.81.0; an older pi refuses it by name, and no session opens until
-pi is upgraded (measured 2026-10-23 on pi 0.80.10)."""
+"""pi-acp 0.0.34 and later ask pi for its model's thinking levels as a session
+opens, an RPC pi answers from 0.81.0; an older pi refuses it by name, and no
+session opens until pi is upgraded (measured 2026-10-23 on pi 0.80.10)."""
 
 
 def _pi_too_old(cfg: Any, said: str, judged: str | None = None) -> tuple[str, Remedy] | None:
