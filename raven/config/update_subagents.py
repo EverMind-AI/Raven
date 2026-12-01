@@ -169,11 +169,16 @@ def reject_builtin_transport_changes(entries: list[dict], *, existing: list[dict
     A built-in agent is an in-process raven loop; its row exists whether or not
     config mentions one, and an override may retune what it can reach (``skills``,
     ``tools``, ``model``). One redeclaration is supported: an ``acp`` entry
-    spells "serve the generic agent over this raven's own ``raven acp``", which
-    is the transport switch a user makes deliberately and ``merge_builtin_seeds``
-    honours. Every other transport is refused: a cli / openai entry spelled that
-    way would shadow the row that an unnamed ``spawn`` and a dag node with no
-    ``subagent`` both dispatch to.
+    spells "serve the generic agent over this raven's own ``raven acp
+    --as-subagent <name>``", which is the transport switch a user makes
+    deliberately and ``merge_builtin_seeds`` honours. That entry's ``command`` is
+    not configurable for a row on this computer -- the generated launcher
+    replaces it, and a configured one is ignored with a warning -- because a
+    different command would put an unrelated server in the seed's slot. A row
+    bound to a registered ``machine`` keeps its command: that is what the
+    machine's node runs. Every other transport is refused: a cli / openai entry
+    spelled that way would shadow the row that an unnamed ``spawn`` and a dag
+    node with no ``subagent`` both dispatch to.
 
     ``existing`` is what config already holds, and an entry matching one of those
     by name *and* kind passes. Without that, the rule would reject every write

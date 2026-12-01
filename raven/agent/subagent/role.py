@@ -28,11 +28,44 @@ it is the only one of the three that survives the fork/exec.
 
 from __future__ import annotations
 
-# The variable, its reader and its writer live in ``raven.home``, the one module
-# every shelf may import: ``raven.ops`` reads the role to pick whose machine list
-# is authoritative, and ops importing raven.agent would tie the two packages into
-# a cycle. Re-exported here so the sub-agent code keeps its own address for them.
-from raven.home import SUBAGENT_ENV_VAR, is_subagent_process, subagent_role_env
+import os
+
+# The role variable, its reader and its writer live in ``raven.home``, the one
+# module every shelf may import: ``raven.ops`` reads the role to pick whose
+# machine list is authoritative, and ops importing raven.agent would tie the two
+# packages into a cycle.
+#
+# The name variable and its reader live here instead. Nothing below L2 reads a
+# name -- it is this sub-agent's own identity -- so the kernel surface need not
+# carry it.
+from raven.home import (
+    SUBAGENT_ENV_VAR,
+    is_subagent_process,
+    subagent_role_env,
+)
+
+#: The roster row a sub-agent process serves as. Written by ``raven acp
+#: --as-subagent``, never by ``subagent_role_env``: the products under
+#: ``agents/`` run with the role and no name, and their prompt face is pinned.
+SUBAGENT_NAME_ENV_VAR = "RAVEN_SUBAGENT_NAME"
+
+
+def subagent_name() -> str:
+    """The roster name this process serves under, or "" when it serves under none.
+
+    Read only while the role is on. The name says which sub-agent this is, so a
+    process handed back its full registry (the role switched off) is not a
+    sub-agent and must not introduce itself as one.
+
+    The value is what the environment says, checked against nothing: the write
+    path validates it. Each reader resolves it with ``canonical_subagent_name``,
+    so an unknown value reads as unnamed instead of reaching the prompt or the
+    handshake.
+    """
+    if not is_subagent_process():
+        return ""
+    return os.environ.get(SUBAGENT_NAME_ENV_VAR, "").strip()
+
 
 #: Every tool that dispatches work to another agent, or steers a dispatch already
 #: running. Withheld from a sub-agent because a node's whole point is that *this*
@@ -77,4 +110,11 @@ WITHHELD_FROM_SUBAGENT = frozenset(
 )
 
 
-__all__ = ["SUBAGENT_ENV_VAR", "WITHHELD_FROM_SUBAGENT", "is_subagent_process", "subagent_role_env"]
+__all__ = [
+    "SUBAGENT_ENV_VAR",
+    "SUBAGENT_NAME_ENV_VAR",
+    "WITHHELD_FROM_SUBAGENT",
+    "is_subagent_process",
+    "subagent_name",
+    "subagent_role_env",
+]

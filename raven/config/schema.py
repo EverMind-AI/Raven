@@ -2381,6 +2381,14 @@ class ThirdPartyAcpSubagentConfig(Base):
     where it was opened. A manifest fact, filled like ``hidden``.
     """
     command: str
+    """The program that starts this agent's ACP server.
+
+    For the package seed's row (``Raven-General``) redeclared as ``acp`` on this
+    computer, this is stored but not read: the launcher is generated as this
+    installation's ``raven acp --as-subagent <name>``, and a configured value is
+    ignored with a warning in the log. A row bound to a registered ``machine``
+    runs this value on that machine instead.
+    """
     mcps: list[str] | None = None
     allow_mcp_secrets: bool = False
     session_mcp: bool | None = None

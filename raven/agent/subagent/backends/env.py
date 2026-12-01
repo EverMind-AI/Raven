@@ -159,6 +159,22 @@ def _login_shell() -> str | None:
     return shell if shell and os.path.basename(shell) in _DRIVABLE_SHELLS else None
 
 
+def _without_inherited_role_name(source: Mapping[str, str]) -> dict[str, str]:
+    """``source`` without a ``RAVEN_SUBAGENT_NAME`` the shell happens to export.
+
+    The name says which roster row one process serves as, not what the user's
+    shell is. Left in the capture, a profile export (or raven's own environment,
+    which the fallback hands over) would reach every launched child that already
+    carries ``RAVEN_SUBAGENT=1`` and make it adopt that name. A row's own ``env``
+    is merged after this capture, so a name the row sets still reaches its child.
+    """
+    from raven.agent.subagent.role import SUBAGENT_NAME_ENV_VAR
+
+    inherited = dict(source)
+    inherited.pop(SUBAGENT_NAME_ENV_VAR, None)
+    return inherited
+
+
 def login_shell_env() -> dict[str, str]:
     """Return the login shell's environment, captured once per process.
 
@@ -167,6 +183,9 @@ def login_shell_env() -> dict[str, str]:
     login shell degrades to the previous behaviour instead of making every spawn
     fail -- or, worse, succeeding with a PATH from a shell the user never uses.
 
+    ``RAVEN_SUBAGENT_NAME`` is dropped from either source: an identity a shell
+    exports is not a decision about the child being launched.
+
     Once per process is what makes it cheap, and also what makes it go stale;
     `refresh_login_shell_env` is the way to take it again without a restart.
     Readers that arrive while the first capture runs wait for it rather than
@@ -174,22 +193,22 @@ def login_shell_env() -> dict[str, str]:
     """
     global _LOGIN_ENV, _LOGIN_ENV_FAILED
     if _LOGIN_ENV is not None:
-        return dict(_LOGIN_ENV)
+        return _without_inherited_role_name(_LOGIN_ENV)
     if _LOGIN_ENV_FAILED:
-        return dict(os.environ)
+        return _without_inherited_role_name(os.environ)
     with _CAPTURE_LOCK:
         if _LOGIN_ENV is not None:
-            return dict(_LOGIN_ENV)
+            return _without_inherited_role_name(_LOGIN_ENV)
         if _LOGIN_ENV_FAILED:
-            return dict(os.environ)
+            return _without_inherited_role_name(os.environ)
         captured = _capture_now(consequence="subagents inherit raven's environment")
         if captured is None:
             _LOGIN_ENV_FAILED = True
             _remember_launch_path(os.environ)
-            return dict(os.environ)
+            return _without_inherited_role_name(os.environ)
         _LOGIN_ENV = captured
         _remember_launch_path(captured)
-        return dict(captured)
+        return _without_inherited_role_name(captured)
 
 
 def refresh_login_shell_env() -> bool:

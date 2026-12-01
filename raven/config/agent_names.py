@@ -152,6 +152,20 @@ def is_builtin_agent_name(name: str) -> bool:
     return canonical_agent_name(name) in BUILTIN_AGENT_NAMES
 
 
+def canonical_subagent_name(name: str) -> str:
+    """The seed name a sub-agent may serve under, or "" when ``name`` is not one.
+
+    ``RAVEN_SUBAGENT_NAME`` is written by ``raven acp --as-subagent``, which
+    validates it, and read by the identity segment and the initialize answer.
+    Any process can write the variable, and its value ends up in the prompt and
+    in ``agentInfo.title``, so the readers resolve it here rather than trusting
+    what they read. ``raven.home`` cannot do that itself: the kernel contract
+    keeps it out of ``raven.config``.
+    """
+    canonical = canonical_agent_name(name.strip())
+    return canonical if canonical in BUILTIN_AGENT_NAMES else ""
+
+
 def other_names_of_agent(name: str) -> tuple[str, ...]:
     """The other names the seed ``name`` refers to has answered to, current first.
 
@@ -173,5 +187,6 @@ __all__ = [
     "LEGACY_AGENT_ALIASES",
     "THIRD_PARTY_PRESET_NAMES",
     "canonical_agent_name",
+    "canonical_subagent_name",
     "is_builtin_agent_name",
 ]

@@ -6,6 +6,16 @@ All notable changes to Raven are documented here.
 
 ### Added
 
+- An ACP process can serve as a named sub-agent row instead of as the host:
+  `raven acp --as-subagent Raven-General`, or `RAVEN_SUBAGENT_NAME` beside
+  `RAVEN_SUBAGENT` for a launcher that supplies the name itself. It answers
+  `agentInfo.title` with the row and opens its prompt with "You are
+  Raven-General, a sub-agent working for Raven."; `agentInfo.name` stays
+  `raven`. Unnamed processes keep their existing identity. Only a package seed
+  name is accepted: the CLI refuses any other name and exits with status 2,
+  while the identity readers treat a name another process writes into the
+  environment as unnamed.
+
 - A connection a sandbox blocks while a command runs is now settled like a
   tool call. A target your `permissions.network` deny rules name is refused;
   otherwise `ask` mode asks you on a card of its own (the program, the
@@ -49,6 +59,18 @@ All notable changes to Raven are documented here.
   section's skills tab is "Skills" instead of "Know-how".
 
 ### Changed
+
+- A local `Raven-General` ACP row no longer runs the command config gives it.
+  The row always launches this installation's own `raven acp --as-subagent
+  Raven-General`; a configured command is ignored with a log warning, with no
+  migration and no opt-out, because a different command would put an unrelated
+  server in the slot that every default `spawn` dispatches to. The generated
+  flag also switches the sub-agent role on, so a local row whose `env` sets
+  `RAVEN_SUBAGENT=0` no longer keeps that override. A row bound to a registered
+  `machine` keeps its configured command and its own `env`, and the row name
+  reaches that child through `RAVEN_SUBAGENT_NAME` there; because that row is
+  not rewritten, an `env` of `RAVEN_SUBAGENT=0` still switches its role off, and
+  the name is then inert.
 
 - `retention.project` and `HistoryTrimmer.history_from_ids` are now one-to-many:
   a kept row that carries replay-only scaffolding (`wire_after`) projects more
