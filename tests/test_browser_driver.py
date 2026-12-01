@@ -1175,6 +1175,85 @@ async def test_a_refusal_is_reported_on_the_page_it_happened_to() -> None:
     assert "error" not in await b._state(page=page_a), "a refusal describes one navigation, not a condition"
 
 
+async def test_a_caller_that_waits_too_long_is_told_the_page_is_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The queue and the work are told apart.
+
+    One page's lock serialises its own navigation and actions, so a caller
+    that waits is queued rather than slow -- and the tool's ceiling counts the
+    wait together with the work. A queued caller used to be cancelled with
+    nothing said while the holder carried on; now the wait ends in a sentence
+    that names what it was waiting for.
+    """
+    from raven.browser.driver import BrowserBusyError
+
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    lock = driver_module._act_lock(page)
+
+    await lock.acquire()
+    try:
+        with pytest.raises(BrowserBusyError) as caught:
+            await b.goto("https://busy.test/", owner="run:a")
+    finally:
+        lock.release()
+
+    assert "busy" in str(caught.value)
+
+
+async def test_a_wait_that_gave_up_leaves_the_page_lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A caller that walked away from the queue must not take the lock with it.
+
+    The wait is bounded, so a caller can now leave the queue while the lock is
+    held. If the abandoned wait kept the lock, every later call would queue
+    behind a caller that was never going to come.
+    """
+    from raven.browser.driver import BrowserBusyError
+
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    lock = driver_module._act_lock(page)
+
+    await lock.acquire()
+    try:
+        with pytest.raises(BrowserBusyError):
+            await b.goto("https://busy.test/", owner="run:a")
+    finally:
+        lock.release()
+
+    out = await b.goto("https://ok.test/", owner="run:a")
+
+    assert "error" not in out
+    assert page.acts == [("goto", "https://ok.test/")]
+
+
+async def test_the_wait_for_the_page_lock_is_written_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A queue nobody can see is a queue nobody can explain.
+
+    The wait and the work it delayed are the two halves of a slow call, so
+    both go to the log: the wait says the page was held by somebody else, the
+    hold says how long the holder kept it.
+    """
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        b = get_browser()
+        page = _ActingPage()
+        _driving(b, [page])
+        monkeypatch.setattr(driver_module, "LOCK_WAIT_LOG_S", 0.0)
+
+        await b.goto("https://ok.test/", owner="run:a")
+    finally:
+        logger.remove(sink)
+
+    assert any("page lock" in line for line in lines), lines
+
+
 async def test_history_moves_go_where_they_are_asked() -> None:
     b = get_browser()
     page = _ActingPage()
