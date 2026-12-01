@@ -1138,7 +1138,19 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   const rows = useMemo(() => prepareRows(tree, sort, filter), [tree, sort, filter])
 
   const selected = rows[cursor] ?? null
-  const conversation = selected ? conversationOf(selected.item, instances) : null
+  const currentConversation = selected ? conversationOf(selected.item, instances) : null
+  const [draftTarget, setDraftTarget] = useState<DirectTargetRef | null>(null)
+  // A running dag node can be handed to another instance while this draft is
+  // being written; keep the addressed conversation pinned until the draft is sent.
+  const conversation =
+    draft.length > 0 && draftTarget
+      ? {
+          resumable: instances.some(
+            row => row.agent === draftTarget.agent && row.handle === draftTarget.handle && row.resumable === true
+          ),
+          target: draftTarget
+        }
+      : currentConversation
   const composerOn = mode === 'detail' && conversation?.resumable === true
   // Whether the instance is mid-turn, from either signal (see `isTargetWorking`)
   // plus the run's own status, which the strip knows before the registry does.
@@ -1189,6 +1201,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     // Reset detail scroll on navigation so the top of the new node shows.
     detailScrollRef.current?.scrollTo(0)
     setDraft('')
+    setDraftTarget(null)
     setComposing(true)
   }, [cursor, historyIndex, mode])
 
@@ -1306,6 +1319,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     }
 
     setDraft('')
+    setDraftTarget(null)
 
     // Mid-turn the words are merged into the run rather than queued behind it:
     // a second prompt would serialise on the instance's handle behind a wait
@@ -1331,6 +1345,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
           detailScrollRef.current?.scrollToBottom?.()
         } else if (r?.status === 'unsupported') {
           setDraft(content)
+          setDraftTarget(target)
           setFlash(`${name} cannot take a message mid-turn; send it once the run lands`)
         } else {
           // The run ended between the keystroke and the call: nothing to
@@ -1340,6 +1355,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       })
       .catch((e: Error) => {
         setDraft(content)
+        setDraftTarget(target)
         setFlash(`steer failed: ${e.message}`)
       })
   }
@@ -1356,7 +1372,13 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     // keys to the pane; paging and the wheel still scroll the conversation.
     if (composerOn && composing) {
       if (key.escape) {
-        return draft.length > 0 ? setDraft('') : setMode('list')
+        if (draft.length > 0) {
+          setDraft('')
+          setDraftTarget(null)
+        } else {
+          setMode('list')
+        }
+        return
       }
 
       if (key.tab) {
@@ -1606,7 +1628,14 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
             <TextInput
               columns={Math.max(20, cols - 4)}
               focus={composing}
-              onChange={setDraft}
+              onChange={next => {
+                setDraft(next)
+                if (next.length > 0 && !draftTarget) {
+                  setDraftTarget(conversation?.target ?? null)
+                } else if (next.length === 0) {
+                  setDraftTarget(null)
+                }
+              }}
               onSubmit={sendToInstance}
               placeholder={
                 composing
