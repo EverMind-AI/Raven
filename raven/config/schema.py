@@ -747,6 +747,7 @@ class ProvidersConfig(Base):
     # Self-hosted servers, reached by address like the three above.
     gpustack: ProviderConfig = Field(default_factory=ProviderConfig)
     ovms: ProviderConfig = Field(default_factory=ProviderConfig)  # OpenVINO Model Server
+    splash: ProviderConfig = Field(default_factory=ProviderConfig)  # Splash local inference engine
     cerebras: ProviderConfig = Field(default_factory=ProviderConfig)
     openai_codex: ProviderConfig = Field(default_factory=ProviderConfig)  # OpenAI Codex (OAuth)
     github_copilot: ProviderConfig = Field(default_factory=ProviderConfig)  # Github Copilot (OAuth)

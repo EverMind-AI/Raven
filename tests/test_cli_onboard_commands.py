@@ -4461,7 +4461,7 @@ def test_the_curated_groups_cover_the_flat_list_and_carry_both_fallbacks() -> No
     # the custom-endpoint path, which routes through the generic OpenAI driver
     # and so loses the behaviour litellm applies to "ollama_chat/".
     local = {entry["name"] for group in _CURATED_GROUPS if group["kind"] == "local" for entry in group["providers"]}
-    assert local == {"lm_studio", "ollama_chat", "hosted_vllm", "gpustack", "ovms"}
+    assert local == {"lm_studio", "ollama_chat", "hosted_vllm", "gpustack", "ovms", "splash"}
 
 
 def test_the_vendor_step_offers_litellm_names_the_picker_does_not_already_list() -> None:
