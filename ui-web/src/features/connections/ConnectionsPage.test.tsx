@@ -243,6 +243,23 @@ describe('connections island', () => {
       expect(paneHead().querySelector('.su-by')!.textContent).toBe('gui.conn.st_bad_why {"why":"gui.conn.out_bad_config"}')
     })
 
+    /* An entrance the status probe says can never start is drawn as this
+       entrance's own trouble before anyone presses anything -- and the sheet
+       names the dependency's remedy, not a credentials guess. */
+    it('marks an entrance that cannot start from the status read alone', async () => {
+      install([chan({ on: true, cannotStart: 'matrix-nio[e2e] is not installed' })], { hostRunning: () => true })
+      await mount()
+      expect([footOf('Slack'), ledOf('Slack'), lineOf('Slack')]).toEqual([
+        'gui.conn.foot_bad',
+        'su-led su-led-bad',
+        'gui.conn.line_cannot_start',
+      ])
+      await act(async () => { openRow('Slack') })
+      expect(paneHead().querySelector('.su-by')!.textContent).toBe(
+        'gui.conn.st_bad_why {"why":"matrix-nio[e2e] is not installed"}',
+      )
+    })
+
     it('asks a scan entrance that would not start to sign in again', async () => {
       install([chan({ id: 'weixin', key: 'gui.chan.weixin', qrLogin: true, fields: [], on: true, running: false })], {
         hostRunning: () => true,

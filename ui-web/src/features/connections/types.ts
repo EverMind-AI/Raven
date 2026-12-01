@@ -27,6 +27,10 @@ export interface ConnChannel {
   running?: boolean | null
   connected?: boolean | null
   qrLogin?: boolean
+  /* Why an enabled channel can never come up: the probe behind the status
+     read says a dependency it needs cannot be built. Unlike `refusal` this is
+     true before anyone presses anything. */
+  cannotStart?: string
   /* The gateway's reason, in the reader's words, for the last start this page
      asked for and did not get. Kept on the row so the sheet can show it for as
      long as the entrance stays down; a status read carries no reason. */

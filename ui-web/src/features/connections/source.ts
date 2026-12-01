@@ -47,6 +47,11 @@ export async function loadChannels(): Promise<void> {
     c.running = s.running
     c.connected = s.connected
     c.qrLogin = !!s.qr_login
+    /* An enabled entrance whose dependency the probe cannot build will never
+       come up, whether or not a gateway is running to say so. The reason rides
+       the row so the card can lead with it. */
+    if (s.cannot_start && s.enabled) c.cannotStart = s.cannot_start_reason || ''
+    else delete c.cannotStart
     /* An entrance that came up, or was switched off, has nothing left to be
        refused for. */
     if (s.running || !s.enabled) delete c.refusal

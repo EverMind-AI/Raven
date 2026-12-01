@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -1574,3 +1575,33 @@ def test_doctor_says_nothing_when_there_is_nothing_to_move(
     result = runner.invoke(app, ["doctor"])
 
     assert "embedding endpoint is recorded" not in " ".join(result.stdout.split())
+
+
+@pytest.mark.parametrize("missing_sdk", [False, True])
+def test_doctor_uses_the_matching_channel_dependency_remedy(tmp_config, monkeypatch, capsys, missing_sdk):
+    from raven.gateway.manager import missing_dep_hint
+
+    crypto = pytest.importorskip("nio.crypto")
+    if missing_sdk:
+        monkeypatch.setitem(sys.modules, "nio.crypto", None)
+    else:
+        monkeypatch.setattr(crypto, "ENCRYPTION_ENABLED", False)
+    tmp_config.write_text(
+        json.dumps(
+            {"channels": {"matrix": {"enabled": True, "accessToken": "syt_fake", "userId": "@raven:matrix.org"}}}
+        ),
+        encoding="utf-8",
+    )
+
+    report = doctor_commands._gather_static_checks()
+
+    assert report.features is not None
+    assert report.features.channels_missing_deps == ["matrix"]
+    reason = report.features.channels_missing_dep_reasons["matrix"]
+    assert ("matrix-nio[e2e]" in reason) is not missing_sdk
+
+    doctor_commands._render_human_output(report)
+    output = capsys.readouterr().out
+    assert "Cannot start: matrix" in output, "doctor uses the status table's wording, not a second one"
+    assert f"matrix: {reason}" in output
+    assert (missing_dep_hint() in output) is missing_sdk

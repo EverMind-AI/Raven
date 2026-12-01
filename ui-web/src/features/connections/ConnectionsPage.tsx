@@ -38,6 +38,9 @@ const readFailed = (c: ConnChannel): boolean => c.error !== undefined
    which is its own answer and not a negative one. */
 function connState(c: ConnChannel): 'off' | 'unknown' | 'down' | 'unpaired' | 'live' {
   if (!c.on) return 'off'
+  /* Known unable to start is a "down" even when no gateway answered to say
+     `running: false`: the probe read it off the config, not off an adapter. */
+  if (c.cannotStart !== undefined) return 'down'
   if (c.running === undefined || c.running === null) return 'unknown'
   if (!c.running) return 'down'
   if (c.connected === false) return 'unpaired'
@@ -80,7 +83,8 @@ function stateOf(c: ConnChannel): { cls: string; text: string } {
   const shown = shownOf(c)
   if (shown === 'live') return { cls: 'ok', text: c.who ? t('gui.conn.as_you', { who: c.who }) : t('gui.conn.st_live') }
   if (shown === 'broken') {
-    return { cls: 'bad', text: c.refusal ? t('gui.conn.st_bad_why', { why: c.refusal }) : t('gui.conn.st_bad') }
+    const why = c.cannotStart ?? c.refusal
+    return { cls: 'bad', text: why ? t('gui.conn.st_bad_why', { why }) : t('gui.conn.st_bad') }
   }
   const missing = (c.missing || []).length
   if (missing) return { cls: 'off', text: t('gui.conn.st_missing', { n: missing }) }
@@ -130,7 +134,10 @@ function lineOf(c: ConnChannel): string {
   if (readFailed(c)) return t('gui.conn.line_read_failed')
   const shown = shownOf(c)
   if (shown === 'live') return c.who ? t('gui.conn.as_you', { who: c.who }) : t('gui.conn.line_live')
-  if (shown === 'broken') return t(scanLogin(c) ? 'gui.conn.line_bad_scan' : 'gui.conn.line_bad_creds')
+  if (shown === 'broken') {
+    if (c.cannotStart !== undefined) return t('gui.conn.line_cannot_start')
+    return t(scanLogin(c) ? 'gui.conn.line_bad_scan' : 'gui.conn.line_bad_creds')
+  }
   if (scanLogin(c)) return t('gui.conn.line_scan')
   const missing = (c.missing || []).length
   if (missing) return t('gui.conn.line_creds', { n: String(missing) })

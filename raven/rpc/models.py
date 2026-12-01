@@ -5176,6 +5176,18 @@ class ChannelStatusRow(_Strict):
             "marked here and reads as unconfigured, rather than drawn as a channel needing nothing."
         ),
     )
+    cannot_start: bool = Field(
+        default=False,
+        description=(
+            "Whether an enabled channel cannot start because its dependency is missing. The probe "
+            "builds it the way the gateway does, so false covers both a channel that can start and "
+            "one whose build failed for a reason other than a missing dependency."
+        ),
+    )
+    cannot_start_reason: str | None = Field(
+        default=None,
+        description="Why it cannot start, when it cannot, with the remedy in the probe's own words.",
+    )
 
 
 class ChannelsStatusParams(_Strict):

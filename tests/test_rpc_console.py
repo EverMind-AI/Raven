@@ -1961,6 +1961,71 @@ async def test_channels_configure_carries_the_gateway_refusal_and_what_to_do(iso
     assert r["detail"] == missing_dep_hint()
 
 
+async def test_channels_status_says_an_enabled_channel_cannot_start(
+    isolated_config: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page had `enabled` and, only from a live gateway, `running`.
+
+    A channel whose dependency cannot be built is enabled, has no adapter to
+    report it, and so reached the page as a normal entry still waiting to be
+    connected -- the misleading row issue 1461 names.
+    """
+    import json as _json
+
+    from raven.channels.adapters.matrix.spec import MISSING_E2EE_BACKEND_REASON
+    from raven.config.loader import get_config_path
+
+    crypto = pytest.importorskip("nio.crypto")
+    monkeypatch.setattr(crypto, "ENCRYPTION_ENABLED", False)
+    path = get_config_path()
+    raw = _json.loads(path.read_text())
+    raw["channels"] = {"matrix": {"enabled": True, "accessToken": "syt_fake", "userId": "@raven:matrix.org"}}
+    path.write_text(_json.dumps(raw))
+
+    r = await console_module.channels_status({})
+
+    matrix = next(c for c in r["channels"] if c["name"] == "matrix")
+    assert matrix["cannot_start"] is True
+    assert matrix["cannot_start_reason"] == MISSING_E2EE_BACKEND_REASON
+    telegram = next(c for c in r["channels"] if c["name"] == "telegram")
+    assert telegram["cannot_start"] is False
+    assert telegram["cannot_start_reason"] is None
+
+
+async def test_channels_configure_reports_the_e2ee_remedy_not_the_generic_hint(
+    isolated_config: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app prints this detail verbatim; the generic sync cannot install the
+    crypto backend, so it must not be the advice for this case."""
+    import json as _json
+
+    import raven.gateway.live_probe as probe
+    from raven.channels.adapters.matrix.spec import MISSING_E2EE_BACKEND_REASON
+    from raven.config.loader import get_config_path
+    from raven.gateway.manager import missing_dep_hint
+
+    crypto = pytest.importorskip("nio.crypto")
+    monkeypatch.setattr(crypto, "ENCRYPTION_ENABLED", False)
+    path = get_config_path()
+    raw = _json.loads(path.read_text())
+    raw["channels"] = {"matrix": {"enabled": True, "accessToken": "syt_fake", "userId": "@raven:matrix.org"}}
+    path.write_text(_json.dumps(raw))
+
+    async def refusing(name: str, *, enabled: bool = True, restart: bool = False) -> str:
+        return "missing_dep"
+
+    probe_start = probe.channel_start
+    probe.channel_start = refusing
+    try:
+        r = await console_module.channels_configure({"name": "matrix", "fields": {}, "enabled": True})
+    finally:
+        probe.channel_start = probe_start
+
+    assert r["outcome"] == "missing_dep"
+    assert r["detail"] == MISSING_E2EE_BACKEND_REASON
+    assert missing_dep_hint() not in r["detail"]
+
+
 async def test_channels_configure_refuses_an_empty_request(isolated_config: None) -> None:
     from raven.rpc.errors import ConfigValidationError
 

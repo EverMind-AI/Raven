@@ -13,6 +13,8 @@ pytest.importorskip("nio")
 
 from raven.channels.adapters.matrix import content
 from raven.channels.adapters.matrix.channel import MatrixChannel
+from raven.config.schema import Config
+from raven.gateway.manager import missing_dependency_reasons
 from raven.providers.transcription import TranscriptionResult
 
 
@@ -326,3 +328,36 @@ async def test_on_media_labels_a_transcription_diagnosis_as_unavailable(monkeypa
     published = ch.intake.publish.await_args.kwargs
     assert published["content"] == "[transcription unavailable: no key]"
     assert published["media"] == ["/m/a.ogg"]
+
+
+def _matrix_config(monkeypatch, **cargo):
+    cargo = {"accessToken": "syt_fake", "userId": "@raven:matrix.org", **cargo}
+    monkeypatch.setattr("raven.config.loader.channel_cargo_slice", lambda name: dict(cargo))
+    return Config.model_validate({"channels": {"matrix": {"enabled": True, "allowFrom": ["*"]}}})
+
+
+def test_probe_reports_e2ee_without_crypto_backend(monkeypatch):
+    monkeypatch.setattr("nio.crypto.ENCRYPTION_ENABLED", False)
+
+    reasons = missing_dependency_reasons(_matrix_config(monkeypatch))
+
+    assert "matrix-nio[e2e]" in reasons["matrix"]
+
+
+def test_probe_reports_missing_e2ee_as_its_own_error_type(monkeypatch):
+    """The remedy surface discriminates by type, so the probe has to hand one on."""
+    from raven.channels.adapters.matrix.spec import MissingE2eeBackendError
+    from raven.gateway.manager import missing_dependency_errors
+
+    monkeypatch.setattr("nio.crypto.ENCRYPTION_ENABLED", False)
+
+    errors = missing_dependency_errors(_matrix_config(monkeypatch))
+
+    assert isinstance(errors["matrix"], MissingE2eeBackendError)
+
+
+@pytest.mark.parametrize(("backend", "e2ee"), [(True, True), (False, False)])
+def test_probe_is_quiet_when_matrix_can_start(monkeypatch, backend, e2ee):
+    monkeypatch.setattr("nio.crypto.ENCRYPTION_ENABLED", backend)
+
+    assert missing_dependency_reasons(_matrix_config(monkeypatch, e2eeEnabled=e2ee)) == {}

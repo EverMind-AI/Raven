@@ -60,6 +60,7 @@ beforeEach(() => {
     delete c.error
     delete c.running
     delete c.connected
+    delete c.cannotStart
     delete c.refusal
   })
 })
@@ -87,6 +88,20 @@ describe('merging one status answer', () => {
     answering([{ name: 'slack', enabled: true, fields: [{ key: 'bot_token' }], missing: ['bot_token'] }])
     await loadChannels()
     expect(row('slack')).toMatchObject({ on: true, fields: [{ key: 'bot_token' }], missing: ['bot_token'] })
+  })
+
+  /* A channel the probe says can never start is a fact of the config, so it
+     rides the row even when no gateway answered `running`. */
+  it('carries a cannot-start reason from the status read, and clears it', async () => {
+    answering([
+      { name: 'matrix', enabled: true, cannot_start: true, cannot_start_reason: 'matrix-nio[e2e] is not installed' },
+    ])
+    await loadChannels()
+    expect(row('matrix').cannotStart).toBe('matrix-nio[e2e] is not installed')
+
+    answering([{ name: 'matrix', enabled: true, cannot_start: false }])
+    await loadChannels()
+    expect(row('matrix')).not.toHaveProperty('cannotStart')
   })
 
   /* The failed row's empty list is the failure's shape, not a declaration that

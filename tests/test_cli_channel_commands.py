@@ -8,6 +8,7 @@ is never touched.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -961,3 +962,27 @@ def test_channels_login_nontty_no_traceback(tmp_config: Path, monkeypatch: pytes
     assert r.exit_code == 2, r.stdout
     assert "Traceback" not in r.stdout
     assert "Re-run with:" in r.stdout
+
+
+@pytest.mark.parametrize("missing_sdk", [False, True])
+def test_channels_status_uses_the_matching_dependency_remedy(tmp_config, monkeypatch, missing_sdk):
+    from raven.gateway.manager import missing_dep_hint
+
+    crypto = pytest.importorskip("nio.crypto")
+    if missing_sdk:
+        monkeypatch.setitem(sys.modules, "nio.crypto", None)
+    else:
+        monkeypatch.setattr(crypto, "ENCRYPTION_ENABLED", False)
+    tmp_config.write_text(
+        json.dumps(
+            {"channels": {"matrix": {"enabled": True, "accessToken": "syt_fake", "userId": "@raven:matrix.org"}}}
+        ),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["channels", "status"])
+
+    assert result.exit_code == 0, result.output
+    assert ("matrix-nio[e2e]" in result.output) is not missing_sdk
+    assert (missing_dep_hint() in result.output) is missing_sdk
+    assert any("Matrix" in line and "Cannot start" in line for line in result.output.splitlines())

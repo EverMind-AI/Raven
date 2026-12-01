@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from importlib.metadata import PackageNotFoundError, distribution
 from typing import Any
 
@@ -50,8 +50,40 @@ def missing_dep_hint() -> str:
     return "Re-run the installer to add channels: curl -fsSL https://raven.evermind.ai/install.sh | bash"
 
 
+def needs_channel_sdk_hint(errors: Iterable[BaseException | None]) -> bool:
+    """Whether any missing dependency is one the generic SDK install hint fixes.
+
+    A crypto backend missing from an installed SDK is not: the umbrella extra
+    already installs that SDK, so telling the reader to sync it again cannot
+    change anything. The judgment is on the exception type, never on its
+    message, so rewording a remedy cannot silently restore the wrong hint.
+    """
+    from raven.channels.adapters.matrix.spec import MissingE2eeBackendError
+
+    return any(not isinstance(error, MissingE2eeBackendError) for error in errors)
+
+
 def missing_dependency_channels(config: Config) -> list[str]:
-    """Enabled channels whose SDK is not installed, in registry order.
+    """Enabled channels whose SDK is not installed, in registry order."""
+    return list(missing_dependency_errors(config))
+
+
+def missing_dependency_reason(error: ImportError) -> str:
+    """The failure's own words, with a placeholder when it carries none.
+
+    An ImportError raised without a message would otherwise render a bare
+    ``matrix:`` in the status table and the doctor output.
+    """
+    return str(error) or "(no detail)"
+
+
+def missing_dependency_reasons(config: Config) -> dict[str, str]:
+    """Why each enabled channel's SDK import fails, keyed in registry order."""
+    return {name: missing_dependency_reason(error) for name, error in missing_dependency_errors(config).items()}
+
+
+def missing_dependency_errors(config: Config) -> dict[str, ImportError]:
+    """The failure each enabled channel's probe raised, keyed in registry order.
 
     Runs the same probe as :meth:`ChannelManager._init_channels` -- build via
     the spec factory, catch ImportError -- so a channel reported here is
@@ -59,12 +91,14 @@ def missing_dependency_channels(config: Config) -> list[str]:
     failure is somebody else's diagnosis, not a missing dependency.
 
     Read-only callers (``channels status``, ``doctor``) use this so an enabled
-    channel that can never start is visible before the gateway is run.
+    channel that can never start is visible before the gateway is run. The
+    exception itself, not its message, is what tells a missing SDK apart from
+    an SDK installed without a part it needs.
     """
     from raven.channels.registry import discover_specs
     from raven.config.admission import dispense_channel_config
 
-    missing: list[str] = []
+    missing: dict[str, ImportError] = {}
     for modname, spec in discover_specs().items():
         section = getattr(config.channels, modname, None)
         if not section or not getattr(section, "enabled", False):
@@ -74,8 +108,8 @@ def missing_dependency_channels(config: Config) -> list[str]:
             # reads declared cargo fails before its SDK import, and the swallow
             # below would mask the missing dependency this probe exists to see.
             spec.factory(dispense_channel_config(spec, section, channel=modname))
-        except ImportError:
-            missing.append(modname)
+        except ImportError as e:
+            missing[modname] = e
         except Exception:
             continue
     return missing
@@ -128,12 +162,8 @@ class ChannelManager:
                 self.channels[modname] = self._build_channel(modname, spec, section)
                 logger.info("{} channel enabled", spec.display_name)
             except ImportError as e:
-                logger.warning(
-                    "{} channel disabled: missing dependency ({}). {}",
-                    modname,
-                    e,
-                    missing_dep_hint(),
-                )
+                hint = f" {missing_dep_hint()}" if needs_channel_sdk_hint([e]) else ""
+                logger.warning("{} channel disabled: missing dependency ({}).{}", modname, e, hint)
 
         self._validate_allow_from()
 
@@ -287,7 +317,8 @@ class ChannelManager:
         try:
             channel = self._build_channel(name, spec, section)
         except ImportError as e:
-            logger.warning("{} channel not started: missing dependency ({}). {}", name, e, missing_dep_hint())
+            hint = f" {missing_dep_hint()}" if needs_channel_sdk_hint([e]) else ""
+            logger.warning("{} channel not started: missing dependency ({}).{}", name, e, hint)
             return "missing_dep"
         except PluginConfigError as e:
             logger.warning("{} channel not started: {}", name, e)
