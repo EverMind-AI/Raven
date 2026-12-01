@@ -98,10 +98,18 @@ def _blocklist(agent_loop_factory: "AgentLoopFactory | None") -> frozenset[str]:
 
 
 def _resolve_project_dir(project_dir: str) -> Path:
+    """The chosen project directory, resolved from an absolute path.
+
+    Absolute for the same reason ``fs.dirs`` requires it: the gateway's own
+    working directory is not something the page chose, so a relative
+    ``project_dir`` would resolve against it and pick a folder nobody named.
+    """
     raw = project_dir.strip()
     if not raw:
         raise ConfigValidationError("project_dir is required")
     p = Path(raw).expanduser()
+    if not p.is_absolute():
+        raise ConfigValidationError(f"project_dir must be absolute, got {raw!r}")
     try:
         if not p.is_dir():
             raise ConfigValidationError(f"project_dir is not an existing directory: {raw}")

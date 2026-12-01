@@ -532,6 +532,11 @@ def test_resolve_project_dir_rejects_empty_and_unreadable(tmp_path: Path, monkey
     with pytest.raises(ConfigValidationError, match="required"):
         _resolve_project_dir("   ")
 
+    # The gateway's cwd is not the page's choice, so a relative path would name
+    # a folder nobody picked. ``fs.dirs`` refuses the same spelling.
+    with pytest.raises(ConfigValidationError, match="absolute"):
+        _resolve_project_dir("some/relative/project")
+
     real_is_dir = Path.is_dir
 
     def _raise_for_boom(self: Path) -> bool:
