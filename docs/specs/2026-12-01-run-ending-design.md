@@ -112,8 +112,8 @@ class RunEnding:
 
 `cause` adds no new vocabulary. For an exception it is the class name
 (`AcpConnectionError`). For a returned reply it is the field that decided the kind:
-`end_turn`, `returned`, `stop_reason` or `settle`. Three causes name a route instead:
-`left_on_machine`, `host_interrupt` and `picked_up`.
+`end_turn`, `returned`, `stop_reason` or `settle`. Two causes name a route instead:
+`host_interrupt` and `picked_up`.
 
 `as_meta()` leaves out every fact that was not reported. `delivered: false` is kept: it
 is a fact.
@@ -137,12 +137,13 @@ Each kind exists because a reader can do something different for it.
 | `timed_out` | A deadline passed with no answer. | Retry with more time, or split the task. |
 | `aborted` | A safety decision stopped the operation the agent asked for. | Do not retry the same action. |
 | `cancelled` | A person or the host stopped the run. | Nothing; the stop was on purpose. |
-| `handed_off` | This process stopped and the run goes on on its registered machine. | Wait; the next start picks it up. |
 | `failed` | An exception the rules do not name. | Read the error. A count above zero is a gap in the classifier. |
 
 `interrupted` is not a kind. A run cut off by a process that died writes nothing, because
 the process that would write it is gone; readers keep making the `interrupted` row status
-at read time, as before.
+at read time, as before. `handed_off` is not a kind either: a run left on its registered
+machine raises before its record is finished, and the next start's pick-up writes its
+ending.
 
 ### 3. Facts the lanes report
 
@@ -157,8 +158,9 @@ New `RunActivity` fields. Each default means "cannot say". They are not in
 | `exit_code` | - | every invocation; the last one stands |
 
 The in-process lanes (the built-in loop and the OpenAI-compatible lane) report nothing in
-phase 1. When `backend.run` was never called (`dispatched` false in the manager and in the
-DAG attempt), the classifier reads `delivered` as false.
+phase 1. When a DAG attempt fails before `backend.run` is called (`dispatched` false: the
+prompt did not render, the sandbox did not boot), the classifier reads `delivered` as false.
+A spawn that fails before its backend is called has no run record to write to.
 
 ### 4. The classifier
 
@@ -169,19 +171,18 @@ lanes; the tests raise the real classes, so a rename fails them.
 
 Rules for an exception, in order. The first rule that matches decides:
 
-1. `CancelledError` of a run left on its machine: `handed_off`.
-2. `CancelledError`: `cancelled`; the cancel reason is the `detail`.
-3. An attempt the host interrupted: `cancelled`, cause `host_interrupt`.
-4. `SubagentActionAbortedError`: `aborted`.
-5. `delivered` false: `not_started`, whatever was raised.
-6. `SubagentNoAnswerError`, `AcpEmptyTurnError` and its subclasses: `no_answer`.
-7. `AcpTimeoutError`, `CliAgentTimeoutError`, `TimeoutError`: `timed_out`. Before the exit
+1. `CancelledError`: `cancelled`; the cancel reason is the `detail`.
+2. An attempt the host interrupted: `cancelled`, cause `host_interrupt`.
+3. `SubagentActionAbortedError`: `aborted`.
+4. `delivered` false: `not_started`, whatever was raised.
+5. `SubagentNoAnswerError`, `AcpEmptyTurnError` and its subclasses: `no_answer`.
+6. `AcpTimeoutError`, `CliAgentTimeoutError`, `TimeoutError`: `timed_out`. Before the exit
    code: a timed-out invocation was killed, and the code on the record is an earlier one's.
-8. `AcpRemoteError`: `agent_error`.
-9. A negative CLI exit code (killed by a signal): `lost`.
-10. A positive CLI exit code: `agent_error`.
-11. `AcpConnectionError` with `delivered` true: `lost`.
-12. Anything else: `failed`. A connection error with `delivered` unknown lands here.
+7. `AcpRemoteError`: `agent_error`.
+8. A negative CLI exit code (killed by a signal): `lost`.
+9. A positive CLI exit code: `agent_error`.
+10. `AcpConnectionError` with `delivered` true: `lost`.
+11. Anything else: `failed`. A connection error with `delivered` unknown lands here.
 
 Rules for a returned reply:
 
@@ -219,7 +220,6 @@ Unchanged values, recorded here so a reader can line up the two.
 | `no_answer`, `agent_error`, `not_started`, `lost`, `timed_out`, `failed` | `failed` | `failed` | `failed` |
 | `aborted` | `aborted` | `failed` | `failed` |
 | `cancelled` | `cancelled` | `cancelled` | `cancelled` (host interrupt) |
-| `handed_off` | not finished | n/a | n/a |
 
 ### 7. Invariants
 
@@ -247,7 +247,7 @@ Phase 3, the surfaces:
 - `task_rows.py` and the DAG reader expose `ending.kind` and `detail`; an additive RPC field.
 - A short family for display: `output` (`answered`, `answered_unsettled`, `partial`),
   `no_output` (`no_answer`, `agent_error`, `lost`, `timed_out`, `failed`), `not_run`
-  (`not_started`), `stopped` (`aborted`, `cancelled`, `handed_off`).
+  (`not_started`), `stopped` (`aborted`, `cancelled`).
 - The span attribute `subagent.ending`, and `delivered` for the in-process lanes.
 
 ## Term

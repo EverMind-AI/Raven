@@ -134,11 +134,6 @@ def test_a_host_interrupt_is_cancelled_not_timed_out() -> None:
     assert (ending.kind, ending.cause) == ("cancelled", "host_interrupt")
 
 
-def test_a_cancel_of_a_run_left_on_its_machine_is_handed_off() -> None:
-    ending = classify_ending(asyncio.CancelledError(), _run(delivered=True), left=True)
-    assert ending.kind == "handed_off"
-
-
 def test_an_exception_the_rules_do_not_name_is_failed_never_answered() -> None:
     ending = classify_ending(ValueError("unexpected"), _run(delivered=True, stop_reason="end_turn", settle="done"))
     assert (ending.kind, ending.cause, ending.detail) == ("failed", "ValueError", "unexpected")

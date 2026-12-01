@@ -33,7 +33,6 @@ EndingKind = Literal[
     "timed_out",
     "aborted",
     "cancelled",
-    "handed_off",
     "failed",
 ]
 
@@ -88,7 +87,6 @@ def classify_ending(
     error: BaseException | None,
     run: Any = None,
     *,
-    left: bool = False,
     host_interrupted: bool = False,
     dispatched: bool = True,
     reason: str | None = None,
@@ -96,9 +94,12 @@ def classify_ending(
     """The Run Ending of a run that raised ``error``, or returned a reply when it is None.
 
     ``run`` is the run's ``RunActivity``, or None when collection never opened.
-    ``left`` is a cancel of a run that goes on on its registered machine;
-    ``host_interrupted`` an attempt the host interrupted; ``dispatched`` False
+    ``host_interrupted`` is an attempt the host interrupted; ``dispatched`` False
     a run whose backend was never called; ``reason`` a cancel's stated reason.
+
+    A run left on its registered machine has no ending here: its process raises
+    before finishing the record, and the next start's pick-up writes one
+    (``picked_up_ending``).
     """
     delivered = getattr(run, "delivered", None)
     if delivered is None and not dispatched:
@@ -114,7 +115,7 @@ def classify_ending(
     if error is None:
         kind, cause = _answered(facts)
         return RunEnding(kind=kind, cause=cause, **facts)
-    kind, cause = _failed(error, facts, left=left, host_interrupted=host_interrupted)
+    kind, cause = _failed(error, facts, host_interrupted=host_interrupted)
     return RunEnding(kind=kind, cause=cause, detail=_one_line(reason or str(error)), **facts)
 
 
@@ -140,13 +141,11 @@ def _answered(facts: dict[str, Any]) -> tuple[EndingKind, str]:
     return "answered", "end_turn" if stop_reason == "end_turn" else "returned"
 
 
-def _failed(
-    error: BaseException, facts: dict[str, Any], *, left: bool, host_interrupted: bool
-) -> tuple[EndingKind, str]:
+def _failed(error: BaseException, facts: dict[str, Any], *, host_interrupted: bool) -> tuple[EndingKind, str]:
     names = {cls.__name__ for cls in type(error).__mro__}
     cause = type(error).__name__
     if isinstance(error, asyncio.CancelledError):
-        return ("handed_off", "left_on_machine") if left else ("cancelled", cause)
+        return "cancelled", cause
     if host_interrupted:
         return "cancelled", "host_interrupt"
     if isinstance(error, SubagentActionAbortedError):

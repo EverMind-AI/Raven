@@ -4248,9 +4248,10 @@ Stop Reason, how the Background Settle ended and what it left running, a CLI exi
 Its kind says what a reader can do next: `answered`, `answered_unsettled` (the settle did
 not see the work end), `partial` (a Stop Reason other than `end_turn`), `no_answer`,
 `agent_error`, `not_started` (the task never reached the agent), `lost`, `timed_out`,
-`aborted`, `cancelled`, `handed_off`, or `failed` for an exception no rule names. A fact
+`aborted`, `cancelled`, or `failed` for an exception no rule names. A fact
 the lane cannot report is absent, never `false`; with delivery unknown the record names
-neither `not_started` nor `lost`. It sits beside the status each surface already writes and
+neither `not_started` nor `lost`. A run left on its registered machine has none until the
+next start's pick-up writes one. It sits beside the status each surface already writes and
 changes none of them, nor any announce text: a DAG node's ending is the manifest's alone
 and stays out of the tool result the model reads. It describes how the attempt's run ended,
 before the verdict, so a node the verdict fails can still read `answered`.
