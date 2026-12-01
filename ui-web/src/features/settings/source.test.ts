@@ -293,6 +293,31 @@ describe('settings source', () => {
     ])
   })
 
+  it('projectSkills maps the gateway rows, and an absent blocked reads as not blocked', async () => {
+    /* `blocked` is the server's own casefold match, so the page copies it
+       rather than deriving one. A row the gateway answers without the field is
+       a row nobody blocked -- `undefined === true` is what keeps it drawn on
+       instead of off. */
+    const mod = await load({
+      'skills.manage': {
+        project_dir: '/work/raven',
+        project_skills_enabled: false,
+        project_skills: [
+          { name: 'lint', description: 'Lint it', source: 'project', path: '/work/raven/.agents/skills/lint/SKILL.md', blocked: true },
+          { name: 'notes', description: 'Notes', path: '/work/raven/.agents/skills/notes/SKILL.md' },
+        ],
+      },
+    })
+
+    const info = await mod.settingsSource.projectSkills!('/work/elsewhere')
+
+    expect(seen).toContainEqual(['skills.manage', { action: 'project_list', project_dir: '/work/elsewhere' }])
+    expect(info.projectDir).toBe('/work/raven')
+    expect(info.enabled).toBe(false)
+    expect(info.skills.map((row) => [row.name, row.blocked])).toEqual([['lint', true], ['notes', false]])
+    expect(info.skills[1]).toMatchObject({ source: 'project', always: false, hub: false, hub_id: '' })
+  })
+
   it('the plugin verbs name the server and reload the inventory afterwards', async () => {
     const mod = await load()
     await mod.settingsSource.toggleServer('github', false)
