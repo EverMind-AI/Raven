@@ -624,7 +624,7 @@ class NodePool:
         # the daemon reads as well.
         if mirrors.opt_out():
             params["no_mirror"] = True
-        launch = asyncio.ensure_future(self._launch_agent(machine_id, node, channel, name, params))
+        launch = asyncio.ensure_future(self._launch_agent(machine_id, node, channel, endpoint, name, params))
         try:
             started = await asyncio.shield(launch)
         except asyncio.CancelledError:
@@ -649,7 +649,9 @@ class NodePool:
             await launch
             await endpoint.end()
 
-    async def _launch_agent(self, machine_id: str, node: _Node, channel: int, name: str, params: dict[str, Any]) -> Any:
+    async def _launch_agent(
+        self, machine_id: str, node: _Node, channel: int, endpoint: ChannelEndpoint, name: str, params: dict[str, Any]
+    ) -> Any:
         """The Raven node's answer to ``agent/launch`` on ``channel``, or :class:`NodeError` saying why there is none."""
         label = node.target.label
         try:
@@ -658,18 +660,44 @@ class NodePool:
             node.channels.pop(channel, None)
             raise NodeError(self._refused_launch(node, name, exc)) from None
         except AcpTimeoutError:
-            node.channels.pop(channel, None)
             said = (
                 f"the Raven node on machine {label} did not answer {protocol.AGENT_LAUNCH} "
                 f"within {protocol.AGENT_LAUNCH_TIMEOUT_S:.0f}s"
             )
-            await self._lost(machine_id, node, said)
+            await self._lost_launch(machine_id, node, channel, endpoint, said)
             raise NodeError(said) from None
         except AcpConnectionError as exc:
-            node.channels.pop(channel, None)
             said = self._ended(node.target, node.log, exc)
-            await self._lost(machine_id, node, said)
+            await self._lost_launch(machine_id, node, channel, endpoint, said)
             raise NodeError(said) from None
+
+    async def _lost_launch(
+        self, machine_id: str, node: _Node, channel: int, endpoint: ChannelEndpoint, said: str
+    ) -> None:
+        """Drop a link lost under ``agent/launch`` and ensure any started agent is ended.
+
+        The daemon may have started the agent before the link broke, so the
+        caller gets :class:`NodeError` without ever holding the endpoint.
+        Keeping the endpoint parked with ``end`` already wanted means the next
+        link attaches to ``endpoint.task`` and cancels it if it is running (or
+        learns it never started and drops it), rather than leaving an orphan on
+        the machine. If another path already dropped ``node`` -- and even
+        already reattached ``endpoint`` onto a replacement link -- ``end()``
+        cancels it directly or queues the cancel on the parked endpoint.
+        """
+        node.channels.pop(channel, None)
+        if not endpoint.stays and endpoint.returncode is None:
+            already_parked = endpoint in self._parked.get(machine_id, ())
+            current = self._nodes.get(machine_id)
+            reattached = current is not None and current is not node and endpoint in current.channels.values()
+            if not reattached:
+                endpoint.detach(said)
+                if not already_parked:
+                    self._parked.setdefault(machine_id, []).append(endpoint)
+            await endpoint.end()
+        await self._lost(machine_id, node, said)
+        if self._parked.get(machine_id):
+            self._retry_later(machine_id)
 
     async def attach(
         self, machine_id: str, task: str, *, name: str, after: int = 0, stderr_after: int = 0
