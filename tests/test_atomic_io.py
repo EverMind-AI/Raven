@@ -7,7 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from raven.utils.atomic_io import atomic_replace, atomic_update, locked_append, write_transaction
+from raven.utils.atomic_io import (
+    atomic_read_text,
+    atomic_replace,
+    atomic_update,
+    locked_append,
+    write_transaction,
+)
 
 WRITERS = 2
 CALLS_PER_WRITER = 50
@@ -489,3 +495,260 @@ class TestReplaceRetry:
         with pytest.raises(FileNotFoundError):
             atomic_replace(path, "new")
         assert calls["n"] == 1
+
+
+class TestAtomicReadRetry:
+    def test_returns_none_when_missing_without_retry(self, tmp_path: Path, monkeypatch):
+        path = tmp_path / "missing.json"
+        calls = {"n": 0}
+        real_read_text = Path.read_text
+
+        def counted(self: Path, *args, **kwargs):
+            if self == path:
+                calls["n"] += 1
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", counted)
+        assert atomic_read_text(path) is None
+        assert calls["n"] == 1
+
+    def test_retries_transient_permission_error_until_read_succeeds(self, tmp_path: Path, monkeypatch):
+        import raven.utils.atomic_io as atomic_io
+
+        path = tmp_path / "store.json"
+        path.write_text('{"ok": true}', encoding="utf-8")
+        calls = {"n": 0}
+        real_read_text = Path.read_text
+
+        def flaky(self: Path, *args, **kwargs):
+            if self == path:
+                calls["n"] += 1
+                if calls["n"] < 3:
+                    raise PermissionError(13, "Access is denied", str(self))
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", flaky)
+        monkeypatch.setattr(atomic_io, "_REPLACE_BACKOFF", 0.001)
+
+        assert atomic_read_text(path) == '{"ok": true}'
+        assert calls["n"] == 3
+
+    def test_raises_after_the_read_retry_budget(self, tmp_path: Path, monkeypatch):
+        import raven.utils.atomic_io as atomic_io
+
+        path = tmp_path / "store.json"
+        path.write_text('{"ok": true}', encoding="utf-8")
+        calls = {"n": 0}
+        real_read_text = Path.read_text
+
+        def always_denied(self: Path, *args, **kwargs):
+            if self == path:
+                calls["n"] += 1
+                raise PermissionError(13, "Access is denied", str(self))
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", always_denied)
+        monkeypatch.setattr(atomic_io, "_REPLACE_BACKOFF", 0.001)
+
+        with pytest.raises(PermissionError):
+            atomic_read_text(path)
+        assert calls["n"] == 5
+
+    def test_atomic_update_retries_transient_permission_error_on_read(self, tmp_path: Path, monkeypatch):
+        import raven.utils.atomic_io as atomic_io
+
+        path = tmp_path / "store.json"
+        path.write_text("before", encoding="utf-8")
+        calls = {"n": 0}
+        real_read_text = Path.read_text
+
+        def flaky(self: Path, *args, **kwargs):
+            if self == path:
+                calls["n"] += 1
+                if calls["n"] < 2:
+                    raise PermissionError(13, "Access is denied", str(self))
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", flaky)
+        monkeypatch.setattr(atomic_io, "_REPLACE_BACKOFF", 0.001)
+
+        out = atomic_update(path, lambda cur: (f"{cur}+after", cur))
+        assert out == "before"
+        assert calls["n"] == 2
+        assert path.read_text(encoding="utf-8") == "before+after"
+
+    def test_atomic_read_text_does_not_wait_on_exclusive_lock(self, tmp_path: Path, monkeypatch):
+        """Readers must not acquire the exclusive write lock (which stalls ~1s on Windows)."""
+        import raven.utils.atomic_io as atomic_io
+
+        path = tmp_path / "store.json"
+        path.write_text('{"snapshot": 1}', encoding="utf-8")
+
+        def fail_if_locked(_path):
+            raise AssertionError("atomic_read_text must not acquire exclusive file_lock")
+
+        monkeypatch.setattr(atomic_io, "file_lock", fail_if_locked)
+        assert atomic_read_text(path) == '{"snapshot": 1}'
+
+    def test_locked_normalizes_path_case_for_reentrancy(self, tmp_path: Path, monkeypatch):
+        """Mixed-case spellings of the same store path share the in-thread _held key.
+
+        ``os.path.normcase`` is an identity on POSIX, so the Windows semantics are
+        emulated here; a key built without it (``str(lock_path)`` or a bare
+        ``abspath``) then diverges on every platform instead of only on Windows.
+        """
+        import raven.utils.atomic_io as atomic_io
+
+        def windows_normcase(path: str) -> str:
+            return path.replace("/", "\\").lower()
+
+        monkeypatch.setattr(os.path, "normcase", windows_normcase)
+
+        upper_path = tmp_path / "STORE.JSON"
+        mixed_path = tmp_path / "store.json"
+        expected_key = windows_normcase(os.path.abspath(upper_path.parent / ".lock" / (upper_path.name + ".lock")))
+        locks_taken: list[str] = []
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def counted_file_lock(lock_path):
+            locks_taken.append(str(lock_path))
+            yield
+
+        monkeypatch.setattr(atomic_io, "file_lock", counted_file_lock)
+
+        with atomic_io._locked(upper_path):
+            held = getattr(atomic_io._held, "paths", set())
+            assert expected_key in held
+            with atomic_io._locked(mixed_path):
+                assert len(locks_taken) == 1
+
+        assert len(locks_taken) == 1
+
+
+class TestSameProcessLockSerialization:
+    def test_locked_serializes_same_process_threads(self, tmp_path: Path, monkeypatch):
+        """The per-path RLock keeps same-process threads from overlapping.
+
+        The cross-process ``file_lock`` is neutralized so only the in-process guard
+        can serialize the two threads; on Linux separate flock handles happen to
+        serialize too, so the RLock's own effect must be isolated to observe it.
+        """
+        import threading
+        from contextlib import contextmanager
+
+        import raven.utils.atomic_io as atomic_io
+
+        path = tmp_path / "store.json"
+
+        @contextmanager
+        def unlocked(_path):
+            yield
+
+        monkeypatch.setattr(atomic_io, "file_lock", unlocked)
+
+        first_entered = threading.Event()
+        release_first = threading.Event()
+        second_entered = threading.Event()
+
+        def first() -> None:
+            with atomic_io._locked(path):
+                first_entered.set()
+                release_first.wait(5)
+
+        def second() -> None:
+            first_entered.wait(5)
+            with atomic_io._locked(path):
+                second_entered.set()
+
+        first_thread = threading.Thread(target=first)
+        second_thread = threading.Thread(target=second)
+        first_thread.start()
+        assert first_entered.wait(5)
+        second_thread.start()
+        assert not second_entered.wait(0.5)
+        release_first.set()
+        assert second_entered.wait(5)
+        first_thread.join(5)
+        second_thread.join(5)
+        assert not first_thread.is_alive()
+        assert not second_thread.is_alive()
+
+    def test_locked_acquires_the_thread_lock_before_the_file_lock(self, tmp_path: Path, monkeypatch):
+        """The per-path RLock is taken before ``file_lock`` opens a second handle.
+
+        On Windows two same-process handles contending on one lock file raise
+        ``EDEADLK``, which is why the RLock sits outside ``file_lock``. POSIX
+        ``flock`` merely waits, so swapping the two blocks stays green there:
+        pin the order directly by recording when ``file_lock`` is entered.
+        """
+        import threading
+        from contextlib import contextmanager
+
+        import raven.utils.atomic_io as atomic_io
+
+        path = tmp_path / "store.json"
+        file_lock_entries: list[str] = []
+        entries_guard = threading.Lock()
+
+        @contextmanager
+        def counting_file_lock(_path):
+            with entries_guard:
+                file_lock_entries.append(threading.current_thread().name)
+            yield
+
+        monkeypatch.setattr(atomic_io, "file_lock", counting_file_lock)
+
+        first_entered = threading.Event()
+        release_first = threading.Event()
+        second_started = threading.Event()
+        second_entered = threading.Event()
+
+        def first() -> None:
+            with atomic_io._locked(path):
+                first_entered.set()
+                release_first.wait(5)
+
+        def second() -> None:
+            second_started.set()
+            with atomic_io._locked(path):
+                second_entered.set()
+
+        first_thread = threading.Thread(target=first, name="first")
+        first_thread.start()
+        assert first_entered.wait(5)
+        assert file_lock_entries == ["first"]
+
+        second_thread = threading.Thread(target=second, name="second")
+        second_thread.start()
+        assert second_started.wait(5)
+        assert not second_entered.wait(0.5)
+        assert file_lock_entries == ["first"], (
+            "the second thread opened the lock file before blocking on the thread lock"
+        )
+
+        release_first.set()
+        assert second_entered.wait(5)
+        assert file_lock_entries == ["first", "second"]
+        first_thread.join(5)
+        second_thread.join(5)
+        assert not first_thread.is_alive()
+        assert not second_thread.is_alive()
+
+    def test_thread_lock_cache_evicts_released_entries(self, tmp_path: Path):
+        """Weak lock map shares active locks while held and evicts unused entries."""
+        import gc
+        import weakref
+
+        import raven.utils.atomic_io as atomic_io
+
+        key = os.path.normcase(os.path.abspath(tmp_path / ".lock" / "ephemeral.json.lock"))
+        lock = atomic_io._thread_lock_for(key)
+        assert atomic_io._thread_lock_for(key) is lock
+        assert key in atomic_io._thread_locks
+        lock_ref = weakref.ref(lock)
+        del lock
+        gc.collect()
+        assert lock_ref() is None
+        assert key not in atomic_io._thread_locks
