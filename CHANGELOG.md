@@ -228,6 +228,13 @@ All notable changes to Raven are documented here.
 
 ### Fixed
 
+- An agent launch whose answer was lost on the link no longer leaves an agent
+  the machine had already started running with nobody holding it: the endpoint
+  is detached and parked with its end wanted, the next link claims it by task
+  and sends the cancel, and a replacement link that already claimed it cancels
+  it there. An endpoint another path parked already is not queued twice, and
+  when this computer is leaving the agent still stays with the machine.
+
 - A model that refuses a forced tool choice is asked again with the tool on
   offer instead of failing the call, on every provider wire rather than only
   the Responses and Anthropic adapters. DeepSeek in thinking mode answers a
