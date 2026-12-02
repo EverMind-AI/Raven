@@ -700,7 +700,8 @@ def test_the_socket_dir_names_a_foreign_owner_it_cannot_open(monkeypatch, tmp_pa
 
 def test_the_bind_target_is_the_path_without_a_folder_descriptor():
     """Where no descriptor pins the folder, the socket is bound by its path."""
-    assert endpoint._bind_target(None, Path("/tmp/raven-mcp-1000/x.sock")) == "/tmp/raven-mcp-1000/x.sock"
+    path = Path("/tmp/raven-mcp-1000/x.sock")
+    assert endpoint._bind_target(None, path) == str(path)
 
 
 def test_the_inside_check_passes_without_a_folder_descriptor():
@@ -728,4 +729,6 @@ def test_the_socket_mode_falls_back_to_its_path_without_a_descriptor(tmp_path):
     target.touch()
     target.chmod(0o644)
     endpoint._chmod_socket(None, target, 0o600)
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    # Windows stat reads a chmod asked for 0o600 as 0o666: its mode bits carry
+    # the read-only flag only, not the POSIX owner bits.
+    assert stat.S_IMODE(target.stat().st_mode) == (0o600 if os.name != "nt" else 0o666)
