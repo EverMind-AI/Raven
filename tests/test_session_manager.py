@@ -193,6 +193,69 @@ def test_a_patch_waits_out_a_record_that_lands_while_it_reads(tmp_path: Path):
         if row.get("_type") == "metadata":
             last_row = row
     assert last_row["log_generation"] == 2
+    assert last_row["last_consolidated"] == 7
+    assert last_row["metadata"]["title"] == "second writer"
+    assert last_row["metadata"]["pinned"] is True
+
+
+def test_a_competing_write_cannot_land_between_the_scan_and_the_append(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The append lands inside the same transaction as the scan it merges into.
+
+    Pinning the scan side alone is not enough: leave the scan inside
+    ``write_transaction`` but move ``locked_append`` outside it, and the patch
+    still reads one record and writes after the lock is gone. A writer that
+    takes the lock in that gap appends first, and the patch's merged copy of
+    the older record lands last -- the newer writer's fields gone. Here the
+    competitor signals when the scan has read, then takes the lock and
+    appends a metadata record of its own while this patch is between its scan
+    and its append; the last record on disk must be that writer's and carry
+    the key this patch added.
+    """
+    from raven.utils.atomic_io import locked_append as real_locked_append
+    from raven.utils.atomic_io import write_transaction
+
+    key = "tui:20260610_100000_scan_gap"
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create(key)
+    session.add_message("user", "hello")
+    mgr.save(session)
+    path = mgr.session_path(key)
+
+    scanned = threading.Event()
+
+    def scan_then_signal(p: Path):
+        result = SessionManager._scan_file(p)
+        scanned.set()
+        return result
+
+    monkeypatch.setattr(mgr, "_scan_file", scan_then_signal)
+
+    real_append = manager_mod.locked_append
+
+    def append_after_a_beat(p: Path, lines: list[str]) -> None:
+        time.sleep(0.3)
+        real_append(p, lines)
+
+    monkeypatch.setattr(manager_mod, "locked_append", append_after_a_beat)
+
+    def competitor() -> None:
+        assert scanned.wait(5.0)
+        with write_transaction(path):
+            last, _count, _last_ts, _first, _preview = SessionManager._scan_file(path)
+            merged = {**(last.get("metadata") or {}), "title": "second writer"}
+            real_locked_append(path, [json.dumps({**last, "metadata": merged}, ensure_ascii=False)])
+
+    writer = threading.Thread(target=competitor)
+    writer.start()
+    assert mgr.append_metadata_patch(key, {"pinned": True}) is True
+    writer.join(timeout=5.0)
+    assert not writer.is_alive()
+
+    last_row: dict = {}
+    for text in path.read_text(encoding="utf-8").splitlines():
+        row = json.loads(text)
+        if row.get("_type") == "metadata":
+            last_row = row
     assert last_row["metadata"]["title"] == "second writer"
     assert last_row["metadata"]["pinned"] is True
 
