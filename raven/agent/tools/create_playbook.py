@@ -26,8 +26,17 @@ if TYPE_CHECKING:
 class CreatePlaybookTool(Tool):
     """Generate a playbook from a workflow description and store it for review."""
 
-    # Generation is a few LLM calls (draft plus repair rounds).
-    timeout_seconds = 180.0
+    # Generation is a draft plus up to three repair rounds, one model call
+    # each. One clean generation measured 338s on a hosted provider, so the old
+    # 180s cut it off before the draft landed. 660s covers that clean run with
+    # room for a slower provider, and is not sized to carry a repair round too:
+    # two runs of the measured length already exceed it. Here 660s is the whole
+    # deadline, not a backstop over a shorter internal cap as the shell and
+    # media tools use, so a wedged provider still cannot hold a turn open past
+    # it. The RPC creation entry reads this same constant
+    # (`_generation_budget_s`), so the conversational tool and the RPC entry
+    # move together.
+    timeout_seconds = 660.0
 
     def __init__(
         self,

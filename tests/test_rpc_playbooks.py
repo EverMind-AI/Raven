@@ -2198,3 +2198,24 @@ class TestTheMethodSurface:
             "playbooks.stints.resume",
             "playbooks.stints.stop",
         ]
+
+
+def test_the_rpc_creation_budget_is_the_conversational_tool_own() -> None:
+    """The two creation entries may not disagree about how long generation takes.
+
+    The RPC budget is read from ``CreatePlaybookTool.timeout_seconds`` rather
+    than copied, and this is the pin that keeps it so: a constant written
+    again here would drift the moment either entry is reconsidered, and the
+    budget is the only bound creation has.
+
+    The range matters as much as the linkage. A clean generation measured 338s,
+    so the budget needs headroom above that and 600s is the floor this test
+    holds. A non-positive value is worse than merely small: the registry reads a
+    falsy timeout as unset and falls back to 300s, while the RPC entry hands the
+    raw value to ``wait_for`` and would return a timeout at once.
+    """
+    from raven.agent.tools.create_playbook import CreatePlaybookTool
+
+    tool = CreatePlaybookTool()
+    assert mod._generation_budget_s() == float(tool.timeout_seconds)
+    assert tool.timeout_seconds >= 600
