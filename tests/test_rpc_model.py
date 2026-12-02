@@ -1604,17 +1604,17 @@ async def test_options_reports_a_passthrough_vendor_from_the_id_it_stored(fake_h
 ADDED_VENDORS = {
     "xai": "xai/grok-4.6",
     "mistral": "mistral/mistral-large-latest",
-    "together_ai": "together-ai/meta-llama/Llama-3.3-70B-Instruct-Turbo",
-    "fireworks_ai": "fireworks-ai/accounts/fireworks/models/kimi-k2-instruct",
+    "together_ai": "together-ai/deepseek-ai/DeepSeek-V4.1-Flash",
+    "fireworks_ai": "fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro",
     "perplexity": "perplexity/sonar-pro",
     "cerebras": "cerebras/gpt-oss-120b",
     "huggingface": "huggingface/deepseek-ai/DeepSeek-V4-Pro",
     "bigmodel": "bigmodel/glm-4.6",
-    "xiaomi_mimo": "xiaomi-mimo/mimo-v2.5",
+    "xiaomi_mimo": "xiaomi-mimo/mimo-v2.6-flash",
     "baidu_cloud": "baidu-cloud/ernie-5.1",
     "stepfun": "stepfun/step-3.7-flash",
-    "longcat": "longcat/longcat-2.0",
-    "modelscope": "modelscope/Qwen/Qwen3-235B-A22B-Instruct-2507",
+    "longcat": "longcat/longcat-2.5",
+    "modelscope": "modelscope/Qwen/Qwen3.5-397B-A17B",
     "qiniu": "qiniu/deepseek-v3",
 }
 

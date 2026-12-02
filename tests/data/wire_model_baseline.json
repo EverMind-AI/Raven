@@ -145,7 +145,7 @@
       "zz-probe-1": "openai/zz-probe-1"
     },
     "fireworks_ai": {
-      "fireworks-ai/accounts/fireworks/models/kimi-k2-instruct": "fireworks_ai/accounts/fireworks/models/kimi-k2-instruct",
+      "fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro": "fireworks_ai/accounts/fireworks/models/kimi-k3p1-pro",
       "fireworks-ai/zz-probe-1": "fireworks_ai/zz-probe-1",
       "fireworks-probe": "fireworks_ai/fireworks-probe",
       "fireworks_ai/vendorx/zz-probe-1": "fireworks_ai/vendorx/zz-probe-1",
@@ -224,7 +224,7 @@
     },
     "longcat": {
       "longcat-probe": "openai/longcat-probe",
-      "longcat/longcat-2.0": "openai/longcat-2.0",
+      "longcat/longcat-2.5": "openai/longcat-2.5",
       "longcat/vendorx/zz-probe-1": "openai/vendorx/zz-probe-1",
       "longcat/zz-probe-1": "openai/zz-probe-1",
       "openai/zz-probe-1": "openai/zz-probe-1",
@@ -281,7 +281,7 @@
     },
     "modelscope": {
       "modelscope-probe": "openai/modelscope-probe",
-      "modelscope/Qwen/Qwen3-235B-A22B-Instruct-2507": "openai/Qwen/Qwen3-235B-A22B-Instruct-2507",
+      "modelscope/Qwen/Qwen3.5-397B-A17B": "openai/Qwen/Qwen3.5-397B-A17B",
       "modelscope/vendorx/zz-probe-1": "openai/vendorx/zz-probe-1",
       "modelscope/zz-probe-1": "openai/zz-probe-1",
       "openai/zz-probe-1": "openai/zz-probe-1",
@@ -297,7 +297,7 @@
       "zz-probe-1": "zz-probe-1"
     },
     "nvidia_nim": {
-      "nvidia-nim/nvidia/nemotron-3-super-120b-a12b": "nvidia_nim/nvidia/nemotron-3-super-120b-a12b",
+      "nvidia-nim/nvidia/nemotron-3.5-super-vl-120b-a12b": "nvidia_nim/nvidia/nemotron-3.5-super-vl-120b-a12b",
       "nvidia-nim/zz-probe-1": "nvidia_nim/zz-probe-1",
       "nvidia-probe": "nvidia_nim/nvidia-probe",
       "nvidia_nim/vendorx/zz-probe-1": "nvidia_nim/vendorx/zz-probe-1",
@@ -447,7 +447,7 @@
     },
     "together_ai": {
       "openrouter/zz-probe-1": "openrouter/zz-probe-1",
-      "together-ai/meta-llama/Llama-3.3-70B-Instruct-Turbo": "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo",
+      "together-ai/deepseek-ai/DeepSeek-V4.1-Flash": "together_ai/deepseek-ai/DeepSeek-V4.1-Flash",
       "together-ai/zz-probe-1": "together_ai/zz-probe-1",
       "together-probe": "together_ai/together-probe",
       "together_ai/vendorx/zz-probe-1": "together_ai/vendorx/zz-probe-1",
@@ -483,7 +483,7 @@
       "mimo-probe": "xiaomi_mimo/mimo-probe",
       "openrouter/zz-probe-1": "openrouter/zz-probe-1",
       "vendorx/zz-probe-1": "vendorx/zz-probe-1",
-      "xiaomi-mimo/mimo-v2.5": "xiaomi_mimo/mimo-v2.5",
+      "xiaomi-mimo/mimo-v2.6-flash": "xiaomi_mimo/mimo-v2.6-flash",
       "xiaomi-mimo/zz-probe-1": "xiaomi_mimo/zz-probe-1",
       "xiaomi_mimo/vendorx/zz-probe-1": "xiaomi_mimo/vendorx/zz-probe-1",
       "xiaomi_mimo/zz-probe-1": "xiaomi_mimo/zz-probe-1",

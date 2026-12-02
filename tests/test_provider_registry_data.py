@@ -63,7 +63,7 @@ def test_the_shortlist_keeps_the_spelling_its_metadata_is_filed_under() -> None:
     """
     from raven.providers.common_models import common_models_for
 
-    assert "github_copilot/gpt-4o" in common_models_for("github_copilot")
+    assert "github_copilot/gpt-4.1" in common_models_for("github_copilot")
     assert "ollama_chat/llama3.1" in common_models_for("ollama_chat")
     # Everywhere else the derived spelling is the right one, prefix and all.
     assert common_models_for("openrouter")[0].startswith("openrouter/")

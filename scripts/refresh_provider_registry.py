@@ -11,10 +11,13 @@ from.
 Source: the project's own repository rather than its ``/api.json`` endpoint.
 Both are models.dev; the repository is the one that can be pinned. api.json is
 a rendering of these files served by a small project's app, and an outage there
-is the failure this snapshot exists to survive -- so the refresh should not
-depend on it either. Pinning also makes a refresh reproducible: the recorded
+is the failure this snapshot exists to survive -- so the refresh intentionally
+prefers the repository. Pinning also makes a refresh reproducible: the recorded
 commit sha says exactly which catalogue a snapshot came from, where "whatever
-the site returned that day" said nothing.
+the site returned that day" said nothing. When the repository's TOML moves to a
+schema this reader does not speak (schema 2 nests capabilities and prices), the
+refresh falls back to api.json rather than shipping a catalogue with no tags and
+no prices; the recorded ref says which of the two supplied the rows.
 
 Three files rather than one, following the shape Cherry Studio's provider
 registry settled on, because the catalogue answers three questions that drift
@@ -65,6 +68,10 @@ REPO = "anomalyco/models.dev"
 REF = "dev"
 TARBALL = f"https://codeload.github.com/{REPO}/tar.gz/refs/heads/{REF}"
 GIT_URL = f"https://github.com/{REPO}.git"
+#: The rendered catalogue. Its rows still carry the flat schema this script
+#: reads, with inheritance already resolved, so it is the fallback once the
+#: repository's TOML moves past ``schema = 1``.
+API_JSON = "https://models.dev/api.json"
 
 DATA = Path(__file__).resolve().parents[1] / "raven" / "providers" / "data"
 MODELS = DATA / "models.json"
@@ -245,7 +252,7 @@ def canonical_ref(upstream_provider: str, model_id: str, raw: dict[str, Any]) ->
     serve every gateway fronting the same model. An entry with no base is its
     own canonical row, filed under the provider that publishes it.
     """
-    base = raw.get("base_model")
+    base = raw.get("base_model") or raw.get("canonical_model_id")
     if isinstance(base, str) and base:
         return base
     return f"{upstream_provider}/{model_id}"
@@ -484,6 +491,43 @@ def resolve_inheritance(providers: dict[str, dict], canonical: dict[str, dict]) 
             vendor["models"][model_id] = entry
 
 
+def uses_schema_two(providers: dict[str, dict]) -> bool:
+    """Whether the repository's rows declare the nested ``schema = 2`` shape.
+
+    The reader below speaks the flat shape only; a nested ``capabilities`` table
+    silently yields no display tags and no prices, which is a worse catalogue
+    than the one already shipped even though every total still looks right.
+    """
+    for vendor in providers.values():
+        for entry in (vendor.get("models") or {}).values():
+            if isinstance(entry, dict) and entry.get("schema") == 2:
+                return True
+    return False
+
+
+def read_api_json(payload: bytes) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Parse models.dev's rendered ``api.json`` into the same two halves.
+
+    Its rows keep the flat field names this script reads and arrive with
+    inheritance already resolved, so the only thing it cannot provide is the
+    repository's shared ``models/`` definitions -- which no row here needs.
+    """
+    catalogue = json.loads(payload.decode("utf-8"))
+    providers: dict[str, dict] = {}
+    for name, vendor in catalogue.items():
+        if not isinstance(vendor, dict):
+            continue
+        models = vendor.get("models")
+        if not isinstance(models, dict):
+            continue
+        providers[name] = {
+            "name": vendor.get("name") or name,
+            "doc": vendor.get("doc"),
+            "models": models,
+        }
+    return providers, {}
+
+
 def read_curated(path: Path) -> list[dict[str, Any]]:
     """The hand-written layer of the existing file, copied through untouched.
 
@@ -550,6 +594,11 @@ def main() -> int:
     sha = resolve_sha()
     print(f"fetching {TARBALL} ({sha[:12]}) ...")
     providers, canonical = read_catalogue(_fetch(TARBALL))
+    ref = REF
+    if uses_schema_two(providers):
+        print(f"  {REF} uses catalogue schema 2; fetching {API_JSON} ...")
+        providers, canonical = read_api_json(_fetch(API_JSON))
+        ref = "api.json"
     print(f"  catalogue: {len(providers)} providers, {len(canonical)} shared model definitions")
 
     wanted = reachable_providers(providers)
@@ -558,7 +607,7 @@ def main() -> int:
     models = build_models(providers, canonical, used)
     provider_rows = build_providers(providers, wanted=wanted)
 
-    source = {"repo": REPO, "ref": REF, "sha": sha}
+    source = {"repo": REPO, "ref": ref, "sha": sha}
     sizes = {
         MODELS: _write(MODELS, {"_source": source, "version": sha, "models": models}),
         PROVIDER_MODELS: _write(
