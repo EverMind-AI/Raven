@@ -9709,6 +9709,81 @@ async def test_a_node_that_never_reported_life_is_not_announced_as_stalled() -> 
         watch.cancel()
 
 
+async def test_a_turn_queued_on_a_capped_user_pool_is_not_a_stall() -> None:
+    """The configured cap must stay a queue, not a stall: the ACP client writes
+    ``session/prompt`` while the worker's one-slot user pool is full, so
+    nothing stamps liveness until the server actually starts the turn."""
+    from raven.agent.subagent import activity
+    from raven.agent.subagent.dag_runner import _watch_stall
+    from raven.spine import ChatType, Origin, Source, TurnOutcome, TurnRequest, Usage
+    from raven.spine.scheduler import Lane, OriginPools
+
+    release = asyncio.Event()
+    started: list[str] = []
+
+    class _Gated:
+        async def run(self, req, emit, drain) -> TurnOutcome:
+            started.append(req.text)
+            if req.text == "first":
+                await release.wait()
+            return TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=False)
+
+    def _req(text: str) -> TurnRequest:
+        src = Source(channel="t", chat_id=text, sender_id="u", chat_type=ChatType.DM)
+        return TurnRequest(origin=Origin.USER, source=src, text=text)
+
+    async def _sink(event) -> None:
+        pass
+
+    pools = OriginPools(user=1, system=1)
+    runner = _Gated()
+    first_lane = Lane(runner=runner, pools=pools, sink=_sink, conversation_id="one")
+    queued_lane = Lane(runner=runner, pools=pools, sink=_sink, conversation_id="two")
+    first = first_lane.submit(_req("first"))
+    announced: list[str] = []
+
+    async def announce(
+        run_id: str,
+        node_id: str,
+        report: str,
+        origin: dict,
+        *,
+        awaiting_decision: bool,
+        informational: bool = False,
+        output: str | None = None,
+    ) -> None:
+        announced.append(node_id)
+
+    with activity.collecting(live_key="queued-stall", instance=("s", "coder", "h"), prompt="queued") as did:
+        queued = queued_lane.submit(_req("second"))
+        watch = asyncio.create_task(
+            _watch_stall(
+                did,
+                run_id="r1",
+                node=_stall_node(),
+                origin={"session_key": "s"},
+                announce_exception=announce,
+                progress_publisher=None,
+                notice_s=0.05,
+            )
+        )
+        try:
+            activity.note_delivered(True)
+            await asyncio.sleep(0.2)
+            assert started == ["first"], "the second turn is queued on the one-slot user pool"
+            assert did.last_event_ms is None, "a queued request must not start the stall clock"
+            assert announced == [], "a queued request is not a stall"
+            release.set()
+            assert isinstance(await asyncio.wait_for(queued, timeout=1.0), TurnOutcome)
+            activity.note_alive(did)
+            did.last_event_ms = int(time.time() * 1000) - 60_000
+            await asyncio.sleep(0.2)
+            assert announced == ["n"], "after admission, silence is a stall again"
+        finally:
+            watch.cancel()
+    assert isinstance(await asyncio.wait_for(first, timeout=1.0), TurnOutcome)
+
+
 async def test_a_moving_node_is_never_announced() -> None:
     from raven.agent.subagent.activity import RunActivity
     from raven.agent.subagent.dag_runner import _watch_stall
@@ -9818,7 +9893,6 @@ def test_activity_notes_stamp_the_last_sign_of_life() -> None:
             lambda: _activity.note_frames({"path": "frames.jsonl", "start": 0, "end": 1}),
             lambda: _activity.note_closing("done"),
             lambda: _activity.note_output_truncation("full text", returned=4, reason="cap"),
-            lambda: _activity.note_delivered(True),
             lambda: _activity.note_alive(did),
         ]
         for report in reporters:
@@ -9827,16 +9901,18 @@ def test_activity_notes_stamp_the_last_sign_of_life() -> None:
             assert did.last_event_ms is not None, f"{report} left the run looking dead"
 
 
-def test_note_delivered_stamps_liveness_only_when_delivered() -> None:
-    """``note_delivered(False)`` says the task is still on its way, which is not
-    a sign of life; ``True`` says it reached the agent, which is the moment the
-    stall clock may start."""
+def test_note_delivered_records_delivery_without_starting_the_stall_clock() -> None:
+    """``note_delivered`` is Run Ending bookkeeping, not a sign of life. A
+    prompt written to a server that has not admitted it yet is still queued;
+    the first server activity starts the stall clock."""
     from raven.agent.subagent import activity as _activity
 
     with _activity.collecting(live_key="delivery-k", instance=("s", "a", "h"), prompt="p") as did:
         _activity.note_delivered(False)
         assert did.last_event_ms is None
         _activity.note_delivered(True)
+        assert did.last_event_ms is None
+        _activity.note_alive(did)
         assert did.last_event_ms is not None
 
 

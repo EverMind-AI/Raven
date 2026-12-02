@@ -410,11 +410,12 @@ def current() -> RunActivity | None:
 def _touch(activity: "RunActivity") -> None:
     """Stamp the run's last sign of life.
 
-    Every note_* and set_* below calls it first, without exception: each is
-    the run's backend reporting on the run, and a report is a sign of life
-    whatever it carries. The stall watcher (``dag_runner._watch_stall``) reads
-    nothing else, so a publisher that skipped the stamp would have its lane
-    announced as wedged while it streams.
+    Every note_* and set_* below that reports the run moving calls it first:
+    each is the run's backend reporting on the run, and a report is a sign of
+    life whatever it carries. ``note_delivered`` is the exception -- it records
+    the Run Ending's delivery fact, not movement. The stall watcher
+    (``dag_runner._watch_stall``) reads nothing else, so a publisher that
+    skipped the stamp would have its lane announced as wedged while it streams.
     """
     activity.last_event_ms = int(time.time() * 1000)
 
@@ -734,15 +735,13 @@ def note_delivered(delivered: bool) -> None:
     task is on its way to the agent, so a failure in between reads as a task the
     agent never saw. A lane that cannot tell never calls this.
 
-    ``True`` is also the run's first sign of life: the handover is the moment
-    the lane began running the task, so the stall clock starts there rather
-    than at the attempt record, which exists while the run is still queued.
+    This is bookkeeping for the Run Ending, not a sign of life: the stall clock
+    starts at the first activity the lane reports, so a task written to a
+    server that has not admitted it yet stays unstamped.
     """
     activity = _current.get()
     if activity is not None:
         activity.delivered = delivered
-        if delivered:
-            _touch(activity)
 
 
 def note_stop_reason(reason: Any) -> None:

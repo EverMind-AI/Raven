@@ -575,6 +575,8 @@ class CliAgentBackend:
             # exit and have its pid recycled by the OS.
             pgid = proc.pid
             activity.note_delivered(True)
+            # The process is up: this lane's handover is its first sign of life.
+            activity.note_alive(activity.current())
             stdin_bytes = None if used_placeholder else task.encode("utf-8")
             # Always the line pump, never buffered `communicate()`: the live
             # activity console watches every run now, not only the ones whose
@@ -716,6 +718,9 @@ class CliAgentBackend:
             # quick command may have left already, having read none of it: its
             # own output and exit code are the report, as they are here.
             activity.note_delivered(True)
+            # The remote process is up: this lane's handover is its first sign
+            # of life.
+            activity.note_alive(activity.current())
             try:
                 await endpoint.send_input("" if used_placeholder else task, eof=True)
             except BrokenPipeError:
