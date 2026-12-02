@@ -14,10 +14,12 @@ import type { ExportState } from './store'
 import type { ExportTurn } from './types'
 import type { JSX } from 'react'
 
-const WHY: Record<string, string> = {
-  in_progress: 'gui.export.why_in_progress',
-  not_in_session: 'gui.export.why_not_in_session',
-}
+/* Why a turn cannot be exported, in this page's own words when it has one. A Map for the
+   reason STOPPED below is one: a plain object answers `constructor` with a function. */
+const WHY = new Map<string, string>([
+  ['in_progress', 'gui.export.why_in_progress'],
+  ['not_in_session', 'gui.export.why_not_in_session'],
+])
 
 /* What ended a turn before the model finished on its own, by the code the
    gateway records: a sentence for the ones this page has a word for, the bare
@@ -88,6 +90,7 @@ export function TurnsPage({ s }: { s: ExportState }): JSX.Element {
         {s.turns.map((turn) => {
           const why = s.invalid[turn.trace_id]
           const end = ended(turn)
+          const reason = why ? WHY.get(why) : undefined
           return (
             <li key={turn.trace_id}>
               <label className="export-turn" data-off={turn.in_progress || undefined} data-bad={why ? true : undefined}>
@@ -102,7 +105,7 @@ export function TurnsPage({ s }: { s: ExportState }): JSX.Element {
                 <span className="export-preview">{turn.input_preview}</span>
                 {turn.in_progress ? <span className="export-tag">{t('gui.export.in_progress')}</span> : null}
                 {end ? <span className="export-tag export-ended">{end}</span> : null}
-                {why ? <span className="export-why">{WHY[why] ? t(WHY[why]) : why}</span> : null}
+                {why ? <span className="export-why">{reason ? t(reason) : why}</span> : null}
               </label>
             </li>
           )
@@ -114,6 +117,7 @@ export function TurnsPage({ s }: { s: ExportState }): JSX.Element {
           <ul className="export-list">
             {gone.map((turn) => {
               const why = s.invalid[turn.trace_id] ?? ''
+              const reason = WHY.get(why)
               return (
                 <li key={turn.trace_id}>
                   <label className="export-turn" data-off data-bad>
@@ -121,7 +125,7 @@ export function TurnsPage({ s }: { s: ExportState }): JSX.Element {
                     {turn.number ? <span className="export-num">{t('gui.export.turn_number', { n: turn.number })}</span> : null}
                     {turn.start ? <span className="export-when">{stamp(turn.start)}</span> : null}
                     <span className="export-preview">{turn.input_preview}</span>
-                    <span className="export-why">{WHY[why] ? t(WHY[why]) : why}</span>
+                    <span className="export-why">{reason ? t(reason) : why}</span>
                   </label>
                 </li>
               )

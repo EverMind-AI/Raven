@@ -341,9 +341,23 @@ describe('the export wizard', () => {
   it('marks the turns the gateway refused on the picker', async () => {
     await show()
     act(() => {
-      store.set({ invalid: { t1: 'not_in_session' }, error: { kind: 'changed' } })
+      store.set({ invalid: { t1: 'not_in_session', t2: 'constructor' }, error: { kind: 'changed' } })
     })
-    expect($('.export-turn[data-bad] .export-why')!.textContent).toBe('gui.export.why_not_in_session')
+    expect([...document.querySelectorAll('.export-turn[data-bad] .export-why')].map((why) => why.textContent)).toEqual([
+      'gui.export.why_not_in_session',
+      'constructor',
+    ])
     expect($('[role="alert"]')!.textContent).toBe('gui.export.selection_changed')
+  })
+
+  it('names a refused turn the conversation no longer has by a reason it has no word for, as the gateway sent it', async () => {
+    refusal = new RpcError(-32602, 'refused', { reason: 'invalid_selection', invalid: [{ trace_id: 't2', why: 'constructor' }] })
+    nextTurns = [turn(1), turn(3, true)]
+    await show()
+    press('.export-primary')
+    press('.export-primary')
+    await settle()
+    expect(store.get().page).toBe('turns')
+    expect($('.export-turn[data-bad] .export-why')!.textContent).toBe('constructor')
   })
 })

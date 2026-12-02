@@ -171,13 +171,13 @@ function referenced() {
   return { keys, byNamespace }
 }
 
-/* The keys of the "ui" table that the catalogue text holds more than once. JSON.parse
+/* The keys the catalogue text holds more than once, each as `<table>.<key>`. JSON.parse
    cannot answer this, since it keeps only the last entry under a key. So the text is
    walked with the two things a parser knows and a look at the lines does not: whether a
    character is inside a string, and how deep it sits. A key is a string that a colon
    follows, and the layout of the file and the spelling of the key, escapes included,
    cannot then hide a second entry. */
-const doubledUiKeys = (text) => {
+const doubledKeys = (text) => {
   const counts = new Map()
   let depth = 0
   let table = null
@@ -187,7 +187,10 @@ const doubledUiKeys = (text) => {
     if (closed !== null) {
       if (ch === ':') {
         if (depth === 1) table = closed
-        else if (depth === 2 && table === 'ui') counts.set(closed, (counts.get(closed) ?? 0) + 1)
+        else if (depth === 2 && table !== null) {
+          const key = `${table}.${closed}`
+          counts.set(key, (counts.get(key) ?? 0) + 1)
+        }
         closed = null
         continue
       }
@@ -225,14 +228,15 @@ describe('i18n keys', () => {
        second time replaces the first without a word: the existence check above passes,
        and the page that asked for the first one shows the other's placeholder. The text
        is scanned rather than parsed, since parsing is what loses the first entry. */
-    const twice = doubledUiKeys('{"ui":{"gui.a":{"en":"x"},"gui.a":{"en":"y"}}}')
-    expect(twice, 'two entries under one key').toEqual(['gui.a'])
-    expect(doubledUiKeys('{"ui":{"gui.a":{"en":"x"}, "gui.a":{"en":"y"}}}'), 'whatever spaces them').toEqual(['gui.a'])
-    expect(doubledUiKeys('{"ui":{"gui.a":{"en":"x"},"\\u0067ui.a":{"en":"y"}}}'), 'a key spelled with escapes').toEqual(['gui.a'])
-    expect(doubledUiKeys('{"ui":{"gui.a":{"en":"x"},"gui.b":{"en":"y"}}}'), 'two different keys').toEqual([])
-    expect(doubledUiKeys('{"ui":{"gui.a":{"en":"a: {b} \\"c\\""},"gui.b":{"en":"y"}}}'), 'a value holding braces, quotes or a colon').toEqual([])
-    expect(doubledUiKeys('{"slash":{"gui.a":{"en":"1"}},"ui":{"gui.a":{"en":"x"}}}'), 'the same key in two tables').toEqual([])
-    expect(doubledUiKeys(readFileSync(CATALOGUE, 'utf8')), 'a key the ui table holds twice').toEqual([])
+    const twice = doubledKeys('{"ui":{"gui.a":{"en":"x"},"gui.a":{"en":"y"}}}')
+    expect(twice, 'two entries under one key').toEqual(['ui.gui.a'])
+    expect(doubledKeys('{"ui":{"gui.a":{"en":"x"}, "gui.a":{"en":"y"}}}'), 'whatever spaces them').toEqual(['ui.gui.a'])
+    expect(doubledKeys('{"ui":{"gui.a":{"en":"x"},"\\u0067ui.a":{"en":"y"}}}'), 'a key spelled with escapes').toEqual(['ui.gui.a'])
+    expect(doubledKeys('{"ui":{"gui.a":{"en":"x"},"gui.b":{"en":"y"}}}'), 'two different keys').toEqual([])
+    expect(doubledKeys('{"ui":{"gui.a":{"en":"a: {b} \\"c\\""},"gui.b":{"en":"y"}}}'), 'a value holding braces, quotes or a colon').toEqual([])
+    expect(doubledKeys('{"slash":{"gui.a":{"en":"1"}},"ui":{"gui.a":{"en":"x"}}}'), 'the same key in two tables').toEqual([])
+    expect(doubledKeys('{"slash":{"a":{"en":"1"},"a":{"en":"2"}}}'), 'a key another table holds twice').toEqual(['slash.a'])
+    expect(doubledKeys(readFileSync(CATALOGUE, 'utf8')), 'a key the catalogue holds twice').toEqual([])
   })
 
   it('gives every key a namespace', () => {
