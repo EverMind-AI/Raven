@@ -1,0 +1,284 @@
+"""ACP pool isolates connections per workspace (cwd) without killing active sibling sessions."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+from loguru import logger
+
+from raven.acp_client.pool import AcpConnectionPool, _cwd_key, launch_key
+from raven.utils.commands import command_quote
+from tests.test_acp_client_resume import _Pipe
+
+_STUB = Path(__file__).with_name("acp_stub_server.py")
+
+
+class _InitPipe(_Pipe):
+    """Pipe endpoint that immediately answers ``initialize`` requests."""
+
+    async def write(self, data: bytes) -> None:
+        await super().write(data)
+        frame = self.written[-1]
+        if frame.get("method") == "initialize" and "id" in frame:
+            self.says({"jsonrpc": "2.0", "id": frame["id"], "result": {"protocolVersion": 1}})
+
+
+def _command() -> str:
+    return f"{command_quote(sys.executable)} {command_quote(str(_STUB))}"
+
+
+async def test_concurrent_acquires_with_different_cwds_keep_both_sessions_alive(tmp_path: Path) -> None:
+    """Two workspaces acquiring the same unpinned ACP agent concurrently must get
+    independent pooled clients without killing workspace A's active session.
+    """
+    workspace_a = tmp_path / "workspace_a"
+    workspace_b = tmp_path / "workspace_b"
+    workspace_a.mkdir()
+    workspace_b.mkdir()
+
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {"ACP_STUB_MODE": "ok"}
+
+    messages: list[str] = []
+    sink_id = logger.add(lambda msg: messages.append(str(msg)), level="INFO")
+    try:
+        conn_a = await pool.acquire(name="claude", command=command, cwd=str(workspace_a), env=env)
+        session_a = await conn_a.client.request("session/new", {"cwd": str(workspace_a), "mcpServers": []})
+        assert session_a.get("sessionId")
+
+        # Simulate workspace A actively holding its session lock (turn in flight)
+        # while workspace B acquires the same agent.
+        async with conn_a.session_lock(session_a["sessionId"]):
+            conn_b = await pool.acquire(name="claude", command=command, cwd=str(workspace_b), env=env)
+            assert conn_b is not conn_a
+            assert conn_a.alive, "workspace B acquire killed workspace A's active connection"
+            assert conn_b.alive
+            assert conn_a.client.session_identity != conn_b.client.session_identity
+
+            # Both connections can still serve prompts concurrently.
+            prompt_a, session_b = await asyncio.gather(
+                conn_a.client.request(
+                    "session/prompt",
+                    {"sessionId": session_a["sessionId"], "prompt": [{"type": "text", "text": "ping-a"}]},
+                ),
+                conn_b.client.request("session/new", {"cwd": str(workspace_b), "mcpServers": []}),
+            )
+            assert prompt_a.get("stopReason") == "end_turn"
+            assert session_b.get("sessionId")
+
+        assert len(pool.connections("claude")) == 2
+        assert not any("launch config changed" in m for m in messages), messages
+    finally:
+        logger.remove(sink_id)
+        await pool.close_all()
+
+
+async def test_same_agent_and_same_cwd_reuses_pooled_client(tmp_path: Path) -> None:
+    """Same agent and equivalent normalized cwd reuse the pooled connection."""
+    workspace = tmp_path / "workspace_same"
+    workspace.mkdir()
+    alt_spelling = str(workspace) + os.sep
+    if os.name == "nt":
+        alt_spelling = alt_spelling.replace("\\", "/")
+
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {"ACP_STUB_MODE": "ok"}
+    try:
+        first = await pool.acquire(name="codex", command=command, cwd=str(workspace), env=env)
+        second = await pool.acquire(name="codex", command=command, cwd=alt_spelling, env=env)
+        assert second is first
+        assert len(pool.connections("codex")) == 1
+    finally:
+        await pool.close_all()
+
+
+async def test_config_change_retires_stale_slots_across_workspaces(tmp_path: Path) -> None:
+    """Changing command, env, or machine logs 'launch config changed, relaunching'
+    and closes stale slots across every workspace.
+    """
+    workspace_a = tmp_path / "ws_a"
+    workspace_b = tmp_path / "ws_b"
+    workspace_a.mkdir()
+    workspace_b.mkdir()
+
+    pool = AcpConnectionPool()
+    command = _command()
+
+    messages: list[str] = []
+    sink_id = logger.add(lambda msg: messages.append(str(msg)), level="INFO")
+    try:
+        conn_a = await pool.acquire(
+            name="agent", command=command, cwd=str(workspace_a), env={"ACP_STUB_MODE": "ok", "K": "1"}
+        )
+        conn_b = await pool.acquire(
+            name="agent", command=command, cwd=str(workspace_b), env={"ACP_STUB_MODE": "ok", "K": "1"}
+        )
+        assert len(pool.connections("agent")) == 2
+
+        # Env change retires both workspace slots.
+        conn_a2 = await pool.acquire(
+            name="agent", command=command, cwd=str(workspace_a), env={"ACP_STUB_MODE": "ok", "K": "2"}
+        )
+        assert not conn_a.alive and not conn_b.alive
+        assert conn_a2.alive and conn_a2 is not conn_a
+        assert len(pool.connections("agent")) == 1
+        assert any("launch config changed, relaunching" in m for m in messages), messages
+
+        # Command change retires existing slot.
+        messages.clear()
+        conn_b2 = await pool.acquire(
+            name="agent",
+            command=f"{command} ",
+            cwd=str(workspace_b),
+            env={"ACP_STUB_MODE": "ok", "K": "2"},
+        )
+        assert not conn_a2.alive
+        assert conn_b2.alive
+        assert len(pool.connections("agent")) == 1
+        assert any("launch config changed, relaunching" in m for m in messages), messages
+
+        # Machine change retires the live local slot and replaces it on the remote machine.
+        messages.clear()
+        remote_pipe = _InitPipe()
+
+        async def _remote_launcher() -> _InitPipe:
+            return remote_pipe
+
+        conn_remote = await pool.acquire(
+            name="agent",
+            command=f"{command} ",
+            cwd="/srv/app",
+            cwd_pinned=True,
+            env={"ACP_STUB_MODE": "ok", "K": "2"},
+            machine="box",
+            launcher=_remote_launcher,
+        )
+        assert not conn_b2.alive
+        assert conn_remote.alive
+        assert conn_remote.client.endpoint is remote_pipe
+        assert len(pool.connections("agent")) == 1
+        assert any("launch config changed, relaunching" in m for m in messages), messages
+    finally:
+        logger.remove(sink_id)
+        await pool.close_all()
+
+
+async def test_pinned_cwd_edit_evicts_old_workspace_process(tmp_path: Path) -> None:
+    """Editing an operator-pinned cwd (cwd_pinned=True) retires the old workspace's live process."""
+    workspace_a = tmp_path / "pinned_a"
+    workspace_b = tmp_path / "pinned_b"
+    workspace_a.mkdir()
+    workspace_b.mkdir()
+
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {"ACP_STUB_MODE": "ok"}
+
+    messages: list[str] = []
+    sink_id = logger.add(lambda msg: messages.append(str(msg)), level="INFO")
+    try:
+        conn_a = await pool.acquire(
+            name="pinned-agent",
+            command=command,
+            cwd=str(workspace_a),
+            cwd_pinned=True,
+            env=env,
+        )
+        assert conn_a.alive
+        conn_b = await pool.acquire(
+            name="pinned-agent",
+            command=command,
+            cwd=str(workspace_b),
+            cwd_pinned=True,
+            env=env,
+        )
+        assert conn_b is not conn_a
+        assert not conn_a.alive, "editing pinned cwd must evict the old pinned process"
+        assert conn_b.alive
+        assert len(pool.connections("pinned-agent")) == 1
+        assert any("launch config changed, relaunching" in m for m in messages), messages
+    finally:
+        logger.remove(sink_id)
+        await pool.close_all()
+
+
+async def test_close_idle_preserves_busy_workspace_while_reaping_idle_sibling(tmp_path: Path) -> None:
+    """close_idle(0.0) reaps only the idle workspace slot while a busy sibling holds a session."""
+    workspace_a = tmp_path / "busy_a"
+    workspace_b = tmp_path / "idle_b"
+    workspace_a.mkdir()
+    workspace_b.mkdir()
+
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {"ACP_STUB_MODE": "ok"}
+    try:
+        conn_a = await pool.acquire(name="mixed-agent", command=command, cwd=str(workspace_a), env=env)
+        conn_b = await pool.acquire(name="mixed-agent", command=command, cwd=str(workspace_b), env=env)
+        assert len(pool.connections("mixed-agent")) == 2
+
+        async with conn_a.session_lock("s-busy"):
+            assert conn_a.holds_a_session()
+            assert not conn_b.holds_a_session()
+            closed = await pool.close_idle(0.0)
+
+        assert closed == ["mixed-agent"]
+        assert conn_a.alive, "busy workspace slot must stay alive across close_idle"
+        assert not conn_b.alive, "idle sibling workspace slot must be reaped"
+        assert pool.connections("mixed-agent") == [conn_a]
+    finally:
+        await pool.close_all()
+
+
+async def test_idle_reaper_and_close_all_cleanly_close_multi_workspace_slots(tmp_path: Path) -> None:
+    """Idle close and close_all handle multiple workspace slots for one agent cleanly."""
+    workspace_a = tmp_path / "idle_a"
+    workspace_b = tmp_path / "idle_b"
+    workspace_a.mkdir()
+    workspace_b.mkdir()
+
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {"ACP_STUB_MODE": "ok"}
+
+    # 1) close_idle closes every idle workspace slot and cleans up _connections.
+    conn_a = await pool.acquire(name="idle-agent", command=command, cwd=str(workspace_a), env=env)
+    conn_b = await pool.acquire(name="idle-agent", command=command, cwd=str(workspace_b), env=env)
+    assert len(pool.connections("idle-agent")) == 2
+    closed = await pool.close_idle(0.0)
+    assert closed == ["idle-agent", "idle-agent"]
+    assert not conn_a.alive and not conn_b.alive
+    assert pool.connections("idle-agent") == []
+    assert pool._connections == {}
+
+    # 2) close_all closes every workspace slot concurrently.
+    conn_c = await pool.acquire(name="close-agent", command=command, cwd=str(workspace_a), env=env)
+    conn_d = await pool.acquire(name="close-agent", command=command, cwd=str(workspace_b), env=env)
+    assert len(pool.connections("close-agent")) == 2
+    await pool.close_all()
+    assert not conn_c.alive and not conn_d.alive
+    assert pool.connections("close-agent") == []
+    assert pool._connections == {}
+
+
+def test_cwd_key_normalization_local_vs_remote() -> None:
+    """Local cwds normalize relative/separator/case forms; remote POSIX cwds normalize slashes and preserve case."""
+    assert _cwd_key(None) == ""
+    assert _cwd_key("") == ""
+    assert _cwd_key("   ") == ""
+    assert _cwd_key("   ", machine="box") == ""
+    assert _cwd_key("/remote/Path/", machine="box") == "/remote/Path"
+    assert _cwd_key("/remote/Path//sub/", machine="box") == "/remote/Path/sub"
+    assert _cwd_key("/remote/path/", machine="box") == "/remote/path"
+    assert _cwd_key("/remote/Path", machine="box") != _cwd_key("/remote/path", machine="box")
+    assert _cwd_key(".") == _cwd_key(str(Path.cwd()))
+    assert launch_key(command="a", cwd="   ", env=None) == launch_key(command="a", cwd=None, env=None)
+    if os.name == "nt":
+        assert _cwd_key(r"C:\Repo\Sub\\") == _cwd_key("c:/repo/sub")
+    else:
+        assert _cwd_key("/tmp/a/b/") == _cwd_key("/tmp/a//b")

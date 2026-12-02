@@ -83,6 +83,8 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
         # Past the ids the other process used, with room: a replayed answer to
         # one of its requests must resolve nothing sent from here.
         next_id=run.next_id + _ID_ROOM,
+        cwd=run.launch_cwd or remote.root_of(backend.remote_cwd),
+        machine=run.machine or None,
     )
     client = connection.client
     collector = _TurnCollector(dialect=dialect_for(run.initialize), limit=backend.max_output_chars, track_files=False)

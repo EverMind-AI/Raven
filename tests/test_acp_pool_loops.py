@@ -255,7 +255,7 @@ class _QuietClient:
 
     def __init__(self, started: threading.Event, resume: threading.Event) -> None:
         self.name = "stub"
-        self.session_identity: tuple[str, str, str] | None = None
+        self.session_identity: tuple[str, ...] | None = None
         self.closed = False
         self._started = started
         self._resume = resume
