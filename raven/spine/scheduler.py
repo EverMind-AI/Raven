@@ -157,9 +157,15 @@ class OriginPools:
     turn, and inventing an origin for it would need a deliberate home in every
     origin switch in the codebase. It is separated because several sub-agents
     answering must not make the user queue to say one sentence to the main agent.
+
+    Both the user and direct pools default to unbounded in ``GatewayConfig``:
+    an ACP worker runs each subagent node's prompt as a user turn, so a
+    four-turn user pool queued DAG nodes behind it, and direct chats and
+    instance wakes had no other bound. A deployment that needs either cap
+    sets ``gateway.userPool`` / ``gateway.directPool``.
     """
 
-    def __init__(self, user: int, system: int, direct: int = 8):
+    def __init__(self, user: int, system: int, direct: int = 0):
         self._user = _gate(user)
         self._system = _gate(system)
         self._direct = _gate(direct)

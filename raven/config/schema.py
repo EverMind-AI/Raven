@@ -1105,11 +1105,16 @@ class GatewayConfig(Base):
 
     host: str = "0.0.0.0"
     port: int = 18790
-    user_pool: int = Field(default=4, ge=0)
+    user_pool: int = Field(default=0, ge=0)
     """Concurrent user turns per process; 0 is unbounded. Read by the channel
-    gateway, ``raven serve``, the page and every ACP worker alike."""
+    gateway, ``raven serve``, the page and every ACP worker alike. An ACP
+    worker runs each subagent node's prompt as a user turn, so this pool is
+    the one a DAG at its configured width queues on."""
     system_pool: int = Field(default=2, ge=0)
     """Concurrent proactive turns (cron, sentinel, sub-agent results); 0 is unbounded."""
+    direct_pool: int = Field(default=0, ge=0)
+    """Concurrent direct-target turns (UI direct chats and cron instance
+    wakes); 0 is unbounded."""
     send_max_retries: int = 3
     # Seconds an in-flight turn may finish within on shutdown; 0.0 restores
     # cancel-immediately.

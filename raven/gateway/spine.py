@@ -295,8 +295,9 @@ def build_gateway(
     agent_loop: AgentLoop,
     channels: Mapping[str, Channel],
     *,
-    user_pool: int = 4,
+    user_pool: int = 0,
     system_pool: int = 2,
+    direct_pool: int = 0,
     send_max_retries: int = 3,
     shutdown_grace: float = 0.0,
     cut_by_reload: Callable[[], bool] | None = None,
@@ -362,7 +363,7 @@ def build_gateway(
     # target. system>1 lets a cron and a heartbeat/sentinel turn overlap.
     scheduler = Scheduler(
         GatewayTurnRunner(agent_loop, readback_texts, sources, merged),
-        OriginPools(user=user_pool, system=system_pool),
+        OriginPools(user=user_pool, system=system_pool, direct=direct_pool),
         _make_gateway_sink(hub, agent_loop, sources, cut_by_reload, channels, ending, merged),
     )
 

@@ -181,6 +181,10 @@ async def _watch_stall(
     node moves again, so a node that stays wedged is reported once rather than
     on every poll. Nothing here may fail the node -- every beat swallows its
     own errors.
+
+    The clock starts at the run's first sign of life, not at the attempt
+    record: a node whose lane has not reported anything yet is waiting behind
+    a gate or a scheduler, and that wait is not a stall.
     """
     quiet_s = STALL_NOTICE_S if notice_s is None else notice_s
     announced_for: int | None = None
@@ -188,7 +192,38 @@ async def _watch_stall(
     while True:
         await asyncio.sleep(poll_s)
         try:
-            last = did.last_event_ms or did.started_at_ms
+            last = did.last_event_ms
+            if last is None:
+                handover = getattr(did, "handover_ms", None)
+                if handover is None:
+                    continue
+                if _now_ms() - handover < quiet_s * 1000 or announced_for == handover:
+                    continue
+                announced_for = handover
+                minutes = max(1, int((_now_ms() - handover) / 60000))
+                await _emit(
+                    progress_publisher,
+                    "dag_node_stalled",
+                    {"run_id": run_id, "node": node.id, "quiet_ms": _now_ms() - handover},
+                )
+                if announce_exception is None or origin is None:
+                    continue
+                await announce_exception(
+                    run_id,
+                    node.id,
+                    (
+                        f"Stall notice: node '{node.id}' (agent '{node.subagent}') was handed over "
+                        f"{minutes} minutes ago but its agent has not started the turn -- no frame "
+                        f"from the server. It may still be queued behind the worker's turn pool. "
+                        f"It has not failed and nothing is waiting for an answer; this is "
+                        f"information, not a suspension. One more notice comes only if it starts "
+                        f"and then goes quiet."
+                    ),
+                    origin,
+                    awaiting_decision=False,
+                    informational=True,
+                )
+                continue
             if _now_ms() - last < quiet_s * 1000 or announced_for == last:
                 continue
             announced_for = last

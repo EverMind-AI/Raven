@@ -358,6 +358,9 @@ class RavenLoopBackend:
             # and the difference between them is the whole of this feature.
             logger.info("agent playbook: charter applied to this run {}", charter.boundary_summary())
         run = activity.current()
+        # In-process: this call is the handover, so it is the run's first sign
+        # of life; the acp and cli lanes stamp when the prompt reaches the agent.
+        activity.note_alive(run)
         control = run.control if run is not None else None
         report = TurnReport(run.uid) if control is not None and run is not None else None
         run_session = session_key or task_id

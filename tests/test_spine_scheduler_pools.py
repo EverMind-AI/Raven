@@ -89,3 +89,42 @@ async def test_three_pools_coexist_a_full_direct_pool_blocks_no_one_else():
         await asyncio.wait_for(asyncio.shield(queued), timeout=0.1)
     pools._direct.release()
     assert isinstance(await asyncio.wait_for(queued, timeout=1.0), TurnOutcome)
+
+
+def test_build_rpc_spine_does_not_cap_direct_turns_by_default():
+    # The ACP worker builds its turn spine without passing a direct pool. A
+    # default of 8 silently overrode agents.defaults.maxConcurrentSubagents,
+    # leaving a DAG at its configured width with nodes that never started.
+    import inspect
+
+    from raven.rpc.spine import build_rpc_spine
+
+    assert inspect.signature(build_rpc_spine).parameters["direct_pool"].default == 0
+
+
+async def test_the_default_direct_pool_is_unbounded():
+    # maxConcurrentSubagents is the subagent cap; the direct pool must not add
+    # a second, smaller one. With the default, every direct turn enters at once.
+    pools = OriginPools(user=1, system=1)
+    entered = asyncio.Event()
+    never = asyncio.Event()
+    holders: list[asyncio.Task[None]] = []
+    count = 0
+
+    async def hold() -> None:
+        nonlocal count
+        async with pools.for_request(_direct_req()):
+            count += 1
+            if count == 32:
+                entered.set()
+            await never.wait()
+
+    for _ in range(32):
+        holders.append(asyncio.create_task(hold()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        assert count == 32
+    finally:
+        for task in holders:
+            task.cancel()
+        await asyncio.gather(*holders, return_exceptions=True)

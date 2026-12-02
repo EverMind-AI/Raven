@@ -55,6 +55,7 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
+from raven.agent.subagent import activity
 from raven.agent.subagent.attachments import turn_attachments_in_force
 from raven.agent.subagent.backends.base import optional_keyword
 from raven.agent.subagent.mode_tiers import turn_tier_in_force
@@ -376,6 +377,9 @@ class RoutingBackend(SubagentBackend):
         authored_task: str | None = None,
         **kwargs: Any,
     ) -> str:
+        # Classification is execution: a route decision that wedges must be
+        # visible to the stall watch, and no leaf backend has stamped yet.
+        activity.note_alive(activity.current())
         # Read out of ``kwargs`` rather than named as a parameter: every
         # implementation behind this entry already takes ``mode`` and gets it
         # from the same dict, and lifting it out would hand one to a backend the

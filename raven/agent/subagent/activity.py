@@ -142,11 +142,19 @@ class RunActivity:
     # the transcript being republished IS the sign of life, and a lane that
     # stamped only on its end-of-turn notes would read as dead for the whole
     # flight (measured 2026-09-04: a streaming acp node was announced as
-    # stalled after ten healthy minutes). None until the first report;
-    # ``started_at_ms`` is the floor a staleness reader falls back to.
+    # stalled after ten healthy minutes). None until the first report: a run
+    # that has not reported one has not started yet -- it may be queued behind
+    # a dispatch gate or a scheduler -- and the stall watcher stays silent for
+    # it rather than calling the wait a stall.
     # Live-only, like ``steer``: what it answers is "is this run still moving",
     # which is a question about now.
     last_event_ms: int | None = None
+    # When the lane handed the task over -- the acp client wrote
+    # ``session/prompt``, the cli process started. Unlike ``last_event_ms``
+    # this is not evidence the agent is running: a server-side pool can hold
+    # the request. The stall watcher uses it for one pre-admission notice, so
+    # a turn that never starts still surfaces once instead of never.
+    handover_ms: int | None = None
     # The tail of the run's raw console output, for the lane whose only
     # in-flight signal IS its console (a cli agent that streams no transcript).
     # Live-only, like transcript: the finished record keeps the full output.
@@ -408,11 +416,12 @@ def current() -> RunActivity | None:
 def _touch(activity: "RunActivity") -> None:
     """Stamp the run's last sign of life.
 
-    Every note_* and set_* below calls it first, without exception: each is
-    the run's backend reporting on the run, and a report is a sign of life
-    whatever it carries. The stall watcher (``dag_runner._watch_stall``) reads
-    nothing else, so a publisher that skipped the stamp would have its lane
-    announced as wedged while it streams.
+    Every note_* and set_* below that reports the run moving calls it first:
+    each is the run's backend reporting on the run, and a report is a sign of
+    life whatever it carries. ``note_delivered`` is the exception -- it records
+    the Run Ending's delivery fact, not movement. The stall watcher
+    (``dag_runner._watch_stall``) reads nothing else, so a publisher that
+    skipped the stamp would have its lane announced as wedged while it streams.
     """
     activity.last_event_ms = int(time.time() * 1000)
 
@@ -731,10 +740,18 @@ def note_delivered(delivered: bool) -> None:
     A lane that can tell says ``False`` when its run starts and ``True`` once the
     task is on its way to the agent, so a failure in between reads as a task the
     agent never saw. A lane that cannot tell never calls this.
+
+    This is bookkeeping for the Run Ending, not a sign of life: the stall clock
+    starts at the first activity the lane reports, so a task written to a
+    server that has not admitted it yet stays unstamped. ``True`` records the
+    handover instant too, which the watcher uses for one notice if the agent
+    never starts at all.
     """
     activity = _current.get()
     if activity is not None:
         activity.delivered = delivered
+        if delivered:
+            activity.handover_ms = int(time.time() * 1000)
 
 
 def note_stop_reason(reason: Any) -> None:

@@ -726,6 +726,7 @@ def register(app: typer.Typer) -> None:  # noqa: C901 (cc 87: pre-existing, abov
                     user_pool=config.gateway.user_pool,
                     cut_by_reload=lambda: swaps.in_flight,
                     system_pool=config.gateway.system_pool,
+                    direct_pool=config.gateway.direct_pool,
                     send_max_retries=config.gateway.send_max_retries,
                     shutdown_grace=config.gateway.shutdown_grace,
                 )

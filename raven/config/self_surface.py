@@ -742,7 +742,8 @@ SECTIONS: tuple[Section, ...] = (
         (
             Setting("gateway.page.enabled", "Serve the web page from the gateway", "bool", _E.RELOAD),
             Setting("gateway.shutdownGrace", "Seconds in-flight turns get during a reload", "float", _E.RELOAD, low=0),
-            Setting("gateway.userPool", "Concurrent user turns", "int", _E.RELOAD, low=0),
+            Setting("gateway.userPool", "Concurrent user turns (0 = unbounded)", "int", _E.RELOAD, low=0),
+            Setting("gateway.directPool", "Concurrent direct turns (0 = unbounded)", "int", _E.RELOAD, low=0),
             Setting("gateway.port", "Gateway health port", "int", _E.RESTART, low=1, high=65535),
             Setting(
                 "gateway.log.level",
