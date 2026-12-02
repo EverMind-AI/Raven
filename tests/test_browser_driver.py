@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import shlex
+import sys
 import time
 from typing import Any
 
@@ -29,6 +31,15 @@ def fresh_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
         "_watch",
         {"send": None, "renewed": 0.0, "size": None, "quality": 70, "pending": None, "pump": None},
     )
+
+
+def _expected_playwright_hint(command: str) -> str:
+    """The hint the launch errors must close with, quoted independently of the driver."""
+    if sys.platform == "win32":
+        exe = f'"{sys.executable}"' if " " in sys.executable else sys.executable
+    else:
+        exe = shlex.quote(sys.executable)
+    return f"{exe} -m playwright {command}"
 
 
 def test_get_browser_is_one_page_per_process() -> None:
@@ -328,6 +339,18 @@ async def test_driver_raises_unavailable_when_the_extra_is_missing(monkeypatch: 
         await b._ensure()
 
 
+def test_quote_interpreter_quotes_for_the_platform_it_runs_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert driver_module._quote_interpreter("C:\\tools\\python.exe") == "C:\\tools\\python.exe"
+    assert driver_module._quote_interpreter("C:\\Program Files\\Python312\\python.exe") == (
+        '"C:\\Program Files\\Python312\\python.exe"'
+    )
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert driver_module._quote_interpreter("/opt/py thon/bin/python") == "'/opt/py thon/bin/python'"
+    assert driver_module._quote_interpreter("/opt/python/bin/python") == "/opt/python/bin/python"
+
+
 async def test_launch_reports_missing_chromium_with_the_interpreter_command(monkeypatch: pytest.MonkeyPatch) -> None:
     """The binary hint names sys.executable: that venv has playwright in both a
     uv tool install and a source checkout, while `uv sync` exists only in the
@@ -352,7 +375,7 @@ async def test_launch_reports_missing_chromium_with_the_interpreter_command(monk
 
     why = str(exc.value)
     assert "Chromium is not installed where this process looks for it" in why
-    assert why.endswith(driver_module.CHROMIUM_INSTALL_HINT), "the fix closes the line"
+    assert why.endswith(_expected_playwright_hint("install chromium")), "the fix closes the line"
     # The path Playwright searched, quoted back, and the knob that moves the
     # search: without them the message reads as "not installed" whichever of
     # the two it was, and a sandboxed HOME sends the reader to download a
@@ -498,7 +521,7 @@ async def test_a_host_missing_a_library_is_told_so_and_given_install_deps(
 
     why = str(exc.value)
     assert why.startswith(f"Chromium is installed but cannot start here: {lacks}.")
-    assert why.endswith(driver_module.CHROMIUM_DEPS_HINT)
+    assert why.endswith(_expected_playwright_hint("install-deps chromium"))
     assert "not installed" not in why
     assert "the user's step" in why, "a root install is the user's to make, not the model's"
     assert "\n" not in why, "the panel shows this in one block, where a newline collapses to a space"
