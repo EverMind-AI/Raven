@@ -249,7 +249,7 @@ jobs:
           # /releases/latest, which install.sh serves to curl|sh users.
           pre=""
           case "$tag" in *-*) pre="--prerelease" ;; esac
-          # Prefill notes from the template; the summary and Highlights stay TODO
+          # Prefill notes from the template; the hand-written sections stay TODO
           # for a human to fill in the draft before publishing.
           sed "s/__VERSION__/$ver/g; s/__TAG__/$tag/g" \
             .github/release-notes-template.md > "$RUNNER_TEMP/notes.md"

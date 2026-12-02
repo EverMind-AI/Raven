@@ -1,8 +1,32 @@
-<!-- TODO: one-line summary of this release -->
+<!-- TODO: summary paragraph. "Raven __VERSION__ is a patch / minor / major
+release. Its highlights include (the Highlights themes, in the same order).
+Other additions include (the notable entries of Other improvements and
+fixes)." -->
+
+<!-- TODO: "Review the [upgrade notes](#upgrade-notes) before updating: (one
+clause per Security and Breaking entry, then per changed default)." -->
 
 ## Highlights
 
-<!-- TODO: user-facing changes, one bullet each -->
+<!-- TODO: four or five themes, the most important first, each under a `###`
+heading that names what the user gains. One bullet per change: a bold sentence
+stating the change, then what a user needs to know to use it, then its PR
+links. -->
+
+## Upgrade notes
+
+<!-- TODO: what an existing install, config, plugin or script meets after
+upgrading. One bullet each, opening with a bold label and a colon:
+`**Security - (topic):**` entries first, then every `**Breaking - (topic):**`
+entry together, then changed defaults and behaviour as `**(Topic):**`. Give the
+old and the new value and what to do. When nothing is removed, close with "No
+command, flag or config key is removed." -->
+
+## Other improvements and fixes
+
+<!-- TODO: every other user-facing change, grouped under `###` headings by
+area, one bullet each with its PR link. Tests, CI and docs-only changes share
+one closing group. -->
 
 ## Install
 
@@ -45,9 +69,9 @@ stops it. Bare `raven` does the same, and opens the TUI only where no browser
 can be opened. Prefer the terminal? `raven tui` runs the same first-run setup and
 opens the TUI, and `raven onboard` stays the explicit way to reconfigure later.
 Set `RAVEN_MINIMAL=1` to skip the browser, model and LibreOffice downloads, or
-`RAVEN_NO_LAUNCH=1` to have the installer return without opening the page. The
-Windows installer does not download the dictionary and models; there, and after
-`RAVEN_MINIMAL=1`, `raven resources` fetches them.
+`RAVEN_NO_LAUNCH=1` to have the installer return without opening the page.
+After `RAVEN_MINIMAL=1`, or when the installer's download of the dictionary and
+models failed, `raven resources` fetches them.
 
 ## Upgrade
 
@@ -72,9 +96,10 @@ start Raven again:
 raven web
 ```
 
-Neither `raven upgrade` nor the update row downloads the knowledge reader's
-word dictionary and PDF models (about 110 MB). An install that has never
-fetched them runs this once:
+An upgrade from 0.2.8 or earlier is run by the installed version and does not
+download the knowledge reader's word dictionary and PDF models (about 110 MB);
+from 0.2.9 on, `raven upgrade` and the update row fetch them after installing.
+An install that has never fetched them runs this once:
 
 ```bash
 raven resources
@@ -95,7 +120,7 @@ also upgrades, and ends on the running page.
 
 ## Release Status
 
-- Version: `__VERSION__`
+- Version: `__VERSION__` <!-- TODO: link the version bump PR -->
 - Tag: `__TAG__`
 - Release type: <!-- TODO: patch / minor / major -->
 - Assets: the `raven` wheel and source distribution, four plugin wheels
@@ -104,5 +129,9 @@ also upgrades, and ends on the running page.
   `raven-plugins.txt`, which installs every plugin wheel the release carries
 
 ## Notes
+
+<!-- TODO: uncomment with the previous stable tag in place of vPREVIOUS:
+- [Full changelog: vPREVIOUS...__TAG__](https://github.com/EverMind-AI/Raven/compare/vPREVIOUS...__TAG__). The notes cover the tagged release and its attached packages.
+-->
 
 - PyPI publishing is not enabled yet; the supported public install path uses the GitHub Release wheel asset.

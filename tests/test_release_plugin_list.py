@@ -107,6 +107,30 @@ def test_the_release_notes_template_names_the_checkout_installer_on_both_platfor
     assert stop < pull < installer
 
 
+def test_the_release_notes_template_and_releasing_md_name_the_same_sections() -> None:
+    """RELEASING.md sketches the notes a release carries and the template is
+    what every draft starts from. The sketch once stopped at Highlights while
+    three releases in a row added Upgrade notes and Other improvements by
+    hand, so the two are held to one list of sections, in one order."""
+    template = (ROOT / ".github" / "release-notes-template.md").read_text(encoding="utf-8")
+    releasing = (ROOT / "RELEASING.md").read_text(encoding="utf-8")
+    sketch = releasing.split("## Release notes", 1)[1].split("```")[1]
+    sections = re.findall(r"^## (.+)$", template, flags=re.MULTILINE)
+    assert sections == re.findall(r"^## (.+)$", sketch, flags=re.MULTILINE)
+    assert sections[:3] == ["Highlights", "Upgrade notes", "Other improvements and fixes"]
+
+
+def test_a_draft_published_unfilled_shows_no_todo() -> None:
+    """Every placeholder sits inside an HTML comment, which GitHub does not
+    render, so a section nobody filled in publishes as empty rather than as a
+    visible TODO."""
+    template = (ROOT / ".github" / "release-notes-template.md").read_text(encoding="utf-8")
+    rendered = re.sub(r"<!--.*?-->", "", template, flags=re.DOTALL)
+    assert "TODO" not in rendered
+    assert "vPREVIOUS" not in rendered
+    assert "<!--" not in rendered and "-->" not in rendered
+
+
 def test_the_release_installs_itself_before_it_is_published() -> None:
     """The one check that can say a release is whole: its own installer, piped
     like a user runs it, against the wheels and list this job built, with the
