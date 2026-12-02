@@ -264,7 +264,7 @@ def conduct_source(model: str | None) -> Path:
     anthropic prompt (tone, objectivity, todo guidance), everyone else the
     shared default. The family is read off the routed model id the way the
     fork's identity_prompts did: by substring, so a gateway prefix
-    (``anthropic/claude-opus-5``) and a bare id both resolve."""
+    (``anthropic/claude-opus-5.5``) and a bare id both resolve."""
     lowered = (model or "").lower()
     if "claude" in lowered or "anthropic" in lowered:
         return CONDUCT_ANTHROPIC
