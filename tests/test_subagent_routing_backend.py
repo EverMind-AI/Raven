@@ -9,6 +9,7 @@ fakes cannot show that the real roster lines send a deck the right way.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -144,6 +145,32 @@ async def test_an_ambiguous_task_is_classified_against_the_targets_lines_only() 
     assert menu == [("Deck", "builds a .pptx")], "the entry's own line argues the host's case, not this one"
     assert task == "Something for the board meeting" and default == "Design"
     assert deck.runs[0]["session_key"] == "s1"
+
+
+async def test_a_routing_run_stamps_liveness_before_the_classifier_returns() -> None:
+    """Classification is execution: a route decision that wedges must be
+    visible to the stall watch, and no leaf backend has stamped yet."""
+    from raven.agent.subagent import activity
+
+    release = asyncio.Event()
+
+    async def router(menu, task, default):
+        await release.wait()
+        return None
+
+    entry, design, _deck = _entry(router)
+    with activity.collecting(live_key="routing-stall", instance=("s", "Design", "h"), prompt="go") as did:
+        run = asyncio.create_task(_run(entry, "go"))
+        try:
+            for _ in range(50):
+                if did.last_event_ms is not None:
+                    break
+                await asyncio.sleep(0.01)
+            assert did.last_event_ms is not None, "a run parked in classification looks dead to the stall watch"
+        finally:
+            release.set()
+            await run
+    assert design.runs and design.runs[0]["task"].startswith("go")
 
 
 async def test_no_answer_a_stranger_or_a_failure_keeps_the_task_on_the_entry() -> None:
