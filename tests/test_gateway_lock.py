@@ -151,7 +151,7 @@ def test_the_published_endpoint_file_is_never_briefly_world_readable(tmp_path, m
 
     ino = target.stat().st_ino
     modes_at_write = [mode for i, mode in records if i == ino]
-    assert modes_at_write and all(mode == 0o600 for mode in modes_at_write)
+    assert modes_at_write and all(mode == _OWNER_ONLY for mode in modes_at_write)
     assert (target.stat().st_mode & 0o777) == _OWNER_ONLY
     payload = json.loads(target.read_text(encoding="utf-8"))
     assert payload["control_token"] == payload["web_token"] == "s3cret-token"
@@ -178,7 +178,7 @@ def test_an_existing_wide_open_payload_is_narrowed_before_the_token_lands(tmp_pa
 
     ino = target.stat().st_ino
     modes_at_write = [mode for i, mode in records if i == ino]
-    assert modes_at_write and all(mode == 0o600 for mode in modes_at_write)
+    assert modes_at_write and all(mode == _OWNER_ONLY for mode in modes_at_write)
     assert (target.stat().st_mode & 0o777) == _OWNER_ONLY
 
 
@@ -201,7 +201,7 @@ def test_first_start_never_exposes_the_token(tmp_instance: Path, monkeypatch) ->
     ino = lock_file.stat().st_ino
     modes_at_write = [mode for i, mode in records if i == ino]
     assert len(modes_at_write) >= 2  # acquire's payload write + the token write
-    assert all(mode == 0o600 for mode in modes_at_write)
+    assert all(mode == _OWNER_ONLY for mode in modes_at_write)
     assert (lock_file.stat().st_mode & 0o777) == _OWNER_ONLY
     payload = json.loads(lock_file.read_text(encoding="utf-8"))
     assert payload["control_token"] == payload["web_token"] == "s3cret-token"
