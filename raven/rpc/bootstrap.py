@@ -109,7 +109,7 @@ def build_agent_loop(workspace: str | None = None, home: str | None = None, chan
 
         _logger.warning("rpc: provider not usable: {}", e.summary)
         raise InternalError(
-            e.summary,
+            e.summary_headline,
             data={
                 "reason": "missing_credentials",
                 "provider": e.provider,

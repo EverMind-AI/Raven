@@ -636,7 +636,7 @@ def _set_model(
             # and `str(exc)` was the exit code -- the picker said
             # `cannot build provider ... error: "1"`.
             raise ModelNotAvailableError(
-                exc.summary,
+                exc.summary_headline,
                 data={
                     "model": raw_value,
                     "provider": exc.provider,

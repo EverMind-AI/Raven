@@ -30,3 +30,8 @@ class MissingCredentialsError(Exception):
         self.provider = provider
         #: The command that fixes it, when there is one to name.
         self.remedy = remedy
+
+    @property
+    def summary_headline(self) -> str:
+        """The diagnosis without the terminal command appended to it."""
+        return self.summary.partition(" -- ")[0]

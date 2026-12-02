@@ -591,6 +591,43 @@ async def test_config_set_model_is_not_refused_mid_turn(fake_home: Path, monkeyp
     assert result["applied"] is True
 
 
+async def test_config_set_model_missing_credentials_detail_omits_terminal_command(fake_home: Path, monkeypatch) -> None:
+    import raven.rpc.methods.config as config_mod
+    from raven.providers.auth import credential_status
+    from raven.providers.errors import MissingCredentialsError
+
+    summary = credential_status("deepseek", {}, include_external=False).summary
+    assert "raven provider set" in summary
+
+    def _boom(_cfg):
+        raise MissingCredentialsError(
+            summary, provider="deepseek", remedy="raven provider set deepseek --api-key <key>"
+        )
+
+    monkeypatch.setattr(config_mod, "make_provider", _boom)
+    monkeypatch.setattr(
+        config_mod,
+        "load_runtime_config",
+        lambda *a, **k: SimpleNamespace(agents=SimpleNamespace(defaults=SimpleNamespace(model="", provider="auto"))),
+    )
+
+    loop = _FakeLoop("keep-prov", "anthropic/claude-sonnet-4-5")
+    with pytest.raises(ModelNotAvailableError) as caught:
+        await config_set(
+            {
+                "key": "model",
+                "value": "deepseek-chat",
+                "provider": "deepseek",
+                "session_id": "tui:default",
+            },
+            agent_loop_factory=lambda: loop,
+        )
+
+    assert caught.value.detail == "deepseek needs an API key"
+    assert "raven provider" not in caught.value.detail
+    assert "/model" in caught.value.data["hint"]
+
+
 async def test_config_set_model_unconstructable_preserves_previous(fake_home: Path, monkeypatch) -> None:
     import raven.rpc.methods.config as config_mod
 

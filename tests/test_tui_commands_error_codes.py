@@ -111,6 +111,28 @@ def test_uncaught_exception_in_build_raises_internal_error_with_uncaught_reason(
     assert data.get("exception_type") == "RuntimeError"
 
 
+def test_missing_credentials_detail_omits_terminal_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.providers.auth import credential_status
+    from raven.providers.errors import MissingCredentialsError
+
+    summary = credential_status("deepseek", {}, include_external=False).summary
+    assert "raven provider set" in summary
+
+    def _boom(**kwargs):
+        raise MissingCredentialsError(
+            summary, provider="deepseek", remedy="raven provider set deepseek --api-key <key>"
+        )
+
+    monkeypatch.setattr("raven.core.engine_stack.build_engine", _boom)
+
+    with pytest.raises(InternalError) as caught:
+        _build_agent_loop()
+
+    assert caught.value.detail == "deepseek needs an API key"
+    assert "raven provider" not in caught.value.detail
+    assert "/model" in caught.value.data["hint"]
+
+
 # ---------------------------------------------------------------------------
 # RpcError export sanity check
 # ---------------------------------------------------------------------------
