@@ -244,10 +244,10 @@ async def test_the_stack_sizes_its_turn_pools_from_the_config(monkeypatch) -> No
 
     # Imported inside the factory, so the seam is the spine module's own name.
     monkeypatch.setattr(spine_module, "build_rpc_spine", spy)
-    monkeypatch.setattr(bootstrap, "_turn_pools", lambda: (7, 3))
+    monkeypatch.setattr(bootstrap, "_turn_pools", lambda: (7, 3, 5))
     stack = await bootstrap.build_rpc_stack(_sink, agent_loop=loop)
     try:
-        assert (seen["user_pool"], seen["system_pool"]) == (7, 3)
+        assert (seen["user_pool"], seen["system_pool"], seen["direct_pool"]) == (7, 3, 5)
     finally:
         await stack.teardown()
 
@@ -286,9 +286,20 @@ async def test_the_spine_and_turn_cancel_share_one_map_of_what_running_turns_mea
 def test_the_turn_pools_come_from_the_gateway_section_and_zero_is_allowed(tmp_path, monkeypatch) -> None:
     path = tmp_path / "config.json"
     monkeypatch.setattr("raven.config.loader.get_config_path", lambda: path)
-    assert bootstrap._turn_pools() == (4, 2), "no file: the schema defaults"
-    path.write_text(json.dumps({"gateway": {"userPool": 0, "systemPool": 0}}))
-    assert bootstrap._turn_pools() == (0, 0)
+    assert bootstrap._turn_pools() == (0, 2, 0), "no file: user and direct are unbounded, system is 2"
+    path.write_text(json.dumps({"gateway": {"userPool": 0, "systemPool": 0, "directPool": 0}}))
+    assert bootstrap._turn_pools() == (0, 0, 0)
+    path.write_text(json.dumps({"gateway": {"userPool": 6, "systemPool": 3, "directPool": 9}}))
+    assert bootstrap._turn_pools() == (6, 3, 9)
+
+
+def test_gateway_config_defaults_user_and_direct_pools_to_unbounded() -> None:
+    from raven.config.schema import GatewayConfig
+
+    config = GatewayConfig()
+    assert config.user_pool == 0
+    assert config.direct_pool == 0
+    assert config.system_pool == 2
 
 
 async def test_a_shared_loop_is_used_not_rebuilt(monkeypatch) -> None:

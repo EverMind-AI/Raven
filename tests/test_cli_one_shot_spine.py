@@ -235,11 +235,14 @@ class _EchoLoop:
         return TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True)
 
 
-async def test_build_one_shot_spine_defaults_to_single_slot_pools():
+async def test_build_one_shot_spine_defaults_user_to_unbounded():
+    from raven.spine.scheduler import _Unbounded
+
     scheduler, _hub, teardown = build_one_shot_spine(_EchoLoop(), "cli", lambda t: None)
     try:
-        assert scheduler._pools._user._value == 1
+        assert isinstance(scheduler._pools._user, _Unbounded)
         assert scheduler._pools._system._value == 1
+        assert isinstance(scheduler._pools._direct, _Unbounded)
     finally:
         await teardown()
 

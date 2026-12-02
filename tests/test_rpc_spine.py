@@ -1104,22 +1104,26 @@ async def test_outlet_emit_error_includes_detail_when_present():
 #  async path through the hub's per-outlet queue + wait_idle barrier.)
 
 
-async def test_build_rpc_spine_defaults_to_single_slot_pools():
+async def test_build_rpc_spine_defaults_user_and_direct_to_unbounded():
+    from raven.spine.scheduler import _Unbounded
+
     scheduler, _hub, _turn_ids, teardown = build_rpc_spine(_RunTurnLoop(events=[]), FakeEmitter())
     try:
-        assert scheduler._pools._user._value == 1
+        assert isinstance(scheduler._pools._user, _Unbounded)
         assert scheduler._pools._system._value == 1
+        assert isinstance(scheduler._pools._direct, _Unbounded)
     finally:
         await teardown()
 
 
 async def test_build_rpc_spine_honors_configured_pool_sizes():
     scheduler, _hub, _turn_ids, teardown = build_rpc_spine(
-        _RunTurnLoop(events=[]), FakeEmitter(), user_pool=6, system_pool=4
+        _RunTurnLoop(events=[]), FakeEmitter(), user_pool=6, system_pool=4, direct_pool=3
     )
     try:
         assert scheduler._pools._user._value == 6
         assert scheduler._pools._system._value == 4
+        assert scheduler._pools._direct._value == 3
     finally:
         await teardown()
 

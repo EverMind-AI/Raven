@@ -803,11 +803,10 @@ def build_rpc_spine(
     approval_responder: ApprovalResponder | None = None,
     credential_asker: CredentialAsker | None = None,
     live_usages: dict[str, dict[str, Any]] | None = None,
-    user_pool: int = 1,
+    user_pool: int = 0,
     system_pool: int = 1,
-    # Unbounded by default: subagent concurrency is capped by
-    # agents.defaults.maxConcurrentSubagents, and a second, smaller cap here
-    # left a DAG at its configured width with nodes that never started.
+    # Unbounded by default: gateway.userPool / gateway.directPool set the
+    # deployment's caps, and the built-in 1 / 8 silently overrode them.
     direct_pool: int = 0,
     shutdown_grace: float = 0.0,
     linked_chat: Any = None,

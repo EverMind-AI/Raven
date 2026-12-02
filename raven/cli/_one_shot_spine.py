@@ -274,7 +274,7 @@ def build_one_shot_spine(
     render_error: Callable[[str], None] | None = None,
     send_progress: bool = False,
     send_tool_hints: bool = False,
-    user_pool: int = 1,
+    user_pool: int = 0,
     system_pool: int = 1,
     shutdown_grace: float = 0.0,
     on_refusals: Callable[[list[Any]], None] | None = None,

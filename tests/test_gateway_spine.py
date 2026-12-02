@@ -128,10 +128,13 @@ async def test_build_gateway_registers_an_outlet_per_channel():
 
 
 async def test_build_gateway_defaults_to_canonical_pool_and_retry_sizes():
+    from raven.spine.scheduler import _Unbounded
+
     scheduler, _hub, _rb, _sources, teardown = build_gateway(_ReplyAgent(), {})
     try:
-        assert scheduler._pools._user._value == 4
+        assert isinstance(scheduler._pools._user, _Unbounded)
         assert scheduler._pools._system._value == 2
+        assert isinstance(scheduler._pools._direct, _Unbounded)
         assert _hub._send_max_retries == 3
     finally:
         await teardown()
@@ -139,11 +142,12 @@ async def test_build_gateway_defaults_to_canonical_pool_and_retry_sizes():
 
 async def test_build_gateway_honors_configured_pool_and_retry_sizes():
     scheduler, hub, _rb, _sources, teardown = build_gateway(
-        _ReplyAgent(), {}, user_pool=7, system_pool=3, send_max_retries=5
+        _ReplyAgent(), {}, user_pool=7, system_pool=3, direct_pool=5, send_max_retries=5
     )
     try:
         assert scheduler._pools._user._value == 7
         assert scheduler._pools._system._value == 3
+        assert scheduler._pools._direct._value == 5
         assert hub._send_max_retries == 5
     finally:
         await teardown()

@@ -56,17 +56,19 @@ _TUI_INIT_CRASH_TYPES: tuple[type[BaseException], ...] = (
 )
 
 
-def _turn_pools() -> tuple[int, int]:
-    """The turn pools this stack schedules with: ``gateway.userPool`` and
-    ``gateway.systemPool`` from the config the loop is built from, 0 meaning
-    unbounded.
+def _turn_pools() -> tuple[int, int, int]:
+    """The turn pools this stack schedules with: ``gateway.userPool``,
+    ``gateway.systemPool`` and ``gateway.directPool`` from the config the loop
+    is built from, 0 meaning unbounded.
 
     The channel gateway has always read these; serve, the page and every ACP
     worker went through here and got the spine's built-in 1/1, so a second
     conversation -- or a second task handed to a pooled sub-agent -- waited for
-    the first to finish with nothing on screen saying so. Read raw rather than
-    through ``load_config`` because that path creates a default file when none
-    exists, which a factory must not do as a side effect.
+    the first to finish with nothing on screen saying so. The ACP worker is
+    the one that matters most: a subagent node's prompt is a user turn there,
+    so the user pool was the queue behind the DAG stall notices. Read raw
+    rather than through ``load_config`` because that path creates a default
+    file when none exists, which a factory must not do as a side effect.
     """
     from raven.config.loader import get_config_path
     from raven.config.schema import GatewayConfig
@@ -79,7 +81,7 @@ def _turn_pools() -> tuple[int, int]:
             gateway = GatewayConfig.model_validate(section)
     except Exception as exc:  # noqa: BLE001 - a bad section must not take the stack down with it
         logger.warning("rpc: gateway pool sizes unreadable in {} ({}); using the defaults", path, exc)
-    return gateway.user_pool, gateway.system_pool
+    return gateway.user_pool, gateway.system_pool, gateway.direct_pool
 
 
 def build_agent_loop(workspace: str | None = None, home: str | None = None, channel: str = LOCAL_CHANNEL):
@@ -450,13 +452,14 @@ async def build_rpc_stack(
         from raven.core.cron_stack import make_on_cron_job, make_on_session_wake
 
         cron_readback: dict[str, str] = {}
-        user_pool, system_pool = _turn_pools()
+        user_pool, system_pool, direct_pool = _turn_pools()
         turn_scheduler, _turn_hub, turn_ids, turn_teardown = build_rpc_spine(
             agent_loop,
             emitter,
             channel=channel,
             user_pool=user_pool,
             system_pool=system_pool,
+            direct_pool=direct_pool,
             on_turn_end=turn_module.clear_active,
             on_turn_start=turn_module.promote_pending_inject,
             direct_targets=direct_targets,
