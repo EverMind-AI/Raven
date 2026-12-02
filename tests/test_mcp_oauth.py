@@ -374,9 +374,55 @@ async def test_a_cancelled_wait_leaves_no_pending_entry_behind():
         await waiter
 
     assert mcp_oauth._PENDING.get("cancel-1") is None
+    assert mcp_oauth.pending_url("srv-cancel") is None
     matched, html = resolve_callback({"state": "cancel-1", "code": "late-code"})
     assert not matched and "stale" in html
     assert "srv-cancel" not in auth_wait_servers()
+
+
+async def test_a_cancelled_wait_does_not_pop_a_newer_flows_entry():
+    """Cancelling an old waiter pops only its own entry, never a colliding one.
+
+    ``_PENDING`` is keyed by OAuth ``state``, and a newer attempt can register
+    its ``_Pending`` under the same key while an older ``callback`` is still
+    parked on the old future. The cancelled wait then reaches its ``finally``
+    with a key that resolves to the newer entry, and popping by key -- or by
+    server -- would delete the live attempt and reopen the leak this fix closes:
+    the server would keep reporting parked with a dead link, and a late browser
+    arrival would find nothing to redeem. Only the future's identity separates
+    the cancelled flow's entry from the newer one.
+
+    The two flows share the server as well as the state, so a guard that
+    compares servers cannot pass by accident: the entry left behind must be the
+    newer flow's, matched by its future.
+    """
+    state = "collide-1"
+    url = "https://as.example/authorize?client_id=cid&state=" + state + "&code_challenge=x"
+    events: list[tuple[str, dict]] = []
+
+    old = _Flow("srv-collide", lambda ev, p: events.append((ev, p)))
+    await old.redirect(url)
+    old_future = mcp_oauth._PENDING[state].future
+
+    waiter = asyncio.create_task(old.callback())
+    await asyncio.sleep(0)
+
+    # A newer attempt for the same server mints its own future under the same
+    # state key, replacing the old entry while the old waiter is still parked.
+    newer = _Flow("srv-collide", lambda ev, p: events.append((ev, p)))
+    await newer.redirect(url)
+    newer_entry = mcp_oauth._PENDING[state]
+    assert newer_entry.future is not old_future
+
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+
+    entry = mcp_oauth._PENDING.get(state)
+    assert entry is not None, "the cancelled wait popped the newer flow's entry"
+    assert entry is newer_entry
+    assert mcp_oauth.pending_url("srv-collide") == newer_entry.url
+    assert "srv-collide" in auth_wait_servers()
 
 
 async def test_two_providers_do_not_race_a_rotating_refresh_token(monkeypatch, tmp_path):

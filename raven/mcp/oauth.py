@@ -680,6 +680,11 @@ class _Flow:
             # server keeps reporting parked, its dead link keeps being served,
             # and a late browser arrival reads "already completed" off a
             # cancelled future. Pop it unless a newer flow has replaced it.
+            #
+            # No ``oauth.done`` is emitted from this path on purpose: a
+            # cancellation is the caller withdrawing or the watchdog giving up,
+            # not an outcome the UI should announce, and the poller already
+            # clears its prompt once ``pending_url`` returns None.
             entry = _PENDING.get(state)
             if entry is not None and entry.future is fut:
                 _PENDING.pop(state, None)
