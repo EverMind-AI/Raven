@@ -9709,6 +9709,7 @@ async def test_a_node_that_never_reported_life_is_not_announced_as_stalled() -> 
         watch.cancel()
 
 
+@pytest.mark.production_timing("waits on the real one-slot user pool to admit the second turn")
 async def test_a_turn_queued_on_a_capped_user_pool_is_not_a_stall() -> None:
     """The configured cap must stay a queue, not a stall: the ACP client writes
     ``session/prompt`` while the worker's one-slot user pool is full, so
@@ -9764,7 +9765,7 @@ async def test_a_turn_queued_on_a_capped_user_pool_is_not_a_stall() -> None:
                 origin={"session_key": "s"},
                 announce_exception=announce,
                 progress_publisher=None,
-                notice_s=0.05,
+                notice_s=0.3,
             )
         )
         try:
@@ -9777,11 +9778,54 @@ async def test_a_turn_queued_on_a_capped_user_pool_is_not_a_stall() -> None:
             assert isinstance(await asyncio.wait_for(queued, timeout=1.0), TurnOutcome)
             activity.note_alive(did)
             did.last_event_ms = int(time.time() * 1000) - 60_000
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.4)
             assert announced == ["n"], "after admission, silence is a stall again"
         finally:
             watch.cancel()
     assert isinstance(await asyncio.wait_for(first, timeout=1.0), TurnOutcome)
+
+
+async def test_a_handover_with_no_server_frames_is_announced_once() -> None:
+    """A task handed to the server that never starts is a monitoring gap, not
+    a queue: one pre-admission notice surfaces it, and it is not repeated."""
+    from raven.agent.subagent.activity import RunActivity
+    from raven.agent.subagent.dag_runner import _watch_stall
+
+    did = RunActivity()
+    did.handover_ms = int(time.time() * 1000) - 60_000
+    reports: list[str] = []
+
+    async def announce(
+        run_id: str,
+        node_id: str,
+        report: str,
+        origin: dict,
+        *,
+        awaiting_decision: bool,
+        informational: bool = False,
+        output: str | None = None,
+    ) -> None:
+        reports.append(report)
+
+    watch = asyncio.create_task(
+        _watch_stall(
+            did,
+            run_id="r1",
+            node=_stall_node(),
+            origin={"session_key": "s"},
+            announce_exception=announce,
+            progress_publisher=None,
+            notice_s=0.05,
+        )
+    )
+    try:
+        await asyncio.sleep(0.25)
+        assert len(reports) == 1
+        assert "handed over" in reports[0] and "has not started" in reports[0]
+        await asyncio.sleep(0.25)
+        assert len(reports) == 1, "the pre-admission notice is one-shot"
+    finally:
+        watch.cancel()
 
 
 async def test_a_moving_node_is_never_announced() -> None:
@@ -9912,6 +9956,7 @@ def test_note_delivered_records_delivery_without_starting_the_stall_clock() -> N
         assert did.last_event_ms is None
         _activity.note_delivered(True)
         assert did.last_event_ms is None
+        assert did.handover_ms is not None
         _activity.note_alive(did)
         assert did.last_event_ms is not None
 

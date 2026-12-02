@@ -149,6 +149,12 @@ class RunActivity:
     # Live-only, like ``steer``: what it answers is "is this run still moving",
     # which is a question about now.
     last_event_ms: int | None = None
+    # When the lane handed the task over -- the acp client wrote
+    # ``session/prompt``, the cli process started. Unlike ``last_event_ms``
+    # this is not evidence the agent is running: a server-side pool can hold
+    # the request. The stall watcher uses it for one pre-admission notice, so
+    # a turn that never starts still surfaces once instead of never.
+    handover_ms: int | None = None
     # The tail of the run's raw console output, for the lane whose only
     # in-flight signal IS its console (a cli agent that streams no transcript).
     # Live-only, like transcript: the finished record keeps the full output.
@@ -737,11 +743,15 @@ def note_delivered(delivered: bool) -> None:
 
     This is bookkeeping for the Run Ending, not a sign of life: the stall clock
     starts at the first activity the lane reports, so a task written to a
-    server that has not admitted it yet stays unstamped.
+    server that has not admitted it yet stays unstamped. ``True`` records the
+    handover instant too, which the watcher uses for one notice if the agent
+    never starts at all.
     """
     activity = _current.get()
     if activity is not None:
         activity.delivered = delivered
+        if delivered:
+            activity.handover_ms = int(time.time() * 1000)
 
 
 def note_stop_reason(reason: Any) -> None:
