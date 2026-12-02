@@ -337,16 +337,17 @@ def test_a_media_tool_borrows_nothing_when_the_variable_is_unset(monkeypatch: py
     assert media.image.api_key == ""
 
 
-def test_the_default_model_is_not_a_retired_one_and_the_provider_default_agrees() -> None:
+def test_the_default_model_is_described_by_the_catalog_and_the_litellm_default_agrees() -> None:
     import inspect
 
-    from raven.providers.catalog import describe
+    from raven.providers.catalog import SOURCE_SNAPSHOT, describe
     from raven.providers.litellm_shape import LiteLLMShape
+    from raven.providers.registry_data import catalogue_for
 
     default = AgentDefaults().model
-    assert default == "anthropic/claude-opus-5-5"
-    provider, _, model_id = default.partition("/")
-    assert model_id not in {"claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-5"}
+    provider, _, model = default.partition("/")
     provider_default = inspect.signature(LiteLLMShape.__init__).parameters["default_model"].default
     assert provider_default == default
-    assert describe(provider, model_id).tagged
+    assert model in catalogue_for(provider), f"{default} is not served by {provider} in the bundled catalog"
+    row = describe(provider, model)
+    assert row.source == SOURCE_SNAPSHOT, f"{default} is not described by the bundled catalog"
