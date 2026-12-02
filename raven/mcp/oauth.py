@@ -665,7 +665,6 @@ class _Flow:
         try:
             code, got_state = await asyncio.wait_for(fut, timeout=OAUTH_FLOW_TIMEOUT)
         except asyncio.TimeoutError as e:
-            _PENDING.pop(state, None)
             self._emit("oauth.done", {"server": self._server, "ok": False, "error": "timeout"})
             raise OAuthWaitTimeoutError(
                 f"authorization for '{self._server}' timed out after {OAUTH_FLOW_TIMEOUT:.0f}s"
@@ -673,6 +672,21 @@ class _Flow:
         except OAuthWaitTimeoutError as e:
             self._emit("oauth.done", {"server": self._server, "ok": False, "error": str(e)})
             raise
+        finally:
+            # A wait that ends by cancellation -- the connect watchdog killing
+            # a wedged attempt, a caller giving up on a parked one -- runs no
+            # branch above, and the entry would sit in _PENDING forever: the
+            # server keeps reporting parked, its dead link keeps being served,
+            # and a late browser arrival reads "already completed" off a
+            # cancelled future. Pop it unless a newer flow has replaced it.
+            #
+            # No ``oauth.done`` is emitted from this path on purpose: a
+            # cancellation is the caller withdrawing or the watchdog giving up,
+            # not an outcome the UI should announce, and the poller already
+            # clears its prompt once ``pending_url`` returns None.
+            entry = _PENDING.get(state)
+            if entry is not None and entry.future is fut:
+                _PENDING.pop(state, None)
         self._emit("oauth.done", {"server": self._server, "ok": True})
         from mcp.shared.auth import AuthorizationCodeResult
 
