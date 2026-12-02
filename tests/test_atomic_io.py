@@ -724,7 +724,9 @@ class TestSameProcessLockSerialization:
         second_thread.start()
         assert second_started.wait(5)
         assert not second_entered.wait(0.5)
-        assert file_lock_entries == ["first"], "the second thread opened the lock file before blocking on the thread lock"
+        assert file_lock_entries == ["first"], (
+            "the second thread opened the lock file before blocking on the thread lock"
+        )
 
         release_first.set()
         assert second_entered.wait(5)
