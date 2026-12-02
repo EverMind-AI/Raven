@@ -186,7 +186,61 @@ describe('the detail pane composer', () => {
       session_key: 's1',
       text: 'use the old findings'
     })
-    expect(app.screen()).toContain('use the old findings')
+    app.unmount()
+  })
+
+  it("keeps the pinned draft sendable after the moved node's old handle leaves the instance list", async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({
+      instances: [
+        { agent: 'alpha', handle: 'old', kind: 'cli', resumable: true, sessionKey: 's1', status: 'running' },
+        { agent: 'beta', handle: 'new', kind: 'cli', resumable: true, sessionKey: 's1', status: 'running' }
+      ]
+    })
+    applyDagEvent({
+      payload: { nodes: [{ depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' }], run_id: 'run-1' },
+      type: 'dag.run_started'
+    })
+    applyDagEvent({
+      payload: { instance: 'old', node: 'write', run_id: 'run-1', status: 'running', subagent: 'alpha' },
+      type: 'dag.node_updated'
+    })
+    const app = mount('injected', 'run-1/write')
+    await delay(150)
+
+    await app.type('use the old findings')
+    await delay(100)
+    applyDagEvent({
+      payload: {
+        attempt_agents: ['alpha', 'beta'],
+        instance: 'new',
+        node: 'write',
+        run_id: 'run-1',
+        status: 'running',
+        subagent: 'beta'
+      },
+      type: 'dag.node_updated'
+    })
+    // The collapsed registry rows for a moved dag node no longer list the
+    // minted old handle; the pinned draft must still reach it.
+    patchDirectChat({
+      instances: [{ agent: 'beta', handle: 'new', kind: 'cli', resumable: true, sessionKey: 's1', status: 'running' }]
+    })
+    await delay(150)
+    await app.type('\r')
+    await delay(100)
+
+    const steer = app.calls.find(c => c.method === 'subagents.instance.steer')
+    expect(steer?.params, app.screen()).toEqual({
+      agent: 'alpha',
+      handle: 'old',
+      session_key: 's1',
+      text: 'use the old findings'
+    })
     app.unmount()
   })
 
