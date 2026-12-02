@@ -418,11 +418,98 @@ async def test_a_cancelled_wait_does_not_pop_a_newer_flows_entry():
     with pytest.raises(asyncio.CancelledError):
         await waiter
 
+    assert old_future.cancelled(), "the waiter never parked on its own future before it was cancelled"
+
     entry = mcp_oauth._PENDING.get(state)
     assert entry is not None, "the cancelled wait popped the newer flow's entry"
     assert entry is newer_entry
     assert mcp_oauth.pending_url("srv-collide") == newer_entry.url
     assert "srv-collide" in auth_wait_servers()
+
+
+async def test_cancelling_one_wait_leaves_another_servers_entry_parked():
+    """Cancelling one flow removes only its own entry, not every parked server's.
+
+    ``_PENDING`` holds one entry per server parked at the browser, so the cancel
+    path has to remove the cancelled flow's row and leave the rest. Clearing the
+    mapping -- or popping any entry that merely shares the state -- would drop
+    another server's live authorization link and strand it at the browser.
+    """
+    first_url = "https://as.example/authorize?client_id=cid&state=many-1&code_challenge=x"
+    second_url = "https://as.example/authorize?client_id=cid&state=many-2&code_challenge=x"
+
+    first = _Flow("srv-one", None)
+    await first.redirect(first_url)
+    other = _Flow("srv-two", None)
+    await other.redirect(second_url)
+
+    waiter = asyncio.create_task(first.callback())
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+
+    assert mcp_oauth._PENDING.get("many-1") is None
+    entry = mcp_oauth._PENDING.get("many-2")
+    assert entry is not None, "cancelling one flow cleared another server's entry"
+    assert entry.url == second_url
+    assert mcp_oauth.pending_url("srv-two") == second_url
+    assert "srv-two" in auth_wait_servers()
+    assert "srv-one" not in auth_wait_servers()
+
+
+async def test_a_timed_out_wait_does_not_pop_a_newer_flows_entry(monkeypatch):
+    """A timeout pops only its own entry, never a newer flow that reused the state.
+
+    A timeout and a cancellation end the wait the same way -- the flow's own
+    future is dead but a newer attempt may already have registered its entry
+    under the same state key. The timeout branch used to pop by key alone, so
+    the older flow's expiry deleted the newer one and stranded it at the
+    browser with a link nothing could redeem.
+    """
+    monkeypatch.setattr(mcp_oauth, "OAUTH_FLOW_TIMEOUT", 0.05)
+    state = "timeout-collide"
+    url = "https://as.example/authorize?client_id=cid&state=" + state + "&code_challenge=x"
+    events: list[tuple[str, dict]] = []
+
+    old = _Flow("srv-timeout", lambda ev, p: events.append((ev, p)))
+    await old.redirect(url)
+    old_future = mcp_oauth._PENDING[state].future
+
+    waiter = asyncio.create_task(old.callback())
+    await asyncio.sleep(0)
+
+    newer = _Flow("srv-timeout", lambda ev, p: events.append((ev, p)))
+    await newer.redirect(url)
+    newer_entry = mcp_oauth._PENDING[state]
+    assert newer_entry.future is not old_future
+
+    with pytest.raises(OAuthWaitTimeoutError):
+        await waiter
+
+    assert old_future.cancelled(), "the waiter never parked on its own future before it timed out"
+
+    entry = mcp_oauth._PENDING.get(state)
+    assert entry is not None, "the timed-out wait popped the newer flow's entry"
+    assert entry is newer_entry
+    assert mcp_oauth.pending_url("srv-timeout") == newer_entry.url
+    assert "srv-timeout" in auth_wait_servers()
+
+
+async def test_a_timed_out_wait_leaves_no_pending_entry_behind(monkeypatch):
+    """A timeout still removes its own entry, the way the other end paths do."""
+    monkeypatch.setattr(mcp_oauth, "OAUTH_FLOW_TIMEOUT", 0.05)
+    state = "timeout-1"
+    flow = _Flow("srv-timeout", None)
+    await flow.redirect("https://as.example/authorize?client_id=cid&state=" + state + "&code_challenge=x")
+
+    with pytest.raises(OAuthWaitTimeoutError):
+        await flow.callback()
+
+    assert mcp_oauth._PENDING.get(state) is None
+    assert mcp_oauth.pending_url("srv-timeout") is None
+    matched, html = resolve_callback({"state": state, "code": "late-code"})
+    assert not matched and "stale" in html
 
 
 async def test_two_providers_do_not_race_a_rotating_refresh_token(monkeypatch, tmp_path):

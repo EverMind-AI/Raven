@@ -665,7 +665,6 @@ class _Flow:
         try:
             code, got_state = await asyncio.wait_for(fut, timeout=OAUTH_FLOW_TIMEOUT)
         except asyncio.TimeoutError as e:
-            _PENDING.pop(state, None)
             self._emit("oauth.done", {"server": self._server, "ok": False, "error": "timeout"})
             raise OAuthWaitTimeoutError(
                 f"authorization for '{self._server}' timed out after {OAUTH_FLOW_TIMEOUT:.0f}s"
