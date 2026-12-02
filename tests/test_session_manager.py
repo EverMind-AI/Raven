@@ -211,8 +211,10 @@ def test_a_competing_write_cannot_land_between_the_scan_and_the_append(tmp_path:
     and its append; the last record on disk must be that writer's and carry
     the key this patch added.
     """
+    from raven.utils import atomic_io
     from raven.utils.atomic_io import locked_append as real_locked_append
     from raven.utils.atomic_io import write_transaction
+    from raven.utils.portable_lock import LockTimeoutError, file_lock
 
     key = "tui:20260610_100000_scan_gap"
     mgr = SessionManager(tmp_path)
@@ -222,6 +224,8 @@ def test_a_competing_write_cannot_land_between_the_scan_and_the_append(tmp_path:
     path = mgr.session_path(key)
 
     scanned = threading.Event()
+    lock_taken = threading.Event()
+    startup_failed: list[str] = []
 
     def scan_then_signal(p: Path):
         result = SessionManager._scan_file(p)
@@ -232,15 +236,36 @@ def test_a_competing_write_cannot_land_between_the_scan_and_the_append(tmp_path:
 
     real_append = manager_mod.locked_append
 
-    def append_after_a_beat(p: Path, lines: list[str]) -> None:
-        time.sleep(0.3)
+    def lock_is_held(p: Path) -> bool:
+        lock_path = p.parent / ".lock" / (p.name + ".lock")
+        try:
+            with file_lock(lock_path, blocking=False):
+                return False
+        except LockTimeoutError:
+            return True
+
+    def append_once_the_gap_is_observed(p: Path, lines: list[str]) -> None:
+        # The append can only find the lock already taken when the scan and
+        # the append sit in different transactions. Inside the transaction
+        # the probe sees the lock still held and the append lands under it;
+        # outside, it waits for the competitor to take the lock, which turns
+        # the gap into an event instead of a sleep whose length decides the
+        # race -- a starved competitor would slip past a short sleep.
+        if not lock_is_held(p):
+            lock_taken.wait(timeout=10.0)
         real_append(p, lines)
 
-    monkeypatch.setattr(manager_mod, "locked_append", append_after_a_beat)
+    # Both lookup sites are patched: the module-level name this call uses
+    # today, and the source attribute a function-local import would read.
+    monkeypatch.setattr(manager_mod, "locked_append", append_once_the_gap_is_observed)
+    monkeypatch.setattr(atomic_io, "locked_append", append_once_the_gap_is_observed)
 
     def competitor() -> None:
-        assert scanned.wait(5.0)
+        if not scanned.wait(5.0):
+            startup_failed.append("the competitor thread never saw the scan")
+            return
         with write_transaction(path):
+            lock_taken.set()
             last, _count, _last_ts, _first, _preview = SessionManager._scan_file(path)
             merged = {**(last.get("metadata") or {}), "title": "second writer"}
             real_locked_append(path, [json.dumps({**last, "metadata": merged}, ensure_ascii=False)])
@@ -248,8 +273,9 @@ def test_a_competing_write_cannot_land_between_the_scan_and_the_append(tmp_path:
     writer = threading.Thread(target=competitor)
     writer.start()
     assert mgr.append_metadata_patch(key, {"pinned": True}) is True
-    writer.join(timeout=5.0)
+    writer.join(timeout=10.0)
     assert not writer.is_alive()
+    assert not startup_failed, startup_failed
 
     last_row: dict = {}
     for text in path.read_text(encoding="utf-8").splitlines():
