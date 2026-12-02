@@ -70,6 +70,8 @@ class RemoteRun:
     config_key: str
     session_cwd: str
     stateful: bool
+    launch_cwd: str = ""
+    """The launch ``cwd`` the pooled connection used, so adoption after a restart lands on the same slot."""
     received: int = 0
     """How many of the agent's frames this computer had read when the prompt went out: where an attach goes on
     from, so a pick-up reads the turn from its first frame."""

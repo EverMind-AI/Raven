@@ -1069,16 +1069,18 @@ class _SessionState:
     effort was never checked against."""
 
 
-_SESSION_STATE: dict[tuple[str, str, str], dict[str, _SessionState]] = {}
+_SESSION_STATE: dict[tuple[str, ...], dict[str, _SessionState]] = {}
 """Pooled connections' session records, by pool slot and then by session id.
 
-The slot is the agent's name, the parent binding and the loop that owns the
-connection (``AcpClient.session_identity``).
-Not the name alone: the pool holds one process per binding under a name, each
-numbering its own sessions, so two of them can both hold ``s1``, and a record
-shared between them let clearing one forget what was pushed to the other.
-Not the binding alone either: two loops hold two processes of the same agent
-and binding -- each loop's connection has pipes that loop can read -- so the
+The slot is the agent's name, the parent binding, the normalized launch cwd,
+and the loop that owns the connection (``AcpClient.session_identity``).
+Not the name alone: the pool holds one process per ``(binding, cwd, loop)``
+under a name, each numbering its own sessions, so two of them can both hold
+``s1``, and a record shared between them let clearing one forget what was
+pushed to the other.
+Not the binding alone either: two workspaces or two loops hold separate
+processes of the same agent and binding -- each workspace runs in its own
+launch cwd and each loop's connection has pipes that loop can read -- so the
 records of one are not the records of the other. Not the client either: the
 pool closes an idle agent that can reload its sessions
 and relaunches it into the same slot, where the instance's next turn reloads
@@ -1131,7 +1133,7 @@ def _forget_session(client: Any, session_id: str | None) -> None:
         _records_of(client).pop(session_id, None)
 
 
-def forget_session_state(identity: tuple[str, str, str]) -> None:
+def forget_session_state(identity: tuple[str, ...]) -> None:
     """Drop what this host recorded for a pool slot no connection can resume.
 
     The pool calls this when the loop that owned the slot has gone: the
@@ -1808,12 +1810,14 @@ class AcpAgentBackend:
         handle = instance or task_id
         activity.note_delivered(False)
         # Two directories, deliberately not one. `launch_cwd` is where the server
-        # process starts and is part of the pool's launch key, so it has to stay
-        # constant across workspaces or every new one relaunches the server and
-        # drops the sessions the old one was serving -- which is why an entry may
-        # pin it. `session_cwd` is the working directory of the *turn*: the agent
-        # binds it as the session's `workdir` and its tools resolve paths against
-        # it, so it must be the caller's workspace whatever the entry pinned.
+        # process starts and is part of the pool slot: unpinned entries fall back
+        # to each workspace and keep independent pooled processes per workspace
+        # without evicting sibling turns, while an entry that pins `cwd` (or runs
+        # on a remote machine under `launched.root`) folds `launch_cwd` into
+        # `config_key` via `cwd_pinned=True` so editing it retires the old process.
+        # `session_cwd` is the working directory of the *turn*: the agent binds it
+        # as the session's `workdir` and its tools resolve paths against it, so it
+        # must be the caller's workspace whatever the entry pinned.
         # Conflating them sent a pinned entry's own folder to `session/new`, and
         # the agent then edited that tree instead of the caller's.
         # An agent on another machine has neither: its machine's Raven node
@@ -1824,9 +1828,11 @@ class AcpAgentBackend:
         if launched is not None:
             launch_cwd = launched.root
             session_cwd = launched.session_cwd
+            cwd_pinned = True
         else:
             launch_cwd = self.cwd or str(workspace)
             session_cwd = str(workspace)
+            cwd_pinned = bool(self.cwd)
         # Nothing is carried to the machine: the files that come with the
         # task are named to the agent by address, and it looks for them there.
         sent_text = task
@@ -1883,6 +1889,7 @@ class AcpAgentBackend:
                     name=self.name,
                     command=self.command,
                     cwd=launch_cwd,
+                    cwd_pinned=cwd_pinned,
                     env=dict(self.env),
                     binding=binding or None,
                     ready_timeout_s=budget,
@@ -1943,6 +1950,7 @@ class AcpAgentBackend:
                         handle=handle,
                         task_id=task_id,
                         session_cwd=session_cwd,
+                        launch_cwd=launch_cwd,
                     )
                     if launched is not None
                     else None
@@ -2469,6 +2477,7 @@ class AcpAgentBackend:
         handle: str,
         task_id: str,
         session_cwd: str,
+        launch_cwd: str = "",
     ) -> remote_runs.Tracker | None:
         """The record of this turn on its machine, kept current until the prompt is out (``remote_runs.Tracker``)."""
         endpoint = client.endpoint
@@ -2491,6 +2500,7 @@ class AcpAgentBackend:
             config_key=connection.config_key,
             session_cwd=session_cwd,
             stateful=self.is_stateful,
+            launch_cwd=launch_cwd,
             received=int(getattr(endpoint, "received", 0) or 0),
             stderr_received=int(getattr(endpoint, "stderr_received", 0) or 0),
         )

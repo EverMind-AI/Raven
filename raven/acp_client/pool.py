@@ -36,6 +36,8 @@ import contextlib
 import hashlib
 import itertools
 import json
+import os
+import posixpath
 import threading
 import time
 import weakref
@@ -110,6 +112,27 @@ SessionSink = Callable[[str, dict[str, Any]], Awaitable[None]]
 LAUNCH_PARAMS = ("command", "cwd", "env", "binding", "machine")
 
 
+def _cwd_key(cwd: str | None, *, machine: str | None = None) -> str:
+    """Canonical slot key for ``cwd``.
+
+    Empty and whitespace-only values collapse to ``""``. Local paths resolve to
+    an absolute, separator- and case-normalized path so ``"."``,
+    ``str(Path.cwd())``, ``C:/repo`` and ``c:\\repo\\`` share a slot. Remote
+    POSIX paths normalize separators and trailing slashes while preserving case.
+    """
+    if cwd is None:
+        return ""
+    if machine:
+        text = str(cwd)
+        if not text.strip():
+            return ""
+        return posixpath.normpath(text)
+    raw = os.fspath(cwd)
+    if not raw or not raw.strip():
+        return ""
+    return os.path.normcase(os.path.abspath(raw))
+
+
 def launch_key(
     *,
     command: str,
@@ -121,11 +144,13 @@ def launch_key(
     """A digest of what a connection was launched from.
 
     Deliberately over the *effective* arguments rather than over the agent's
-    config: `cwd` falls back to the calling task's workspace, so two configs
-    that read identically can still need two processes. `ready_timeout_ms` is
-    absent for the opposite reason -- it is how long the caller waits for the
-    handshake, not something the process is launched with, so changing it must
-    not throw away a working connection.
+    config: unpinned `cwd` falls back to the calling task's workspace, so two
+    workspaces with identical agent config still need two processes (isolated
+    by pool slot rather than replacing one another; pinned config `cwd` is
+    folded into `config_key` so editing it retires the old process).
+    `ready_timeout_ms` is absent for the opposite reason -- it is how long the
+    caller waits for the handshake, not something the process is launched with,
+    so changing it must not throw away a working connection.
 
     `binding` is launch environment too, so it is in the key; the pool keeps it
     apart from `env` because the two are answered differently (see `acquire`).
@@ -133,7 +158,8 @@ def launch_key(
     back to this computer, is another process. Folded in only when set, so no
     key of a local agent changes.
     """
-    params: dict[str, Any] = {"command": command, "cwd": cwd, "env": env or {}, "binding": binding or {}}
+    norm_cwd = _cwd_key(cwd, machine=machine) or None
+    params: dict[str, Any] = {"command": command, "cwd": norm_cwd, "env": env or {}, "binding": binding or {}}
     if machine:
         params["machine"] = machine
     raw = json.dumps(params, sort_keys=True, default=str)
@@ -203,7 +229,7 @@ def _usable_by(connection: _Connection, loop: asyncio.AbstractEventLoop) -> bool
     return connection.loop is None or connection.loop is loop
 
 
-SessionStateForget = Callable[[tuple[str, str, str]], None]
+SessionStateForget = Callable[[tuple[str, ...]], None]
 """Drops what an agent recorded for a pool slot whose loop has gone."""
 
 _session_state_forget: SessionStateForget | None = None
@@ -222,7 +248,7 @@ def set_session_state_forget(forget: SessionStateForget) -> None:
     _session_state_forget = forget
 
 
-def _forget_identity(identity: tuple[str, str, str]) -> None:
+def _forget_identity(identity: tuple[str, ...]) -> None:
     """Drop what this host recorded for one pool slot."""
     forget = _session_state_forget
     if forget is None:
@@ -517,11 +543,11 @@ class _Connection:
 
 
 class AcpConnectionPool:
-    """Process-wide registry of live ACP connections, one per agent name, binding and loop."""
+    """Process-wide registry of live ACP connections, one per agent name, binding, cwd and loop."""
 
     def __init__(self) -> None:
-        self._connections: dict[str, dict[tuple[str, str], _Connection]] = {}
-        self._loop_slots: dict[str, set[tuple[str, str]]] = {}
+        self._connections: dict[str, dict[tuple[str, str, str], _Connection]] = {}
+        self._loop_slots: dict[str, set[tuple[str, str, str]]] = {}
         """The slots registered under each loop token, so their records can be
         forgotten when that loop is gone.
 
@@ -568,7 +594,7 @@ class AcpConnectionPool:
             return lock
 
     def live(self, name: str) -> "list[_Connection]":
-        """The live connections held for ``name`` (one per parent binding and loop). Never launches one.
+        """The live connections held for ``name`` (one per parent binding, cwd and loop). Never launches one.
 
         For a caller that has something to hand each connection's resident state
         -- a new generation re-pointing the unprompted recorders at its own
@@ -618,7 +644,11 @@ class AcpConnectionPool:
         if not tokens:
             return
         with self._registry_lock:
-            identities = [(name, bkey, token) for token in tokens for name, bkey in self._loop_slots.pop(token, ())]
+            identities = [
+                (name, bkey, ckey, token)
+                for token in tokens
+                for name, bkey, ckey in self._loop_slots.pop(token, ())
+            ]
         for identity in identities:
             _forget_identity(identity)
 
@@ -628,6 +658,7 @@ class AcpConnectionPool:
         name: str,
         command: str,
         cwd: str | None = None,
+        cwd_pinned: bool = False,
         env: dict[str, str] | None = None,
         binding: dict[str, str] | None = None,
         on_request: Any = None,
@@ -635,7 +666,7 @@ class AcpConnectionPool:
         machine: str | None = None,
         launcher: Callable[[], Awaitable[Any]] | None = None,
     ) -> _Connection:
-        """The live connection for ``name`` under ``binding``, starting or restarting it if needed.
+        """The live connection for ``name`` under ``(binding, cwd, loop)``, starting or restarting it if needed.
 
         Serialised per agent so two concurrent first tasks cannot each launch a
         server. A connection whose process has exited is replaced rather than
@@ -644,19 +675,20 @@ class AcpConnectionPool:
 
         A connection launched from arguments this call does not share is
         replaced for the same reason. Keyed on the name alone, the `command`,
-        `cwd` and `env` handed in here were read once and then discarded, so an
-        operator who edited an agent's command -- and confirmed it with Test,
-        which launches its own un-pooled client and therefore handshakes the new
-        one -- kept dispatching to the process launched from the old config for
-        the life of the raven process.
+        pinned `cwd` and `env` handed in here were read once and then discarded,
+        so an operator who edited an agent's command -- and confirmed it with
+        Test, which launches its own un-pooled client and therefore handshakes
+        the new one -- kept dispatching to the process launched from the old
+        config for the life of the raven process.
 
-        ``binding`` is the one launch argument that does NOT replace: it is the
-        invoking session's model/provider/protocol, and two sessions on two
-        bindings dispatch to the same agent at once. Each binding holds its own
-        connection under the name, and a new binding leaves the others' turns
-        running. A change to the config half (`command`, `cwd`, `env`,
-        `machine`) still retires every connection of the name this loop holds,
-        as it always did.
+        ``binding`` and unpinned ``cwd`` do NOT replace sibling slots:
+        ``binding`` is the invoking session's model/provider/protocol and an
+        unpinned ``cwd`` falls back to the calling session's workspace, so two
+        concurrent sessions on two bindings or workspaces each hold their own
+        connection under the name without closing the other's in-flight turn.
+        A change to the shared config half (`command`, `env`, `machine`, plus
+        `cwd` when `cwd_pinned=True`) still retires every connection of the
+        name this loop holds, as it always did.
 
         The running loop is part of the slot too. A connection's pipes and its
         reader task belong to the loop that made them, so a connection made on
@@ -672,12 +704,13 @@ class AcpConnectionPool:
         still describe the process, so the key covers them as it covers a
         local one's; ``machine`` says where.
         """
-        config = launch_key(command=command, cwd=cwd, env=env, machine=machine)
+        config = launch_key(command=command, cwd=cwd if cwd_pinned else None, env=env, machine=machine)
         key = launch_key(command=command, cwd=cwd, env=env, binding=binding, machine=machine)
         bkey = _binding_key(binding)
+        ckey = _cwd_key(cwd, machine=machine)
         loop = asyncio.get_running_loop()
         token = _loop_token(loop)
-        slot = (bkey, token)
+        slot = (bkey, ckey, token)
         launch_env = {**(env or {}), **binding} if binding else env
         # Before the lock: a loop that has gone leaves an agent running with
         # nobody on the other end, and this is where that is noticed.
@@ -784,7 +817,7 @@ class AcpConnectionPool:
                 # shutdown cannot find it either.
                 await client.close()
                 raise
-            client.session_identity = (name, bkey, token)
+            client.session_identity = (name, bkey, ckey, token)
             # After the handshake, so a call's own range starts where its own
             # work does and a reader can still find the handshake at [0, here).
             connection = _Connection(
@@ -805,7 +838,7 @@ class AcpConnectionPool:
                 self._connections.setdefault(name, {})[slot] = connection
                 # The loop's token is what can still name this slot after the
                 # connection is gone; its session records are dropped then.
-                self._loop_slots.setdefault(token, set()).add((name, bkey))
+                self._loop_slots.setdefault(token, set()).add((name, bkey, ckey))
             self._watch_idle()
             return connection
 
@@ -818,6 +851,8 @@ class AcpConnectionPool:
         launch: str,
         config: str,
         next_id: int,
+        cwd: str | None = None,
+        machine: str | None = None,
     ) -> tuple[_Connection, bool]:
         """A connection over an agent a process before this one started on a machine and left running there.
 
@@ -853,17 +888,18 @@ class AcpConnectionPool:
                 config=config,
             )
             bkey = _binding_key(None)
-            slot = (bkey, token)
+            ckey = _cwd_key(cwd, machine=machine)
+            slot = (bkey, ckey, token)
             # The slot this connection fills, as a launched one records it: the
             # next dispatch of a machine's agent acquires with no binding, so it
             # lands on this same key, and the session records written here are
             # what that dispatch -- after an idle close -- has to read back.
-            client.session_identity = (name, bkey, token)
+            client.session_identity = (name, bkey, ckey, token)
             with self._registry_lock:
                 held = self._connections.setdefault(name, {})
                 # The pick-up run below writes the slot's records too, so the
                 # token has to name it even when this connection only serves it.
-                self._loop_slots.setdefault(token, set()).add((name, bkey))
+                self._loop_slots.setdefault(token, set()).add((name, bkey, ckey))
                 existing = held.get(slot)
                 if existing is not None and existing.alive:
                     return connection, False

@@ -4993,8 +4993,11 @@ def test_the_launch_key_covers_every_launch_parameter() -> None:
     # is how long this caller waits for the handshake, not what was launched: two
     # entries differing only in patience share the connection they both wanted.
     # `launcher` is how a process on a `machine` is started, derived from the
-    # launch arguments the key already covers.
-    outside = {"self", "name", "on_request", "ready_timeout_s", "launcher"}
+    # launch arguments the key already covers. `cwd_pinned` does not alter what
+    # the process is launched with -- `cwd` is already in `LAUNCH_PARAMS` -- it
+    # only tells the pool whether `cwd` belongs to the operator config half
+    # (`config_key`) that evicts sibling slots on change.
+    outside = {"self", "name", "on_request", "ready_timeout_s", "launcher", "cwd_pinned"}
     params = {p for p in inspect.signature(AcpConnectionPool.acquire).parameters} - outside
     assert params == set(LAUNCH_PARAMS)
 
@@ -5057,7 +5060,7 @@ async def test_a_dead_connection_is_replaced(tmp_path: Path) -> None:
     cfg = stub_config("shared")
     backend = build_third_party_backend(cfg)
     await backend.run("a", task_id="t1", workspace=tmp_path, executor=None)
-    connection = await get_pool().acquire(name="shared", command=cfg.command, env=dict(cfg.env))
+    connection = await get_pool().acquire(name="shared", command=cfg.command, cwd=str(tmp_path), env=dict(cfg.env))
     await connection.client.close()
     assert get_pool().live_agents() == []
     assert await backend.run("b", task_id="t2", workspace=tmp_path, executor=None) == "pong"
@@ -9443,6 +9446,7 @@ async def test_an_adopted_connections_session_record_outlives_the_idle_close(tmp
         launch="k",
         config="c",
         next_id=1,
+        cwd=str(tmp_path),
     )
     state = _session_state(adopted.client, "s1")
     state.model_baseline, state.model_pushed = "stub:model-a", "stub:model-b"
@@ -9714,8 +9718,8 @@ async def test_a_mode_reaches_the_session_before_it_is_prompted(tmp_path: Path) 
     reply = await backend.run("ping", task_id="t1", workspace=tmp_path, executor=None, mode="deep")
 
     # After the run, and with the launch args the backend itself used: the pool
-    # keys on them, so acquiring with a different cwd replaces the connection
-    # and hands back a dead client whose stderr is empty.
+    # slots by (binding, cwd, loop), so acquiring with a different cwd opens a
+    # fresh connection whose stderr is empty instead of returning this one.
     connection = await get_pool().acquire(
         name="moder", command=cfg.command, cwd=str(tmp_path), env=dict(cfg.env), ready_timeout_s=15.0
     )

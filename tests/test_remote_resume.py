@@ -246,7 +246,18 @@ async def test_a_turn_that_said_nothing_is_an_error_that_names_where_its_frames_
 
 
 async def test_a_pick_up_beside_a_live_connection_of_the_name_closes_its_own_afterwards(_pool):
-    live, _ = await _pool.adopt(name="stub@box", endpoint=_Pipe(), initialize={}, launch="k", config="c", next_id=1)
+    from raven.acp_client import remote
+
+    live, _ = await _pool.adopt(
+        name="stub@box",
+        endpoint=_Pipe(),
+        initialize={},
+        launch="k",
+        config="c",
+        next_id=1,
+        cwd=remote.root_of(None),
+        machine="box",
+    )
     link = _Link()
     picking = asyncio.ensure_future(remote_resume.pick_up(_run(), _backend(), pool=link))
     await asyncio.sleep(0.05)
@@ -258,6 +269,52 @@ async def test_a_pick_up_beside_a_live_connection_of_the_name_closes_its_own_aft
     assert picked.status == "ok"
     assert _pool.connections("stub@box") == [live], "the live connection stays the pool's"
     assert link.pipe.returncode == 0, "the pick-up's own connection was closed"
+
+
+async def test_pre_fix_remote_run_without_launch_cwd_adopts_into_backend_root_slot(_pool):
+    """A pre-fix RemoteRun with empty launch_cwd falls back to remote.root_of(backend.remote_cwd)
+    so the adopted connection matches the next acquire() slot."""
+    from raven.acp_client import remote
+    from raven.acp_client.pool import launch_key
+
+    backend = AcpAgentBackend(name="stub@box", command="stub", machine="box", remote_cwd="/srv/app/")
+    expected_root = remote.root_of(backend.remote_cwd)
+    lkey = launch_key(command="stub", cwd=expected_root, env={}, machine="box")
+    ckey = launch_key(command="stub", cwd=expected_root, env={}, machine="box")
+    link = _Link()
+    picking = asyncio.ensure_future(
+        remote_resume.pick_up(
+            _run(launch_cwd="", launch_key=lkey, config_key=ckey),
+            backend,
+            pool=link,
+        )
+    )
+    await asyncio.sleep(0.05)
+    link.pipe.says(_chunk("pong"))
+    link.pipe.says({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})
+
+    picked = await asyncio.wait_for(picking, timeout=5)
+    assert picked.status == "ok"
+
+    launched = False
+
+    async def _unexpected_launcher():
+        nonlocal launched
+        launched = True
+        return _Pipe()
+
+    reused = await _pool.acquire(
+        name="stub@box",
+        command="stub",
+        cwd=expected_root,
+        cwd_pinned=True,
+        env={},
+        machine="box",
+        launcher=_unexpected_launcher,
+    )
+    assert not launched
+    assert reused.client.endpoint is link.pipe
+    assert len(_pool.connections("stub@box")) == 1
 
 
 async def test_a_connection_closed_while_this_computer_is_leaving_keeps_the_record(_pool):
