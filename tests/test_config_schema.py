@@ -335,3 +335,16 @@ def test_a_media_tool_borrows_nothing_when_the_variable_is_unset(monkeypatch: py
     media = Config.model_validate(payload).effective_media_config()
 
     assert media.image.api_key == ""
+
+
+def test_the_default_model_is_not_a_retired_one_and_the_provider_default_agrees() -> None:
+    import inspect
+
+    from raven.providers.catalog import describe
+    from raven.providers.litellm_shape import LiteLLMShape
+
+    default = AgentDefaults().model
+    assert default == "anthropic/claude-opus-5"
+    provider_default = inspect.signature(LiteLLMShape.__init__).parameters["default_model"].default
+    assert provider_default == default
+    assert describe("anthropic", "claude-opus-5").tagged
