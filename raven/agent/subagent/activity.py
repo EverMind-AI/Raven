@@ -142,8 +142,10 @@ class RunActivity:
     # the transcript being republished IS the sign of life, and a lane that
     # stamped only on its end-of-turn notes would read as dead for the whole
     # flight (measured 2026-09-04: a streaming acp node was announced as
-    # stalled after ten healthy minutes). None until the first report;
-    # ``started_at_ms`` is the floor a staleness reader falls back to.
+    # stalled after ten healthy minutes). None until the first report: a run
+    # that has not reported one has not started yet -- it may be queued behind
+    # a dispatch gate or a scheduler -- and the stall watcher stays silent for
+    # it rather than calling the wait a stall.
     # Live-only, like ``steer``: what it answers is "is this run still moving",
     # which is a question about now.
     last_event_ms: int | None = None
@@ -731,10 +733,16 @@ def note_delivered(delivered: bool) -> None:
     A lane that can tell says ``False`` when its run starts and ``True`` once the
     task is on its way to the agent, so a failure in between reads as a task the
     agent never saw. A lane that cannot tell never calls this.
+
+    ``True`` is also the run's first sign of life: the handover is the moment
+    the lane began running the task, so the stall clock starts there rather
+    than at the attempt record, which exists while the run is still queued.
     """
     activity = _current.get()
     if activity is not None:
         activity.delivered = delivered
+        if delivered:
+            _touch(activity)
 
 
 def note_stop_reason(reason: Any) -> None:

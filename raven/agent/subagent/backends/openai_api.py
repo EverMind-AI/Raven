@@ -289,6 +289,8 @@ class OpenAIApiBackend:
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         media: Sequence[Media] = (),
     ) -> str:
+        # In-process like the raven loop: this call is the handover.
+        activity.note_alive(activity.current())
         # The parent's provider/model are accepted and ignored: this backend
         # posts to its own configured endpoint under its own ``self.model``.
         url = self.base_url.rstrip("/") + "/chat/completions"

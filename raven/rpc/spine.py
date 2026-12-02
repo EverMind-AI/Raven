@@ -805,7 +805,10 @@ def build_rpc_spine(
     live_usages: dict[str, dict[str, Any]] | None = None,
     user_pool: int = 1,
     system_pool: int = 1,
-    direct_pool: int = 8,
+    # Unbounded by default: subagent concurrency is capped by
+    # agents.defaults.maxConcurrentSubagents, and a second, smaller cap here
+    # left a DAG at its configured width with nodes that never started.
+    direct_pool: int = 0,
     shutdown_grace: float = 0.0,
     linked_chat: Any = None,
 ) -> tuple[Scheduler, DeliveryHub, dict[str, str], Callable[[], Awaitable[None]]]:

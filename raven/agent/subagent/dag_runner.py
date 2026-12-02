@@ -181,6 +181,10 @@ async def _watch_stall(
     node moves again, so a node that stays wedged is reported once rather than
     on every poll. Nothing here may fail the node -- every beat swallows its
     own errors.
+
+    The clock starts at the run's first sign of life, not at the attempt
+    record: a node whose lane has not reported anything yet is waiting behind
+    a gate or a scheduler, and that wait is not a stall.
     """
     quiet_s = STALL_NOTICE_S if notice_s is None else notice_s
     announced_for: int | None = None
@@ -188,7 +192,9 @@ async def _watch_stall(
     while True:
         await asyncio.sleep(poll_s)
         try:
-            last = did.last_event_ms or did.started_at_ms
+            last = did.last_event_ms
+            if last is None:
+                continue
             if _now_ms() - last < quiet_s * 1000 or announced_for == last:
                 continue
             announced_for = last

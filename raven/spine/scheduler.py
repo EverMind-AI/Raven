@@ -157,9 +157,13 @@ class OriginPools:
     turn, and inventing an origin for it would need a deliberate home in every
     origin switch in the codebase. It is separated because several sub-agents
     answering must not make the user queue to say one sentence to the main agent.
+
+    The direct pool is unbounded by default for the same reason as a 0 user or
+    system pool: subagent concurrency is already bounded by the dispatch gate,
+    and a second, smaller cap here silently overrode the configured width.
     """
 
-    def __init__(self, user: int, system: int, direct: int = 8):
+    def __init__(self, user: int, system: int, direct: int = 0):
         self._user = _gate(user)
         self._system = _gate(system)
         self._direct = _gate(direct)

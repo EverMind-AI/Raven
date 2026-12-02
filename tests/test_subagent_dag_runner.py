@@ -9611,7 +9611,7 @@ async def test_a_silent_node_is_announced_once_per_stretch() -> None:
     from raven.agent.subagent.dag_runner import _watch_stall
 
     did = RunActivity()
-    did.started_at_ms = int(time.time() * 1000) - 60_000
+    did.last_event_ms = int(time.time() * 1000) - 60_000
     announced: list[tuple[str, str]] = []
 
     async def announce(
@@ -9654,6 +9654,57 @@ async def test_a_silent_node_is_announced_once_per_stretch() -> None:
         did.last_event_ms = int(time.time() * 1000)
         await asyncio.sleep(0.25)
         assert [n for n, _ in announced] == ["n", "n"]
+    finally:
+        watch.cancel()
+
+
+async def test_a_node_that_never_reported_life_is_not_announced_as_stalled() -> None:
+    """A node waiting for its turn to start is waiting, not wedged.
+
+    The attempt record is built before the lane has the task -- a node can sit
+    behind a dispatch gate or a scheduler -- so ``started_at_ms`` is not a sign
+    of life. The clock starts at the lane's first report; once the task reaches
+    the agent, the same old instant becomes a silent stretch and the notice
+    fires."""
+    from raven.agent.subagent.activity import RunActivity
+    from raven.agent.subagent.dag_runner import _watch_stall
+
+    did = RunActivity()
+    did.started_at_ms = int(time.time() * 1000) - 60_000
+    announced: list[str] = []
+
+    async def announce(
+        run_id: str,
+        node_id: str,
+        report: str,
+        origin: dict,
+        *,
+        awaiting_decision: bool,
+        informational: bool = False,
+        output: str | None = None,
+    ) -> None:
+        announced.append(node_id)
+
+    watch = asyncio.create_task(
+        _watch_stall(
+            did,
+            run_id="r1",
+            node=_stall_node(),
+            origin={"session_key": "s"},
+            announce_exception=announce,
+            progress_publisher=None,
+            notice_s=0.05,
+        )
+    )
+    try:
+        await asyncio.sleep(0.25)
+        assert announced == [], (
+            "a node whose lane has not reported a start is waiting, not stalled; "
+            "the attempt record's started_at_ms must not start the clock"
+        )
+        did.last_event_ms = int(time.time() * 1000) - 60_000
+        await asyncio.sleep(0.25)
+        assert announced == ["n"]
     finally:
         watch.cancel()
 
@@ -9708,7 +9759,7 @@ async def test_the_stall_notice_reaches_a_production_shaped_announcer() -> None:
     from raven.agent.subagent.dag_runner import ExceptionAnnouncer, _watch_stall
 
     did = RunActivity()
-    did.started_at_ms = int(time.time() * 1000) - 60_000
+    did.last_event_ms = int(time.time() * 1000) - 60_000
     heard: list[tuple[str, bool]] = []
 
     class _Announcer:
@@ -9767,12 +9818,26 @@ def test_activity_notes_stamp_the_last_sign_of_life() -> None:
             lambda: _activity.note_frames({"path": "frames.jsonl", "start": 0, "end": 1}),
             lambda: _activity.note_closing("done"),
             lambda: _activity.note_output_truncation("full text", returned=4, reason="cap"),
+            lambda: _activity.note_delivered(True),
             lambda: _activity.note_alive(did),
         ]
         for report in reporters:
             did.last_event_ms = None
             report()
             assert did.last_event_ms is not None, f"{report} left the run looking dead"
+
+
+def test_note_delivered_stamps_liveness_only_when_delivered() -> None:
+    """``note_delivered(False)`` says the task is still on its way, which is not
+    a sign of life; ``True`` says it reached the agent, which is the moment the
+    stall clock may start."""
+    from raven.agent.subagent import activity as _activity
+
+    with _activity.collecting(live_key="delivery-k", instance=("s", "a", "h"), prompt="p") as did:
+        _activity.note_delivered(False)
+        assert did.last_event_ms is None
+        _activity.note_delivered(True)
+        assert did.last_event_ms is not None
 
 
 async def test_a_streaming_acp_node_is_never_announced_as_stalled() -> None:
@@ -12013,6 +12078,11 @@ class _StepsExec:
         return self.entered.setdefault(node_id, asyncio.Event())
 
     async def run(self, task: str, *, task_id: str, **_: Any) -> str:
+        # The production backends stamp their handover; a fake that does not
+        # reads to the stall watch as a node that never started.
+        from raven.agent.subagent import activity
+
+        activity.note_alive(activity.current())
         with trace.span("llm.call", {"llm.provider": "stub", "llm.model": "m", "test.task_id": task_id}):
             pass
         self.entered_event(task_id).set()
