@@ -831,3 +831,49 @@ class TestCrashHandlers:
             assert sys.excepthook is not original
         finally:
             sys.excepthook = original
+
+    async def test_on_loop_error_downgrades_benign_proactor_reset_to_debug(self):
+        import sys
+
+        error_records = []
+        debug_records = []
+        error_sink = logger.add(lambda m: error_records.append(m.record), level="ERROR")
+        debug_sink = logger.add(
+            lambda m: debug_records.append(m.record),
+            level="DEBUG",
+            filter=lambda r: r["level"].name == "DEBUG",
+        )
+        original_hook = sys.excepthook
+        try:
+            server.install_crash_handlers()
+            loop = asyncio.get_running_loop()
+            handler = loop.get_exception_handler()
+            assert handler is not None
+
+            reset_exc = ConnectionResetError(
+                10054, "An existing connection was forcibly closed by the remote host"
+            )
+            reset_exc.winerror = 10054
+            handler(
+                loop,
+                {
+                    "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+                    "exception": reset_exc,
+                },
+            )
+            handler(
+                loop,
+                {
+                    "message": "Task exception was never retrieved",
+                    "exception": reset_exc,
+                },
+            )
+        finally:
+            logger.remove(error_sink)
+            logger.remove(debug_sink)
+            asyncio.get_running_loop().set_exception_handler(None)
+            sys.excepthook = original_hook
+
+        assert any("_ProactorBasePipeTransport._call_connection_lost" in r["message"] for r in debug_records)
+        assert not any("_ProactorBasePipeTransport._call_connection_lost" in r["message"] for r in error_records)
+        assert any("Task exception was never retrieved" in r["message"] for r in error_records)

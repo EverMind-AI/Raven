@@ -21,6 +21,7 @@ teardown inside the loop before anything here runs -- the semantics a raw
 from __future__ import annotations
 
 import asyncio
+import errno
 import functools
 from asyncio import constants, runners
 from typing import Any, Coroutine, TypeVar
@@ -41,6 +42,48 @@ _FINAL_SWEEP_S = 2.0
 _EXECUTOR_JOIN_S = 2.0
 
 _DESTROYED_PENDING = "Task was destroyed but it is pending!"
+_PROACTOR_CONN_LOST = "_ProactorBasePipeTransport._call_connection_lost"
+_WINERROR_CONNRESET = 10054
+
+
+def is_benign_proactor_reset(context: dict[str, Any]) -> bool:
+    """Return True only for Windows Proactor ``_call_connection_lost`` TCP reset noise.
+
+    On Windows, CPython's ``ProactorEventLoop`` calls ``self._sock.shutdown(SHUT_RDWR)``
+    inside ``_ProactorBasePipeTransport._call_connection_lost`` after a peer has
+    already reset the connection, raising ``ConnectionResetError(WinError 10054)``.
+    Match strictly on both exception type/code and callback marker so genuine
+    ``ConnectionResetError`` exceptions from application tasks/callbacks are never
+    swallowed.
+    """
+    exc = context.get("exception")
+    if not isinstance(exc, ConnectionResetError):
+        return False
+    if (
+        getattr(exc, "winerror", None) != _WINERROR_CONNRESET
+        and getattr(exc, "errno", None) != errno.ECONNRESET
+    ):
+        return False
+    message = context.get("message")
+    if isinstance(message, str) and _PROACTOR_CONN_LOST in message:
+        return True
+    handle = context.get("handle")
+    return handle is not None and _PROACTOR_CONN_LOST in repr(handle)
+
+
+def _runtime_exception_handler(
+    loop: asyncio.AbstractEventLoop,
+    context: dict[str, Any],
+    *,
+    previous: Any = None,
+) -> None:
+    if is_benign_proactor_reset(context):
+        logger.debug("asyncio: ignoring benign Proactor connection reset: {}", context.get("message", ""))
+        return
+    if previous is not None:
+        previous(loop, context)
+        return
+    loop.default_exception_handler(context)
 
 
 def run(
@@ -58,6 +101,9 @@ def run(
     """
     runner = asyncio.Runner()
     try:
+        loop = runner.get_loop()
+        previous = loop.get_exception_handler()
+        loop.set_exception_handler(functools.partial(_runtime_exception_handler, previous=previous))
         return runner.run(coro)
     finally:
         _close_bounded(runner, sweep_timeout, executor_timeout)
@@ -126,7 +172,10 @@ def _drop_destroyed_pending(loop: asyncio.AbstractEventLoop, context: dict[str, 
     """Swallow the garbage collector's complaint about a task we already reported."""
     if context.get("message") == _DESTROYED_PENDING:
         return
+    if is_benign_proactor_reset(context):
+        logger.debug("asyncio: ignoring benign Proactor connection reset: {}", context.get("message", ""))
+        return
     loop.default_exception_handler(context)
 
 
-__all__ = ["run"]
+__all__ = ["is_benign_proactor_reset", "run"]

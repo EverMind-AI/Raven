@@ -217,3 +217,122 @@ def test_the_bounded_close_caps_both_open_ended_steps_and_restores_the_seams() -
     assert seen["join"] == 0.5, "the 300s executor join was left in place"
     assert runners._cancel_all_tasks is before_cancel
     assert constants.THREAD_JOIN_TIMEOUT == before_join
+
+
+def _make_win10054_reset() -> ConnectionResetError:
+    exc = ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+    exc.winerror = 10054
+    return exc
+
+
+def test_is_benign_proactor_reset_matches_only_proactor_call_connection_lost() -> None:
+    import errno
+
+    from raven.utils.asyncio_runner import is_benign_proactor_reset
+
+    win_reset = _make_win10054_reset()
+    posix_reset = ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+
+    assert is_benign_proactor_reset(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": win_reset,
+        }
+    )
+
+    class _FakeHandle:
+        def __repr__(self) -> str:
+            return "<Handle _ProactorBasePipeTransport._call_connection_lost(None)>"
+
+    assert is_benign_proactor_reset(
+        {
+            "message": "Exception in callback",
+            "exception": win_reset,
+            "handle": _FakeHandle(),
+        }
+    )
+    assert is_benign_proactor_reset(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": posix_reset,
+        }
+    )
+
+    # Normal application callbacks/futures with ConnectionResetError must NOT be suppressed.
+    assert not is_benign_proactor_reset(
+        {
+            "message": "Task exception was never retrieved",
+            "exception": win_reset,
+            "future": "<Task finished name='app-fetch'>",
+        }
+    )
+    assert not is_benign_proactor_reset(
+        {
+            "message": "Exception in callback my_app_callback()",
+            "exception": win_reset,
+        }
+    )
+    # Non-ConnectionResetError or missing exception must NOT match.
+    assert not is_benign_proactor_reset(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": RuntimeError("real bug"),
+        }
+    )
+    assert not is_benign_proactor_reset(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+        }
+    )
+
+
+def test_bounded_runner_downgrades_benign_proactor_reset_and_delegates_other_errors() -> None:
+    import asyncio
+
+    from loguru import logger
+
+    from raven.utils import asyncio_runner as bounded_asyncio
+
+    debug_records: list[str] = []
+    delegated: list[dict[str, object]] = []
+    sink_id = logger.add(lambda m: debug_records.append(m.record["message"]), level="DEBUG")
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        orig_default = loop.default_exception_handler
+
+        def spy_default(context: dict[str, object]) -> None:
+            delegated.append(context)
+
+        loop.default_exception_handler = spy_default  # type: ignore[method-assign]
+        try:
+            loop.call_exception_handler(
+                {
+                    "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+                    "exception": _make_win10054_reset(),
+                }
+            )
+            loop.call_exception_handler(
+                {
+                    "message": "Task exception was never retrieved",
+                    "exception": _make_win10054_reset(),
+                }
+            )
+            loop.call_exception_handler(
+                {
+                    "message": "Exception in callback worker_cb()",
+                    "exception": RuntimeError("real error"),
+                }
+            )
+        finally:
+            loop.default_exception_handler = orig_default  # type: ignore[method-assign]
+
+    try:
+        bounded_asyncio.run(main())
+    finally:
+        logger.remove(sink_id)
+
+    assert any("_ProactorBasePipeTransport._call_connection_lost" in msg for msg in debug_records)
+    assert len(delegated) == 2
+    assert delegated[0]["message"] == "Task exception was never retrieved"
+    assert delegated[1]["message"] == "Exception in callback worker_cb()"
