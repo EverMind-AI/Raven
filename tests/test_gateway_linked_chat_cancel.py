@@ -39,6 +39,7 @@ async def linked_page(tmp_path, monkeypatch):
         loop,
         emitter,
         linked_chat=link,
+        user_pool=1,
         on_turn_end=turn.clear_active,
         on_turn_start=turn.promote_pending_inject,
     )

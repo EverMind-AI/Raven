@@ -585,7 +585,9 @@ async def test_cancelling_a_turn_blocked_on_its_pool_does_not_wedge_the_lane(
             return TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True)
 
     loop = _PoolHoggingLoop()
-    scheduler, _hub, turn_ids, teardown = build_rpc_spine(loop, emitter, on_turn_end=_turn_mod.clear_active)
+    scheduler, _hub, turn_ids, teardown = build_rpc_spine(
+        loop, emitter, on_turn_end=_turn_mod.clear_active, user_pool=1
+    )
     try:
         blocker = scheduler.submit(
             TurnRequest(
