@@ -14,6 +14,7 @@ No LLM call. Cheap enough to run every Sentinel tick.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -54,6 +55,9 @@ class CurrentlyFocusedProducer(AttentionProducer):
         self._top_projects = top_projects
 
     async def compute_body(self, now: datetime) -> str:
+        return await asyncio.to_thread(self._compute_body, now)
+
+    def _compute_body(self, now: datetime) -> str:
         active = self._collect_active_sessions(now)
         topics, projects = self._collect_tag_distribution(now)
         if not active and not topics and not projects:

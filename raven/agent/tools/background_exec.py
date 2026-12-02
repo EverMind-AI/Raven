@@ -331,17 +331,28 @@ def running(session_key: str | None = None, *, execution_id: str | None = None) 
     to vouch for a recycled pid. This process's own finished tasks are kept
     until the session ends: their ``status`` is still asked for.
     """
+    return _live_records(_read_records(session_key, execution_id))
+
+
+def _read_records(session_key: str | None, execution_id: str | None) -> list[dict]:
     out: list[dict] = []
     for meta in sorted(_root().glob("bg-*.json")):
         try:
             data = json.loads(meta.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        task_id = str(data.get("task_id") or "")
         if session_key is not None and data.get("session_key") != session_key:
             continue
         if execution_id is not None and data.get("execution_id") != execution_id:
             continue
+        out.append(data)
+    return out
+
+
+def _live_records(records: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for data in records:
+        task_id = str(data.get("task_id") or "")
         if _alive(task_id, int(data.get("pid") or -1)):
             out.append(data)
         elif task_id not in _PROCS:
@@ -376,21 +387,25 @@ def reap(task_id: str, *, force: bool = False) -> bool:
 
 async def reap_execution(session_key: str, execution_id: str) -> str:
     """Wait for this execution's background commands to stop and return their log tails."""
-    tasks = running(session_key, execution_id=execution_id)
+    async def find_running() -> list[dict]:
+        records = await asyncio.to_thread(_read_records, session_key, execution_id)
+        return _live_records(records)
+
+    tasks = await find_running()
     if not tasks:
         return ""
     for task in tasks:
         reap(task["task_id"])
 
     async def wait() -> None:
-        while running(session_key, execution_id=execution_id):
+        while await find_running():
             await asyncio.sleep(0.05)
 
     try:
         async with asyncio.timeout(2):
             await wait()
     except TimeoutError:
-        for task in running(session_key, execution_id=execution_id):
+        for task in await find_running():
             reap(task["task_id"], force=True)
         try:
             async with asyncio.timeout(2):
@@ -400,7 +415,7 @@ async def reap_execution(session_key: str, execution_id: str) -> str:
             # outside the shell on Windows) must not fail the turn that asked for
             # its final answer: the tail below is still the best account of the
             # work, and the survivor is named for whoever reads the log.
-            survivors = [str(task.get("task_id")) for task in running(session_key, execution_id=execution_id)]
+            survivors = [str(task.get("task_id")) for task in await find_running()]
             logger.warning(
                 "background commands for execution {} survived SIGKILL: {}",
                 execution_id,

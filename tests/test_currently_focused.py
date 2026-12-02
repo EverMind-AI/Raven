@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -91,6 +92,40 @@ def _seed_episodes(
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+@pytest.mark.parametrize("slow_source", ["session", "episodes"])
+async def test_slow_disk_read_leaves_event_loop_responsive(store, session_manager, clock, monkeypatch, slow_source):
+    session_path = _seed_session(session_manager.sessions_dir, "cli", "default", [clock()])
+    _seed_episodes(store, [(clock(), "Work", ["python", "project-raven"])])
+    slow_path = session_path if slow_source == "session" else store.history_file
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    original_open = Path.open
+
+    def slow_open(path, *args, **kwargs):
+        if path == slow_path:
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=2)
+            finished.set()
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", slow_open)
+    summary = asyncio.create_task(CurrentlyFocusedProducer(store, session_manager).compute_body(clock()))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await asyncio.sleep(0.01)
+        assert not finished.is_set()
+    finally:
+        release.set()
+        body = await summary
+
+    assert body == (
+        "**Active sessions:**\n- `cli:default` \u2014 1 msgs, last activity 2026-05-29 14:00\n\n"
+        "**Top topics:**\n- `#python` (1)\n\n**Top projects:**\n- `raven` (1)"
+    )
 
 
 # ===========================================================================

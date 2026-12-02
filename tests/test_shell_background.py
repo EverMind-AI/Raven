@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -93,6 +95,47 @@ async def test_reap_execution_only_stops_its_own_tasks(home):
         background_exec.reap(unrelated.task_id)
 
 
+async def test_reap_execution_slow_metadata_leaves_event_loop_responsive(home, monkeypatch):
+    root = home / "background"
+    root.mkdir(parents=True)
+    log = root / "bg-test.log"
+    log.write_text("last words\n", encoding="utf-8", newline="\n")
+    meta = root / "bg-test.json"
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    original_read = Path.read_text
+
+    def slow_read(path, *args, **kwargs):
+        if path == meta and not finished.is_set():
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=2)
+            finished.set()
+        return original_read(path, *args, **kwargs)
+
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True) as proc:
+        try:
+            record = background_exec.BackgroundTask("bg-test", "test", proc.pid, str(log), time.time(), "s", "e")
+            background_exec._record(record)
+            monkeypatch.setitem(background_exec._PROCS, record.task_id, proc)
+            monkeypatch.setattr(Path, "read_text", slow_read)
+            cleanup = asyncio.create_task(background_exec.reap_execution("s", "e"))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                await asyncio.sleep(0.01)
+                assert not finished.is_set()
+            finally:
+                release.set()
+                tails = await cleanup
+
+            assert proc.poll() is not None
+            assert tails == "bg-test:\nlast words\n"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 async def test_reap_execution_returns_tails_when_a_command_survives_the_force_kill(home, monkeypatch, tmp_path):
     """A process that cannot be killed must not fail the turn that asked for
     its final answer: the log tail is still the best account it can give."""
@@ -112,11 +155,15 @@ async def test_reap_execution_returns_tails_when_a_command_survives_the_force_ki
         async def __aexit__(self, *_exc):
             return False
 
-    monkeypatch.setattr(background_exec, "running", lambda *args, **kwargs: [task, missing])
+    monkeypatch.setattr(background_exec, "_live_records", lambda records: [task, missing])
     monkeypatch.setattr(
         background_exec, "reap", lambda task_id, *, force=False: reaped.append((task_id, force)) or True
     )
-    monkeypatch.setattr(background_exec, "asyncio", SimpleNamespace(timeout=_ImmediateTimeout, sleep=asyncio.sleep))
+    monkeypatch.setattr(
+        background_exec,
+        "asyncio",
+        SimpleNamespace(timeout=_ImmediateTimeout, sleep=asyncio.sleep, to_thread=asyncio.to_thread),
+    )
 
     tails = await background_exec.reap_execution("s", "e")
 
