@@ -194,7 +194,7 @@ class AgentDefaults(Base):
     """Default agent configuration."""
 
     workspace: str = WORKSPACE_DEFAULT_SENTINEL
-    model: str = "anthropic/claude-opus-5"
+    model: str = "anthropic/claude-opus-5-5"
     # The vendor whose credential serves ``model``. Required in practice: an id
     # alone does not name a credential -- `openrouter` serving
     # `anthropic/claude-haiku-4-5` and `anthropic` serving `claude-haiku-4-5`

@@ -344,7 +344,9 @@ def test_the_default_model_is_not_a_retired_one_and_the_provider_default_agrees(
     from raven.providers.litellm_shape import LiteLLMShape
 
     default = AgentDefaults().model
-    assert default == "anthropic/claude-opus-5"
+    assert default == "anthropic/claude-opus-5-5"
+    provider, _, model_id = default.partition("/")
+    assert model_id not in {"claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-5"}
     provider_default = inspect.signature(LiteLLMShape.__init__).parameters["default_model"].default
     assert provider_default == default
-    assert describe("anthropic", "claude-opus-5").tagged
+    assert describe(provider, model_id).tagged
