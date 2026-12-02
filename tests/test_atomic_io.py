@@ -675,6 +675,65 @@ class TestSameProcessLockSerialization:
         assert not first_thread.is_alive()
         assert not second_thread.is_alive()
 
+    def test_locked_acquires_the_thread_lock_before_the_file_lock(self, tmp_path: Path, monkeypatch):
+        """The per-path RLock is taken before ``file_lock`` opens a second handle.
+
+        On Windows two same-process handles contending on one lock file raise
+        ``EDEADLK``, which is why the RLock sits outside ``file_lock``. POSIX
+        ``flock`` merely waits, so swapping the two blocks stays green there:
+        pin the order directly by recording when ``file_lock`` is entered.
+        """
+        import threading
+        from contextlib import contextmanager
+
+        import raven.utils.atomic_io as atomic_io
+
+        path = tmp_path / "store.json"
+        file_lock_entries: list[str] = []
+        entries_guard = threading.Lock()
+
+        @contextmanager
+        def counting_file_lock(_path):
+            with entries_guard:
+                file_lock_entries.append(threading.current_thread().name)
+            yield
+
+        monkeypatch.setattr(atomic_io, "file_lock", counting_file_lock)
+
+        first_entered = threading.Event()
+        release_first = threading.Event()
+        second_started = threading.Event()
+        second_entered = threading.Event()
+
+        def first() -> None:
+            with atomic_io._locked(path):
+                first_entered.set()
+                release_first.wait(5)
+
+        def second() -> None:
+            second_started.set()
+            with atomic_io._locked(path):
+                second_entered.set()
+
+        first_thread = threading.Thread(target=first, name="first")
+        first_thread.start()
+        assert first_entered.wait(5)
+        assert file_lock_entries == ["first"]
+
+        second_thread = threading.Thread(target=second, name="second")
+        second_thread.start()
+        assert second_started.wait(5)
+        assert not second_entered.wait(0.5)
+        assert file_lock_entries == ["first"], "the second thread opened the lock file before blocking on the thread lock"
+
+        release_first.set()
+        assert second_entered.wait(5)
+        assert file_lock_entries == ["first", "second"]
+        first_thread.join(5)
+        second_thread.join(5)
+        assert not first_thread.is_alive()
+        assert not second_thread.is_alive()
+
     def test_thread_lock_cache_evicts_released_entries(self, tmp_path: Path):
         """Weak lock map shares active locks while held and evicts unused entries."""
         import gc
