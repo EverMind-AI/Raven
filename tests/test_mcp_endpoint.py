@@ -623,6 +623,10 @@ def test_socket_dir_is_usable_when_the_umask_strips_the_owner_bits(monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or not unix_sockets_available(),
+    reason="the per-account socket folder needs POSIX accounts and unix sockets",
+)
 async def test_a_folder_replaced_after_the_check_cannot_take_the_socket(monkeypatch, tmp_path):
     """A folder that replaces the checked one cannot take the socket.
 
@@ -663,3 +667,65 @@ def test_socket_dir_names_the_folder_per_account(monkeypatch, tmp_path):
     d = endpoint.socket_dir()
     assert d == tmp_path / f"raven-mcp-{os.geteuid()}"
     assert stat.S_IMODE(d.stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="the ownership check needs POSIX accounts")
+def test_the_socket_folder_refuses_a_plain_file(monkeypatch, tmp_path):
+    """A regular file where the socket folder belongs is not a directory."""
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    (tmp_path / f"raven-mcp-{os.geteuid()}").write_text("not a directory")
+    with pytest.raises(OSError, match="not a directory"):
+        endpoint.socket_dir()
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="the ownership check needs POSIX accounts")
+def test_the_socket_dir_names_a_foreign_owner_it_cannot_open(monkeypatch, tmp_path):
+    """A folder another account owns and this one cannot open is refused by name.
+
+    Without ``O_PATH`` the folder cannot be opened at all, so the refusal has to
+    come from the path entry itself.
+    """
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(os, "geteuid", lambda: 4242)
+    monkeypatch.delattr(os, "O_PATH", raising=False)
+    foreign = tmp_path / "raven-mcp-4242"
+    foreign.mkdir()
+    foreign.chmod(0o000)
+    try:
+        with pytest.raises(OSError, match="owned by uid"):
+            endpoint.socket_dir()
+    finally:
+        foreign.chmod(0o700)
+
+
+def test_the_bind_target_is_the_path_without_a_folder_descriptor():
+    """Where no descriptor pins the folder, the socket is bound by its path."""
+    assert endpoint._bind_target(None, Path("/tmp/raven-mcp-1000/x.sock")) == "/tmp/raven-mcp-1000/x.sock"
+
+
+def test_the_inside_check_passes_without_a_folder_descriptor():
+    assert endpoint._socket_inside(None, Path("/tmp/raven-mcp-1000/x.sock")) is True
+
+
+@pytest.mark.skipif(not hasattr(os, "O_DIRECTORY"), reason="a dir_fd needs POSIX")
+def test_the_inside_check_fails_when_the_folder_has_no_socket(tmp_path):
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert endpoint._socket_inside(fd, tmp_path / "missing.sock") is False
+    finally:
+        os.close(fd)
+
+
+def test_the_socket_file_falls_back_to_its_path_without_a_descriptor(tmp_path):
+    target = tmp_path / "x.sock"
+    target.touch()
+    endpoint._unlink_socket(None, target)
+    assert not target.exists()
+
+
+def test_the_socket_mode_falls_back_to_its_path_without_a_descriptor(tmp_path):
+    target = tmp_path / "x.sock"
+    target.touch()
+    target.chmod(0o644)
+    endpoint._chmod_socket(None, target, 0o600)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600

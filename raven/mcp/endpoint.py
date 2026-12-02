@@ -86,7 +86,7 @@ def _socket_dir_error(d: Path, exc: OSError) -> OSError:
     """The error that says why a socket folder cannot be used as one."""
     try:
         st = os.lstat(d)
-    except OSError:
+    except OSError:  # pragma: no cover - the entry can vanish between the open and the lstat
         return OSError(f"refusing socket directory {d}: {exc.strerror or exc}")
     if stat.S_ISLNK(st.st_mode):
         return OSError(f"refusing socket directory {d}: a symlink, not a directory")
@@ -106,7 +106,7 @@ def _open_socket_dir(d: Path) -> int:
     """
     try:
         return os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except FileNotFoundError:
+    except FileNotFoundError:  # pragma: no cover - the folder can vanish between the mkdir and the open
         raise OSError(f"refusing socket directory {d}: it does not exist") from None
     except OSError as exc:
         if isinstance(exc, PermissionError) and hasattr(os, "O_PATH"):
@@ -114,7 +114,7 @@ def _open_socket_dir(d: Path) -> int:
             # without asking for access, so the mode can be fixed through it.
             try:
                 return os.open(d, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
-            except OSError as oexc:
+            except OSError as oexc:  # pragma: no cover - the entry can change between the two opens
                 raise _socket_dir_error(d, oexc) from None
         raise _socket_dir_error(d, exc) from None
 
@@ -142,7 +142,7 @@ def _socket_dir_handle() -> tuple[Path, int | None]:
     that was checked is the folder the socket lives in.
     """
     d = _socket_dir_path()
-    if not hasattr(os, "geteuid"):
+    if not hasattr(os, "geteuid"):  # pragma: no cover - Windows has no geteuid
         d.mkdir(mode=0o700, exist_ok=True)
         return d, None
     try:
@@ -246,7 +246,7 @@ async def _listen_unix(
         listener.close()
         await listener.wait_closed()
         _unlink_socket(dir_fd, path)
-        if bound is not None and _socket_id(path) == bound:
+        if bound is not None and _socket_id(path) == bound:  # pragma: no cover - path-bind fallback, no /proc/self/fd
             path.unlink(missing_ok=True)
         raise
     return listener
