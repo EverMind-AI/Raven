@@ -11,6 +11,7 @@ then lost rather than serialized.
 
 from __future__ import annotations
 
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -28,6 +29,9 @@ def file_lock(lock_path: Path, *, blocking: bool = True) -> Iterator[None]:
 
     The anchor file is created on first use. With ``blocking=False`` a
     :class:`LockTimeoutError` is raised immediately if another process holds it.
+    A blocking acquire waits for as long as the contention lasts: the Windows
+    backend's own blocking call gives up after about ten seconds, so it is
+    retried rather than reported.
     """
     lock_path = Path(lock_path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -37,10 +41,14 @@ def file_lock(lock_path: Path, *, blocking: bool = True) -> Iterator[None]:
 
     fh = open(lock_path, "a+")
     try:
-        try:
-            portalocker.lock(fh, flags)
-        except portalocker.exceptions.LockException as exc:
-            raise LockTimeoutError(f"lock already held: {lock_path}") from exc
+        while True:
+            try:
+                portalocker.lock(fh, flags)
+                break
+            except portalocker.exceptions.LockException as exc:
+                if blocking and sys.platform == "win32" and isinstance(exc, portalocker.exceptions.AlreadyLocked):
+                    continue
+                raise LockTimeoutError(f"lock already held: {lock_path}") from exc
         try:
             yield
         finally:
