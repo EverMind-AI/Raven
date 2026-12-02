@@ -244,7 +244,7 @@ async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | Non
     """Skill names grouped by origin, with each row carrying its block state."""
     loop = _loop(factory)
     catalog = getattr(getattr(loop, "context", None), "skills", None) if loop is not None else None
-    blocklist = catalog.blocklist if hasattr(catalog, "blocklist") else frozenset()
+    blocklist = getattr(catalog, "blocklist", frozenset())
     grouped: dict[str, list[dict[str, object]]] = {}
     for meta in _all_local(factory):
         source = meta.source or "local"

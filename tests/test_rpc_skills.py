@@ -98,6 +98,45 @@ async def test_list_marks_blocked_skills_without_removing_them() -> None:
     SkillsManageResult.model_validate(result)
 
 
+async def test_list_block_matching_ignores_name_case_and_marks_each_source() -> None:
+    metas = [
+        _Meta("Triage", "sort incoming bugs", "builtin", "/b/triage/SKILL.md"),
+        _Meta("deploy", "ship a release", "workspace", "/w/deploy/SKILL.md"),
+        _Meta("triage", "sort incoming bugs", "workspace", "/w/triage/SKILL.md"),
+    ]
+    result = await skills_manage(
+        {"action": "list"},
+        agent_loop_factory=_factory(_Registry(metas), blocklist=frozenset({"triage"})),
+    )
+
+    assert result["skills"]["builtin"] == [{"blocked": True, "name": "Triage", "source": "builtin"}]
+    assert result["skills"]["workspace"] == [
+        {"blocked": False, "name": "deploy", "source": "workspace"},
+        {"blocked": True, "name": "triage", "source": "workspace"},
+    ]
+
+
+async def test_list_reads_the_blocklist_once() -> None:
+    reads = {"n": 0}
+
+    class _Skills:
+        def __init__(self) -> None:
+            self.registry = _Registry(_METAS)
+
+        @property
+        def blocklist(self) -> frozenset[str]:
+            reads["n"] += 1
+            return frozenset({"triage"})
+
+    context = type("_C", (), {"skills": _Skills()})()
+    loop = type("_Loop", (), {"context": context, "_skill_hub_client": None})()
+
+    result = await skills_manage({"action": "list"}, agent_loop_factory=lambda: loop)
+
+    assert reads["n"] == 1
+    assert result["skills"]["builtin"][-1] == {"blocked": True, "name": "triage", "source": "builtin"}
+
+
 async def test_inspect_returns_the_fields_the_panel_renders() -> None:
     result = await skills_manage(
         {"action": "inspect", "query": "deploy"},
