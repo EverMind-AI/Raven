@@ -1035,6 +1035,29 @@ async def test_install_refuses_a_blocked_skill_the_id_does_not_name(workspace, m
 
 
 @pytest.mark.asyncio
+async def test_install_refuses_a_blocked_skill_whose_identifier_is_not_a_string(workspace, monkeypatch):
+    """A hub body is remote input, so an identifier may be a number.
+
+    The screen folded every identifier the body carried, and folding a
+    number is not a thing: a body with a numeric slug ended the call as an
+    internal error instead of the refusal the blocklist asks for.
+    """
+    seen: dict = {}
+    _stub_hub(
+        monkeypatch,
+        detail={**DETAIL, "slug": 123, "name": "demo-skill"},
+        zip_bytes=_zip({"TriageSkill/SKILL.md": "# demo"}),
+        seen=seen,
+    )
+    catalog = SimpleNamespace(blocklist=frozenset({"123"}))
+
+    with pytest.raises(ConfigValidationError, match="operator blocklist"):
+        await skillhub.skillhub_install({"id": "triage"}, agent_loop_factory=lambda: _loop_with(catalog))
+
+    assert "urls" not in seen, "a blocked skill must not be downloaded"
+
+
+@pytest.mark.asyncio
 async def test_install_screens_and_unpacks_the_same_detail_body(workspace, monkeypatch):
     """One detail fetch feeds both the screen and the install.
 

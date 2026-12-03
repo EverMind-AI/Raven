@@ -47,6 +47,17 @@ class TestIsBlocked:
     def test_none_identifiers_ignored(self) -> None:
         assert not is_blocked(normalize_blocklist(["x"]), None, None)
 
+    def test_an_identifier_that_is_not_a_string_is_coerced(self) -> None:
+        """A hub body is remote input, so an identifier may be a number.
+
+        The screen folded the identifiers it was handed, and folding a
+        number is not a thing. A body with a numeric slug has to be a
+        refusal, not an internal error.
+        """
+        bl = normalize_blocklist(["triage skill"])
+        assert is_blocked(bl, 123, "Triage Skill")
+        assert not is_blocked(bl, 123, "demo-skill")
+
     def test_matches_the_alias_the_install_would_create(self) -> None:
         """Settings block the installed name; the hub id and entry name must be refused too."""
         bl = normalize_blocklist(["triageskill"])

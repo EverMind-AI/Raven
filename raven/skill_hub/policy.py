@@ -52,6 +52,13 @@ def _alias_key(name: str) -> str:
     (``TriageSkill``), and the hub id (``triage-skill``). The installer's
     ``_safe_name`` keeps ``-``, ``_`` and ``.``, so folding to the alnum
     core is the comparison that catches all three.
+
+    Two spellings this fold does not cover: the installer's ``_safe_name``
+    truncates a long name and falls back to ``skill`` for a name with no
+    usable characters, so the directory such a name lands in is not the one
+    this key was made from. The install ownership check and the use-time
+    screen read the skill's own name, so that is a gap in this line of
+    defence rather than a way past it.
     """
     return "".join(ch for ch in name.casefold() if ch.isalnum())
 
@@ -68,7 +75,7 @@ def blocklist_aliases(blocklist: frozenset[str]) -> frozenset[str]:
 
 def is_blocked(
     blocklist: frozenset[str],
-    *identifiers: str | None,
+    *identifiers: Any,
     aliases: frozenset[str] | None = None,
 ) -> bool:
     """True when any identifier of the skill is on the blocklist.
@@ -92,7 +99,11 @@ def is_blocked(
     for identifier in identifiers:
         if identifier is None:
             continue
-        if identifier.casefold() in blocklist or _alias_key(identifier) in aliases:
+        # A hub body is remote input: an identifier can be a number or a
+        # list, and case folding is not theirs to answer. Coerce it -- a
+        # screen that raises on a malformed body is not a screen.
+        text = identifier if isinstance(identifier, str) else str(identifier)
+        if text.casefold() in blocklist or _alias_key(text) in aliases:
             return True
     return False
 
