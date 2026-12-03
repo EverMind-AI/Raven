@@ -7,7 +7,7 @@ The two blocks below are records that earlier calls wrote -- titles, summaries a
 {board}
 [END BOARD RECORD]
 
-Handles this update must place, each on exactly one step:
+Handles this update must place, each on at least one step:
 [BEGIN DISPATCHES]
 {dispatches}
 [END DISPATCHES]
@@ -20,7 +20,7 @@ How to write the update:
   - `summary`: what moved and what is next or awaited -- for `needs_you`, opening with what the user is asked about this matter -- in as much detail as someone picking the matter up later needs. It is read back when the matter is recalled, and the user reads it under a step that waits on them. Do not restate the reply.
   - `status`: the group's status after this turn: `needs_you` (the reply asks the user to answer, confirm or decide -- an error only the user can resolve included), `running` (work started on it -- a subagent, a graph run -- is still under way), `idle` (nothing is in flight and nothing is asked: the user put it off, or it waits for a later turn) or `completed` (done, or the user dropped it). When the reply asks the user something about this matter, write `needs_you`, even while work on it is still running; a question about another matter does not make this one `needs_you`.
   - `questions`: with `needs_you`, each question the reply asked the user about this matter, one entry apiece -- the user answers from this list. A question about another matter belongs to that matter: a new one goes on a step of its group, and one the reply only repeats from earlier needs no step. Leave it out for any other status.
-  - `tasks`: the handles listed above that this step started. Place every listed handle exactly once.
+  - `tasks`: the handles listed above that this step started. Place every listed handle at least once: a run that advances several groups goes on each of their steps.
 - `groups`: changes to an existing group's own fields, each `{{"group": "<id>", "summary": "...", "title": "...", "status": "..."}}` with only the fields that change. Rewrite a group's `summary` whenever the turn changed where the matter stands: it is the line the user reads under the title, saying what the matter is and where it stands now. Rename with `title` when a clearly better name exists. Set `status` here only for a group with no step this turn, and never to `needs_you`: that goes on a step, with its questions.
 - A matter that comes back returns to its group, even a completed one; open a group only for a matter no group covers.
 - Every request the user makes is a matter, even one finished inside the turn: record it, as `completed` when it is done. Only small talk and questions about this conversation itself get no step: send `steps: []`, unless handles are listed.

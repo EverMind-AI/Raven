@@ -102,24 +102,13 @@ def test_new_title_opens_a_group_holding_the_step():
     assert step.tasks == [TaskLink("spawn", "locate_login_bug", "Locate the blank-page bug")]
 
 
-def test_every_dispatch_is_placed_exactly_once():
+def test_every_dispatch_is_placed():
     empty = Board([], [])
     one_step = {**NEW, **STEP, "status": "idle"}
 
     with pytest.raises(UpdateRejectedError) as missing:
         apply_update(empty, {"steps": [{**one_step, "tasks": []}]}, [SPAWN, DAG], turn_at="T1", turn_id=None, now_ms=1)
     assert str(missing.value) == "not placed: spawn:locate_login_bug, dag:20261029T100213Z-3eb3b470"
-
-    with pytest.raises(UpdateRejectedError) as twice:
-        apply_update(
-            empty,
-            {"steps": [{**one_step, "tasks": [SPAWN.handle]}, {**one_step, "tasks": [SPAWN.handle]}]},
-            [SPAWN],
-            turn_at="T1",
-            turn_id=None,
-            now_ms=1,
-        )
-    assert str(twice.value) == "placed more than once: spawn:locate_login_bug"
 
     with pytest.raises(UpdateRejectedError) as foreign:
         apply_update(
@@ -131,6 +120,47 @@ def test_every_dispatch_is_placed_exactly_once():
             now_ms=1,
         )
     assert str(foreign.value) == "not dispatched this turn: spawn:other"
+
+
+def test_a_dispatch_placed_twice_in_one_step_is_refused():
+    one_step = {**NEW, **STEP, "status": "idle"}
+
+    with pytest.raises(UpdateRejectedError) as twice:
+        apply_update(
+            Board([], []),
+            {"steps": [{**one_step, "tasks": [SPAWN.handle, SPAWN.handle]}]},
+            [SPAWN],
+            turn_at="T1",
+            turn_id=None,
+            now_ms=1,
+        )
+    assert str(twice.value) == "steps[0]: placed more than once: spawn:locate_login_bug"
+
+
+def test_a_dispatch_may_be_placed_on_several_groups():
+    """One run can advance several matters, so its handle goes on each group's step."""
+    one_step = {**NEW, **STEP, "status": "idle"}
+    board = apply_update(
+        Board([], []),
+        {
+            "steps": [
+                {**one_step, "new_title": "Fix bug A", "tasks": [SPAWN.handle]},
+                {**one_step, "new_title": "Release notes", "tasks": [SPAWN.handle]},
+            ]
+        },
+        [SPAWN],
+        turn_at="T1",
+        turn_id=None,
+        now_ms=1,
+        mint=_counter(),
+    )
+
+    assert [(g.id, g.title) for g in board.groups] == [("g_1", "Fix bug A"), ("g_3", "Release notes")]
+    assert [[(t.kind, t.id) for t in s.tasks] for g in board.groups for s in g.steps] == [
+        [("spawn", "locate_login_bug")],
+        [("spawn", "locate_login_bug")],
+    ]
+    assert owning_groups(board, [SPAWN.handle], []) == ["g_1", "g_3"]
 
 
 def test_unassigned_is_placed_with_the_turn_and_then_cleared():

@@ -1596,6 +1596,39 @@ def _two_matters(service) -> None:
     save_board(service.session_dir(KEY), Board([fix, notes], []))
 
 
+def _one_run_two_groups(service) -> tuple[str, str]:
+    """The run an earlier turn placed, linked from two groups' steps."""
+    board = apply_update(
+        Board([], []),
+        {
+            "steps": [
+                {
+                    "new_title": "Fix bug A",
+                    "new_summary": "A subagent is locating it",
+                    "title": "Sent a subagent",
+                    "summary": "Dispatched it.",
+                    "status": "running",
+                    "tasks": [SPAWN.handle],
+                },
+                {
+                    "new_title": "Release notes",
+                    "new_summary": "The notes ride on the fix",
+                    "title": "Sent a subagent",
+                    "summary": "Dispatched it.",
+                    "status": "running",
+                    "tasks": [SPAWN.handle],
+                },
+            ]
+        },
+        [SPAWN],
+        turn_at="T0",
+        turn_id=None,
+        now_ms=1,
+    )
+    save_board(service.session_dir(KEY), board)
+    return board.groups[0].id, board.groups[1].id
+
+
 def _steps_on(*groups: str, status: str = "idle") -> list[dict]:
     return [{"group": g, "title": f"Moved {g}", "summary": f"Moved {g} along.", "status": status} for g in groups]
 
@@ -1649,6 +1682,21 @@ async def test_a_delegated_turn_writes_every_group_it_moved(tmp_path):
     assert "This turn touched these groups: g_a, g_b." in call.seen[0][-1]["content"]
     assert "matters" not in json.dumps(board_to_dict(stored)), "matters is never stored"
     assert board is not None and board_to_dict(board) == board_to_dict(stored)
+
+
+async def test_a_run_linked_to_several_groups_opens_on_all_of_them(tmp_path):
+    """A run may advance several matters, so every group that placed it is an owner."""
+    service = _service(tmp_path)
+    g_a, g_b = _one_run_two_groups(service)
+    call = Scripted(
+        _update_with(_steps_on(g_a, g_b), matters=[_moved(g_a), _moved(g_b, "the notes for g_b are drafted")])
+    )
+
+    await _run(service, call, dispatches=(), delegated=[SPAWN.handle], reply_rows=NOTES_REPLY)
+
+    assert f"This turn opened on {g_a}, {g_b}:" in call.seen[0][-1]["content"]
+    assert f"This turn touched these groups: {g_a}, {g_b}." in call.seen[0][-1]["content"]
+    assert _steps(service) == [2, 2]
 
 
 async def test_an_unanswered_candidate_is_asked_again(tmp_path):
@@ -1900,7 +1948,7 @@ def test_the_instruction_lists_every_candidate_and_marks_the_owners():
     text = build_instruction(board, [], ["g_x", "g_y"], owners=["g_x"])
 
     para = _paragraph(text)
-    assert "This turn opened on g_x: the group that placed the run" in para
+    assert "This turn opened on g_x: each group whose step placed the run" in para
     assert "This turn touched these groups: g_x, g_y. Answer every one of them" in para
     assert para.index("This turn opened on") < para.index("This turn touched")
     assert '`{"group": "<id>", "moved": true, "evidence": "<quote>"}`' in para

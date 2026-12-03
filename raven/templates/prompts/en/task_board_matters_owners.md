@@ -1,1 +1,1 @@
-This turn opened on {owners}: the group that placed the run whose result opened it, or the one the user picked on the board for its message.
+This turn opened on {owners}: each group whose step placed the run whose result opened it, or the group the user picked on the board for its message.

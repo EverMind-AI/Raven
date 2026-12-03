@@ -30,8 +30,9 @@ model can recall any group's thread through the same tool that maintains it.
 2. A thread is the group's Progress Steps in time order, one per turn that advanced the
    group, unnumbered. A turn that advanced three groups writes one step under each.
 3. Every `spawn` / `run_subagent_dag` / `load_playbook` dispatch a turn made is assigned to
-   one of that turn's steps before the turn's board update is accepted -- none is left over
-   for a later turn to place.
+   at least one of that turn's steps before the turn's board update is accepted -- one step per
+   Task Group the work advances, so a run that advances several groups is placed on each --
+   and none is left over for a later turn to place.
 4. A group whose matter is finished -- done, or dropped by the user -- is **Completed**: it
    moves into a fold at the bottom of the list, collapsed by default and expandable, and it
    ranks lower in recall.
@@ -317,7 +318,7 @@ turns' events for this one's, and the board record already holds each matter's h
   matter belongs to that matter, and leaves this one as it is; open a group only for a
   matter no existing group covers, reopening a completed one instead of duplicating it; no
   step for a turn that advanced nothing; mark a group completed when it is done or the user
-  dropped it; place every listed handle exactly once;
+  dropped it; place every listed handle at least once, on the step of each group it advances;
 - last, when the reply has any, its sentences that end in a question mark -- closing
   emphasis, a bracket or a quote after the mark allowed (a half-width `>` included), and an
   exclamation mark after the question mark allowed and dropped -- quoted from it without its
@@ -374,7 +375,9 @@ nothing to answer the instruction with.
 
 **Validation, then write.** The store applies an update only when:
 
-- every handle in this turn's dispatch list (and in `unassigned`) is placed exactly once;
+- every handle in this turn's dispatch list (and in `unassigned`) is placed on at least one
+  step; a run may be placed on several groups' steps, but a handle appears at most once in one
+  step;
 - no handle outside that list appears;
 - every `group` names an existing group, and every `new_title` is non-empty and capped;
 - `steps` is empty only when there were no handles to place.
@@ -399,11 +402,17 @@ update still in its call is checked against every handle the board holds unplace
 parked beside it would be a handle it was never told of. A turn that dispatched nothing may
 return an empty update.
 
+**A returning result's announce.** Before the host reads a subagent result, the message
+opens with the Task Groups whose steps placed its run -- each by id and title, under a
+sentence marking the titles as board data rather than instructions. One run may advance
+several groups, so every one is named. A run no step has placed yet -- its placing update may
+still be in its call -- names none, and the announce is left as it was.
+
 **What a turn may write.** Any group, a new one included; nothing is confined. Before the
 model is asked, code lists the turn's Candidate Groups (`raven/agent/task_board/matters.py`):
-first its owners -- for a turn a delegated result opened (`TurnRequest.delegated`), the group
+first its owners -- for a turn a delegated result opened (`TurnRequest.delegated`), each group
 whose step placed that run, `spawn:<node_id>`, or `dag:<run_id>` for a graph even when one node
-reports, since a graph is placed whole, and for a descendant run the group that placed the run
+reports, since a graph is placed whole, and for a descendant run the groups that placed the run
 it descends from ("Descendant runs"); for a turn whose message a Move on or an Answer named a
 group for (5.1.1), that group -- resolved on the board the update queue hands over, where the
 update before this one may just have placed the run. Then every other group, open or completed,

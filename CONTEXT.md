@@ -891,7 +891,8 @@ only the user can resolve included -- even while a run it started still works),
 `running` (a run it started is still working), `idle` (nothing in flight, nothing asked) and
 `completed` (finished or dropped; nothing further moves it). Chinese surfaces -- the zh
 prompt pack, the conversation -- call it 任务.
-_Avoid_: "task" for this in English -- a Task is one delegated unit, and hangs under a step;
+_Avoid_: "task" for this in English -- a Task is one delegated unit, and hangs under the step
+of each Task Group it advances (a run may advance several);
 where a Task Group is 任务, a delegated unit is a 子智能体 or a DAG run.
 
 **Board category** (`raven/agent/task_board/overview.py` `category_of`, `tasks.boards`;
@@ -909,7 +910,8 @@ its groups are left off the page altogether.
 **Progress Step**:
 one turn's advance on one Task Group: a title the page shows (at most 20 words) and a
 summary of any length that recall reads back, keyed by the timestamp of the message that
-opened the turn, with the Tasks that turn dispatched for it. A turn that
+opened the turn, with the Tasks that turn placed on it -- a Task a run advanced for several
+groups hangs under each of their steps. A turn that
 advanced three groups writes three steps. The step that leaves its group `needs_you` opens its
 summary with what the user is asked and lists each question about the matter; while the group
 waits, the page shows that summary under the step and frames each question in a box of its own
@@ -928,8 +930,8 @@ record's steps are another thing).
 
 **Candidate Group** (`raven/agent/task_board/matters.py` `candidates`):
 a Task Group a turn's post-turn update has to answer for, whether or not the turn moved it: first
-the turn's owners -- the group that placed the run whose result opened the turn, or the one a Move
-on or an Answer picked -- then every other group the turn's own words name by its id, by the id
+the turn's owners -- every group whose step placed the run whose result opened the turn, or the
+one a Move on or an Answer picked -- then every other group the turn's own words name by its id, by the id
 of a Task its steps link, or by a title anchor (an issue or PR reference, a code span, a path or
 file name, a version, a number of three or more digits). The turn's own words are the user's
 message, each message the user sent while it ran, and the reply; a delegated result's body is
