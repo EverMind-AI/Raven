@@ -285,6 +285,10 @@ SessionStateForget = Callable[[tuple[str, ...]], None]
 """Drops what an agent recorded for a pool slot whose loop has gone."""
 
 _session_state_forget: SessionStateForget | None = None
+SessionStateEmpty = Callable[[tuple[str, ...]], bool]
+"""Whether an agent has no session records left for a pool slot."""
+
+_session_state_empty: SessionStateEmpty | None = None
 
 
 def set_session_state_forget(forget: SessionStateForget) -> None:
@@ -298,6 +302,23 @@ def set_session_state_forget(forget: SessionStateForget) -> None:
     """
     global _session_state_forget
     _session_state_forget = forget
+
+
+def set_session_state_empty(is_empty: SessionStateEmpty) -> None:
+    """Take the module's answer to whether a slot still has session records."""
+    global _session_state_empty
+    _session_state_empty = is_empty
+
+
+def _session_state_is_empty(identity: tuple[str, ...]) -> bool:
+    is_empty = _session_state_empty
+    if is_empty is None:
+        return True
+    try:
+        return is_empty(identity)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping must not fail a close
+        logger.debug("acp agent {!r}: cannot read session records: {}", identity[0], exc)
+        return False
 
 
 def _forget_identity(identity: tuple[str, ...]) -> None:
@@ -647,6 +668,25 @@ class AcpConnectionPool:
         with self._registry_lock:
             return list(self._connections.get(name, {}).values())
 
+    def _prune_retired_slot(self, connection: _Connection) -> None:
+        """Forget a loop slot with no connection and no session records left."""
+        identity = getattr(connection.client, "session_identity", None)
+        if not identity or len(identity) != 4:
+            return
+        name, bkey, ckey, token = identity
+        with self._registry_lock:
+            held = self._connections.get(name)
+            if held is not None and (bkey, ckey, token) in held:
+                return
+            if not _session_state_is_empty(identity):
+                return
+            slots = self._loop_slots.get(token)
+            if slots is None:
+                return
+            slots.discard((name, bkey, ckey))
+            if not slots:
+                self._loop_slots.pop(token, None)
+
     def _lock_for(self, name: str) -> asyncio.Lock:
         """The running loop's lock for ``name``.
 
@@ -810,6 +850,7 @@ class AcpConnectionPool:
                 with self._registry_lock:
                     if held.get(slot) is existing:
                         held.pop(slot, None)
+                self._prune_retired_slot(existing)
                 await existing.client.close()
             replacing: list[_Connection] = []
             with self._registry_lock:
@@ -822,6 +863,7 @@ class AcpConnectionPool:
                     held.pop(other_slot, None)
                     replacing.append(other)
             for other in replacing:
+                self._prune_retired_slot(other)
                 reason = "connection is dead" if not other.alive else "launch config changed"
                 logger.info("acp agent {!r}: {}, relaunching", name, reason)
                 await other.client.close()
@@ -1028,6 +1070,7 @@ class AcpConnectionPool:
                     continue
                 current.pop(slot, None)
             closed += 1
+            self._prune_retired_slot(connection)
             logger.info(
                 "acp agent {!r}: at its cap of {} pooled processes, closing its least recently used slot",
                 name,
@@ -1124,6 +1167,8 @@ class AcpConnectionPool:
                     self._connections.pop(name, None)
         if not connections:
             return
+        for connection in connections:
+            self._prune_retired_slot(connection)
         # Started together, not one after another: a close handed to another
         # loop can use the whole timeout, and the connections behind it would
         # never be started at all. `close_all` bounds the wait around this.
@@ -1295,6 +1340,7 @@ class AcpConnectionPool:
                             # slot while the resident-work answer was awaited.
                             continue
                         current.pop(slot, None)
+                    self._prune_retired_slot(connection)
                     closing_here.append(connection)
                 with self._registry_lock:
                     current = self._connections.get(name)
