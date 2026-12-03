@@ -223,6 +223,19 @@ async def test_reap_execution_slow_log_tail_leaves_event_loop_responsive(home, m
                 proc.kill()
 
 
+def test_log_tails_names_at_most_eight_tasks(tmp_path: Path) -> None:
+    """The closing turn carries at most eight tails; a longer list is dropped."""
+    tasks = []
+    for i in range(10):
+        log = tmp_path / f"bg-{i}.log"
+        log.write_text(f"tail {i}\n", encoding="utf-8")
+        tasks.append({"task_id": f"bg-{i}", "command": "c", "log_path": str(log)})
+
+    tails = background_exec._log_tails(tasks)
+
+    assert [tail.split(":", 1)[0] for tail in tails] == [f"bg-{i}" for i in range(8)]
+
+
 async def test_reap_execution_returns_tails_when_a_command_survives_the_force_kill(home, monkeypatch, tmp_path):
     """A process that cannot be killed must not fail the turn that asked for
     its final answer: the log tail is still the best account it can give."""
