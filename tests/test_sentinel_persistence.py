@@ -189,9 +189,7 @@ def test_snapshot_state_does_not_hold_state_lock_during_store_load(tmp_state_dir
     check_elapsed_ms = (time.perf_counter() - check_started) * 1000
 
     try:
-        assert not check_thread.is_alive(), (
-            f"check waited {check_elapsed_ms:.1f}ms on the worker's store.load()"
-        )
+        assert not check_thread.is_alive(), f"check waited {check_elapsed_ms:.1f}ms on the worker's store.load()"
     finally:
         release_load.set()
         snapshot_thread.join(timeout=5)
