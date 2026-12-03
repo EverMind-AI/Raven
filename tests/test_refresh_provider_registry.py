@@ -1,7 +1,7 @@
 """Contract tests for the bundled-catalogue refresh script.
 
 ``scripts/refresh_provider_registry.py`` turns an upstream catalogue into the
-three shipped data files. Two of its behaviours are load-bearing and otherwise
+three shipped data files. Three of its behaviours are load-bearing and otherwise
 unobserved by the generated output:
 
 * the ``canonical_model_id`` fallback, without which every reseller's copy of a
@@ -9,11 +9,14 @@ unobserved by the generated output:
   time it was dropped, with the whole suite still green;
 * the pre-write coverage floor, the only thing that stops a future schema the
   flat reader no longer understands from overwriting the catalogue with rows
-  that carry no prices and no tags.
+  that carry no prices and no tags;
+* the recorded source, which must name the revision the rows actually came from
+  -- the commit for a tree, the content hash for the rendered fallback file.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 from scripts import refresh_provider_registry as refresh
@@ -183,3 +186,45 @@ def test_source_provenance_keeps_the_commit_for_a_git_ref() -> None:
     source = refresh.source_provenance(ref=refresh.REF, commit_sha="a" * 40)
 
     assert source == {"repo": refresh.REPO, "ref": refresh.REF, "sha": "a" * 40, "sha_kind": "commit"}
+
+
+def test_main_writes_the_api_json_content_hash_into_the_source(monkeypatch) -> None:
+    """The generator must carry the content form out, not only the helper compute it."""
+    api = json.dumps(
+        {
+            "anthropic": {
+                "name": "Anthropic",
+                "models": {
+                    "claude-opus-5-5": {
+                        "name": "Claude Opus 5.5",
+                        "tool_call": True,
+                        "cost": {"input": 5, "output": 25},
+                    }
+                },
+            }
+        }
+    ).encode("utf-8")
+    schema_two = {"anthropic": {"name": "Anthropic", "models": {"claude-opus-5-5": {"schema": 2}}}}
+    monkeypatch.setattr(refresh, "resolve_sha", lambda: "0" * 40)
+    monkeypatch.setattr(refresh, "_fetch", lambda url: api if url == refresh.API_JSON else b"")
+    monkeypatch.setattr(refresh, "read_catalogue", lambda payload: (schema_two, {}))
+    monkeypatch.setattr(refresh, "reachable_providers", lambda catalogue: {"anthropic"})
+    monkeypatch.setattr(refresh, "read_curated", lambda path: [])
+
+    writes: dict[object, dict] = {}
+
+    def fake_write(path, payload):
+        writes[path] = payload
+        return 0.0
+
+    monkeypatch.setattr(refresh, "_write", fake_write)
+
+    assert refresh.main() == 0
+    source = writes[refresh.MODELS]["_source"]
+    assert source == {
+        "repo": refresh.REPO,
+        "ref": "api.json",
+        "sha": hashlib.sha256(api).hexdigest(),
+        "sha_kind": "content",
+    }
+    assert writes[refresh.MODELS]["version"] == source["sha"]
