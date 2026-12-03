@@ -13,11 +13,9 @@ stub.
 The provider stamps a fabricated stop ``finish_synthesized`` so a cut reply never
 reads as a finished one, and ``stream_llm_call`` decides what happens next: a cut
 with words in it raises, and is handed back as a ``stream_cut`` reply to a caller
-that can continue it or else reaches the turn; a cut with nothing in it never
-raises at all and comes back as a retryable verdict. What the last test here pins
-is that the empty case is answered rather than raised -- see
-``test_a_stream_that_closed_before_its_first_chunk_keeps_the_librarys_made_up_stop``
-for why, and for what raising it would cost.
+that can continue it or else reaches the turn; a cut with nothing in it raises
+before it can become a reply, so the loop's own and the accumulator's ladders see
+one failure shape for one event.
 """
 
 from __future__ import annotations
@@ -265,26 +263,20 @@ async def _deltas_before_the_cut_raises(monkeypatch: pytest.MonkeyPatch, chunks:
 
 @pytest.mark.asyncio
 @pytest.mark.filterwarnings("ignore:Item .* on TypedDict class .* is using the `ReadOnly` qualifier:UserWarning")
-async def test_a_stream_that_closed_before_its_first_chunk_keeps_the_librarys_made_up_stop(
+async def test_a_stream_that_closed_before_its_first_chunk_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Zero upstream chunks does *not* raise on 1.112.1, though one chunk and then a
-    cut does.
+    """Zero upstream chunks raises, though on 1.112.1 the library fabricates a ``stop``.
 
     The library's clean-EOF guard sits behind a flag the first *processed* chunk sets
     (``uses_openai_chat_stream``), so a stream that closed before one arrived never
-    sets it and ends with a fabricated ``stop`` instead. Measured here, and this test
-    is the record: the shape reaches the accumulator as an empty cut, which answers
-    with a retryable error response rather than an exception.
-
-    Making it raise was tried and reverted. ``tests/test_agent_loop_empty_recovery.py``
-    has four contracts built on the response -- the loop switches to a fallback model
-    before it waits, waits once on its own ladder when there is none, and ends a cut
-    answer's continuation on the partial with its note instead of failing the turn --
-    and a raise spends the accumulator's own reconnect-and-wait ladder first, so none
-    of the three is reached. Raising is a decision about those contracts, not about
-    this assertion.
+    sets it and ends with a fabricated ``stop`` instead. The provider recognizes
+    that stop as made up before any payload arrived and raises the library's own
+    ``MidStreamFallbackError``, so an empty clean EOF fails exactly as a cut one
+    chunk later does instead of reaching the accumulator as an empty reply.
     """
+    from litellm.exceptions import MidStreamFallbackError
+
     wrapper = _real_wrapper("openai", "gpt-4o", [])
 
     async def fake_acompletion(**_kwargs: Any) -> Any:
@@ -293,10 +285,13 @@ async def test_a_stream_that_closed_before_its_first_chunk_keeps_the_librarys_ma
     monkeypatch.setattr("raven.providers.litellm_provider.acompletion", fake_acompletion)
     provider_obj = LiteLLMProvider(api_key="k", default_model="gpt-4o")
 
-    deltas = [d async for d in provider_obj.chat_stream(messages=[{"role": "user", "content": "hi"}])]
-    assert [(d.content, d.finish_reason, d.finish_synthesized) for d in deltas] == [(None, "stop", True)]
+    deltas: list[Any] = []
+    with pytest.raises(MidStreamFallbackError, match="finish_reason"):
+        async for delta in provider_obj.chat_stream(messages=[{"role": "user", "content": "hi"}]):
+            deltas.append(delta)
+    assert deltas == []
 
-    # One chunk and then the same close is the shape that does raise.
+    # One chunk and then the same close is the shape that already raised.
     assert [d.content for d in await _deltas_before_the_cut_raises(monkeypatch, [_litellm_chunk("hi")])] == ["hi"]
 
 
@@ -306,11 +301,11 @@ async def test_a_stream_that_closed_before_its_first_chunk_keeps_the_librarys_ma
     ("hand_back_partial", "has_content", "expected_calls"),
     [
         (True, True, 1),  # the words already seen are the answer so far
-        (True, False, 1),  # nothing arrived at all: answered, not asked again
+        (True, False, 2),  # nothing arrived at all: the reconnect is spent, then it raises
         (False, True, 1),  # no caller to continue it, and a retry would duplicate
-        (False, False, 1),  # likewise: the reply was never there to cut
+        (False, False, 2),  # likewise: the empty cut fails the turn
     ],
-    ids=["words-hand-back", "empty-answered", "words-raise", "empty-answered-unwatched"],
+    ids=["words-hand-back", "empty-raise", "words-raise", "empty-raise-unwatched"],
 )
 async def test_stream_llm_call_contract_for_a_stream_that_ended_without_its_terminal_chunk(
     monkeypatch: pytest.MonkeyPatch,
@@ -323,10 +318,10 @@ async def test_stream_llm_call_contract_for_a_stream_that_ended_without_its_term
     Driven through ``stream_llm_call`` rather than the provider, because that is
     the layer that decides: a cut with words in it raises from the provider and is
     either handed back as a ``stream_cut`` reply or left to reach the turn, while a
-    cut with nothing in it never raises at all (the library fabricates its stop
-    first) and comes back as a retryable verdict. The reconnect count is part of
-    the contract: one reconnection is the default (``max_reconnects=1``), and only
-    a raising shape spends it.
+    cut with nothing in it raises before it can be answered, at either
+    ``hand_back_partial`` value. The reconnect count is part of the contract: one
+    reconnection is the default (``max_reconnects=1``), and the empty shape spends
+    it before the failure reaches the caller.
     """
     from litellm.exceptions import MidStreamFallbackError
 
@@ -356,18 +351,12 @@ async def test_stream_llm_call_contract_for_a_stream_that_ended_without_its_term
         response = await stream_llm_call(provider_obj, **call)
         assert (response.content, response.finish_reason) == ("hi", "stream_cut")
         assert response.error_classification is None, "a handed-back answer is not a verdict"
-    elif has_content:
+    else:
+        # Nothing arrived before the upstream closed: the provider raises rather than
+        # yielding the fabricated stop, so no caller -- with or without a partial to
+        # hand back -- receives a reply. See the provider-level test above.
         with pytest.raises(MidStreamFallbackError, match="finish_reason"):
             await stream_llm_call(provider_obj, **call)
-    else:
-        # Nothing arrived before the upstream closed, and this shape does not raise:
-        # the library fabricates its stop before its clean-EOF guard can fire, so the
-        # empty cut comes back as the retryable verdict the loop's fallback and wait
-        # ladder are written against. See the provider-level test above.
-        response = await stream_llm_call(provider_obj, **call)
-        assert response.finish_reason == "error"
-        assert response.error_classification is not None
-        assert response.error_classification.retryable is True
 
     assert len(opened) == expected_calls
 
