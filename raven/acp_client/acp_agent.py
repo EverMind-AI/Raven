@@ -1163,10 +1163,11 @@ def _fallback_scope(agent: str, session_key: str, handle: str) -> str:
     name limit.
 
     The agent is spelled the way the registry spells it, so two spellings of
-    one agent cannot land in two directories. The digest is wide enough that
-    two lanes do not collide: the lanes are never reclaimed, so the count
-    grows with the life of the installation, and eight hex characters are 32
-    bits.
+    one agent cannot land in two directories. The digest carries 64 bits, not
+    the 32 that eight hex characters did: lanes are never reclaimed, so the
+    count grows with the life of the installation, and at 100k lanes 32 bits
+    collided with probability 0.69 while 64 bits put the same count at 2.7e-10.
+    The name stays at most 57 characters (40 + 1 + 16), inside the bound above.
     """
     canonical = canonical_agent_name(agent) if agent else agent
     name = safe_path_segment(canonical.lower())[:40] or "agent"
@@ -1186,15 +1187,20 @@ def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any, *
     A workspace anywhere else is returned unchanged.
 
     The predicate is deliberately the caller's workspace containing the HOST
-    data root, and it is narrower than the gate. It covers the reported case
-    and every workspace above the data root. It does not move a workspace
-    inside the engine home's own trees (``user_memory``/``skills``/``sessions``),
-    nor one between the data root and that home (a scaffolded product engine
-    gates on ``<data_root>/subagent_sessions/<product>/acp``, so the directory
-    above it is refused and left alone), nor one that contains an engine home
+    data root, and it is narrower than the gate, which compares against the
+    engine's own home: ``<data_root>/workspace`` for this host unless the config
+    names one, and ``<data_root>/subagent_sessions/<product>/acp`` for a
+    scaffolded product engine. So three groups of workspace are left alone. The gate
+    refuses the engine home itself, the trees under it
+    (``user_memory``/``skills``/``sessions``), and the parent of a product
+    engine's home, and none of those contains the data root. The gate accepts a
+    directory beside this host's default home (``<data_root>/subagent_sessions/...``),
+    which is neither the home, nor above it, nor inside its trees, so that one
+    is a workspace a turn may keep. And a workspace that contains an engine home
     the operator moved out of the data root (``agents.defaults.workspace``
-    points the host's own engine home anywhere). The host cannot know which
-    tree the engine gates on, and moving a workspace the caller chose would
+    points this host's engine home anywhere) is refused with the gate's reason:
+    ``session/new`` fails and the turn does not run. The host cannot know which
+    tree a peer engine gates on, and moving a workspace the caller chose would
     carry its files out from under it, so the uncovered set is stated rather
     than guessed.
     """
