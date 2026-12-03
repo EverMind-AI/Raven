@@ -1005,9 +1005,9 @@ class AcpConnectionPool:
             ((slot, conn) for slot, conn in live if _usable_by(conn, loop)),
             key=lambda item: item[1].leased_at,
         )
-        victims: list[tuple[tuple[str, str, str], _Connection]] = []
+        closed = 0
         for slot, connection in candidates:
-            if len(victims) >= overflow:
+            if closed >= overflow:
                 break
             if (
                 connection.holds_a_session()
@@ -1016,26 +1016,31 @@ class AcpConnectionPool:
                 or await self._holds_resident_work(connection)
             ):
                 continue
-            victims.append((slot, connection))
-        if len(victims) < overflow:
-            raise AcpPoolFullError(
-                f"acp agent {name!r}: this launch would make {len(live) + ahead + 1} live or launching "
-                f"processes, past its cap of {cap}, and no slot of this loop is idle with no resident "
-                "work; refusing to start another rather than ending a turn or losing work nobody is "
-                "asking for (subagents.runtime.maxSlotsPerAgent)"
-            )
-        for slot, connection in victims:
+            if (
+                connection.holds_a_session()
+                or getattr(connection.client, "prompting", False)
+                or getattr(connection.client, "busy", True)
+            ):
+                continue
             with self._registry_lock:
                 current = self._connections.get(name)
                 if current is None or current.get(slot) is not connection:
                     continue
                 current.pop(slot, None)
+            closed += 1
             logger.info(
                 "acp agent {!r}: at its cap of {} pooled processes, closing its least recently used slot",
                 name,
                 cap,
             )
             await connection.client.close()
+        if closed < overflow:
+            raise AcpPoolFullError(
+                f"acp agent {name!r}: this launch would make {len(live) + ahead + 1} live or launching "
+                f"processes, past its cap of {cap}, and no slot of this loop is idle with no resident "
+                "work; refusing to start another rather than ending a turn or losing work nobody is "
+                "asking for (subagents.runtime.maxSlotsPerAgent)"
+            )
 
     async def adopt(
         self,
@@ -1276,6 +1281,8 @@ class AcpConnectionPool:
                     if connection.alive and not self._closable(connection, budget, now):
                         continue
                     if connection.alive and await self._holds_resident_work(connection):
+                        continue
+                    if connection.alive and (getattr(connection.client, "busy", True) or connection.holds_a_session()):
                         continue
                     with self._registry_lock:
                         current = self._connections.get(name)
