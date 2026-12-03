@@ -87,6 +87,11 @@ launch.
 | `llmRelay` | `true` | The host makes a native agent's LiteLLM calls, so the agent never loads LiteLLM. The agent still builds each request, retries and records usage itself. An agent whose own `env` sets an LLM endpoint, a cloud credential, a proxy or a CA bundle makes its calls itself. |
 | `forkTemplate` | `true` | On Linux, native agents are forked from one process that has already loaded Raven, and share those pages instead of each loading its own copy. Other systems launch agents as before. |
 
+Workspace keys use the host's path-casing rules. On Windows, directories that
+differ only by case share a slot. That is correct on the usual case-insensitive
+volumes, but on a case-sensitive Windows volume two distinct directories can
+share one process slot. This narrow case is a known limit.
+
 The template loads ahead only the modules at least two native agents share --
 one agent's own modules are imported by that agent after the fork -- so it
 grows with what the agents have in common, not with how many kinds there are.
