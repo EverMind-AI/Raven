@@ -262,9 +262,7 @@ async def _deltas_before_the_cut_raises(monkeypatch: pytest.MonkeyPatch, chunks:
 
 
 @pytest.mark.asyncio
-@pytest.mark.filterwarnings(
-    "ignore:Item .* on TypedDict class .* is using the `ReadOnly` qualifier:UserWarning"
-)
+@pytest.mark.filterwarnings("ignore:Item .* on TypedDict class .* is using the `ReadOnly` qualifier:UserWarning")
 async def test_a_stream_that_closed_before_its_first_chunk_fails_like_one_that_closed_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -279,15 +277,11 @@ async def test_a_stream_that_closed_before_its_first_chunk_fails_like_one_that_c
     raise at all.
     """
     assert await _deltas_before_the_cut_raises(monkeypatch, []) == []
-    assert [d.content for d in await _deltas_before_the_cut_raises(monkeypatch, [_litellm_chunk("hi")])] == [
-        "hi"
-    ]
+    assert [d.content for d in await _deltas_before_the_cut_raises(monkeypatch, [_litellm_chunk("hi")])] == ["hi"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.filterwarnings(
-    "ignore:Item .* on TypedDict class .* is using the `ReadOnly` qualifier:UserWarning"
-)
+@pytest.mark.filterwarnings("ignore:Item .* on TypedDict class .* is using the `ReadOnly` qualifier:UserWarning")
 @pytest.mark.parametrize(
     ("hand_back_partial", "has_content", "expected_calls"),
     [
@@ -366,7 +360,9 @@ def test_the_declared_litellm_floor_covers_the_clean_eof_contract() -> None:
     from packaging.version import Version
 
     manifest = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    declared = next(Requirement(entry) for entry in manifest["project"]["dependencies"] if Requirement(entry).name == "litellm")
+    declared = next(
+        Requirement(entry) for entry in manifest["project"]["dependencies"] if Requirement(entry).name == "litellm"
+    )
     lower_bounds = [Version(spec.version) for spec in declared.specifier if spec.operator in (">=", ">")]
     assert lower_bounds, f"litellm is declared without a lower bound: {declared}"
     assert min(lower_bounds) >= Version("1.112"), (
