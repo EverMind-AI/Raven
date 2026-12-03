@@ -270,7 +270,7 @@ const LEGACY_LOCAL = {
   importSync: 0,
   imported: 0,
   installed: 0,
-  /* Down from 14 with the memory section: the page's hero, its own list and
+  /* Down from 14 with the memory page: the page's hero, its own list and
      row classes and the shared drawer's head went with the two-pane frame
      (src/components/TwoPane.tsx owns those names now), and 8 to 7 when its
      failure moved from an inline `.errline-lite` into the frame's own empty

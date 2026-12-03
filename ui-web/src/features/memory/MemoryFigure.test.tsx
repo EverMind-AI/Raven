@@ -173,6 +173,29 @@ describe('MemoryFigure', () => {
     expect(queue.size).toBe(1)
   })
 
+  it('draws no hidden frame and freezes the animation clock while hidden', () => {
+    let live = 1000
+    vi.spyOn(performance, 'now').mockImplementation(() => live)
+    const frame = vi.spyOn(FigureEngine.prototype, 'frame')
+    setPage(MEMORY)
+    render(<MemoryFigure shape="helix" />)
+    flush(1000)
+    expect(frame.mock.calls.at(-1)?.[0]).toBe(1000)
+    frame.mockClear()
+
+    live = 1200
+    setHidden(true)
+    expect(queue.size).toBe(0)
+    expect(frame).not.toHaveBeenCalled()
+
+    live = 5000
+    setHidden(false)
+    expect(queue.size).toBe(1)
+    flush(5016)
+    expect(frame).toHaveBeenCalled()
+    expect(frame.mock.calls.at(-1)?.[0]).toBe(1216)
+  })
+
   it('draws one still frame when motion is off', async () => {
     root.dataset.motion = 'off'
     setPage(MEMORY)

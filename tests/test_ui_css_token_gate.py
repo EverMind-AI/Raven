@@ -43,7 +43,10 @@ _ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _ROOT / "ui-web" / "scripts" / "check-css.mjs"
 _CSS = _ROOT / "ui-web" / "src" / "styles" / "page.css"
 # Every other sheet the gate reads, copied as it stands into each probe tree.
-_SHEETS = [Path("src") / "features" / "trajectory" / "styles.css"]
+_SHEETS = [
+    Path("src") / "features" / "trajectory" / "styles.css",
+    Path("src") / "features" / "memory" / "styles.css",
+]
 
 # (name, rule appended to the stylesheet, is it supposed to pass)
 _CASES = [
@@ -164,5 +167,13 @@ def test_the_gate_reads_the_trajectory_sheet_as_well(tmp_path: Path) -> None:
     one that hard-coded a light-theme ink was invisible in the dark theme."""
     ui = _gate_tree(tmp_path, _CSS.read_text(encoding="utf-8"))
     sheet = ui / _SHEETS[0]
+    sheet.write_text(sheet.read_text(encoding="utf-8") + "\n.probe { color: #1f2328; }\n", encoding="utf-8")
+    assert _run_gate(ui) != 0
+
+
+def test_the_gate_reads_the_memory_sheet_as_well(tmp_path: Path) -> None:
+    """The memory page's sheet is part of the same color contract."""
+    ui = _gate_tree(tmp_path, _CSS.read_text(encoding="utf-8"))
+    sheet = ui / _SHEETS[1]
     sheet.write_text(sheet.read_text(encoding="utf-8") + "\n.probe { color: #1f2328; }\n", encoding="utf-8")
     assert _run_gate(ui) != 0

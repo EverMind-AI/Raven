@@ -28,6 +28,7 @@ export function MemoryFigure({ shape }: { shape: FigShape }) {
   const engineRef = useRef<FigureEngine | null>(null)
   const shapeRef = useRef(shape)
   const redrawRef = useRef<() => void>(() => {})
+  const animationNowRef = useRef<() => number>(() => performance.now())
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -43,6 +44,8 @@ export function MemoryFigure({ shape }: { shape: FigShape }) {
     let dpr = 1
     let frameId = 0
     let wasOpen = false
+    let clockSkew = 0
+    let pausedAt: number | null = null
     /* Whether the canvas has a box to draw in. Set by the resize observer
        only: a layout that drops the figure's column leaves it with none, and
        nobody can see a figure drawn there. */
@@ -85,10 +88,26 @@ export function MemoryFigure({ shape }: { shape: FigShape }) {
       ctx.globalAlpha = 1
     }
 
+    /* The engine sees no time pass while it has no visible moving frame, so a
+       pause resumes the same pose instead of jumping to wall-clock progress. */
+    const animationNow = (nowMs = performance.now()): number => nowMs - clockSkew
+
+    const syncClock = (nowMs: number, running: boolean): number => {
+      if (running) {
+        if (pausedAt !== null) {
+          clockSkew += nowMs - pausedAt
+          pausedAt = null
+        }
+      } else if (pausedAt === null) {
+        pausedAt = nowMs
+      }
+      return animationNow(nowMs)
+    }
+
     const draw = (nowMs: number) => paint(engine.frame(nowMs, width, height))
 
     const tick = (nowMs: number) => {
-      draw(nowMs)
+      draw(animationNow(nowMs))
       frameId = requestAnimationFrame(tick)
     }
 
@@ -99,28 +118,34 @@ export function MemoryFigure({ shape }: { shape: FigShape }) {
 
     /* Whether a frame drawn now could be seen at all. The settings dialog
        layers over the page without changing which page is open, so it is
-       asked here rather than read off `page`; the entry replays on a page
-       open only, which is why closing the dialog resumes the loop as it was. */
-    const shown = (): boolean => boxed && memoryOpen() && !settingsDialog.isOpen()
+       asked here rather than read off `page`; the animation clock pauses
+       whenever this is false, so closing the dialog resumes from the same
+       pose. The entry itself replays on a page open only. */
+    const shown = (): boolean =>
+      boxed && memoryOpen() && !settingsDialog.isOpen() && !document.hidden
 
     const sync = () => {
+      const now = performance.now()
       const open = memoryOpen()
       const moving = motionAllowed(root, calmQ.matches)
-      engine.setStill(!moving)
-      if (open && !wasOpen) engine.enter(performance.now())
+      const visible = shown()
+      const nowMs = syncClock(now, visible && moving)
+      engine.setStill(!moving, nowMs)
+      if (open && !wasOpen) engine.enter(nowMs)
       wasOpen = open
-      if (shown() && moving && !document.hidden) {
+      if (visible && moving) {
         if (!frameId) frameId = requestAnimationFrame(tick)
         return
       }
       stop()
-      if (shown()) draw(performance.now())
+      if (visible) draw(nowMs)
     }
 
     const redraw = () => {
-      if (!frameId && shown()) draw(performance.now())
+      if (!frameId && shown()) draw(animationNow())
     }
     redrawRef.current = redraw
+    animationNowRef.current = animationNow
 
     const onResize = () => {
       size()
@@ -170,6 +195,7 @@ export function MemoryFigure({ shape }: { shape: FigShape }) {
       host?.removeEventListener('pointermove', onPointer)
       host?.removeEventListener('pointerleave', onLeave)
       redrawRef.current = () => {}
+      animationNowRef.current = () => performance.now()
       engineRef.current = null
     }
   }, [])
@@ -177,7 +203,7 @@ export function MemoryFigure({ shape }: { shape: FigShape }) {
   useEffect(() => {
     if (shapeRef.current === shape) return
     shapeRef.current = shape
-    engineRef.current?.morph(shape, performance.now())
+    engineRef.current?.morph(shape, animationNowRef.current())
     redrawRef.current()
   }, [shape])
 

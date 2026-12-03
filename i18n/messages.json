@@ -2979,7 +2979,7 @@
     },
     "gui.mem.hero_eyebrow": {
       "en": "[ Kept by {source} ]",
-      "zh": "[ 由{source}保存 ]"
+      "zh": "[ 由{source} 保存 ]"
     },
     "gui.mem.hero_sub": {
       "en": "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them.",
@@ -3674,8 +3674,8 @@
       "zh": "还没有配置 embedding 端点，现在建不了知识库。"
     },
     "gui.kb.unconfigured_where": {
-      "en": "A base is built with an embedding model. Set one under Settings - Memory and personalisation, in the EverOS models group.",
-      "zh": "知识库要用 embedding 模型来建。在「设置 → 记忆与个性化」的 EverOS 模型里配一个。"
+      "en": "A base is built with an embedding model. Set one under Settings - Model, in the EverOS models group.",
+      "zh": "知识库要用 embedding 模型来建。在「设置 → 模型配置」的 EverOS 模型里配一个。"
     },
     "gui.kb.unconfigured_go": {
       "en": "Set it up",

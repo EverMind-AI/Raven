@@ -5518,7 +5518,7 @@ class MemoryStatsResult(_Strict):
         default=None,
         description=(
             "memory.backend as the file names it at read time; null when backend-driven "
-            "memory is off. The section marks this name's segment as the selected one."
+            "memory is off. The Memory page marks this name's segment as the selected one."
         ),
     )
     available_backends: list[str] = Field(
@@ -5526,7 +5526,7 @@ class MemoryStatsResult(_Strict):
         description=(
             "The EverOS backends this install can select: the plugin is importable and not "
             "in plugins.disabled, in a stable order -- 'everos' for the local server, "
-            "'everos-cloud' for the hosted one. The section draws one segment per name, "
+            "'everos-cloud' for the hosted one. The Memory page draws one segment per name, "
             "disabled for the names this list omits."
         ),
     )
@@ -5534,14 +5534,14 @@ class MemoryStatsResult(_Strict):
         default=False,
         description=(
             "Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). "
-            "The memory section draws its key-entry panel in place of the store when the cloud "
+            "The Memory page draws its key-entry panel in place of the store when the cloud "
             "backend is selected and this is false."
         ),
     )
     local_running: bool = Field(
         default=False,
         description=(
-            "Whether the local EverOS server answers where the local backend reads. The section "
+            "Whether the local EverOS server answers where the local backend reads. The Memory page "
             "draws its start panel when the local backend is selected and this is false."
         ),
     )
@@ -5549,7 +5549,7 @@ class MemoryStatsResult(_Strict):
         default=True,
         description=(
             "Whether the plugin starts the local EverOS server when it is not running: false for "
-            "a root the user manages, which Raven reads and never starts. The section offers no "
+            "a root the user manages, which Raven reads and never starts. The Memory page offers no "
             "Start button there, only the step that is the user's own."
         ),
     )

@@ -296,9 +296,17 @@ export class FigureEngine {
     this.syncStill()
   }
 
-  setStill(still: boolean): void {
+  /* Entering still freezes on the canonical angle; leaving it starts moving
+     from that angle so reduced-motion changes do not snap the figure. */
+  setStill(still: boolean, nowMs = this.prev ?? this.morphAt): void {
+    if (this.still === still) return
     this.still = still
-    this.syncStill()
+    if (still) {
+      this.syncStill()
+      return
+    }
+    if (this.shape === 'bust') this.swayFrom = { angle: this.lastAngle, at: nowMs }
+    else this.base = this.lastAngle - this.tilt
   }
 
   /* dx is the pointer's horizontal place over the figure, -1 (left) to 1. */

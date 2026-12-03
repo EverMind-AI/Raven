@@ -30,7 +30,7 @@ export type SectionId =
 
 /* The nav's order, which is also the reading: what the dialog is about first
    (the page itself, what it cost), then what it is made of (the accounts and
-   the models each role takes), then the two surfaces a reader sets up once and
+   the models each role takes), then the one surface a reader sets up once and
    leaves alone, then the record and the version. Channels and Skills & Tools
    are module pages on the rail (state/pages.ts). */
 export const SECTIONS: SectionId[] = [

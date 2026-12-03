@@ -28,8 +28,9 @@ Goals
   kind switch, and the letter figure on the right that morphs per kind.
 
 Non-goals
-- No backend or RPC change, except the two `note` strings in `raven/rpc/methods/memory.py`
-  that send the reader to "Settings > Memory".
+- No RPC surface or behavior change. The two `note` strings in
+  `raven/rpc/methods/memory.py` and the Memory schema descriptions move the reader to the
+  Memory page.
 - The switch labels stay as they are ("Local EverOS" / "EverOS Cloud", zh
   "本地 EverOS" / "EverOS 云端"; owner, 2026-12-03).
 - Figure positions carry no data: no embedding coordinates, no per-memory placement.
@@ -103,7 +104,7 @@ Inside the shared module frame (`.page > .work > .wrap`, held by
 Layout: a 228px-tall card, radius 18px, grid `minmax(0,1fr) 420px`; text on the left, the
 figure canvas on the right.
 
-- Eyebrow, bracketed: `[ Kept by {source} ]` / `[ 由{source}保存 ]`, where `{source}` is the
+- Eyebrow, bracketed: `[ Kept by {source} ]` / `[ 由{source} 保存 ]`, where `{source}` is the
   switch's own label for the active backend. No timestamp: `memory.stats` has no
   last-written field and this design adds none. When the active backend is not one of the two
   EverOS names (memory off, another backend, a fixture, a failed stats read) the eyebrow is

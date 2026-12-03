@@ -1,13 +1,13 @@
 /* The two-pane frame: a list on the left, and what the picked row is on the
  * right.
  *
- * Two domains draw one: schedules, a section of the settings dialog, and
- * memory, a module page. The detail stands beside the list rather than over
- * it -- inside the dialog a modal or a drawer would be a layer over a layer --
- * which is also what makes the two readable at once: picking another row is a
- * click rather than a close and a reopen.
+ * Three domains draw one: schedules, a section of the settings dialog; memory,
+ * a module page; and the export decision page. The detail stands beside the
+ * list rather than over it -- inside the dialog a modal or a drawer would be a
+ * layer over a layer -- which is also what makes the two readable at once:
+ * picking another row is a click rather than a close and a reopen.
  *
- * Here rather than in either domain because both draw the same frame,
+ * Here rather than in any domain because all three draw the same frame,
  * and a class name is shared state: these are `two-pane*`, this file owns them,
  * and the rules are in src/styles/page.css, in no domain's sheet
  * (scripts/check-class-namespace.mjs reads the ownership off this file's name).

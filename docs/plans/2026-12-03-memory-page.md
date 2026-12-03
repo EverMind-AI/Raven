@@ -15,7 +15,8 @@
 - Work in a worktree cut from `origin/main` on branch `feat/memory_module_page`. ui-web needs its own `node_modules`: `cd ui-web && nice -n 19 npm ci` (never symlink into another checkout).
 - Run ui-web tests as `cd ui-web && nice -n 19 npx vitest run <files>`; the full suite as `nice -n 19 npm test`. Python: `uv run pytest <files>` (never `-n 8`; keep CPU light).
 - Switch labels unchanged: "Local EverOS" / "EverOS Cloud" (`gui.mem.src_local` / `gui.mem.src_cloud`).
-- No RPC change; `MemStats` only gains the existing field `ok?: boolean`.
+- No RPC surface or behavior change; `MemStats` only gains the existing field `ok?: boolean`,
+  and Memory descriptions point at the page.
 - Source language: English in code; zh only in `i18n/messages.json`, then `npm run gen:i18n --prefix ui-tui` to regenerate `ui-tui/src/i18n/messages.generated.ts`.
 - No font, image, svg or html file added (AGENTS section 7). Serif accent: `Georgia, "Times New Roman", serif`. Figure glyphs: `"Courier New", Courier, monospace`, weight 500.
 - New classes carry the `mem` prefix and live in `features/memory/styles.css`; colour literals only on `--token:` lines (`scripts/check-css.mjs`).
@@ -44,7 +45,7 @@
   - `export const KIND_SHAPE: Record<MemKind, FigShape>` = `{ episode: 'helix', profile: 'bust', agent_case: 'cube', agent_skill: 'crystal' }`
   - `export function shapePoints(shape: FigShape, n: number, seed: number): Float32Array` -- `3n` floats, x/y/z in [-1, 1], y down; deterministic for a seed.
   - `export interface DrawItem { x: number; y: number; size: number; alpha: number; glyph: string; tone: 0 | 1 | 2 | 3 }` (tone 0 = ink, 1..3 = accents)
-  - `export class FigureEngine { constructor(opts: { count: number; seed: number; shape: FigShape; still: boolean }); morph(shape: FigShape, nowMs: number): void; enter(nowMs: number): void; setStill(still: boolean): void; setPointer(dx: number): void; frame(nowMs: number, w: number, h: number): DrawItem[] }`
+  - `export class FigureEngine { constructor(opts: { count: number; seed: number; shape: FigShape; still: boolean }); morph(shape: FigShape, nowMs: number): void; enter(nowMs: number): void; setStill(still: boolean, nowMs?: number): void; setPointer(dx: number): void; frame(nowMs: number, w: number, h: number): DrawItem[] }`
   - `export const BURST_EVERY_MS = 8000`, `export const MORPH_MS = 1250`, `export const SWAY_RAD = 0.52`, `export const SPIN_RAD_S = 0.22`
 
 - [ ] **Step 1: Write the failing tests** in `figure.test.ts`:
@@ -124,7 +125,7 @@
 **Interfaces:**
 - Consumes: `MemoryFigure` (Task 2), `KIND_SHAPE` (Task 1), `store.setKind`, `store.MemoryState`.
 - Produces: `export function MemoryHero({ s }: { s: store.MemoryState }): JSX.Element`; `export function heroState(s: store.MemoryState): { readable: boolean; source: string | null; shape: FigShape }` where `readable` is false for note / error / down / cloud-key panel / local-start panel / `switching` / `stats?.ok === false`, `source` is `'gui.mem.src_local'` / `'gui.mem.src_cloud'` for `everos` / `everos-cloud` and null otherwise, and `shape` is `KIND_SHAPE[s.kind]` when readable else `'nebula'`.
-- New i18n keys: `gui.mem.hero_eyebrow` = "[ Kept by {source} ]" / "[ 由{source}保存 ]"; `gui.mem.hero_title` = "What Raven {accent}" / "Raven 记得什么"; `gui.mem.hero_title_accent` = "remembers" / "" ; `gui.mem.hero_sub` = "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them." / "每次会话都会留下痕迹：经历、你的画像，以及从中学到的经验和技能。"
+- New i18n keys: `gui.mem.hero_eyebrow` = "[ Kept by {source} ]" / "[ 由{source} 保存 ]"; `gui.mem.hero_title` = "What Raven {accent}" / "Raven 记得什么"; `gui.mem.hero_title_accent` = "remembers" / "" ; `gui.mem.hero_sub` = "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them." / "每次会话都会留下痕迹：经历、你的画像，以及从中学到的经验和技能。"
 
 - [ ] **Step 1: Write the failing tests** in `MemoryHero.test.tsx` (same install/mount helpers as `MemoryPage.test.tsx`):
   - `counts are the kind switch`: stats `{ok: true, backend: 'everos', episodes: 2329, profiles: 1, agent_cases: 148, agent_skills: 50}` -> four buttons reading `2,329`, `1`, `148`, `50` over `gui.mem.tab_*`; the episode one `aria-pressed="true"`; clicking the cases one calls `list` with `agent_case`.

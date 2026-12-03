@@ -363,7 +363,7 @@ describe('memory island', () => {
     expect(asked).toContain('agent_case')
   })
 
-  /* Which EverOS the section reads. The switch is a settings write: the section
+  /* Which EverOS the page reads. The switch is a settings write: the page
      follows the file per read, and the loop serving chat memory follows
      through applyRuntime without a reload. */
   describe('memory source switch', () => {
@@ -408,7 +408,7 @@ describe('memory island', () => {
          `selected` is part of the snapshot it cached at open. */
       expect(settingsRefresh).toHaveBeenCalled()
       /* The write is the apply: the settings writer points the running loop at
-         the file, so the section does not apply it a second time -- and no
+         the file, so the page does not apply it a second time -- and no
          generation reload happens, so the socket stays up. */
       expect(runtime).not.toHaveBeenCalled()
       expect(screen.queryByText('gui.mem.reload_wait')).toBeNull()
@@ -485,7 +485,7 @@ describe('memory island', () => {
       })
       expect(await screen.findByText('switch denied')).toBeTruthy()
       /* The optimistic pick is a claim the file did not back; the next read
-         puts the segment where the store still is, and the section keeps the
+         puts the segment where the store still is, and the page keeps the
          rows it had rather than taking the whole frame over. */
       await waitFor(() => {
         expect(screen.getByText('gui.mem.src_local').getAttribute('aria-pressed')).toBe('true')
@@ -514,7 +514,7 @@ describe('memory island', () => {
     })
 
     /* A working key can still be replaced. Without this link the only way to
-       change it would be the settings card the section no longer draws. */
+       change it would be the settings card the page no longer draws. */
     it('offers a change-key link when the cloud store is readable, and opens the panel', async () => {
       install({}, { ...both, backend: 'everos-cloud', cloud_key_set: true })
       await mount()
@@ -603,7 +603,7 @@ describe('memory island', () => {
     })
 
     /* A bad key already on file has no Save click to hang the panel on: the
-       section opens, the store answers 401, and the reader still needs the
+       page opens, the store answers 401, and the reader still needs the
        field rather than an "unreachable service" frame. */
     it('reopens the key panel when the key on file is refused', async () => {
       install(
@@ -627,7 +627,7 @@ describe('memory island', () => {
     })
 
     /* Retrying from the refused state used to clear the flag that keeps the
-       panel up, so the section flashed to the store for the length of the check
+       panel up, so the page flashed to the store for the length of the check
        and back. The panel must stay put while the verdict is pending. */
     it('keeps the panel up while a refused key is checked again', async () => {
       let land: ((v: { status: string; hint: string }) => void) | null = null
@@ -686,7 +686,7 @@ describe('memory island', () => {
     })
 
     /* The local server is a process, not a setting: when it is not there the
-       section used to show four zeros. The start panel is the one action that
+       page used to show four zeros. The start panel is the one action that
        brings the store back without restarting Raven. */
     it('offers to start the local server when it is not running', async () => {
       let running = false
@@ -771,7 +771,7 @@ describe('memory island', () => {
 
     /* A root the user manages is theirs to start: the backend's own start never
        spawns it and says so through notify, and that sentence is the reply's
-       detail. The section shows it as written -- whose step it is -- rather
+       detail. The page shows it as written -- whose step it is -- rather
        than a refusal from the plugin's write guard. */
     it('shows what the backend said when Start cannot bring the server up', async () => {
       const said = 'Long-term memory is off: the EverOS you manage is not running at http://127.0.0.1:18791. '
@@ -817,7 +817,7 @@ describe('memory island', () => {
     })
 
     /* A key saved while a turn runs reaches the loop when the turn ends. Read
-       as done, the notice cleared and the section drew the cloud store as
+       as done, the notice cleared and the page drew the cloud store as
        serving chat while the turn still used the old backend. */
     it('keeps the queued sentence when the key is applied behind a running turn', async () => {
       const sentence = 'A turn is running; the memory backend switches when that turn finishes.'
@@ -1009,7 +1009,7 @@ describe('a switch while a conversation is in progress', () => {
   })
 
   /* The notice is the only sign that the file and the running loop disagree;
-     entering the section again re-reads the file, so it must not erase it. */
+     entering the page again re-reads the file, so it must not erase it. */
   it('keeps a failed switch notice across a reopen of the page', async () => {
     install({ setBackend: async () => ({ applied: true, warning: 'the loop is not available' }) }, both)
     await mount()

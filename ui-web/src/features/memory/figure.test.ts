@@ -155,6 +155,19 @@ describe('FigureEngine', () => {
     expect(worst).toBeLessThan(0.05)
   })
 
+  it('resumes from a still frame without snapping the angle', () => {
+    for (const shape of ['helix', 'bust'] as const) {
+      const e = moving(shape)
+      for (let t = 0; t <= 4000; t += 16) e.frame(t, W, H)
+      e.setStill(true, 4000)
+      e.frame(4000, W, H)
+      const still = e._angle()
+      e.setStill(false, 20000)
+      e.frame(20016, W, H)
+      expect(Math.abs(e._angle() - still), shape).toBeLessThan(0.05)
+    }
+  })
+
   it('bursts are rare and absent when still', () => {
     const count = (e: FigureEngine): number => {
       const base = e.frame(0, W, H).filter((i) => i.tone > 0).length
