@@ -437,6 +437,25 @@ async def test_synthesis_never_steps_up_from_low():
     assert provider.calls[0]["reasoning_effort"] == "low"
 
 
+def test_the_synthesis_step_down_only_ever_moves_below_the_current_rung():
+    """The owner's ordering is the only ordering the retry may use: every rung
+    it can name sits strictly below the one the call just used, and the floor
+    (low) names none."""
+    from raven.agent.loop.turn_path import _step_down_synthesis_effort
+    from raven.contracts.llm_provider import REASONING_EFFORT_LADDER
+
+    provider = SimpleNamespace()
+    for current in (*REASONING_EFFORT_LADDER, None, "", "bogus"):
+        rung = _step_down_synthesis_effort(provider, "m", current)
+        if rung is None:
+            continue
+        assert current is not None
+        assert REASONING_EFFORT_LADDER.index(rung) > REASONING_EFFORT_LADDER.index(current.strip().lower())
+
+    assert _step_down_synthesis_effort(provider, "m", "low") is None
+    assert _step_down_synthesis_effort(provider, "m", None) is None
+
+
 @pytest.mark.asyncio
 async def test_synthesis_keeps_an_unstated_effort():
     provider = _RecordingProvider(response=LLMResponse(content="", finish_reason="length"))
