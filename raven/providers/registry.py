@@ -820,7 +820,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         strip_model_prefix=False,
         model_overrides=(),
         is_oauth=True,
-        default_model="github_copilot/gpt-4o",
+        default_model="github_copilot/gpt-6.1-terra",
     ),
     # DeepSeek: needs "deepseek/" prefix for LiteLLM routing.
     ProviderSpec(
