@@ -667,8 +667,9 @@
    card's head is the button that opens its thread, and the thread opens
    inside the card. */
 /* Its own list, not the flat list's `.salist.tasks`, which packs rows tight:
-   the cards need room between them. */
-.tkboard { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--surface); min-height: 100%; }
+   the cards need room between them. Relative, so a card's offsetTop is measured
+   in the column -- BoardList slides a reordered card from there. */
+.tkboard { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--surface); min-height: 100%; }
 .tkgcard {
   --tk-card: var(--paper);
   position: relative;

@@ -11,7 +11,7 @@
  */
 
 import { ArrowRight01Icon, ArrowRight02Icon, ArrowTurnBackwardIcon, Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
@@ -22,7 +22,7 @@ import { CATEGORY_WORD, categoryOf } from './boards'
 import * as store from './store'
 
 import type { LinkedRow } from './store'
-import type { ProgressStep, TaskGroup, TaskRow } from './types'
+import type { ProgressStep, TaskBoard, TaskGroup, TaskRow } from './types'
 import type { JSX } from 'react'
 
 const msOf = (iso: string): number => {
@@ -296,6 +296,7 @@ function GroupRows({ groups, rows, lineage, now, openIds, onToggle, done, openTa
           <div
             key={group.id}
             className="tkgcard"
+            data-slide={`g:${group.id}`}
             data-cat={categoryOf(group.status, running)}
             data-open={open || undefined}
             data-done={done || undefined}
@@ -342,6 +343,16 @@ function GroupRows({ groups, rows, lineage, now, openIds, onToggle, done, openTa
   )
 }
 
+/* How long a moved card takes to reach its new place: the beat the settings
+   list's selection card moves in. */
+const SLIDE_MS = 280
+
+/* Whether the reader has asked the page not to move things. Read per update,
+   so a preference changed mid-session is obeyed. */
+function calm(): boolean {
+  return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
 export function BoardList({ flat, openTask }: {
   flat: (rows: TaskRow[]) => JSX.Element
   openTask: OpenTask
@@ -352,6 +363,58 @@ export function BoardList({ flat, openTask }: {
   const [showLoose, setShowLoose] = useState(false)
   const [scrollTo, setScrollTo] = useState<string | null>(null)
   const list = useRef<HTMLDivElement>(null)
+  const lastBoard = useRef<TaskBoard | null>(null)
+  const places = useRef(new Map<string, { left: number; top: number }>())
+  const running = useRef(new WeakMap<HTMLElement, Animation>())
+
+  /* The column's items move between commits when the board is replaced; the
+     reader asked to see the move, not the jump. FLIP from layout offsets, so an
+     in-flight transform and the scroll position never move the reference point:
+     the map records where each item DRAWS, not where it happens to appear. */
+  useLayoutEffect(() => {
+    const root = list.current
+    const boardNow = s.board
+    /* No board is a conversation switch (or a board still loading): the next
+       board measures from nothing, never from the one just left. */
+    if (!root || !boardNow) {
+      places.current = new Map()
+      lastBoard.current = null
+      return
+    }
+    const replaced = boardNow !== lastBoard.current
+    const still = calm()
+    const next = new Map<string, { left: number; top: number }>()
+    for (const el of root.querySelectorAll<HTMLElement>('[data-slide]')) {
+      const key = el.dataset.slide
+      if (!key) continue
+      const place = { left: el.offsetLeft, top: el.offsetTop }
+      next.set(key, place)
+      const was = places.current.get(key)
+      if (!replaced || still || !was || typeof el.animate !== 'function') continue
+      const dx = was.left - place.left
+      const dy = was.top - place.top
+      if (!dx && !dy) continue
+      running.current.get(el)?.cancel()
+      /* A card on its way up passes over the ones giving way; one turned back
+         downward drops the old raise now, not when the cancelled animation's
+         queued event lands. */
+      el.style.zIndex = dy > 0 ? '2' : ''
+      const anim = el.animate(
+        [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+        { duration: SLIDE_MS, easing: 'ease' },
+      )
+      running.current.set(el, anim)
+      const settle = (): void => {
+        if (running.current.get(el) !== anim) return
+        running.current.delete(el)
+        el.style.zIndex = ''
+      }
+      anim.addEventListener('finish', settle)
+      anim.addEventListener('cancel', settle)
+    }
+    places.current = next
+    lastBoard.current = boardNow
+  })
   useEffect(() => { void store.noticeUnplaced() }, [s.rows, s.boardLoaded])
   /* The Task Board page's request, spent once this conversation's board is
      here: the group opens (behind the Completed fold too), and the row is
@@ -404,7 +467,13 @@ export function BoardList({ flat, openTask }: {
       />
       {done.length > 0 && (
         <>
-          <button type="button" className="tkdonefold" aria-expanded={showDone} onClick={() => setShowDone((v) => !v)}>
+          <button
+            type="button"
+            className="tkdonefold"
+            data-slide="fold:completed"
+            aria-expanded={showDone}
+            onClick={() => setShowDone((v) => !v)}
+          >
             <Icon icon={ArrowRight01Icon} size={13} stroke={2} />
             {t('gui.tasks.board.completed', { n: done.length })}
           </button>
