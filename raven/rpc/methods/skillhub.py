@@ -61,7 +61,14 @@ async def skillhub_detail(params: dict) -> dict:
 
 
 async def skillhub_install(params: dict, *, agent_loop_factory=None, if_absent: bool = False) -> dict:
-    """``if_absent`` is the plugin transaction's flag: see :func:`raven.skill_hub.hub.install`."""
+    """``if_absent`` is the plugin transaction's flag: see :func:`raven.skill_hub.hub.install`.
+
+    The operator blocklist is not screened on this path. It takes a hub id
+    rather than the skill name the blocklist is keyed by, and the engine it
+    calls also serves the plugin transaction, whose own policy is a separate
+    question. The ``skills.manage`` install action, which the panel calls
+    with the name the list shows, does screen it.
+    """
     p = _parse(SkillhubInstallParams, params)
     with _translated():
         return await hub.install(p.id, agent_loop_factory=agent_loop_factory, if_absent=if_absent)
