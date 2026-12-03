@@ -199,8 +199,24 @@ _SESSION_ARRAY: dict[str, str] = {"episode": "episodes", "agent_case": "agent_ca
 
 
 def _store_budget(message_count: int) -> float:
-    """What one non-final append may take, for a slice of this size."""
-    return _STORE_TIMEOUT_S + _STORE_TIMEOUT_PER_MESSAGE_S * max(0, message_count)
+    """What one non-final append may take, for a slice of this size.
+
+    Capped at the extraction budget. The per-message estimate grows without
+    bound, and chunking made the far end of it reachable: a slice over
+    ``_MAX_ADD_MESSAGES`` now goes out as several adds inside a single call, so
+    the estimate follows the whole slice -- ten thousand messages came to
+    eighty-three minutes, spent inside one ``await``. Delivery for a session is
+    serialised, so that is eighty-three minutes of that session's queue held by
+    one write. Six minutes is already the longest budget anything gets here (a
+    flush, a bulk import); a non-final append has no claim past it, and a slice
+    that cannot finish inside it is better reported unindexed -- which is what
+    times out, and what tells the caller to retry -- than left swallowing the
+    queue behind it.
+    """
+    return min(
+        _MEMORIZE_TIMEOUT_S,
+        _STORE_TIMEOUT_S + _STORE_TIMEOUT_PER_MESSAGE_S * max(0, message_count),
+    )
 
 
 def _not_indexed(message_count: int) -> str:

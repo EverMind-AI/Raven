@@ -1774,6 +1774,51 @@ class TestWriteBudgetFollowsTheCaller:
         assert seen == [mod._store_budget(100)]
         assert seen[0] > mod._STORE_TIMEOUT_S * 2
 
+    async def test_a_huge_slice_is_capped_at_the_extraction_budget(self, monkeypatch) -> None:
+        """Chunking made the far end of the estimate reachable.
+
+        A slice over ``_MAX_ADD_MESSAGES`` is sent as several adds inside one
+        call, so the estimate follows the whole slice instead of one request:
+        ten thousand messages asked for eighty-three minutes. Delivery for a
+        session is serialised, so every write behind it in that session waited
+        those eighty-three minutes too. Nothing may hold the queue longer than
+        the longest budget anyone else gets.
+        """
+        from raven_everos import backend as mod
+
+        seen: list[float] = []
+
+        async def _spy(coro, timeout=None):
+            seen.append(timeout)
+            return await coro
+
+        monkeypatch.setattr(mod.asyncio, "wait_for", _spy)
+        adapter = MagicMock()
+        adapter.memorize = AsyncMock(return_value=None)
+        b = self._backend(adapter)
+
+        huge = [{"role": "user", "content": f"m{i}"} for i in range(10_000)]
+        await b.store("s", huge, metadata={"is_final": False})
+
+        assert seen == [mod._MEMORIZE_TIMEOUT_S]
+        # The uncapped estimate is what the cap is standing in front of.
+        assert mod._store_budget(10_000) == mod._MEMORIZE_TIMEOUT_S
+        assert mod._STORE_TIMEOUT_S + mod._STORE_TIMEOUT_PER_MESSAGE_S * 10_000 > mod._MEMORIZE_TIMEOUT_S * 10
+
+    async def test_the_budget_grows_with_size_below_the_ceiling(self) -> None:
+        """The cap must bite only at the top: a turn and a hundred-message
+        import still get their per-message estimate, not the ceiling."""
+        from raven_everos import backend as mod
+
+        assert mod._store_budget(0) == mod._STORE_TIMEOUT_S
+        assert mod._store_budget(1) < mod._store_budget(100) < mod._MEMORIZE_TIMEOUT_S
+        # One message past a batch is still under the ceiling...
+        assert mod._store_budget(mod._MAX_ADD_MESSAGES + 1) < mod._MEMORIZE_TIMEOUT_S
+        # ...and every size whose estimate would pass it is held to it.
+        for n in (1_000, 2_000, 10_000, 1_000_000):
+            assert mod._STORE_TIMEOUT_S + mod._STORE_TIMEOUT_PER_MESSAGE_S * n > mod._MEMORIZE_TIMEOUT_S
+            assert mod._store_budget(n) == mod._MEMORIZE_TIMEOUT_S
+
     async def test_a_bulk_write_gets_the_extraction_budget_however_small(self, monkeypatch) -> None:
         """The importer marks its appends ``bulk``: nothing waits on them, and
         EverOS extracts on the add itself, so a per-message estimate is the
