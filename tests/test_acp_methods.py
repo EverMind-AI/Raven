@@ -1157,12 +1157,36 @@ class TestConfigOptions:
         calls = [p for n, p in rig.stack.calls if n == "model.options"]
         assert calls and all(p.get("include_providers") is False for p in calls)
 
+    async def test_an_interactive_set_config_option_still_asks_for_the_catalogue(self, rig, monkeypatch):
+        """The picker is the interactive client's, so a switch must answer with
+        every provider's rows -- one model would collapse the menu it draws."""
+        monkeypatch.delenv("RAVEN_SUBAGENT", raising=False)
+        await rig.handshake()
+        session_id = await rig.new_session()
+        await rig.call(
+            "session/set_config_option",
+            {"sessionId": session_id, "configId": "model", "type": "string", "value": "anthropic/opus-5"},
+        )
+
+        last = [p for n, p in rig.stack.calls if n == "model.options"][-1]
+        assert last.get("include_providers", True) is not False
+
     async def test_an_interactive_session_still_asks_for_the_catalogue(self, rig, monkeypatch):
         monkeypatch.delenv("RAVEN_SUBAGENT", raising=False)
         await rig.handshake()
         await rig.call("session/new", {"cwd": str(rig.tmp_path / "p"), "mcpServers": []})
 
         assert "include_providers" not in rig.stack.params_for("model.options")
+
+    async def test_an_interactive_session_new_carries_no_unread_marker(self, rig, monkeypatch):
+        """Absent means measured: a marker on a full menu records the agent as
+        never measured and takes its picker off the row."""
+        monkeypatch.delenv("RAVEN_SUBAGENT", raising=False)
+        await rig.handshake()
+        result = (await rig.call("session/new", {"cwd": str(rig.tmp_path / "p"), "mcpServers": []}))["result"]
+
+        assert "configOptions" in result
+        assert "_meta" not in result
 
     async def test_no_configured_provider_means_no_key_at_all(self, rig):
         """Absent rather than empty: an empty list is a menu that opens onto
