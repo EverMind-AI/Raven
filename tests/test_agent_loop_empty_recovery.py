@@ -2481,6 +2481,49 @@ async def test_an_upstream_error_on_a_stream_waits_when_no_fallback_is_left(work
     assert [detail for _kind, detail in sink.notices] == ["network"], "the ladder's one wait, announced"
 
 
+class _StreamRaisesThenFallbackReplies(LLMProvider):
+    """``stub`` raises a retryable server failure before any output; ``fb`` answers."""
+
+    class _ServerFailure(Exception):
+        status_code = 500
+
+    def __init__(self) -> None:
+        super().__init__(api_key="test")
+        self.models: list[str | None] = []
+
+    async def chat(self, *args, **kwargs):  # pragma: no cover - the streaming path is under test
+        raise AssertionError("the streaming path is the one under test")
+
+    async def chat_stream(self, messages, tools=None, model=None, **_kw):
+        self.models.append(model)
+        if model == "stub":
+            raise self._ServerFailure("APIError: the server failed before the first chunk")
+            yield  # pragma: no cover - makes this an async generator
+        yield ChatDelta(content="fb's answer")
+        yield ChatDelta(content=None, finish_reason="stop")
+
+    def get_default_model(self) -> str:
+        return "stub"
+
+
+@pytest.mark.asyncio
+async def test_an_exception_before_any_output_switches_to_the_fallback(workspace, monkeypatch):
+    """The accumulator hands a raised, fallback-worthy failure back without spending its
+    reconnect on the failed model; the loop's fallback branch reads that response and
+    switches, so the model that just failed is not asked again."""
+    provider = _StreamRaisesThenFallbackReplies()
+    _recorded_sleeps(monkeypatch)
+    sink = _Sink()
+
+    final, _used, _messages, outcome = await _make_agent(workspace, provider)._run_agent_loop(
+        _seed(), fallback_models=["fb"], on_token_delta=sink.delta
+    )
+
+    assert final == "fb's answer" and outcome.status == "completed"
+    assert provider.models == ["stub", "fb"]
+    assert sink.notices == [], "the fallback went first; no wait was announced"
+
+
 class _PrefilledCallErrors(LLMProvider):
     """Thinks without answering, then fails the prefilled call with an error a fallback model can answer.
 
