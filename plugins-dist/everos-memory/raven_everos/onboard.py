@@ -1735,8 +1735,6 @@ def _step4_memory(
     while True:
         try:
             asyncio.run(ensure_everos_server(base_url))
-            _UI.console.print(_UI.t("  [green]✓ EverOS service is running.[/green]"))
-            break
         except Exception as exc:
             _UI.console.print(_UI.t("  [red]✗ EverOS service failed to start: {exc}[/red]", exc=exc))
             action = questionary.select(
@@ -1781,6 +1779,11 @@ def _step4_memory(
                 )
             )
             return StepOutcome.DISABLED
+        # Outside the try on purpose: only the call is being guarded. A print
+        # or a break that fails is a defect here, and filing it as a failed
+        # start would put the retry menu in front of the user for it.
+        _UI.console.print(_UI.t("  [green]✓ EverOS service is running.[/green]"))
+        break
     _report_everos_capabilities()
     return StepOutcome.CONFIGURED
 

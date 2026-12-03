@@ -935,9 +935,15 @@ class TestEnsureEverosServer:
 
     @pytest.mark.asyncio
     async def test_a_probe_bug_surfaces_instead_of_reading_as_still_starting(self) -> None:
-        """Only the transport is allowed to mean "no answer yet". Anything else
-        is a defect in the probe, and filing it as a boot in progress would
-        hide it behind a notice that promises the problem will clear itself."""
+        """Only the transport is allowed to mean "no answer yet".
+
+        Anything else means the request got through and the answer could not be
+        read -- a body that will not decode, say. That is a server-side or
+        transport defect, not a defect in this probe, and not evidence about the
+        server's age either. It propagates rather than being filed as a boot in
+        progress, which would hide it behind a notice that promises the problem
+        will clear itself.
+        """
         with patch("httpx.post", side_effect=ValueError("bad probe")):
             with pytest.raises(ValueError, match="bad probe"):
                 everos_server._speaks_our_api("http://localhost:18791")
