@@ -916,6 +916,7 @@ export interface ProjectSkillRow {
 export interface SkillhubItem {
   id: string;
   skill_id: string;
+  slug: string;
   name: string;
   description: string;
   source: string;
@@ -5927,6 +5928,7 @@ export interface SkillhubDetailParams {
 export interface SkillhubDetailResult {
   id: string;
   skill_id: string;
+  slug: string;
   name: string;
   description: string;
   source: string;

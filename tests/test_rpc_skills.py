@@ -307,9 +307,14 @@ async def test_install_refuses_a_blocked_skill_the_query_does_not_name() -> None
     """
     from raven.rpc.errors import ConfigValidationError
 
-    for entry in ("Triage Skill", "triage-skill", "triageskill"):
+    for entry in ("Triage Skill", "triage-skill", "triageskill", "bug-triage"):
         hub = _Hub(
-            detail={"id": "uuid-triage", "skill_id": "acme/pack/triage-skill", "name": "Triage Skill"},
+            detail={
+                "id": "uuid-triage",
+                "skill_id": "acme/pack/triage-skill",
+                "slug": "bug-triage",
+                "name": "Triage Skill",
+            },
         )
         factory = _factory(_Registry(_METAS), hub, blocklist=frozenset({entry}))
 

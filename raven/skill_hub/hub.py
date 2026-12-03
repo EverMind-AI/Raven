@@ -200,6 +200,7 @@ def _item(raw: dict, installed: dict[str, dict]) -> dict:
     return {
         "id": str(raw.get("id") or ""),
         "skill_id": str(raw.get("skill_id") or ""),
+        "slug": str(raw.get("slug") or ""),
         "name": str(raw.get("name") or ""),
         "description": str(raw.get("description") or "")[:400],
         "source": str(raw.get("source") or ""),

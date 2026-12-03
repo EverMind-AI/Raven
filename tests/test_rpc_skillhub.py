@@ -1004,7 +1004,7 @@ def _shape(method: str, payload: dict):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entry", ["Triage Skill", "triage-skill", "uuid-triage"])
+@pytest.mark.parametrize("entry", ["Triage Skill", "triage-skill", "uuid-triage", "bug-triage"])
 async def test_install_refuses_a_blocked_skill_the_id_does_not_name(workspace, monkeypatch, entry):
     """The hub id is not the name the blocklist is keyed by.
 
@@ -1015,7 +1015,13 @@ async def test_install_refuses_a_blocked_skill_the_id_does_not_name(workspace, m
     seen: dict = {}
     _stub_hub(
         monkeypatch,
-        detail={**DETAIL, "id": "uuid-triage", "skill_id": "acme/pack/triage-skill", "name": "Triage Skill"},
+        detail={
+            **DETAIL,
+            "id": "uuid-triage",
+            "skill_id": "acme/pack/triage-skill",
+            "slug": "bug-triage",
+            "name": "Triage Skill",
+        },
         zip_bytes=_zip({"TriageSkill/SKILL.md": "# demo"}),
         seen=seen,
     )

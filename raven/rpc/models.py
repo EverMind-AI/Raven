@@ -4323,6 +4323,7 @@ class AgentPluginsSetMcpResult(_Strict):
 class SkillhubItem(_Strict):
     id: str
     skill_id: str
+    slug: str
     name: str
     description: str
     source: str

@@ -71,7 +71,7 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
   const item = (e: Entry): Item => {
     const installed = ext.skills.find((s) => s.name === e.name)
     return {
-      id: e.id, skill_id: e.id, name: e.name, description: e.description,
+      id: e.id, skill_id: e.id, slug: e.id, name: e.name, description: e.description,
       source: e.source, source_url: e.source_url || '', category: e.category,
       quality_score: e.quality_score, install_count: 0, github_star: 0,
       license: 'MIT', tags: e.tags, installed: !!installed,

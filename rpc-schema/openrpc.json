@@ -5050,6 +5050,9 @@
             "skill_id": {
               "type": "string"
             },
+            "slug": {
+              "type": "string"
+            },
             "name": {
               "type": "string"
             },
@@ -5109,6 +5112,7 @@
           "required": [
             "id",
             "skill_id",
+            "slug",
             "name",
             "description",
             "source",
@@ -14498,6 +14502,9 @@
           "skill_id": {
             "type": "string"
           },
+          "slug": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -14542,6 +14549,7 @@
         "required": [
           "id",
           "skill_id",
+          "slug",
           "name",
           "description",
           "source",
