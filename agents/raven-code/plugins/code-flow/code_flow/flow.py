@@ -237,7 +237,7 @@ class CodeParticipant(AgentParticipant):
 
         execution = turn_clock.execution_id()
         selection = {"execution_id": execution} if execution is not None else {}
-        tasks = background_exec.running(session_key=step.session_key, **selection)
+        tasks = await background_exec.live_records(step.session_key, **selection)
         if tasks:
             left = turn_clock.remaining()
             meta[HOLD_TURN_KEY] = {

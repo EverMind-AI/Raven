@@ -334,6 +334,16 @@ def running(session_key: str | None = None, *, execution_id: str | None = None) 
     return _live_records(_read_records(session_key, execution_id))
 
 
+async def live_records(session_key: str | None = None, *, execution_id: str | None = None) -> list[dict]:
+    """``running()`` with the record scan off the event loop.
+
+    The liveness pass stays on the loop: it consults this process's ``_PROCS``
+    and may unlink one small record per dead task, not a scan.
+    """
+    records = await asyncio.to_thread(_read_records, session_key, execution_id)
+    return _live_records(records)
+
+
 def _read_records(session_key: str | None, execution_id: str | None) -> list[dict]:
     out: list[dict] = []
     for meta in sorted(_root().glob("bg-*.json")):
@@ -409,10 +419,7 @@ async def reap_execution(session_key: str, execution_id: str) -> str:
     """Wait for this execution's background commands to stop and return their log tails."""
 
     async def find_running() -> list[dict]:
-        records = await asyncio.to_thread(_read_records, session_key, execution_id)
-        # The liveness pass stays on the loop: it retires dead records against
-        # this process's _PROCS, and that unlink is one small file per task.
-        return _live_records(records)
+        return await live_records(session_key, execution_id=execution_id)
 
     tasks = await find_running()
     if not tasks:

@@ -136,6 +136,47 @@ async def test_reap_execution_slow_metadata_leaves_event_loop_responsive(home, m
                 proc.kill()
 
 
+async def test_live_records_scan_leaves_event_loop_responsive(home, monkeypatch):
+    """The turn-end hold reads the record directory through ``live_records``."""
+    root = home / "background"
+    root.mkdir(parents=True)
+    log = root / "bg-test.log"
+    log.write_text("last words\n", encoding="utf-8", newline="\n")
+    meta = root / "bg-test.json"
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    original_read = Path.read_text
+
+    def slow_read(path, *args, **kwargs):
+        if path == meta and not finished.is_set():
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=10)
+            finished.set()
+        return original_read(path, *args, **kwargs)
+
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True) as proc:
+        try:
+            record = background_exec.BackgroundTask("bg-test", "test", proc.pid, str(log), time.time(), "s", "e")
+            background_exec._record(record)
+            monkeypatch.setitem(background_exec._PROCS, record.task_id, proc)
+            monkeypatch.setattr(Path, "read_text", slow_read)
+            scan = asyncio.create_task(background_exec.live_records("s", execution_id="e"))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=15)
+                await asyncio.sleep(0.01)
+                assert not finished.is_set()
+            finally:
+                release.set()
+                tasks = await scan
+
+            assert [task["task_id"] for task in tasks] == ["bg-test"]
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 async def test_reap_execution_poll_reads_leave_event_loop_responsive(home, monkeypatch):
     """The wait loop's every-50ms scan is a disk read too, not just the first."""
     root = home / "background"
