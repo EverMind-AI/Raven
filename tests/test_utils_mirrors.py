@@ -1152,15 +1152,112 @@ class TestTheBinNpxWouldRun:
 
 
 def _ended(pid: int) -> bool:
-    """Whether ``pid`` is gone, or a zombie no one has reaped yet: either way it runs nothing."""
+    """Whether ``pid`` is gone, or a zombie no one has reaped yet: either way it runs nothing.
+
+    One read of the process state, not a liveness probe followed by a state
+    read: a process reaped between those two calls leaves no state to read,
+    which came back as "still running" and made the caller wait out its
+    deadline.
+    """
+    if not sys.platform.startswith("linux"):
+        # No process table here to read, so existence is the whole answer.
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
         return True
-    try:
-        return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0] == "Z"
     except OSError:
         return False
+    return state in ("Z", "X")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the process table from /proc")
+def test_a_child_reaped_before_its_state_is_read_is_ended() -> None:
+    """The window this helper must survive: the pid existed, then was reaped
+    before its state could be read. The missing entry means it runs nothing."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])  # noqa: S603
+    child.wait(timeout=10)
+
+    assert _ended(child.pid) is True
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the process table from /proc")
+def test_a_pid_whose_entry_vanishes_between_the_probes_is_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The race in one deterministic step, with no timing to hit: the probe
+    said the pid existed and the state read then found no entry. That must
+    answer "ended", not leave the caller to wait out its deadline."""
+    pid = 999_999
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self == Path(f"/proc/{pid}/stat"):
+            raise FileNotFoundError(self)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+    assert _ended(pid) is True
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the process table from /proc")
+@pytest.mark.parametrize(
+    ("state", "ended"),
+    [("Z", True), ("X", True), ("S", False), ("R", False)],
+    ids=["zombie", "dead", "sleeping", "running"],
+)
+def test_the_state_letters_that_run_nothing_read_as_ended(
+    monkeypatch: pytest.MonkeyPatch, state: str, ended: bool
+) -> None:
+    """``X`` is the kernel's dead state (proc_pid_stat(5): "Dead (from Linux
+    2.6.0 onward)"); it is brief, but a task in it runs nothing either."""
+    pid = 999_998
+    stat = f"{pid} (a process) {state} 1 2 3\n"
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self == Path(f"/proc/{pid}/stat"):
+            return stat
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+    assert _ended(pid) is ended
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the process table from /proc")
+def test_a_process_table_that_cannot_be_read_for_another_reason_is_not_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refused access is not proof of death: only a missing entry is."""
+    pid = 999_997
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self == Path(f"/proc/{pid}/stat"):
+            raise PermissionError(self)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+    assert _ended(pid) is False
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the process table from /proc")
+def test_a_running_child_is_not_ended() -> None:
+    """The other side of the hardened read: a process that is genuinely
+    running still reads as running, so the caller keeps waiting."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])  # noqa: S603
+    try:
+        assert _ended(child.pid) is False
+    finally:
+        child.kill()
+        child.wait(timeout=10)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a POSIX process group; Windows ends the tree with taskkill")
