@@ -2148,7 +2148,9 @@ def test_an_unread_stub_session_mints_no_capability_record(tmp_path: Path) -> No
     assert not (tmp_path / "caps.json").exists()
 
 
-def test_an_unread_stub_with_its_current_group_still_mints_no_capability_record(tmp_path: Path) -> None:
+def test_an_unread_stub_with_its_current_group_still_mints_no_capability_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The real stub is not empty, so the unread marker must reject a menu that
     carries choices.
 
@@ -2160,7 +2162,22 @@ def test_an_unread_stub_with_its_current_group_still_mints_no_capability_record(
     shape those choices are present, and reading them turns the stub into a
     measured one-model record -- ``model_menu_measured=True`` for a menu the
     agent skipped building.
+
+    The parse is spied on as well as the result asserted: an unread menu must
+    be rejected before its choices are read, so a branch that reads them is
+    caught even where the guard would discard them afterwards.
     """
+    from raven.acp_client import capabilities as caps
+
+    parsed: list[Any] = []
+    real_reader = caps._read_session_model_choices
+
+    def _spy(result: Any) -> Any:
+        parsed.append(result)
+        return real_reader(result)
+
+    monkeypatch.setattr(caps, "_read_session_model_choices", _spy)
+
     cfg = stub_config("a")
     store = SnapshotStore(path=tmp_path / "caps.json")
     stub = _menu_reply(
@@ -2179,6 +2196,7 @@ def test_an_unread_stub_with_its_current_group_still_mints_no_capability_record(
 
     assert minted is None
     assert not (tmp_path / "caps.json").exists()
+    assert parsed == []
 
 
 def test_a_first_session_without_an_id_mints_nothing(tmp_path: Path) -> None:
