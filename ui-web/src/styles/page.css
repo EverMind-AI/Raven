@@ -2968,6 +2968,10 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
    traps its hover pills (z-index 60) under the composer glass. */
 .in { animation: up .22s ease backwards; }
 @keyframes up { from { opacity: 0; transform: translateY(3px); } }
+/* Rows and replies the reader already watched, moved into the place their turn
+   ends in: a new element is not an arrival, and replaying the fade over text
+   already on screen is a flash. */
+.step.in[data-seen], .answer.in[data-promoted] { animation: none; }
 
 /* Panels arrive from their own edge: opacity plus a short slide, never the grid
    track (see the note above .split).

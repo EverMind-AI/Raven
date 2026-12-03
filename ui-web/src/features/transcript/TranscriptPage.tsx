@@ -26,7 +26,7 @@ import {
   fileKind, fileURL, openDelivery as wsOpenDelivery, openPath as wsOpenPath, thumbURL, versioned,
 } from '../workspace/store'
 import * as citations from './citations'
-import { endIndex, startIndex } from './laneWindow'
+import { endIndex, opens, startIndex } from './laneWindow'
 import { ProseBlocks } from './ProseBlocks'
 import * as store from './store'
 import * as tail from './tail'
@@ -990,7 +990,7 @@ const StepView = memo(function StepView({ lane, seg }: { lane: Lane; seg: StepDa
   const wkinHidden = seg.calls.length === 0 ? true : seg.calls.length === 1 ? false : !seg.wkOpen
   if (stepBlank(seg)) return null
   return (
-    <div className="step in">
+    <div className="step in" data-seen={seg.seen ? '1' : undefined}>
       <div ref={thinkRef}
         className={'think tog' + (seg.thinkLive ? ' live' : '') + (seg.thinkOpen ? ' open' : '')}
         hidden={!seg.thinkShown} tabIndex={0} onClick={flipThink} onKeyDown={onKeyToggle(flipThink)}>
@@ -1223,7 +1223,8 @@ const AnswerView = memo(function AnswerView({ lane, seg, showFoot = true }: {
     return list
   }
   return (
-    <div className="answer in" data-answer={seg.id} ref={ctxRef(items)}>
+    <div className="answer in" data-answer={seg.id} data-promoted={seg.promoted ? '1' : undefined}
+      ref={ctxRef(items)}>
       <ProseBlocks className="prose" blocks={blocks} />
       {showFoot ? <AnswerFoot lane={lane} seg={seg} /> : null}
     </div>
@@ -1857,6 +1858,27 @@ function dateLine(at: number, now = new Date()): string {
   return `${d.getFullYear() === now.getFullYear() ? md : `${d.getFullYear()}-${md}`} ${hm}`
 }
 
+/* What a card's key is built from: the row that opened its turn, and how many
+   carded runs into that turn this one is. A key taken from the group's own
+   first segment cannot survive the landing -- the fold that arrives at the end
+   of the turn is a new id, and remounting the turn around a reader's answer is
+   what replayed the arrival animation over text already on screen. */
+function cardAnchor(lane: Lane, at: number): string {
+  let opener = 0
+  let runs = 0
+  let inRun = false
+  for (let k = at - 1; k >= 0; k -= 1) {
+    const s = lane.segs[k] as Seg
+    if (CARDED.has(s.kind)) {
+      if (!inRun) { runs += 1; inRun = true }
+      continue
+    }
+    inRun = false
+    if (opens(s)) { opener = s.id; break }
+  }
+  return `${lane.epoch}:${opener || `s${(lane.segs[at] as Seg).id}`}:${runs}`
+}
+
 function stageRows(lane: Lane, from = 0, to = lane.segs.length): ReactElement[] {
   const rows: ReactElement[] = []
   let lastAt = 0
@@ -1901,9 +1923,13 @@ function stageRows(lane: Lane, from = 0, to = lane.segs.length): ReactElement[] 
        after its files opens a second card below them. */
     const blocks: ReactNode[] = []
     let card: ReactNode[] | null = null
-    let cardKey = ''
+    const anchor = cardAnchor(lane, i)
+    let cardSeq = 0
     const flush = (): void => {
-      if (card && card.length) blocks.push(<div className="msg ai" key={cardKey}>{card}</div>)
+      if (card && card.length) {
+        blocks.push(<div className="msg ai" key={`${anchor}:c${cardSeq}`}>{card}</div>)
+        cardSeq += 1
+      }
       card = null
     }
     group.forEach((part, idx) => {
@@ -1914,7 +1940,7 @@ function stageRows(lane: Lane, from = 0, to = lane.segs.length): ReactElement[] 
         blocks.push(<SegView key={key} lane={lane} seg={part} />)
         sink = blocks
       } else {
-        if (!card) { card = []; cardKey = `${key}c` }
+        if (!card) card = []
         card.push(part.kind === 'answer'
           ? <AnswerView key={key} lane={lane} seg={part} showFoot={false} />
           : <SegView key={key} lane={lane} seg={part} />)
@@ -1931,7 +1957,7 @@ function stageRows(lane: Lane, from = 0, to = lane.segs.length): ReactElement[] 
     })
     flush()
     rows.push(
-      <div className="turn ai" key={`${lane.epoch}:${seg.id}`}>
+      <div className="turn ai" key={anchor}>
         {blocks}
         {last ? <AnswerFoot lane={lane} seg={last} /> : null}
       </div>,

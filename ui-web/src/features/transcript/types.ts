@@ -175,6 +175,10 @@ export interface StepData {
   wkOpen: boolean
   wkPinned: boolean
   merged: boolean
+  /* Drawn loose while its turn streamed, then moved into the turn's fold. The
+     move re-parents the row, so it mounts again; a row already on screen must
+     not replay the arrival animation when it does. */
+  seen?: boolean
 }
 
 export interface AskData {
@@ -217,6 +221,10 @@ export interface AnswerData {
   when: string
   /* demo typing effect: characters shown so far; null once settled */
   shown: number | null
+  /* Lifted out of the streamed step when its turn lands. The text was already
+     on screen, so its new element must not play the arrival animation; a
+     replayed or typed answer arrives without this marker. */
+  promoted?: boolean
 }
 
 export interface NoteData {
