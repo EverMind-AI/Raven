@@ -9984,13 +9984,7 @@ async def test_a_call_with_no_verdict_is_not_called_a_failure() -> None:
     assert col.failed_call_without_answer is None
 
 
-async def test_a_session_open_behind_a_running_turn_says_busy_not_broken(tmp_path: Path) -> None:
-    """One connection carries every session of an agent, so a session open can
-    only queue behind a turn in flight. Measured 2026-09-02: opens timing out
-    behind one long watch turn were judged transport failures, and the
-    re-dispatch loop ran seven adjudication rounds against an agent working
-    correctly the whole time. Busy means wait; broken means fix -- the error
-    has to say which."""
+async def test_a_session_open_timeout_during_a_turn_reports_possible_contention(tmp_path: Path) -> None:
     from raven.acp_client.protocol import AcpBusyError, AcpTimeoutError
 
     cfg = stub_config("a")
@@ -10011,8 +10005,10 @@ async def test_a_session_open_behind_a_running_turn_says_busy_not_broken(tmp_pat
     with pytest.raises(AcpBusyError) as exc:
         await backend._open_session(_BusyClient(), cwd=str(tmp_path), skey="s", handle="w", budget=5, mcp_servers=[])
     message = str(exc.value)
-    assert "busy, not" in message and "broken" in message
-    assert "Wait for the" in message and "re-dispatching" in message.lower() or "re-dispatching" in message
+    assert "session/new timed out after 5s with a turn still pending" in message
+    assert "may be busy" in message
+    assert "Wait for the turn to end before re-dispatching" in message
+    assert "check the agent logs and connection" in message
 
 
 async def test_a_session_open_timeout_with_no_turn_in_flight_drops_the_connection(tmp_path: Path) -> None:
