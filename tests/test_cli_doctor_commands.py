@@ -1387,11 +1387,18 @@ def test_the_browser_install_fix_quotes_the_interpreter_like_the_driver(monkeypa
     on win32 the doctor hint has to double-quote it just like the driver."""
     import shlex
 
+    from raven.browser import driver as browser_driver
+
+    # Imported before the platform is patched, so the driver's module-level
+    # hints are built from the real platform in every test process.
     monkeypatch.setattr(doctor_commands.sys, "platform", "win32")
     assert doctor_commands._browser_binary_fix() == f'"{sys.executable}" -m playwright install chromium'
 
     monkeypatch.setattr(doctor_commands.sys, "platform", "linux")
     assert doctor_commands._browser_binary_fix() == f"{shlex.quote(sys.executable)} -m playwright install chromium"
+    assert doctor_commands._browser_binary_fix() == (
+        f"{browser_driver.quote_interpreter(sys.executable)} -m playwright install chromium"
+    )
 
 
 def test_doctor_names_the_browser_cache_it_found(

@@ -1127,10 +1127,10 @@ class Browser:
                 else:
                     return await self._state(error="click needs a ref or x/y", page=page)
                 landed = await self._landed(page, owner)
-                if landed is page:
-                    return await self._settled_state(page)
             except Exception as exc:
                 return await self._state(error=str(exc), page=page)
+            if landed is page:
+                return await self._settled_state(page)
         return await self._landed_state(landed)
 
     async def _landed(self, page: Any, owner: str | None) -> Any:
@@ -1177,11 +1177,11 @@ class Browser:
                     await page.keyboard.type(text)
                 if submit:
                     await page.keyboard.press("Enter")
+                if not submit:
+                    return await self._state(page=page)
+                landed = await self._landed(page, owner)
             except Exception as exc:
                 return await self._state(error=str(exc), page=page)
-            if not submit:
-                return await self._state(page=page)
-            landed = await self._landed(page, owner)
             if landed is page:
                 return await self._settled_state(page)
         return await self._landed_state(landed)
@@ -1191,9 +1191,9 @@ class Browser:
         async with _act_lock(page):
             try:
                 await page.keyboard.press(key)
+                landed = await self._landed(page, owner)
             except Exception as exc:
                 return await self._state(error=str(exc), page=page)
-            landed = await self._landed(page, owner)
             if landed is page:
                 return await self._settled_state(page)
         return await self._landed_state(landed)
