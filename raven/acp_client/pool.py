@@ -1058,6 +1058,12 @@ class AcpConnectionPool:
         dispatches, as a connection started here would be -- unless one of
         the name is already live, in which case this one serves the pick-up
         only and the second value says so.
+
+        Counted against the slot cap only after the fact: the process is
+        already running on the machine, so refusing the pick-up would leave
+        its turn unrecoverable and the process running anyway. An adopted
+        connection may therefore take the name past the cap; the next launch's
+        ``_make_room`` counts it like any other live slot.
         """
         async with self._lock_for(name):
             router = _SessionRouter(name)
