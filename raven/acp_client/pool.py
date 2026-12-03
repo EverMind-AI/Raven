@@ -116,9 +116,24 @@ def _cwd_key(cwd: str | None, *, machine: str | None = None) -> str:
     """Canonical slot key for ``cwd``.
 
     Empty and whitespace-only values collapse to ``""``. Local paths resolve to
-    an absolute, separator- and case-normalized path so ``"."``,
-    ``str(Path.cwd())``, ``C:/repo`` and ``c:\\repo\\`` share a slot. Remote
-    POSIX paths normalize separators and trailing slashes while preserving case.
+    an absolute, separator- and case-normalized path (``os.path.normcase`` is an
+    identity on POSIX, so case variants stay apart on a case-insensitive macOS
+    volume) so ``"."``, ``str(Path.cwd())``, ``C:/repo`` and ``c:\\repo\\``
+    share a slot. Remote POSIX paths normalize separators and trailing slashes
+    while preserving case.
+
+    ``machine`` selects the remote rule only and is not part of the returned
+    key: a machine change is a launch-config change that retires the process,
+    not a separate slot.
+
+    The normalization is lexical, deliberately not ``os.path.realpath``: a path
+    such as ``/tmp/link/../x`` collapses onto ``/tmp/x`` even when ``link`` is a
+    symlink and the two name different physical directories, so that pair shares
+    one slot. Resolving links would need a local filesystem lookup that a remote
+    path does not afford; resolving only local paths would make one logical
+    workspace key differently on the two sides. The opposite spelling -- a
+    symlink and its target -- only opens a second process, which is the safe
+    direction.
     """
     if cwd is None:
         return ""
@@ -645,9 +660,7 @@ class AcpConnectionPool:
             return
         with self._registry_lock:
             identities = [
-                (name, bkey, ckey, token)
-                for token in tokens
-                for name, bkey, ckey in self._loop_slots.pop(token, ())
+                (name, bkey, ckey, token) for token in tokens for name, bkey, ckey in self._loop_slots.pop(token, ())
             ]
         for identity in identities:
             _forget_identity(identity)
