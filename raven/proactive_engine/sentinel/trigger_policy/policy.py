@@ -624,24 +624,24 @@ class NudgePolicy:
     # ------------------------------------------------------------------
     # Introspection for callers (e.g., PlannerContext assembly)
 
-    @_state_locked
     def snapshot_state(self) -> dict:
         """Return current usage for Planner's nudge_policy_state field."""
         if self._store is not None:
             self._reload_from_store()
-        now = self._now_fn()
-        hour_cap = self._effective_hour_quota(now)
-        return {
-            "nudges_used_this_hour": self._count_within(now, timedelta(hours=1)),
-            "nudges_used_today": self._count_within(now, timedelta(days=1)),
-            "remaining_today": max(0, self.config.max_nudges_per_day - self._count_within(now, timedelta(days=1))),
-            "in_quiet_hours": self._in_quiet_hours(now),
-            "hour_quota_effective": hour_cap,
-            "hour_quota_multiplier": self._hour_quota_multiplier,
-            "weekend_quota_multiplier": self._weekend_quota_multiplier,
-            "is_weekend": now.weekday() >= 5,
-            "dynamic_dnd_hours": sorted(self._dynamic_dnd_hours),
-        }
+        with self._state_lock:
+            now = self._now_fn()
+            hour_cap = self._effective_hour_quota(now)
+            return {
+                "nudges_used_this_hour": self._count_within(now, timedelta(hours=1)),
+                "nudges_used_today": self._count_within(now, timedelta(days=1)),
+                "remaining_today": max(0, self.config.max_nudges_per_day - self._count_within(now, timedelta(days=1))),
+                "in_quiet_hours": self._in_quiet_hours(now),
+                "hour_quota_effective": hour_cap,
+                "hour_quota_multiplier": self._hour_quota_multiplier,
+                "weekend_quota_multiplier": self._weekend_quota_multiplier,
+                "is_weekend": now.weekday() >= 5,
+                "dynamic_dnd_hours": sorted(self._dynamic_dnd_hours),
+            }
 
     # ------------------------------------------------------------------
     # Internals

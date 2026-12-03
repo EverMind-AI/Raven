@@ -153,6 +153,53 @@ def test_policy_reload_holds_the_state_lock_while_hydrating(tmp_state_dir: Path,
     assert not reader.is_alive()
 
 
+def test_snapshot_state_does_not_hold_state_lock_during_store_load(tmp_state_dir: Path):
+    """A worker's disk read must not block the event loop's policy check."""
+    import threading
+
+    policy = NudgePolicy(_policy_cfg(), store=JsonStateStore(tmp_state_dir / "policy.json"))
+    original_load = policy._store.load
+    load_entered = threading.Event()
+    release_load = threading.Event()
+    block_next_load = True
+
+    def blocking_load():
+        nonlocal block_next_load
+        if block_next_load:
+            block_next_load = False
+            load_entered.set()
+            assert release_load.wait(timeout=5)
+        return original_load()
+
+    policy._store.load = blocking_load
+    snapshot_thread = threading.Thread(target=policy.snapshot_state)
+    snapshot_thread.start()
+    assert load_entered.wait(timeout=5)
+
+    result = []
+
+    def check_policy():
+        result.append(policy.check("nudge", "cli:x", "hello"))
+
+    check_thread = threading.Thread(target=check_policy)
+    check_started = time.perf_counter()
+    check_thread.start()
+    check_thread.join(timeout=0.1)
+    check_elapsed_ms = (time.perf_counter() - check_started) * 1000
+
+    try:
+        assert not check_thread.is_alive(), (
+            f"check waited {check_elapsed_ms:.1f}ms on the worker's store.load()"
+        )
+    finally:
+        release_load.set()
+        snapshot_thread.join(timeout=5)
+        check_thread.join(timeout=5)
+
+    assert not snapshot_thread.is_alive()
+    assert result and result[0].verdict == "allow"
+
+
 # ---------------------------------------------------------------------------
 # NudgeInjector cross-process
 
