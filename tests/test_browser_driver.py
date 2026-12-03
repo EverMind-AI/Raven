@@ -8,8 +8,12 @@ A real Chromium run belongs in tests/integration, not in the unit suite.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import shlex
+import sys
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,6 +34,15 @@ def fresh_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def _expected_playwright_hint(command: str) -> str:
+    """The hint the launch errors must close with, quoted independently of the driver."""
+    if sys.platform == "win32":
+        exe = f'"{sys.executable}"'
+    else:
+        exe = shlex.quote(sys.executable)
+    return f"{exe} -m playwright {command}"
+
+
 def test_get_browser_is_one_page_per_process() -> None:
     """The agent's tools and the panel have to reach the same page."""
     assert get_browser() is get_browser()
@@ -39,9 +52,10 @@ def test_probe_reports_a_missing_package_with_a_recovery_path(monkeypatch: pytes
     """A missing package is a sentence the user can act on, not an ImportError.
 
     No `playwright install` here: without the library that command cannot run.
-    The honest fix is reinstalling (install.sh's engines carry the library) or,
+    The honest fix is reinstalling (the installer's engines carry the library) or,
     from a source checkout, syncing the extras."""
     import builtins
+    import sys
 
     real_import = builtins.__import__
 
@@ -55,7 +69,8 @@ def test_probe_reports_a_missing_package_with_a_recovery_path(monkeypatch: pytes
     ok, why = Browser.probe()
 
     assert ok is False
-    assert "install.sh" in why
+    installer = "install.ps1" if sys.platform == "win32" else "install.sh"
+    assert installer in why
     assert "uv sync --all-extras" in why
     assert "playwright install chromium" not in why
 
@@ -325,11 +340,23 @@ async def test_driver_raises_unavailable_when_the_extra_is_missing(monkeypatch: 
         await b._ensure()
 
 
+def test_quote_interpreter_quotes_for_the_platform_it_runs_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert driver_module.quote_interpreter("C:\\tools\\python.exe") == '"C:\\tools\\python.exe"'
+    assert driver_module.quote_interpreter("C:\\Program Files\\Python312\\python.exe") == (
+        '"C:\\Program Files\\Python312\\python.exe"'
+    )
+    assert driver_module.quote_interpreter("C:\\Users\\A&B\\python.exe") == '"C:\\Users\\A&B\\python.exe"'
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert driver_module.quote_interpreter("/opt/py thon/bin/python") == "'/opt/py thon/bin/python'"
+    assert driver_module.quote_interpreter("/opt/python/bin/python") == "/opt/python/bin/python"
+
+
 async def test_launch_reports_missing_chromium_with_the_interpreter_command(monkeypatch: pytest.MonkeyPatch) -> None:
     """The binary hint names sys.executable: that venv has playwright in both a
     uv tool install and a source checkout, while `uv sync` exists only in the
     latter."""
-    import shlex
     import sys
     import types
 
@@ -350,7 +377,7 @@ async def test_launch_reports_missing_chromium_with_the_interpreter_command(monk
 
     why = str(exc.value)
     assert "Chromium is not installed where this process looks for it" in why
-    assert why.endswith(f"{shlex.quote(sys.executable)} -m playwright install chromium"), "the fix closes the line"
+    assert why.endswith(_expected_playwright_hint("install chromium")), "the fix closes the line"
     # The path Playwright searched, quoted back, and the knob that moves the
     # search: without them the message reads as "not installed" whichever of
     # the two it was, and a sandboxed HOME sends the reader to download a
@@ -487,8 +514,6 @@ async def test_a_host_missing_a_library_is_told_so_and_given_install_deps(
     reader is told what the host lacks and the command that supplies it. The
     dependency check's own text suggests `playwright install-deps`, which is
     why the not-installed reading used to claim it."""
-    import shlex
-    import sys
 
     calls: list[str] = []
     _playwright_whose_persistent_launch_fails(monkeypatch, report, calls)
@@ -498,7 +523,7 @@ async def test_a_host_missing_a_library_is_told_so_and_given_install_deps(
 
     why = str(exc.value)
     assert why.startswith(f"Chromium is installed but cannot start here: {lacks}.")
-    assert why.endswith(f"{shlex.quote(sys.executable)} -m playwright install-deps chromium")
+    assert why.endswith(_expected_playwright_hint("install-deps chromium"))
     assert "not installed" not in why
     assert "the user's step" in why, "a root install is the user's to make, not the model's"
     assert "\n" not in why, "the panel shows this in one block, where a newline collapses to a space"
@@ -592,11 +617,14 @@ async def test_the_profile_is_the_one_under_the_home_in_effect_at_launch(
     so a profile path fixed at import was the runner's own: each real-browser
     test wrote its cookies into the profile its runner browses with, and
     parallel workers opened that one directory at once."""
+    import sys
+
     calls: list[str] = []
     profiles: list[str] = []
     _playwright_whose_persistent_launch_fails(monkeypatch, _LOADER_FAILURE, calls, profiles)
     home = tmp_path / "home"
-    monkeypatch.setenv("HOME", str(home))
+    # Windows expands ~ through USERPROFILE, where HOME is not read at all.
+    monkeypatch.setenv("USERPROFILE" if sys.platform == "win32" else "HOME", str(home))
 
     with pytest.raises(BrowserUnavailableError):
         await get_browser()._ensure()
@@ -885,6 +913,42 @@ async def test_a_refused_target_never_starts_a_browser() -> None:
     assert page.acts == [], "the refusal must come before the page is touched"
 
 
+class _PoliceRoute:
+    def __init__(self, url: str, page: Any) -> None:
+        self.request = SimpleNamespace(
+            url=url,
+            is_navigation_request=lambda: True,
+            frame=SimpleNamespace(page=page),
+        )
+        self.continued = False
+        self.aborted: str | None = None
+
+    async def continue_(self) -> None:
+        self.continued = True
+
+    async def abort(self, reason: str) -> None:
+        self.aborted = reason
+
+
+async def test_a_refusal_is_reported_on_the_page_it_happened_to() -> None:
+    """Acting is per page now, so the refusal has to be too: a state read for
+    page B that carries page A's refused navigation describes a click B never
+    made, and B's own click is what the reader is looking at."""
+    b = get_browser()
+    page_a, page_b = _ActingPage("https://a.test", "A"), _ActingPage("https://b.test", "B")
+    _driving(b, [page_a, page_b], active=1)
+    route = _PoliceRoute("http://169.254.169.254/latest/meta-data/", page_a)
+
+    await b._police(route)
+
+    assert route.aborted == "blockedbyclient"
+    assert "error" not in await b._state(page=page_b), "page B must not inherit page A's refusal"
+    assert "error" not in await b.state(), "the panel's active tab is page B"
+    first = await b._state(page=page_a)
+    assert "link-local" in first["error"]
+    assert "error" not in await b._state(page=page_a), "a refusal describes one navigation, not a condition"
+
+
 async def test_history_moves_go_where_they_are_asked() -> None:
     b = get_browser()
     page = _ActingPage()
@@ -1020,7 +1084,9 @@ async def test_the_touch_stamp_is_the_readers_and_not_an_owners() -> None:
     b = get_browser()
     page = _ActingPage()
     _driving(b, [page])
-    when = time.monotonic()
+    # A Windows monotonic tick is ~15.6 ms, so a stamp taken right before an act
+    # can equal it; a second back keeps every act clearly after `when`.
+    when = time.monotonic() - 1.0
 
     await b.click(x=1, y=1, owner="run:a")
     assert b.touched_since(when) is False, "an owner's act is not the reader's hand"
@@ -1247,3 +1313,237 @@ async def test_the_url_reported_for_an_owner_is_where_its_call_lands(
     else:
         assert landed is pages[lands_on]
         assert reported == landed.url
+
+
+class _GatedPage(_ActingPage):
+    """A page whose goto holds until the test releases it."""
+
+    def __init__(self, url: str = "https://a.test", title: str = "A") -> None:
+        super().__init__(url, title)
+        self.hold = asyncio.Event()
+
+    async def goto(self, url: str, **kw: Any) -> None:
+        self.acts.append(("goto-start", url))
+        await self.hold.wait()
+        self.url = url
+        self.acts.append(("goto-end", url))
+
+
+async def _started(coro: Any) -> asyncio.Task:
+    task = asyncio.ensure_future(coro)
+    await asyncio.sleep(0.05)
+    return task
+
+
+async def test_two_owners_on_different_tabs_act_at_the_same_time() -> None:
+    """One agent's navigation must not hold another agent's click.
+
+    The act lock is the page's, not the driver's: two tabs have nothing to
+    serialize between them, and the single lock it used to be made a
+    30-second goto freeze a reader's click for the whole wait (#1393).
+    """
+    b = get_browser()
+    pA, pB = _GatedPage("https://a.test", "A"), _GatedPage("https://b.test", "B")
+    pB.hold.set()
+    _driving(b, [pA, pB])
+    b._s.owners["run:a"] = _Owner(pA, time.monotonic())
+    b._s.owners["run:b"] = _Owner(pB, time.monotonic())
+
+    first = await _started(b.goto("https://x.test/", owner="run:a"))
+    assert ("goto-start", "https://x.test/") in pA.acts, "the first act did not reach its page"
+    second = await _started(b.goto("https://y.test/", owner="run:b"))
+
+    assert second.done(), "the second tab's act waited on the first tab's hold"
+    pA.hold.set()
+    await asyncio.wait({first}, timeout=2)
+    assert first.done()
+    assert pB.acts == [("goto-start", "https://y.test/"), ("goto-end", "https://y.test/")]
+
+
+async def test_two_owners_on_one_tab_still_act_one_at_a_time() -> None:
+    """Per page is per act, not no lock: one tab is still one act at a time."""
+    b = get_browser()
+    page = _GatedPage()
+    _driving(b, [page])
+    b._s.owners["run:a"] = _Owner(page, time.monotonic())
+    b._s.owners["run:b"] = _Owner(page, time.monotonic())
+
+    first = await _started(b.goto("https://x.test/", owner="run:a"))
+    assert ("goto-start", "https://x.test/") in page.acts
+    second = await _started(b.goto("https://y.test/", owner="run:b"))
+
+    assert not second.done(), "one page is one act at a time"
+    page.hold.set()
+    await asyncio.wait({first, second}, timeout=2)
+    assert first.done() and second.done()
+    assert page.acts == [
+        ("goto-start", "https://x.test/"),
+        ("goto-end", "https://x.test/"),
+        ("goto-start", "https://y.test/"),
+        ("goto-end", "https://y.test/"),
+    ]
+
+
+class _SettleGatedPage(_ActingPage):
+    """A page whose load wait holds until the test releases it."""
+
+    def __init__(self, url: str = "https://p.test", title: str = "P") -> None:
+        super().__init__(url, title)
+        self.settle_started = asyncio.Event()
+        self.settle_hold = asyncio.Event()
+
+    async def wait_for_load_state(self, state: str, **kw: Any) -> None:
+        self.settle_started.set()
+        await self.settle_hold.wait()
+        self.acts.append(("settled", state))
+
+
+async def test_a_popup_is_settled_under_its_own_act_lock() -> None:
+    """Adoption moves the owner to the popup, so the settle that follows is an
+    act on the popup's page: it must serialize with every other act there, or
+    another agent's click runs inside the settle and the readback reports a
+    page two acts are mutating at once."""
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _SettleGatedPage()
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+    b._s.owners["run:a"] = _Owner(opener, time.monotonic())
+    b._s.owners["run:b"] = _Owner(popup, time.monotonic())
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+
+    clicked = await _started(b.click(x=1, y=1, owner="run:a"))
+    assert popup.settle_started.is_set(), "the click never settled on the popup"
+    other = await _started(b.scroll(dy=1, owner="run:b"))
+
+    assert not other.done(), "an act on the popup ran while its own settle held the lock"
+    popup.settle_hold.set()
+    await asyncio.wait({clicked, other}, timeout=2)
+    assert clicked.done() and other.done()
+
+
+async def test_a_popup_settle_does_not_hold_the_openers_lock() -> None:
+    """The opener and the popup are different pages with different locks.
+
+    Taking the popup's while the opener's is held would order the two locks
+    one way here and the other way for an act that starts on the popup, which
+    is how two tabs deadlock. So the opener's lock is released before the
+    popup's is taken, and an act on the opener can still run.
+    """
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _SettleGatedPage()
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+    b._s.owners["run:a"] = _Owner(opener, time.monotonic())
+    b._s.owners["run:c"] = _Owner(opener, time.monotonic())
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+
+    clicked = await _started(b.click(x=1, y=1, owner="run:a"))
+    assert popup.settle_started.is_set(), "the click never settled on the popup"
+    other = await _started(b.scroll(dy=1, owner="run:c"))
+
+    assert other.done(), "the opener's lock was still held while the popup settled"
+    popup.settle_hold.set()
+    await asyncio.wait({clicked}, timeout=2)
+    assert clicked.done()
+
+
+class _TornFrame:
+    """A frame whose page is already gone: reading it raises."""
+
+    @property
+    def page(self) -> Any:
+        raise RuntimeError("frame is gone")
+
+
+async def test_a_refusal_on_a_torn_down_frame_aborts_without_a_page() -> None:
+    """The refusal is still delivered when the frame cannot name its page.
+
+    The page is only where the refusal is recorded; the abort has to happen
+    either way, or a navigation to a blocked address hangs until it times out.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    route = _PoliceRoute("http://169.254.169.254/latest/meta-data/", page)
+    route.request.frame = _TornFrame()
+
+    await b._police(route)
+
+    assert route.aborted == "blockedbyclient"
+    assert "error" not in await b._state(page=page), "no page could be blamed for the refusal"
+
+
+async def test_a_settle_that_fails_reports_the_error_on_the_page() -> None:
+    """A load wait that throws is the act's error, not a silent success.
+
+    `_settled_state` is the readback every submitting act ends on; dropping its
+    exception would tell the caller the page is fine when the load never
+    finished.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+
+    async def boom(state: str, **kw: Any) -> None:
+        raise RuntimeError("load blew up")
+
+    page.wait_for_load_state = boom  # type: ignore[method-assign]
+
+    out = await b.press("Enter", owner="run:a")
+
+    assert "load blew up" in out["error"]
+    assert out["url"] == "https://a.test"
+
+
+async def test_typing_that_lands_on_a_popup_reads_the_popup() -> None:
+    """A submit that opens a popup ends on the popup, not the page it left.
+
+    `_landed` reports the owner's page after the settle; when adoption moved
+    it, the readback has to follow, or the caller is told the opener's state
+    for a page it never submitted on.
+    """
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _ActingPage("https://p.test", "P")
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+
+    out = await b.type_text("hi", submit=True, owner="run:a")
+
+    assert out["url"] == "https://p.test"
+    assert ("settled", "domcontentloaded") in popup.acts
+
+
+async def test_press_that_lands_on_a_popup_reads_the_popup() -> None:
+    """The same landing rule for a bare key press: the readback follows the
+    popup the owner was adopted to, not the page the press started on."""
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _ActingPage("https://p.test", "P")
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+
+    out = await b.press("Enter", owner="run:a")
+
+    assert out["url"] == "https://p.test"
+    assert ("settled", "domcontentloaded") in popup.acts

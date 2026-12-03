@@ -43,14 +43,15 @@ from raven.browser.policy import NavigationRefusedError, check_navigation, navig
 # tool install (the engines carry it) and a source checkout -- whereas `uv sync`
 # exists only in the checkout, so the hint names the interpreter itself.
 # shlex.quote emits POSIX quoting that cmd/PowerShell take literally, so on
-# Windows the path gets double quotes, and only when a space demands them.
-def _quote_interpreter(path: str) -> str:
+# Windows the path is always double-quoted: a file name cannot contain '"',
+# and an unquoted metacharacter like '&' would become shell syntax.
+def quote_interpreter(path: str) -> str:
     if sys.platform == "win32":
-        return f'"{path}"' if " " in path else path
+        return f'"{path}"'
     return shlex.quote(path)
 
 
-CHROMIUM_INSTALL_HINT = f"{_quote_interpreter(sys.executable)} -m playwright install chromium"
+CHROMIUM_INSTALL_HINT = f"{quote_interpreter(sys.executable)} -m playwright install chromium"
 # When the package itself is missing (the installers' bare-raven fallback
 # rung), `python -m playwright` cannot work either; point at the installer
 # this platform runs instead.
@@ -60,7 +61,7 @@ PACKAGE_INSTALL_HINT = (
 )
 # When the browser is on disk but the host lacks the system libraries it links
 # against: Playwright's own command, which installs them with apt as root.
-CHROMIUM_DEPS_HINT = f"{_quote_interpreter(sys.executable)} -m playwright install-deps chromium"
+CHROMIUM_DEPS_HINT = f"{quote_interpreter(sys.executable)} -m playwright install-deps chromium"
 
 
 def _host_library_gap(text: str) -> str | None:
@@ -147,6 +148,24 @@ class BrowserUnavailableError(RuntimeError):
 
 class BrowserBusyError(RuntimeError):
     """No tab can be given to this owner right now."""
+
+
+def _act_lock(page: Any) -> asyncio.Lock:
+    """The page's own one-act-at-a-time lock, made on first use.
+
+    Acting is serialized per page rather than per driver: two agents on two
+    tabs have nothing to serialize between them, and the single driver lock
+    let one agent's navigation hold another agent's click for its whole
+    timeout (#1393). The lock rides on the page object, so it lives exactly
+    as long as the page does: dropping an owner's binding leaves both the
+    page and its lock in place. The get-then-set runs without an await in
+    between, so callers on one loop cannot split it.
+    """
+    lock = getattr(page, "_raven_act_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        page._raven_act_lock = lock
+    return lock
 
 
 # The elements a caller can actually act on, plus the few that carry the page's
@@ -238,14 +257,9 @@ class _State:
     browser: Any = None
     context: Any = None
     page: Any = None
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     cdp: Any = None
     on_frame: Any = None
     stream_quality: int = 55
-    # Why the last navigation was refused, for the next state() to report. A
-    # click that goes nowhere with nothing said is indistinguishable from a
-    # dead link.
-    refused: str = ""
     owners: dict[str, _Owner] = field(default_factory=dict)
     adopting: set[asyncio.Task] = field(default_factory=set)
     # Pages the driver itself is creating right now (``_page_for`` / ``tab_new``).
@@ -272,7 +286,7 @@ class Browser:
         # calls close(), which swaps in a fresh state -- so a lock living there
         # would be replaced mid-launch and stop excluding anyone at exactly the
         # moment two callers are most likely to collide. Separate from
-        # `_s.lock`, which the navigation methods take after calling `_ensure`.
+        # `_act_lock(page)`, which the acting methods take after `_ensure`.
         self._launch_lock = asyncio.Lock()
 
     # ---- lifecycle ---------------------------------------------------------
@@ -457,7 +471,16 @@ class Browser:
                 pass
             return
         logger.warning("browser: refused navigation to {} ({})", request.url, reason)
-        self._s.refused = reason
+        # Per page, not per driver: an act on another tab must not read its
+        # own state back with a refusal that happened on this one. The page
+        # comes from the request's own frame, which is the only place that
+        # knows; a request whose frame cannot be read has no page to blame.
+        try:
+            page = request.frame.page
+        except Exception:  # noqa: BLE001 - a torn-down frame must not hang the page
+            page = None
+        if page is not None:
+            page._raven_refused = reason
         await route.abort("blockedbyclient")
 
     @staticmethod
@@ -859,7 +882,7 @@ class Browser:
         except NavigationRefusedError as exc:
             return await self._state(error=str(exc))
         page = await self._page_for(owner)
-        async with self._s.lock:
+        async with _act_lock(page):
             try:
                 await page.goto(target, timeout=NAV_TIMEOUT_MS, wait_until="domcontentloaded")
             except Exception as exc:
@@ -868,7 +891,7 @@ class Browser:
 
     async def go(self, direction: str, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with self._s.lock:
+        async with _act_lock(page):
             try:
                 if direction == "back":
                     await page.go_back(timeout=NAV_TIMEOUT_MS)
@@ -1040,10 +1063,12 @@ class Browser:
             "tab_count": len(self._pages()),
             "tab": self._index_of(page) if page is not None else None,
         }
-        if not error and self._s.refused:
-            # Reported once, then forgotten: a click that goes nowhere with
-            # nothing said reads as a dead link rather than a refusal.
-            error, self._s.refused = self._s.refused, ""
+        refused = getattr(page, "_raven_refused", "") if page is not None else ""
+        if not error and refused:
+            # Reported once, on the page it happened to: a click that goes
+            # nowhere with nothing said reads as a dead link rather than a
+            # refusal.
+            error, page._raven_refused = refused, ""
         if error:
             out["error"] = error
         return out
@@ -1081,7 +1106,7 @@ class Browser:
         owner: str | None = None,
     ) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with self._s.lock:
+        async with _act_lock(page):
             try:
                 if ref:
                     loc = self._locate(page, ref)
@@ -1101,31 +1126,50 @@ class Browser:
                     await page.mouse.click(x, y, button=button)
                 else:
                     return await self._state(error="click needs a ref or x/y", page=page)
-                page = await self._landed(page, owner)
+                landed = await self._landed(page, owner)
             except Exception as exc:
                 return await self._state(error=str(exc), page=page)
-        return await self._state(page=page)
+            if landed is page:
+                return await self._settled_state(page)
+        return await self._landed_state(landed)
 
     async def _landed(self, page: Any, owner: str | None) -> Any:
-        """The page an action ends on, loaded enough to read.
+        """The page an action ends on, without loading it yet.
 
-        A click that navigates needs the load to settle before the caller
-        reads the page, or it reads the old one; a click that opened a popup
-        moved its owner to the popup, and that is the page to settle and report.
+        A click that opened a popup moved its owner to the popup, and that is
+        the page to settle and report. The returned page may not be ``page``.
         """
         await self._settle()
         if owner is not None:
             rec = self._s.owners.get(owner)
             if rec is not None:
-                page = rec.page
-        await page.wait_for_load_state("domcontentloaded", timeout=ACT_TIMEOUT_MS)
+                return rec.page
         return page
+
+    async def _settled_state(self, page: Any) -> dict[str, Any]:
+        """Read the acted page back once it is loaded enough to answer.
+
+        The caller holds this page's act lock, which is why the same-page case
+        keeps the lock across the wait. A popup is a different page with its
+        own lock, and ``_landed_state`` takes that one only after this page's
+        is released: no two act locks are ever held at once, so a popup and its
+        opener cannot deadlock by taking each other's.
+        """
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=ACT_TIMEOUT_MS)
+        except Exception as exc:
+            return await self._state(error=str(exc), page=page)
+        return await self._state(page=page)
+
+    async def _landed_state(self, page: Any) -> dict[str, Any]:
+        async with _act_lock(page):
+            return await self._settled_state(page)
 
     async def type_text(
         self, text: str, ref: str | None = None, submit: bool = False, *, owner: str | None = None
     ) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with self._s.lock:
+        async with _act_lock(page):
             try:
                 if ref:
                     await self._locate(page, ref).fill(text, timeout=ACT_TIMEOUT_MS)
@@ -1133,24 +1177,30 @@ class Browser:
                     await page.keyboard.type(text)
                 if submit:
                     await page.keyboard.press("Enter")
-                    page = await self._landed(page, owner)
+                if not submit:
+                    return await self._state(page=page)
+                landed = await self._landed(page, owner)
             except Exception as exc:
                 return await self._state(error=str(exc), page=page)
-        return await self._state(page=page)
+            if landed is page:
+                return await self._settled_state(page)
+        return await self._landed_state(landed)
 
     async def press(self, key: str, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with self._s.lock:
+        async with _act_lock(page):
             try:
                 await page.keyboard.press(key)
-                page = await self._landed(page, owner)
+                landed = await self._landed(page, owner)
             except Exception as exc:
                 return await self._state(error=str(exc), page=page)
-        return await self._state(page=page)
+            if landed is page:
+                return await self._settled_state(page)
+        return await self._landed_state(landed)
 
     async def scroll(self, dx: int = 0, dy: int = 0, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with self._s.lock:
+        async with _act_lock(page):
             try:
                 await page.mouse.wheel(dx, dy)
             except Exception as exc:
