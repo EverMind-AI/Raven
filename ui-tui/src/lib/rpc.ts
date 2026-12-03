@@ -63,12 +63,7 @@ export const rpcErrorMessage = (err: unknown): string => {
   const detail = textOf(data, 'detail')
   const hint = textOf(data, 'hint')
   const base =
-    detail ||
-    (err instanceof Error && err.message
-      ? err.message
-      : typeof err === 'string' && err.trim()
-        ? err
-        : '')
+    detail || (err instanceof Error && err.message ? err.message : typeof err === 'string' && err.trim() ? err : '')
 
   if (!base) {
     return 'request failed'
