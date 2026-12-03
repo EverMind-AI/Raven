@@ -1842,6 +1842,110 @@ class TestWriteBudgetFollowsTheCaller:
         assert "()" not in formatted
 
 
+class _Wordless(Exception):
+    """An exception whose ``str()`` is empty, like a bare ``TimeoutError()``."""
+
+
+async def _log_from_recall(tmp_path: Path) -> MagicMock:
+    adapter = MagicMock()
+    adapter.search = AsyncMock(side_effect=_Wordless())
+    b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+    assert await b.recall("hello", user_id="default", top_k=5) == []
+    return b._logger.warning
+
+
+async def _log_from_store(tmp_path: Path) -> MagicMock:
+    adapter = MagicMock()
+    adapter.memorize = AsyncMock(side_effect=_Wordless())
+    b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+    assert await b.store("s", [{"role": "user", "content": "x"}]) is False
+    return b._logger.warning
+
+
+async def _log_from_recall_session(tmp_path: Path) -> MagicMock:
+    adapter = MagicMock()
+    adapter.get_session = AsyncMock(side_effect=_Wordless())
+    b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+    assert await b.recall_session("s", user_id="u") == []
+    return b._logger.warning
+
+
+async def _log_from_shutdown_flush(tmp_path: Path) -> MagicMock:
+    adapter = MagicMock()
+    adapter.memorize = AsyncMock(side_effect=_Wordless())
+    b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+    b._unflushed.add("s")
+    await b._flush_unflushed_sessions()
+    return b._logger.warning
+
+
+async def _log_from_start(tmp_path: Path) -> MagicMock:
+    b = EverosBackend(_ctx(tmp_path))
+    b._logger = MagicMock()
+    with patch("raven_everos.server.ensure_everos_server", new=AsyncMock(side_effect=_Wordless())):
+        await b.start()
+    return b._logger.error
+
+
+async def _log_from_respawn(tmp_path: Path) -> MagicMock:
+    b = EverosBackend(_ctx(tmp_path))
+    b._logger = MagicMock()
+    with (
+        patch("raven_everos.server.lock_holder", return_value=None),
+        patch("raven_everos.server.ensure_everos_server", new=AsyncMock(side_effect=_Wordless())),
+    ):
+        await b._respawn("http://localhost:18791")
+    return b._logger.warning
+
+
+async def _log_from_capability_probe(tmp_path: Path) -> MagicMock:
+    import httpx
+
+    from raven_everos import backend as mod
+
+    def _raises(_request: httpx.Request) -> httpx.Response:
+        raise _Wordless()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_raises)) as client:
+        adapter = _HttpEverosAdapter("http://m", client=client)
+        with patch.object(mod, "logger") as module_logger:
+            assert await adapter._probe_capabilities() == {}
+    return module_logger.warning
+
+
+class TestLogLinesNameTheExceptionType:
+    """An exception with no message logged through a bare ``%s`` leaves "()"
+    behind, which says something failed and nothing about what. Every site
+    that logs a caught exception goes through ``_format_exc``; one test per
+    site, because reverting any single one of them is the regression."""
+
+    @pytest.mark.parametrize(
+        "drive",
+        [
+            _log_from_recall,
+            _log_from_store,
+            _log_from_recall_session,
+            _log_from_shutdown_flush,
+            _log_from_start,
+            _log_from_respawn,
+            _log_from_capability_probe,
+        ],
+        ids=lambda drive: drive.__name__.removeprefix("_log_from_"),
+    )
+    async def test_an_empty_exception_is_logged_by_its_class_name(self, tmp_path: Path, drive) -> None:
+        log = await drive(tmp_path)
+
+        log.assert_called_once()
+        args = log.call_args.args
+        assert "_Wordless" in args[0] % args[1:]
+
+    def test_a_message_follows_the_class_name(self) -> None:
+        from raven_everos.backend import _format_exc
+
+        assert _format_exc(TimeoutError()) == "TimeoutError"
+        assert _format_exc(ValueError("bad")) == "ValueError: bad"
+
+
 class TestNotReadyStoresAllReportFalseTheSameWay:
     """The backend no longer keeps its own dropped-write count (that
     distinction -- "never configured" vs. "really failed" -- only ever
