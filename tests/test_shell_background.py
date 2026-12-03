@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -77,6 +78,34 @@ def test_status_reports_liveness_and_reap_ends_the_group(home):
 def test_an_unknown_task_is_none_not_a_traceback(home):
     assert background_exec.status("bg-nope") is None
     assert background_exec.tail("bg-nope") == ""
+
+
+def test_a_record_rewrite_is_atomic(home, monkeypatch):
+    """A reader scanning ``bg-*.json`` off the loop must never catch a record
+    half written: a rewrite goes to a temp file and is renamed into place."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    try:
+        task = background_exec.adopt("original", proc.pid, session_key="cli:c")
+        path = home / "background" / f"{task.task_id}.json"
+        changed = background_exec.BackgroundTask(
+            task.task_id, "changed", task.pid, task.log_path, task.started_at, task.session_key, task.execution_id
+        )
+        original_replace = os.replace
+
+        def interrupted_replace(src, dst):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(background_exec.os, "replace", interrupted_replace)
+        with pytest.raises(OSError):
+            background_exec._record(changed)
+        monkeypatch.setattr(background_exec.os, "replace", original_replace)
+
+        assert json.loads(path.read_text())["command"] == "original"
+        assert not list(path.parent.glob("*.tmp")), "the interrupted temp file is removed"
+        assert any(record["task_id"] == task.task_id for record in background_exec.running())
+    finally:
+        background_exec.reap(task.task_id)
+        proc.wait(timeout=5)
 
 
 async def test_reap_execution_only_stops_its_own_tasks(home):

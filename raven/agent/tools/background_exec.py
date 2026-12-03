@@ -33,6 +33,7 @@ import shlex
 import signal
 import subprocess
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -203,20 +204,25 @@ def start(
 
 
 def _record(task: BackgroundTask) -> None:
-    _meta_path(task.task_id).write_text(
-        json.dumps(
-            {
-                "task_id": task.task_id,
-                "command": task.command,
-                "pid": task.pid,
-                "log_path": task.log_path,
-                "started_at": task.started_at,
-                "session_key": task.session_key,
-                "execution_id": task.execution_id,
-            }
-        ),
-        encoding="utf-8",
+    path = _meta_path(task.task_id)
+    payload = json.dumps(
+        {
+            "task_id": task.task_id,
+            "command": task.command,
+            "pid": task.pid,
+            "log_path": task.log_path,
+            "started_at": task.started_at,
+            "session_key": task.session_key,
+            "execution_id": task.execution_id,
+        }
     )
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def adopt(
