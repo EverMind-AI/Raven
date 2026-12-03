@@ -1131,9 +1131,10 @@ def _records_of(client: Any) -> dict[str, _SessionState]:
 def _spend_slot(client: Any, session_id: str) -> tuple[tuple[str, ...] | None, str]:
     """The spend baseline's key: the pool slot the connection holds, and the session id in it.
 
-    The slot is ``AcpClient.session_identity`` (agent, binding, cwd, loop), or
-    ``None`` for an unpooled client -- that client is the slot, and the backend
-    holding this map belongs to one run.
+    The slot is ``AcpClient.session_identity`` (agent, binding, cwd, loop). An
+    unpooled client has no pool identity, so every such client served by one
+    backend shares the ``None`` prefix: the session id still separates different
+    ids, but same-id unpooled sessions share a baseline.
     """
     return getattr(client, "session_identity", None), session_id
 
