@@ -19,13 +19,14 @@ import { installWsPane } from '../../test/wsPaneHarness'
 import { markMissing as markDeliveryMissing } from '../workspace/deliveries'
 import { snapshot as deliveriesSnapshot } from '../workspace/deliveries'
 import * as mount from './mount'
+import * as source from './source'
 import * as store from './store'
 import * as tail from './tail';
 
 import type { ProseTarget } from '../../lib/prose'
 import type { SubagentRow } from '../../rpc/generated'
 import type { WorkspaceSource } from '../workspace/types'
-import type { HistoryMessage, SpawnListRow, TranscriptSource } from './types'
+import type { FoldData, HistoryMessage, SpawnListRow, TranscriptSource } from './types'
 
 /* React refuses act() outside a test runner it recognizes unless told. */
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -6265,5 +6266,67 @@ describe('transcript island, the lane window', () => {
       })
     }
     expect(asks()).toHaveLength(45)
+  })
+
+  /* A search hit in the open conversation that the last resume did not draw:
+     the message arrived after it, so the newest end is where it sits. */
+  it('sends an unrecorded hit to the newest end', () => {
+    act(() => { mount.history(turns(50)) })
+    mount.reveal(idOf(5))
+    const lane = mount.shownLane()!
+    expect(lane.winTo).not.toBe(0)
+
+    act(() => { source.revealTail() })
+
+    expect(lane.winTo).toBe(0)
+    expect(tail.isStuck()).toBe(true)
+  })
+})
+
+/* The search dialog names a stored message; the reveal opens the fold it was
+   drawn into and marks its row for the reader. */
+describe('a search hit in the drawn history', () => {
+  const hitHistory = (): void => {
+    const now = Date.now()
+    act(() => {
+      mount.history([
+        { role: 'user', text: 'the first question', timestamp: iso(now - 60_000) },
+        {
+          role: 'assistant', text: 'working on it',
+          tool_calls: [{ id: 'c1', name: 'exec', arguments: '{}' }],
+          timestamp: iso(now - 59_000),
+        },
+        { role: 'tool', tool_call_id: 'c1', name: 'exec', text: 'ok', timestamp: iso(now - 58_000) },
+        { role: 'assistant', text: 'the first answer', timestamp: iso(now - 57_000) },
+        { role: 'user', text: 'the second question', timestamp: iso(now - 56_000) },
+        { role: 'assistant', text: 'the second answer', timestamp: iso(now - 55_000) },
+      ])
+    })
+  }
+
+  it('opens the fold a hit behind the work names, and washes its row', async () => {
+    hitHistory()
+    const lane = mount.shownLane()!
+    const id = lane.hist!.get(1)
+    expect(id).toBeDefined()
+    const fold = lane.segs.find(
+      (seg): seg is FoldData => seg.kind === 'fold' && seg.steps.some((step) => step.id === id),
+    )!
+    expect(fold.open).toBe(false)
+
+    act(() => { expect(source.revealHistoryMessage(1)).toBe(true) })
+    expect(fold.open).toBe(true)
+
+    await act(async () => {
+      await new Promise<void>((done) => requestAnimationFrame(() => done()))
+    })
+    const row = document.querySelector<HTMLElement>(`[data-step="${id}"]`)
+    expect(row).not.toBeNull()
+    expect(row!.classList.contains('transcript-hit-flash')).toBe(true)
+  })
+
+  it('draws nothing for an index the history read did not record', () => {
+    hitHistory()
+    expect(source.revealHistoryMessage(999)).toBe(false)
   })
 })

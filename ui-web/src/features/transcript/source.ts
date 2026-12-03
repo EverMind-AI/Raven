@@ -21,7 +21,8 @@ import { openDeskTab, openDeskTask } from '../desk/store'
 import { draw as sessionDraw } from '../rail/store'
 import { opens } from './laneWindow'
 import { agentStage, history as drawHistory, reveal, shownLane } from './mount'
-import { toggleFold } from './store'
+import { toggleFold, windowToTail } from './store'
+import { setStuck } from './tail'
 import { bringUp } from './TurnNav'
 
 import type { SessRow } from '../rail/types'
@@ -102,6 +103,20 @@ export function revealHistoryMessage(index: number): boolean {
     window.setTimeout(() => row.classList.remove('transcript-hit-flash'), 1600)
   })
   return true
+}
+
+/* The newest end of the conversation, for a hit the history read did not draw.
+   A search hit addresses one resume payload; a message that arrived after that
+   resume (a live turn) has no recorded row, and its position is the tail. */
+export function revealTail(): void {
+  const lane = shownLane()
+  if (!lane) return
+  setStuck(true)
+  windowToTail(lane)
+  requestAnimationFrame(() => {
+    const scroll = document.getElementById('scroll')
+    if (scroll) scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' })
+  })
 }
 
 /* Opening the run's task pane on the desk. The tasks store rarely misses: a

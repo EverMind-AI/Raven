@@ -30,6 +30,28 @@ export function take(sessionId: string): JumpTarget | null {
   return target
 }
 
+/** A wire message as the correction below reads it: role plus stored stamp. */
+export interface StampedMessage {
+  role?: unknown
+  timestamp?: unknown
+}
+
+/** The row the target names in this resume payload.
+ *
+ * The scan counted messages as the transcript file stood; a dangling tool call
+ * repaired on load inserts a synthetic result row and can shift everything
+ * after it. The stored timestamp names the message the hit actually matched,
+ * so it wins when it is present and still in the list. */
+export function indexOf(messages: readonly StampedMessage[], target: JumpTarget): number {
+  if (target.at) {
+    const found = messages.findIndex(
+      (m) => !!m && m.role === target.role && String(m.timestamp ?? '') === target.at,
+    )
+    if (found >= 0) return found
+  }
+  return target.index
+}
+
 export function _resetForTests(): void {
   pending = null
 }

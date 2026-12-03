@@ -292,4 +292,17 @@ describe('the message hits', () => {
     fireEvent.compositionEnd(field())
     await waitFor(() => expect(asked).toEqual(['session.search']))
   })
+
+  it('goes to the tail when the open conversation has not drawn the hit yet', async () => {
+    /* A live turn can put a message in the transcript after the resume the
+       open lane was drawn from; the hit then names no recorded row, and the
+       newest end of the conversation is where it sits. */
+    vi.spyOn(source, 'revealHistoryMessage').mockReturnValue(false)
+    const toTail = vi.spyOn(source, 'revealTail').mockImplementation(() => {})
+    mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit()] })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+    setCurrent('a')
+    fireEvent.click(messages()[0]!)
+    expect(toTail).toHaveBeenCalledTimes(1)
+  })
 })

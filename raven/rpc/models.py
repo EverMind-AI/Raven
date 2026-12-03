@@ -2041,8 +2041,8 @@ class SessionSearchHit(_Strict):
 
 class SessionSearchResult(_Strict):
     hits: list[SessionSearchHit]
-    scanned: int = Field(..., description="How many sessions were searched.")
-    truncated: bool = Field(..., description="True when the hit cap stopped the scan before every session was read.")
+    scanned: int = Field(..., description="How many sessions were read before the scan stopped.")
+    truncated: bool = Field(..., description="True when the hit cap ended the scan; more matches may exist.")
 
 
 class SessionGetParams(_Strict):

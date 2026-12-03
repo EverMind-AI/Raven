@@ -21,7 +21,7 @@ import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'rea
 import { Icon } from '../components/Icon'
 import { composing } from '../features/composer/store'
 import * as store from '../features/rail/store'
-import { revealHistoryMessage } from '../features/transcript/source'
+import { revealHistoryMessage, revealTail } from '../features/transcript/source'
 import { t } from '../i18n/t'
 import { current as currentSession } from '../lib/session'
 import { gone, has } from '../rpc/capabilities'
@@ -204,8 +204,10 @@ export function SearchDialog(): JSX.Element {
   const openHit = (row: SessRow, hit: Hit): void => {
     if (currentSession() === row.id) {
       /* Already on screen: nothing resumes, so the jump cannot wait for a
-         `session.resume` -- reveal what the last history read recorded. */
-      revealHistoryMessage(hit.message_index)
+         `session.resume` -- reveal what the last history read recorded. A hit
+         that read did not draw arrived after it (a live turn), and its place
+         is the newest end of the conversation. */
+      if (!revealHistoryMessage(hit.message_index)) revealTail()
     } else {
       jump.want({
         sessionId: hit.session_id,

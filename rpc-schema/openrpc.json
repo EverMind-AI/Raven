@@ -113,11 +113,11 @@
             },
             "scanned": {
               "type": "integer",
-              "description": "How many sessions were searched."
+              "description": "How many sessions were read before the scan stopped."
             },
             "truncated": {
               "type": "boolean",
-              "description": "True when the hit cap stopped the scan before every session was read."
+              "description": "True when the hit cap ended the scan; more matches may exist."
             }
           }
         }
