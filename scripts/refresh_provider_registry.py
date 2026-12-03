@@ -589,6 +589,28 @@ def _write(path: Path, payload: dict[str, Any]) -> float:
     return path.stat().st_size / 1048576
 
 
+#: What a freshly built catalogue must carry before it may overwrite the shipped
+#: one. A reader that stops understanding a future schema still emits every row,
+#: only without tags or prices, and the totals stay right -- so a coverage floor
+#: is the only place that degradation shows. The shipped catalogue measures 89%
+#: tagged and 94% priced; the floors sit well below so a normal refresh passes.
+MIN_PRICED_RATIO = 0.80
+MIN_TAGGED_RATIO = 0.50
+
+
+def catalogue_coverage_error(models: list[dict[str, Any]]) -> str | None:
+    """Why the built catalogue is too thin to write, or ``None`` if it is fine."""
+    if not models:
+        return "refusing to write: the built catalogue is empty"
+    priced = sum(1 for row in models if row.get("pricing"))
+    tagged = sum(1 for row in models if row.get("capabilities"))
+    if priced < len(models) * MIN_PRICED_RATIO:
+        return f"refusing to write: only {priced}/{len(models)} models carry pricing"
+    if tagged < len(models) * MIN_TAGGED_RATIO:
+        return f"refusing to write: only {tagged}/{len(models)} models carry capabilities"
+    return None
+
+
 def main() -> int:
     print(f"resolving {REPO}@{REF} ...")
     sha = resolve_sha()
@@ -605,6 +627,9 @@ def main() -> int:
     curated = read_curated(PROVIDER_MODELS)
     rows, used = build_provider_models(providers, canonical, wanted=wanted)
     models = build_models(providers, canonical, used)
+    if error := catalogue_coverage_error(models):
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
     provider_rows = build_providers(providers, wanted=wanted)
 
     source = {"repo": REPO, "ref": ref, "sha": sha}

@@ -1,10 +1,15 @@
 """Contract tests for the bundled-catalogue refresh script.
 
 ``scripts/refresh_provider_registry.py`` turns an upstream catalogue into the
-three shipped data files. One of its behaviours is load-bearing and otherwise
-unobserved by the generated output: the ``canonical_model_id`` fallback, without
-which every reseller's copy of a model becomes its own canonical row -- 958 rows
-silently grew to 2784 the last time it was dropped, with the whole suite green.
+three shipped data files. Two of its behaviours are load-bearing and otherwise
+unobserved by the generated output:
+
+* the ``canonical_model_id`` fallback, without which every reseller's copy of a
+  model becomes its own canonical row -- 958 rows silently grew to 2784 the last
+  time it was dropped, with the whole suite still green;
+* the pre-write coverage floor, the only thing that stops a future schema the
+  flat reader no longer understands from overwriting the catalogue with rows
+  that carry no prices and no tags.
 """
 
 from __future__ import annotations
@@ -69,3 +74,50 @@ def test_canonical_model_id_folds_reseller_rows_onto_the_vendor() -> None:
     assert len(models) == 1
     assert len(rows) == 3
     assert models[0]["pricing"]["input"] == {"currency": "USD", "perMillionTokens": 5}
+
+
+def test_coverage_floor_rejects_a_catalogue_missing_prices_or_tags() -> None:
+    good = [{"id": f"m{i}", "pricing": {"input": {}}, "capabilities": ["reasoning"]} for i in range(10)]
+    assert refresh.catalogue_coverage_error(good) is None
+    assert refresh.catalogue_coverage_error([]) == "refusing to write: the built catalogue is empty"
+    assert "pricing" in (refresh.catalogue_coverage_error([{**row, "pricing": None} for row in good]) or "")
+    assert "capabilities" in (refresh.catalogue_coverage_error([{**row, "capabilities": None} for row in good]) or "")
+
+
+def test_main_refuses_to_write_a_catalogue_without_prices(monkeypatch, capsys) -> None:
+    """Zero priced rows must abort before any file is touched."""
+    providers = {
+        "anthropic": {
+            "name": "Anthropic",
+            "models": {"claude-opus-5-5": {"name": "Claude Opus 5.5"}},
+        }
+    }
+    monkeypatch.setattr(refresh, "resolve_sha", lambda: "0" * 40)
+    monkeypatch.setattr(refresh, "_fetch", lambda url: b"")
+    monkeypatch.setattr(refresh, "read_catalogue", lambda payload: (providers, {}))
+    monkeypatch.setattr(refresh, "reachable_providers", lambda catalogue: {"anthropic"})
+    monkeypatch.setattr(refresh, "read_curated", lambda path: [])
+
+    writes: list[object] = []
+
+    def fake_write(path, payload):
+        writes.append(path)
+        return 0.0
+
+    monkeypatch.setattr(refresh, "_write", fake_write)
+
+    assert refresh.main() == 1
+    assert writes == []
+    err = capsys.readouterr().err
+    assert "refusing to write" in err
+    assert "pricing" in err
+
+
+def test_the_shipped_catalogue_clears_the_coverage_floor() -> None:
+    """The floor must stay below what the bundled data actually carries.
+
+    Raised above the real coverage, every refresh would refuse to write; this
+    holds the thresholds to the data they are meant to protect.
+    """
+    models = json.loads(refresh.MODELS.read_text(encoding="utf-8"))["models"]
+    assert refresh.catalogue_coverage_error(models) is None
