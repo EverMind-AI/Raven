@@ -919,6 +919,29 @@ def test_stored_flat_key_answers_nothing_when_the_section_cannot_be_read(
     assert model_module._stored_flat_key("openrouter") == ""
 
 
+async def test_save_key_reports_a_corrupt_config_as_a_config_validation_error(fake_home: Path) -> None:
+    """A file that will not parse is its own failure, not a missing credential.
+
+    The kept-key lookup reads the config, so answering ``""`` there would turn
+    the broken file into "azure_openai requires an API key" -- a gap typing a
+    key cannot close, because the write behind it would fail on the same read.
+    Base refused the empty key before reading the file, and that refusal was a
+    ``ConfigValidationError``; reading first must not downgrade the answer to
+    the dispatcher's internal error.
+    """
+    cfg_dir = fake_home / ".raven"
+    cfg_dir.mkdir()
+    config_path = cfg_dir / "config.json"
+    broken = '{"providers": {"azure_openai": '
+    config_path.write_text(broken, encoding="utf-8")
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+
+    assert "not valid JSON" in excinfo.value.detail
+    assert config_path.read_text(encoding="utf-8") == broken
+
+
 async def test_save_key_configures_an_address_only_deployment_by_clearing_the_key(fake_home: Path) -> None:
     """An address-only local server is reached by address; a key left in the
     section from an earlier shape would go on being sent to that machine."""

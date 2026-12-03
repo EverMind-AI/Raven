@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
+from raven.config.loader import ConfigReadError
 from raven.config.update_providers import (
     _redact_headers,
     add_provider_endpoint,
@@ -632,9 +633,17 @@ def _stored_flat_key(slug: str) -> str:
     A section that carries an ``endpoints`` list is answered ``""``: its keys
     live there, the flat field is not the one requests use, and merging a
     stale one would report a gap closed that is still open.
+
+    A config file that will not parse raises ``ConfigValidationError`` rather
+    than answering ``""``: "no key stored" would blame the credential for a
+    file that cannot be read, and the caller would go on to write a config it
+    could not load. ``read_raw_or_raise`` raises ``ConfigReadError`` for
+    exactly this, and every other config handler maps it the same way.
     """
     try:
         section = get_provider_config(slug, redact_secrets=False)
+    except ConfigReadError as exc:
+        raise ConfigValidationError(str(exc), data={"slug": slug}) from exc
     except (KeyError, RuntimeError):
         return ""
     if section.get("endpoints"):
