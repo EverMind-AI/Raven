@@ -1345,7 +1345,7 @@ def test_a_junction_out_of_the_lane_is_not_counted(tmp_path, monkeypatch):
     lane = tmp_path / "lane"
     (lane / "shadow").mkdir(parents=True)
     head = "ref: refs/heads/lane\n"
-    (lane / "shadow" / "HEAD").write_text(head, encoding="utf-8")
+    (lane / "shadow" / "HEAD").write_text(head, encoding="utf-8", newline="")
 
     outside = tmp_path / "outside"
     outside.mkdir()
