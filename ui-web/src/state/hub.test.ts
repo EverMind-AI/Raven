@@ -5,9 +5,9 @@ import * as hub from './hub'
 import * as page from './page'
 
 /* The two pages the hub switches between, and the drawer a page switch closes,
-   so page.show runs against the markup it writes on. Knowledge is not one the
+   so page.show runs against the markup it writes on. Knowledge and memory are not ones the
    hub reaches, but `page.show` writes the flag on every page in the table, so
-   its section has to be here for the write to land on something. */
+   their sections have to be here for the write to land on something. */
 beforeEach(() => {
   document.body.innerHTML =
     '<div class="app"></div>' +
@@ -15,6 +15,7 @@ beforeEach(() => {
     '<section class="page" id="connectionsPage" data-open="false"><div class="work"></div></section>' +
     '<section class="page" id="skillsToolsPage" data-open="false"><div class="work"></div></section>' +
     '<section class="page" id="knowledgePage" data-open="false"><div class="work"></div></section>' +
+    '<section class="page" id="memoryPage" data-open="false"><div class="work"></div></section>' +
     '<section class="page" id="tasksBoardPage" data-open="false"><div class="work"></div></section>' +
     '<aside class="detail" id="detail" data-open="false"></aside>'
   hub._resetForTests()

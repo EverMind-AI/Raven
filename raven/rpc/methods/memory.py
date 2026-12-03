@@ -353,7 +353,7 @@ async def memory_stats(params: dict) -> dict:
         # A missing key is not an unreachable service: answer here instead of
         # sending four requests that can only come back 401, and leave the
         # section one state to draw -- its key panel.
-        note = "EverOS Cloud has no API key yet; add one in Settings > Memory."
+        note = "EverOS Cloud has no API key yet; add one on the Memory page."
     if note is not None:
         # Same shape as an unreachable server plus the one thing that shape
         # could never carry: why. Without it the page says zero and leaves the
@@ -426,7 +426,7 @@ async def memory_list(params: dict) -> dict:
             "total": 0,
             "page": 1,
             "page_size": 0,
-            "note": "EverOS Cloud has no API key yet; add one in Settings > Memory.",
+            "note": "EverOS Cloud has no API key yet; add one on the Memory page.",
         }
     page = max(1, int(params.get("page") or 1))
     page_size = min(100, max(1, int(params.get("page_size") or 20)))

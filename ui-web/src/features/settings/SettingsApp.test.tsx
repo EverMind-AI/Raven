@@ -87,11 +87,18 @@ describe('settings root', () => {
     expect([...nav].map((b) => b.textContent)).toEqual([
       'gui.settings.nav.general', 'gui.settings.nav.usage', 'gui.settings.nav.provider',
       'gui.settings.nav.model', 'gui.settings.nav.cron',
-      'gui.settings.nav.memory', 'gui.settings.nav.archive', 'gui.settings.nav.about',
+      'gui.settings.nav.archive', 'gui.settings.nav.about',
     ])
     expect(nav[0]!.getAttribute('aria-current')).toBe('true')
     expect(document.getElementById('setTitle')!.textContent).toBe('gui.settings.nav.general')
     expect(document.querySelector('.settings-panel')!.getAttribute('data-section')).toBe('general')
+  })
+
+  it('has no memory section', async () => {
+    install()
+    await mount('general')
+    expect(screen.queryByText('gui.settings.nav.memory')).toBeNull()
+    expect(store.SECTIONS as string[]).not.toContain('memory')
   })
 
   it('a nav pick switches the section, the title and the current mark', async () => {

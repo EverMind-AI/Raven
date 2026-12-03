@@ -482,13 +482,13 @@ export function installActions(): void {
   /* The bars' one verb: a view asks for its bar at the size its content has
      now, not at whatever size the last scroll left it drawn for. */
   scrollbars.onShowBar(showScrollbar)
-  /* What raises the settings dialog for the two domains that are sections of
-     it (schedules, memory). Registered here for the same reason the slot above
-     is: state/settings.ts declares it and does not import the island that
-     fills it. What arriving at one of those two sections costs, and what
-     leaving it costs, each domain registers at its own module evaluation --
-     two island stores in the page's wiring for two lines is two island graphs
-     it does not otherwise carry. */
+  /* What raises the settings dialog for the domain that is a section of it
+     (schedules). Registered here for the same reason the slot above is:
+     state/settings.ts declares it and does not import the island that fills
+     it. What arriving at that section costs, and what leaving it costs, the
+     domain registers at its own module evaluation -- an island store in the
+     page's wiring for two lines is an island graph it does not otherwise
+     carry. */
   settingsDialog.onOpen(() => { void settingsStore.open() })
   /* A different conversation is a different set of tasks: carrying them across
      would attribute one conversation's background work to another, and the

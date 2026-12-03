@@ -112,11 +112,10 @@ export function show(id: PageId | null): void {
      session behind it stops claiming one too. */
   ;(document.querySelector('.app') as HTMLElement).dataset.page = id ? 'on' : 'off'
   spend('markNav')
-  /* The shared drawer, unconditionally. It used to stay open for the one page
-     that filled it -- the memory page, which is a settings section now and has
-     its detail beside its list instead. The one page that still raises the
-     drawer raises it from a row, never from the switch, so a switch is always
-     a reader leaving whatever it was showing. */
+  /* The shared drawer, unconditionally. Every page that raises it raises it
+     from something on the page, a row or a card, never from the switch, and
+     the memory page draws its detail beside its list rather than in it, so a
+     switch is always a reader leaving whatever it was showing. */
   detail.close()
   for (const fn of [...listeners]) fn()
 }

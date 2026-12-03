@@ -76,6 +76,7 @@ const CLOSERS: Record<PageId, () => void> = {
      file that scripts/gates/import-direction.test.mjs refuses -- rightly: a
      page with nothing to tear down has no verb of its own to call. */
   knowledgePage: () => page.show(null),
+  memoryPage: () => page.show(null),
   tasksBoardPage: () => page.show(null),
 }
 

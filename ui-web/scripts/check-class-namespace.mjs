@@ -276,8 +276,10 @@ const LEGACY_LOCAL = {
      failure moved from an inline `.errline-lite` into the frame's own empty
      state. Down to 5 with the scores: the detail's meters went, and with them
      `.mmeter` and the `.meta` wrapper they were written in -- the strip that
-     replaces them carries the `mem` prefix. */
-  memory: 5,
+     replaces them carries the `mem` prefix. Down to 4 when the kind switch
+     moved into the page's banner: `.mstat` went, and the banner's counts are
+     `.memkpi`. */
+  memory: 4,
   /* `.empty` and the row's `.ct`, `.nm`, `.tick`: the picker's own list
      vocabulary, shared with the popovers beside it. */
   model: 4,

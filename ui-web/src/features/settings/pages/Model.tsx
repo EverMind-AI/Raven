@@ -6,7 +6,7 @@
    is deliberately absent (providers/CloudCard.tsx): it landed here only because
    it stood in for the three EverOS role rows the cloud hides, and standing in
    for a model row is not the same as being one. Where it belongs is the Memory
-   section's to say. */
+   page's to say. */
 import { Roles } from '../providers/Roles'
 
 import type { JSX } from 'react'
