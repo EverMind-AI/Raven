@@ -97,6 +97,34 @@ def _socket_dir_error(d: Path, exc: OSError) -> OSError:
     return OSError(f"refusing socket directory {d}: it cannot be opened")
 
 
+def _socket_dir_parent(parent: Path) -> None:
+    """Refuse a parent folder where another account could rename our folder away.
+
+    The socket folder's name carries the account id and the sub-agent is handed
+    that name, so the name has to keep naming our folder until the bridge is
+    done with it. A folder that other accounts may write allows that only when
+    it is sticky and belongs to this account or to root: a sticky folder lets
+    an account rename only what it owns, and the account that owns the folder
+    can rename anything in it.
+    """
+    try:
+        st = os.stat(parent)
+    except OSError as exc:
+        raise OSError(f"refusing socket directory {parent}: {exc.strerror or exc}") from None
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"refusing socket directory {parent}: not a directory")
+    mode = stat.S_IMODE(st.st_mode)
+    if not mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return
+    if mode & stat.S_ISVTX and st.st_uid in (os.geteuid(), 0):
+        return
+    raise OSError(
+        f"refusing socket directory {parent}: another account could rename the socket folder there, "
+        "because that folder is writable by others and is not a sticky folder this account or root owns; "
+        "point the temp directory (TMPDIR) at a folder private to this account, or at a sticky one such as /tmp"
+    )
+
+
 def _open_socket_dir(d: Path) -> int:
     """Open the socket folder as a directory, refusing a symlink and a stranger's work.
 
@@ -145,17 +173,21 @@ def _socket_dir_handle() -> tuple[Path, int | None]:
     if not hasattr(os, "geteuid"):  # pragma: no cover - Windows has no geteuid
         d.mkdir(mode=0o700, exist_ok=True)
         return d, None
+    _socket_dir_parent(d.parent)
     try:
         os.mkdir(d, 0o700)
     except FileExistsError:
         pass
     fd = _open_socket_dir(d)
-    st = os.fstat(fd)
-    if st.st_uid != os.geteuid():
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid():
+            raise OSError(f"refusing socket directory {d}: owned by uid {st.st_uid}, not by this account")
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            _tighten_socket_dir(d, fd)
+    except BaseException:
         os.close(fd)
-        raise OSError(f"refusing socket directory {d}: owned by uid {st.st_uid}, not by this account")
-    if stat.S_IMODE(st.st_mode) != 0o700:
-        _tighten_socket_dir(d, fd)
+        raise
     return d, fd
 
 
@@ -665,10 +697,12 @@ class McpEndpoints:
                 await asyncio.wait_for(_settle(endpoint, relays), timeout=_CLOSE_TIMEOUT_S)
             except asyncio.TimeoutError:
                 logger.warning("mcp endpoint: node {!r} did not settle in {}s", node_id, _CLOSE_TIMEOUT_S)
-            if endpoint.path is not None:
-                _unlink_socket(endpoint.dir_fd, endpoint.path)
-            if endpoint.dir_fd is not None:
-                os.close(endpoint.dir_fd)
+            try:
+                if endpoint.path is not None:
+                    _unlink_socket(endpoint.dir_fd, endpoint.path)
+            finally:
+                if endpoint.dir_fd is not None:
+                    os.close(endpoint.dir_fd)
 
     async def aclose(self) -> None:
         for node_id in list(self._by_node):
