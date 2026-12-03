@@ -496,7 +496,48 @@ def _build_updater(
     )
 
 
+class _StubProducer:
+    SECTION_HEADER = "## Stub"
+
+    def should_run(self, now: datetime) -> bool:
+        return True
+
+    async def compute_body(self, now: datetime) -> str:
+        return "new body"
+
+
 class TestAttentionUpdater:
+    async def test_splice_reads_and_writes_off_the_event_loop(self, store, clock, monkeypatch) -> None:
+        """The splice is a disk read plus a rewrite; neither may stall the tick."""
+        attention = store.attention_file
+        attention.parent.mkdir(parents=True, exist_ok=True)
+        attention.write_text("## Stub\n\nold body\n", encoding="utf-8")
+        loop_thread = threading.get_ident()
+        seen_threads: list[int] = []
+        original_read = Path.read_text
+        original_write = Path.write_text
+
+        def read(self, *args, **kwargs):
+            if self == attention:
+                seen_threads.append(threading.get_ident())
+            return original_read(self, *args, **kwargs)
+
+        def write(self, *args, **kwargs):
+            if self == attention:
+                seen_threads.append(threading.get_ident())
+            return original_write(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read)
+        monkeypatch.setattr(Path, "write_text", write)
+        updater = AttentionUpdater(memory_store=store, producers=[_StubProducer()], now_fn=clock)
+
+        changed = await updater.update()
+
+        assert changed == {"## Stub": True}
+        assert len(seen_threads) == 2, seen_threads
+        assert all(thread != loop_thread for thread in seen_threads), seen_threads
+        assert "new body" in original_read(attention, encoding="utf-8")
+
     def test_all_empty_no_write(
         self,
         store,

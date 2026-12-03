@@ -23,6 +23,7 @@ the others.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Callable, Iterator, Sequence
@@ -82,7 +83,7 @@ class AttentionUpdater:
                 continue
             bodies[header] = body
         # Phase 2: splice (under lock).
-        return self._splice_and_write(bodies)
+        return await asyncio.to_thread(self._splice_and_write, bodies)
 
     def _splice_and_write(self, bodies: dict[str, str]) -> dict[str, bool]:
         if not bodies:

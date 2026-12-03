@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -27,6 +28,16 @@ from raven.acp.updates import UpdateTranslator
 from raven.config.schema import AcpConfig
 from raven.rpc.dispatcher import Dispatcher
 from tests.acp_schema import validate_def, validate_outbound
+
+
+def _patch_running(monkeypatch, running):
+    """Serve a synchronous ``running`` fake through the async scan the hold awaits."""
+    from raven.agent.tools import background_exec
+
+    async def live_records(session_key=None, **kwargs):
+        return running(session_key, **kwargs)
+
+    monkeypatch.setattr(background_exec, "live_records", live_records)
 
 
 class _Stack:
@@ -2754,7 +2765,6 @@ class TestSteer:
 
     async def test_report_request_is_bound_to_a_held_prompt(self, rig, monkeypatch):
         from raven.agent import turn_report
-        from raven.agent.tools import background_exec
 
         await rig.handshake()
         sid = await rig.new_session()
@@ -2781,7 +2791,7 @@ class TestSteer:
                 rig.translator.settle_turn(sid, "end_turn")
             return accepted
 
-        monkeypatch.setattr(background_exec, "running", running)
+        _patch_running(monkeypatch, running)
         monkeypatch.setattr(rig.methods, "_send_bound_turn", send)
         task = asyncio.create_task(
             rig.call(
@@ -3080,8 +3090,6 @@ async def test_the_closing_turn_runs_after_background_work(rig, monkeypatch):
     """A held prompt must end by itself: nothing else runs a turn there."""
     from types import SimpleNamespace
 
-    from raven.agent.tools import background_exec
-
     snapshots = iter(
         [
             [{"task_id": "bg-1", "command": "make all", "log_path": "/tmp/bg-1.log"}],
@@ -3089,7 +3097,7 @@ async def test_the_closing_turn_runs_after_background_work(rig, monkeypatch):
             [],
         ]
     )
-    monkeypatch.setattr(background_exec, "running", lambda session_key=None: next(snapshots, []))
+    _patch_running(monkeypatch, lambda session_key=None: next(snapshots, []))
 
     monkeypatch.setattr("raven.acp.methods.BACKGROUND_POLL_S", 0)
     session = SimpleNamespace(session_id="s1", session_key="cli:c")
@@ -3103,6 +3111,34 @@ async def test_the_closing_turn_runs_after_background_work(rig, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_background_poll_scan_runs_off_the_event_loop(rig, monkeypatch):
+    """A stalled record scan during the hold must not freeze the loop the turn
+    runs on. This is the same failure the producer reads were moved for."""
+    from types import SimpleNamespace
+
+    from raven.agent.tools import background_exec
+
+    loop_thread = threading.get_ident()
+    scan_threads: list[int] = []
+    task = {"task_id": "bg-1", "command": "make all", "log_path": "/tmp/bg-1.log"}
+
+    def scan(session_key, execution_id):
+        scan_threads.append(threading.get_ident())
+        return [task] if len(scan_threads) == 1 else []
+
+    monkeypatch.setattr(background_exec, "_read_records", scan)
+    monkeypatch.setitem(background_exec._PROCS, "bg-1", SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr("raven.acp.methods.BACKGROUND_POLL_S", 0)
+    session = SimpleNamespace(session_id="s1", session_key="cli:c")
+
+    await rig.methods._resume_after_background(session, {"background": True, "untilMs": None})
+
+    assert scan_threads, "the hold polled the registry"
+    assert all(thread != loop_thread for thread in scan_threads), scan_threads
+    assert "bg-1" in rig.stack.params_for("turn.send")["content"]
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_hold_reaps_what_it_was_waiting_on(rig, monkeypatch):
     """Cancelling the prompt must not leave the command running unseen."""
     from types import SimpleNamespace
@@ -3110,14 +3146,12 @@ async def test_a_cancelled_hold_reaps_what_it_was_waiting_on(rig, monkeypatch):
     from raven.agent.tools import background_exec
 
     reaped: list[str] = []
-    monkeypatch.setattr(
-        background_exec,
-        "running",
-        lambda session_key=None: [{"task_id": "bg-9", "command": "sleep 99", "log_path": "/tmp/l"}],
+    _patch_running(
+        monkeypatch, lambda session_key=None: [{"task_id": "bg-9", "command": "sleep 99", "log_path": "/tmp/l"}]
     )
-    monkeypatch.setattr(background_exec, "reap", lambda task_id: reaped.append(task_id) or True)
+    monkeypatch.setattr(background_exec, "reap", lambda task_id, **kwargs: reaped.append(task_id) or True)
 
-    rig.methods._reap_background(SimpleNamespace(session_id="s1", session_key="cli:c"))
+    await rig.methods._reap_background(SimpleNamespace(session_id="s1", session_key="cli:c"))
     assert reaped == ["bg-9"]
 
 
@@ -3129,12 +3163,10 @@ async def test_a_hold_at_its_deadline_reaps_and_still_runs_the_closing_turn(rig,
     from raven.agent.tools import background_exec
 
     reaped: list[str] = []
-    monkeypatch.setattr(
-        background_exec,
-        "running",
-        lambda session_key=None: [{"task_id": "bg-7", "command": "long build", "log_path": "/tmp/l"}],
+    _patch_running(
+        monkeypatch, lambda session_key=None: [{"task_id": "bg-7", "command": "long build", "log_path": "/tmp/l"}]
     )
-    monkeypatch.setattr(background_exec, "reap", lambda task_id: reaped.append(task_id) or True)
+    monkeypatch.setattr(background_exec, "reap", lambda task_id, **kwargs: reaped.append(task_id) or True)
     monkeypatch.setattr("raven.acp.methods.BACKGROUND_POLL_S", 0)
     session = SimpleNamespace(session_id="s1", session_key="cli:c")
 
@@ -3155,12 +3187,10 @@ async def test_the_deadline_text_names_the_windows_leftover(rig, monkeypatch):
 
     from raven.agent.tools import background_exec
 
-    monkeypatch.setattr(
-        background_exec,
-        "running",
-        lambda session_key=None: [{"task_id": "bg-7", "command": "long build", "log_path": "/tmp/l"}],
+    _patch_running(
+        monkeypatch, lambda session_key=None: [{"task_id": "bg-7", "command": "long build", "log_path": "/tmp/l"}]
     )
-    monkeypatch.setattr(background_exec, "reap", lambda task_id: True)
+    monkeypatch.setattr(background_exec, "reap", lambda task_id, **kwargs: True)
     monkeypatch.setattr("raven.acp.methods.BACKGROUND_POLL_S", 0)
     monkeypatch.setattr("raven.acp.methods.os", SimpleNamespace(name="nt"))
     session = SimpleNamespace(session_id="s1", session_key="cli:c")
@@ -3185,7 +3215,7 @@ async def test_a_scoped_hold_resolves_if_command_cleanup_fails(rig, monkeypatch)
         assert session_key == sid and execution_id == "current"
         raise TimeoutError
 
-    monkeypatch.setattr(background_exec, "running", lambda **_kwargs: [{"task_id": "bg-1"}])
+    _patch_running(monkeypatch, lambda session_key=None, **_kwargs: [{"task_id": "bg-1"}])
     monkeypatch.setattr(background_exec, "reap_execution", unable_to_reap)
     ending = rig.translator.begin_turn(sid)
     await rig.methods._resume_after_background(
@@ -3201,9 +3231,7 @@ async def test_a_closing_turn_that_fails_is_logged_not_raised(rig, monkeypatch):
     """The watcher runs detached; an exception there would be swallowed anyway."""
     from types import SimpleNamespace
 
-    from raven.agent.tools import background_exec
-
-    monkeypatch.setattr(background_exec, "running", lambda session_key=None: [])
+    _patch_running(monkeypatch, lambda session_key=None: [])
     rig.stack.send_result = RuntimeError("scheduler draining")
     session = SimpleNamespace(session_id="s1", session_key="cli:c")
 
@@ -3217,10 +3245,9 @@ async def _open_background_hold(rig, monkeypatch, *, poll: float = 0):
     one onto the assistant message the turn appends -- the same record the real
     code flow writes -- rather than calling the hold helpers directly.
     """
-    from raven.agent.tools import background_exec
 
     task = {"task_id": "bg-1", "command": "make all", "log_path": "/tmp/bg-1.log"}
-    monkeypatch.setattr(background_exec, "running", lambda session_key=None: [task])
+    _patch_running(monkeypatch, lambda session_key=None: [task])
     monkeypatch.setattr("raven.acp.methods.BACKGROUND_POLL_S", poll)
 
     await rig.handshake()
@@ -3259,13 +3286,12 @@ async def _open_background_hold(rig, monkeypatch, *, poll: float = 0):
 async def test_a_prompt_held_for_background_work_runs_its_own_closing_turn(rig, monkeypatch):
     """From ``session/prompt`` through the real hold: the watcher, not a test
     calling it, starts the closing turn and that turn answers the prompt."""
-    from raven.agent.tools import background_exec
 
     task = {"task_id": "bg-1", "command": "make all", "log_path": "/tmp/bg-1.log"}
     snapshots = iter([[task], []])
     started = time.monotonic()
     prompt, session_id = await _open_background_hold(rig, monkeypatch, poll=0.05)
-    monkeypatch.setattr(background_exec, "running", lambda session_key=None: next(snapshots, []))
+    _patch_running(monkeypatch, lambda session_key=None: next(snapshots, []))
 
     sends = []
     for _ in range(200):
@@ -3300,13 +3326,11 @@ async def test_a_failed_closing_turn_still_answers_the_held_prompt(rig, monkeypa
     heartbeat, and the failure must be logged rather than swallowed."""
     from loguru import logger
 
-    from raven.agent.tools import background_exec
-
     records: list = []
     sink = logger.add(lambda message: records.append(message.record), level="ERROR")
     try:
         prompt, _ = await _open_background_hold(rig, monkeypatch)
-        monkeypatch.setattr(background_exec, "running", lambda session_key=None: [])
+        _patch_running(monkeypatch, lambda session_key=None: [])
         rig.stack.send_result = RuntimeError("scheduler draining")
         response = await asyncio.wait_for(prompt, 2)
     finally:
@@ -3331,7 +3355,7 @@ async def test_cancelling_a_background_hold_reaps_what_it_waited_on(rig, monkeyp
 
     reaped: list[str] = []
     prompt, session_id = await _open_background_hold(rig, monkeypatch)
-    monkeypatch.setattr(background_exec, "reap", lambda task_id: reaped.append(task_id) or True)
+    monkeypatch.setattr(background_exec, "reap", lambda task_id, **kwargs: reaped.append(task_id) or True)
 
     await rig.notify("session/cancel", {"sessionId": session_id})
     response = await asyncio.wait_for(prompt, 2)
@@ -3351,8 +3375,8 @@ async def test_a_hold_without_a_turn_deadline_ends_at_the_configured_cap(rig, mo
 
     reaped: list[str] = []
     task = {"task_id": "bg-5", "command": "sleep forever", "log_path": "/tmp/bg-5.log"}
-    monkeypatch.setattr(background_exec, "running", lambda session_key=None: [task])
-    monkeypatch.setattr(background_exec, "reap", lambda task_id: reaped.append(task_id) or True)
+    _patch_running(monkeypatch, lambda session_key=None: [task])
+    monkeypatch.setattr(background_exec, "reap", lambda task_id, **kwargs: reaped.append(task_id) or True)
     monkeypatch.setattr("raven.acp.methods.BACKGROUND_POLL_S", 0.02)
     rig.methods._background_hold_limit_s = 0.2
     session = SimpleNamespace(session_id="s1", session_key="cli:c")
@@ -3386,9 +3410,7 @@ async def test_a_command_that_ended_before_the_first_poll_is_still_named(rig, mo
     look must still be named, not answered with an empty "have finished"."""
     from types import SimpleNamespace
 
-    from raven.agent.tools import background_exec
-
-    monkeypatch.setattr(background_exec, "running", lambda session_key=None: [])
+    _patch_running(monkeypatch, lambda session_key=None: [])
     task = {"task_id": "bg-3", "command": "make all", "log_path": "/tmp/bg-3.log"}
     session = SimpleNamespace(session_id="s1", session_key="cli:c")
 
@@ -3413,14 +3435,12 @@ async def test_the_closing_turn_names_a_command_that_ended_while_another_ran(rig
     just because a later poll no longer lists it."""
     from types import SimpleNamespace
 
-    from raven.agent.tools import background_exec
-
     tasks = {
         "bg-1": {"task_id": "bg-1", "command": "make docs", "log_path": "/tmp/bg-1.log"},
         "bg-2": {"task_id": "bg-2", "command": "make test", "log_path": "/tmp/bg-2.log"},
     }
     snapshots = iter([[tasks[task_id] for task_id in ids] for ids in polls])
-    monkeypatch.setattr(background_exec, "running", lambda session_key=None: next(snapshots, []))
+    _patch_running(monkeypatch, lambda session_key=None: next(snapshots, []))
     monkeypatch.setattr("raven.acp.methods.BACKGROUND_POLL_S", 0)
     session = SimpleNamespace(session_id="s1", session_key="cli:c")
 
@@ -3446,8 +3466,8 @@ async def test_a_wait_limit_marks_only_the_commands_it_stopped(rig, monkeypatch)
     done = {"task_id": "bg-1", "command": "make docs", "log_path": "/tmp/bg-1.log"}
     running = {"task_id": "bg-2", "command": "make test", "log_path": "/tmp/bg-2.log"}
     reaped: list[str] = []
-    monkeypatch.setattr(background_exec, "running", lambda session_key=None: [running])
-    monkeypatch.setattr(background_exec, "reap", lambda task_id: reaped.append(task_id) or True)
+    _patch_running(monkeypatch, lambda session_key=None: [running])
+    monkeypatch.setattr(background_exec, "reap", lambda task_id, **kwargs: reaped.append(task_id) or True)
     monkeypatch.setattr("raven.acp.methods.BACKGROUND_POLL_S", 0)
     session = SimpleNamespace(session_id="s1", session_key="cli:c")
 
