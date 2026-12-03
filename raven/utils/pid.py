@@ -20,6 +20,7 @@ from typing import Any
 
 _ERROR_ACCESS_DENIED = 5
 _SYNCHRONIZE = 0x00100000
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _WAIT_TIMEOUT = 0x00000102
 
 
@@ -63,6 +64,8 @@ def _win32_api() -> tuple[Any, Callable[[], int]]:  # pragma: no cover - WinDLL 
     kernel32.OpenProcess.restype = ctypes.c_void_p
     kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, wintypes.DWORD]
     kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetProcessTimes.argtypes = [ctypes.c_void_p] * 5
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     kernel32.CloseHandle.restype = wintypes.BOOL
     return kernel32, ctypes.get_last_error
@@ -83,5 +86,49 @@ def _alive_windows(pid: int) -> bool:
         # except in one case: a process whose real exit code is 259 cannot be
         # told apart from STILL_ACTIVE.
         return kernel32.WaitForSingleObject(handle, 0) == _WAIT_TIMEOUT
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def process_start_time(pid: int) -> int | None:
+    """When ``pid`` was created, in Windows FILETIME ticks, or None where it cannot be read.
+
+    Only Windows answers: the creation time is an absolute FILETIME, so a
+    process that reuses a pid number cannot share its predecessor's value,
+    which is what lets a record tell its owner from a stranger. POSIX has its
+    own start-time readers (``/proc/<pid>/stat``); a caller that needs one on
+    either platform asks ``raven.acp_client.leftovers.process_identity``.
+    """
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    return _creation_time_windows(pid)
+
+
+def _creation_time_windows(pid: int) -> int | None:
+    """``GetProcessTimes``' creation time for ``pid``, as the FILETIME's 64 bits.
+
+    The handle asks for ``PROCESS_QUERY_LIMITED_INFORMATION`` rather than the
+    ``SYNCHRONIZE`` ``pid_alive`` uses: the times are the query right's
+    answer, and a process this account may only synchronize is one whose
+    creation time it cannot read -- None, which the caller reads as "cannot
+    compare".
+    """
+    import ctypes
+
+    kernel32, _last_error = _win32_api()
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        creation, _exit, _kernel, _user = (ctypes.c_uint64() for _ in range(4))
+        if not kernel32.GetProcessTimes(
+            handle,
+            ctypes.addressof(creation),
+            ctypes.addressof(_exit),
+            ctypes.addressof(_kernel),
+            ctypes.addressof(_user),
+        ):
+            return None
+        return int(creation.value)
     finally:
         kernel32.CloseHandle(handle)

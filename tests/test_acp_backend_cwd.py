@@ -600,6 +600,27 @@ def _dead_pid() -> int:
     return proc.pid
 
 
+def _identity(pid: int, *, start: int = 4242, boot_id: str = "boot-one", pid_ns: str = "pid:[1]") -> dict[str, Any]:
+    """A process identity the test owns.
+
+    The reader that produces one is a POSIX reader: Windows has no boot id and
+    no PID namespace to name, so a test that needs an identity builds it here
+    and hands it to the sweep."""
+    return {"pid": pid, "start": start, "boot_id": boot_id, "pid_ns": pid_ns}
+
+
+def _named_identity(monkeypatch, **fields) -> dict[str, Any]:
+    """Give the sweep an identity reader that answers with one identity.
+
+    Every pid reads as the same process with a different number, so a test can
+    say "the number was reused" by moving the start time alone."""
+    from raven.acp_client import acp_agent
+
+    identity = _identity(os.getpid(), **fields)
+    monkeypatch.setattr(acp_agent, "process_identity", lambda pid: {**identity, "pid": pid})
+    return identity
+
+
 def _product_row_command(product: str = "raven-code") -> tuple[str, Path]:
     """The real command a roster row for a built-in agent spawns, placeholders resolved.
 
@@ -719,7 +740,7 @@ def test_a_lane_its_host_is_still_using_is_never_reclaimed(tmp_path):
     assert sorted(dropped) == [f"raven-code-{i:03d}" for i in range(40)]
 
 
-def test_a_pid_another_process_was_given_does_not_pin_a_dead_lane(tmp_path):
+def test_a_pid_another_process_was_given_does_not_pin_a_dead_lane(tmp_path, monkeypatch):
     """A lane records who wrote it, not just the number.
 
     The pid is alive -- it belongs to some unrelated process now -- so the pid
@@ -728,12 +749,10 @@ def test_a_pid_another_process_was_given_does_not_pin_a_dead_lane(tmp_path):
     number carries, which is what makes it a reuse rather than an owner.
     """
     from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
-    from raven.acp_client.leftovers import process_identity
 
     root = tmp_path / "subagents"
     root.mkdir()
-    mine = process_identity(os.getpid())
-    assert mine is not None, "this test needs a system that can name a process"
+    mine = _named_identity(monkeypatch)
     reused = _lane(
         root,
         "raven-code-reused",
@@ -747,7 +766,7 @@ def test_a_pid_another_process_was_given_does_not_pin_a_dead_lane(tmp_path):
     assert not reused.exists()
 
 
-def test_a_lane_written_in_another_pid_namespace_is_never_reclaimed(tmp_path):
+def test_a_lane_written_in_another_pid_namespace_is_never_reclaimed(tmp_path, monkeypatch):
     """Pids are only comparable inside one PID namespace.
 
     A second instance sharing the data root may run in a container: its owner
@@ -756,12 +775,10 @@ def test_a_lane_written_in_another_pid_namespace_is_never_reclaimed(tmp_path):
     namespaces differ, so the answer is "cannot compare" and the lane stays.
     """
     from raven.acp_client.acp_agent import _LANE_UNOWNED_SECONDS, _prune_lanes
-    from raven.acp_client.leftovers import process_identity
 
     root = tmp_path / "subagents"
     root.mkdir()
-    mine = process_identity(os.getpid())
-    assert mine is not None, "this test needs a system that can name a process"
+    mine = _named_identity(monkeypatch)
     foreign = _lane(
         root,
         "raven-code-foreign",
@@ -775,16 +792,14 @@ def test_a_lane_written_in_another_pid_namespace_is_never_reclaimed(tmp_path):
     assert (foreign / "shadow" / "HEAD").exists()
 
 
-def test_a_lane_from_a_previous_boot_is_reclaimed(tmp_path):
+def test_a_lane_from_a_previous_boot_is_reclaimed(tmp_path, monkeypatch):
     """A record whose boot is not this one names a process that cannot exist here,
     whatever number it carries."""
     from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
-    from raven.acp_client.leftovers import process_identity
 
     root = tmp_path / "subagents"
     root.mkdir()
-    mine = process_identity(os.getpid())
-    assert mine is not None, "this test needs a system that can name a process"
+    mine = _named_identity(monkeypatch)
     gone = _lane(
         root,
         "raven-code-last-boot",
@@ -802,12 +817,10 @@ def test_a_lane_whose_owners_identity_cannot_be_read_is_not_reclaimed(tmp_path, 
     """What cannot be read is not evidence that the lane is free."""
     from raven.acp_client import acp_agent
     from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
-    from raven.acp_client.leftovers import process_identity
 
     root = tmp_path / "subagents"
     root.mkdir()
-    mine = process_identity(os.getpid())
-    assert mine is not None, "this test needs a system that can name a process"
+    mine = _named_identity(monkeypatch)
     unanswered = _lane(
         root,
         "raven-code-unreadable",
@@ -815,12 +828,11 @@ def test_a_lane_whose_owners_identity_cannot_be_read_is_not_reclaimed(tmp_path, 
         identity={**mine, "pid": os.getpid()},
     )
 
-    real = acp_agent.process_identity
     calls: list[int] = []
 
     def only_the_first_answers(pid: int):
         calls.append(pid)
-        return real(pid) if len(calls) == 1 else None
+        return {**mine, "pid": pid} if len(calls) == 1 else None
 
     monkeypatch.setattr(acp_agent, "process_identity", only_the_first_answers)
 
@@ -1020,39 +1032,41 @@ def test_an_owner_record_that_cannot_be_read_names_no_owner(tmp_path):
     assert _lane_owner(lane) is None
 
 
-def test_a_lane_owner_that_cannot_be_written_is_not_fatal(tmp_path):
+def test_a_lane_owner_that_cannot_be_written_is_not_fatal(tmp_path, monkeypatch):
     """A lane whose marker cannot be written is still a lane: the dispatch
     carries on, and the lane is reclaimed on the age rule instead."""
     from raven.acp_client.acp_agent import _write_lane_owner
 
     lane = tmp_path / "lane"
     lane.mkdir()
-    lane.chmod(0o500)
-    try:
-        _write_lane_owner(lane)
-    finally:
-        lane.chmod(0o700)
+
+    def _refuse(*args, **kwargs):
+        raise OSError("no write")
+
+    monkeypatch.setattr(Path, "write_text", _refuse)
+    _write_lane_owner(lane)
 
     assert not (lane / ".owner").exists()
 
 
-def test_a_lane_state_that_cannot_be_written_is_not_fatal(tmp_path):
+def test_a_lane_state_that_cannot_be_written_is_not_fatal(tmp_path, monkeypatch):
     """The same for the announcement record: a lane that cannot be recorded
     still opens."""
     from raven.acp_client.acp_agent import _write_lane_state
 
     root = tmp_path / "lanes-root"
     (root / ".lanes").mkdir(parents=True)
-    (root / ".lanes").chmod(0o500)
-    try:
-        _write_lane_state(root, "lane-a", {"generation": 0, "announced": True})
-    finally:
-        (root / ".lanes").chmod(0o700)
+
+    def _refuse(*args, **kwargs):
+        raise OSError("no write")
+
+    monkeypatch.setattr(Path, "write_text", _refuse)
+    _write_lane_state(root, "lane-a", {"generation": 0, "announced": True})
 
     assert not (root / ".lanes" / "lane-a.json").exists()
 
 
-def test_a_lane_record_that_cannot_be_removed_is_left_alone(tmp_path):
+def test_a_lane_record_that_cannot_be_removed_is_left_alone(tmp_path, monkeypatch):
     """A record the sweep cannot delete is kept: it is the only thing that
     remembers what the lane was."""
     from raven.acp_client.acp_agent import _prune_lane_state
@@ -1062,11 +1076,12 @@ def test_a_lane_record_that_cannot_be_removed_is_left_alone(tmp_path):
     state.mkdir(parents=True)
     record = state / "lane-a.json"
     record.write_text("{}", encoding="utf-8")
-    state.chmod(0o500)
-    try:
-        _prune_lane_state(root, time.time() + 30 * 24 * 3600)
-    finally:
-        state.chmod(0o700)
+
+    def _refuse(*args, **kwargs):
+        raise OSError("no remove")
+
+    monkeypatch.setattr(Path, "unlink", _refuse)
+    _prune_lane_state(root, time.time() + 30 * 24 * 3600)
 
     assert record.exists()
 
@@ -1079,12 +1094,10 @@ def test_a_lane_whose_owner_this_host_cannot_name_is_never_reclaimed(tmp_path, m
     by a running turn is kept rather than guessed at."""
     from raven.acp_client import acp_agent
     from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
-    from raven.acp_client.leftovers import process_identity
 
     root = tmp_path / "subagents"
     root.mkdir()
-    mine = process_identity(os.getpid())
-    assert mine is not None, "this test needs a system that can name a process"
+    mine = _named_identity(monkeypatch)
     lane = _lane(
         root,
         "raven-code-unnamed",
@@ -1098,15 +1111,13 @@ def test_a_lane_whose_owner_this_host_cannot_name_is_never_reclaimed(tmp_path, m
     assert lane.exists()
 
 
-def test_a_lane_whose_owner_has_exited_is_reclaimed(tmp_path):
+def test_a_lane_whose_owner_has_exited_is_reclaimed(tmp_path, monkeypatch):
     """The owner is gone and the record agrees: the lane is free."""
     from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
-    from raven.acp_client.leftovers import process_identity
 
     root = tmp_path / "subagents"
     root.mkdir()
-    mine = process_identity(os.getpid())
-    assert mine is not None, "this test needs a system that can name a process"
+    mine = _named_identity(monkeypatch)
     gone = _lane(
         root,
         "raven-code-exited",
@@ -1118,21 +1129,22 @@ def test_a_lane_whose_owner_has_exited_is_reclaimed(tmp_path):
     assert not gone.exists()
 
 
-def test_a_lanes_root_that_cannot_be_read_ends_the_sweep(tmp_path):
+def test_a_lanes_root_that_cannot_be_read_ends_the_sweep(tmp_path, monkeypatch):
     """A tree the sweep cannot list is a tree it leaves alone."""
     from raven.acp_client.acp_agent import _prune_lanes
 
     root = tmp_path / "subagents"
     root.mkdir()
     _lane(root, "raven-code-0", age_seconds=30 * 24 * 3600)
-    root.chmod(0o300)
-    try:
-        assert _prune_lanes(root, current=root / "raven-code-current") == []
-    finally:
-        root.chmod(0o700)
+
+    def _refuse(*args, **kwargs):
+        raise OSError("no read")
+
+    monkeypatch.setattr(Path, "iterdir", _refuse)
+    assert _prune_lanes(root, current=root / "raven-code-current") == []
 
 
-def test_a_lane_whose_bytes_cannot_be_counted_is_not_counted(tmp_path):
+def test_a_lane_whose_bytes_cannot_be_counted_is_not_counted(tmp_path, monkeypatch):
     """A directory the sweep cannot walk contributes nothing to the size bound
     rather than ending the sweep."""
     from raven.acp_client.acp_agent import _lane_bytes
@@ -1140,11 +1152,12 @@ def test_a_lane_whose_bytes_cannot_be_counted_is_not_counted(tmp_path):
     lane = tmp_path / "lane"
     (lane / "shadow").mkdir(parents=True)
     (lane / "shadow" / "HEAD").write_text("ref: refs/heads/lane\n", encoding="utf-8")
-    (lane / "shadow").chmod(0o000)
-    try:
-        assert _lane_bytes(lane) == 0
-    finally:
-        (lane / "shadow").chmod(0o700)
+
+    def _refuse(*args, **kwargs):
+        raise OSError("no walk")
+
+    monkeypatch.setattr(os, "scandir", _refuse)
+    assert _lane_bytes(lane) == 0
 
 
 def test_a_command_that_cannot_be_parsed_falls_back_to_the_homes_config(tmp_path):
@@ -1191,20 +1204,18 @@ def test_a_lane_reclaimed_long_after_it_was_announced_is_announced_again(tmp_pat
     kept -- and the reader was told the files it wrote were still there, on a
     directory that holds nothing."""
     from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
-    from raven.acp_client.leftovers import process_identity
 
     home = tmp_path / "home"
     data_root = home / ".raven"
     data_root.mkdir(parents=True)
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
     point_home(monkeypatch, home)
+    mine = _named_identity(monkeypatch)
 
     lane = _settle(home, handle="task-a")
     record = lane.parent / ".lanes" / f"{lane.name}.json"
     assert record.exists(), "the first dispatch announces the lane"
 
-    mine = process_identity(os.getpid())
-    assert mine is not None, "this test needs a system that can name a process"
     (lane / ".owner").write_text(json.dumps({**mine, "pid": _dead_pid()}) + "\n", encoding="utf-8")
     stamp = time.time() - (_LANE_QUIET_SECONDS + 600)
     os.utime(lane, (stamp, stamp))
@@ -1221,18 +1232,31 @@ def test_a_lane_reclaimed_long_after_it_was_announced_is_announced_again(tmp_pat
     assert again.reset is True, "the lane was reclaimed, so it starts empty"
 
 
-def test_a_lane_record_that_cannot_be_read_is_skipped(tmp_path):
-    """A record the sweep cannot stat is skipped, not guessed at."""
+def test_a_lane_record_that_cannot_be_read_is_skipped(tmp_path, monkeypatch):
+    """A record the sweep cannot stat is skipped, not guessed at.
+
+    Windows will not make a symlink without a privilege the test does not have,
+    so the unreadable record is made by refusing the stat instead."""
     from raven.acp_client.acp_agent import _prune_lane_state
 
     root = tmp_path / "root"
     state = root / ".lanes"
     state.mkdir(parents=True)
-    (state / "lane-a.json").symlink_to(tmp_path / "gone.json")
+    record = state / "lane-a.json"
+    record.write_text("{}", encoding="utf-8")
+
+    real_stat = Path.stat
+
+    def _refuse(self, *args, **kwargs):
+        if self.name == "lane-a.json":
+            raise OSError("cannot stat")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", _refuse)
 
     _prune_lane_state(root, time.time() + 30 * 24 * 3600)
 
-    assert (state / "lane-a.json").is_symlink()
+    assert os.path.exists(record)
 
 
 def test_a_lane_file_that_vanishes_is_not_counted(tmp_path, monkeypatch):
@@ -1263,3 +1287,48 @@ def test_a_lane_file_that_vanishes_is_not_counted(tmp_path, monkeypatch):
     )
 
     assert acp_agent._lane_bytes(lane) == 0
+
+
+def test_a_lane_held_by_a_bare_pid_of_a_live_process_is_never_reclaimed(tmp_path):
+    """The bare pid is the record an earlier version wrote.
+
+    It carries no start time to compare, so the pid probe stands in for it: a
+    lane held by a process that is running stays, and one whose process has
+    exited goes once it has been quiet long enough. Windows records the same
+    way when it cannot name a process, so the fallback is worth its own test."""
+    from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
+
+    root = tmp_path / "subagents"
+    root.mkdir()
+    live = _lane(root, "raven-code-bare-live", age_seconds=_LANE_QUIET_SECONDS + 600, owner=os.getpid())
+    dead = _lane(root, "raven-code-bare-dead", age_seconds=_LANE_QUIET_SECONDS + 600, owner=_dead_pid())
+
+    dropped = _prune_lanes(root, current=root / "raven-code-current")
+
+    assert dropped == ["raven-code-bare-dead"]
+    assert live.exists(), "the host named by the lane is alive, so the lane is in use"
+
+
+def test_a_windows_lane_owner_whose_number_was_reused_is_reclaimed(tmp_path, monkeypatch):
+    """Windows recycles pid numbers, so the number alone cannot say whether the
+    process behind it wrote the lane.
+
+    The creation time is what does: it is absolute, so a lane written by the
+    process that used to hold the number reads as dead once the number belongs
+    to somebody else."""
+    from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
+
+    root = tmp_path / "subagents"
+    root.mkdir()
+    mine = _named_identity(monkeypatch, boot_id="windows", pid_ns="windows")
+    reused = _lane(
+        root,
+        "raven-code-windows-reused",
+        age_seconds=_LANE_QUIET_SECONDS + 600,
+        identity={**mine, "start": int(mine["start"]) - 1},
+    )
+
+    dropped = _prune_lanes(root, current=root / "raven-code-current")
+
+    assert dropped == ["raven-code-windows-reused"]
+    assert not reused.exists()
