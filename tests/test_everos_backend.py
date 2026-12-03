@@ -2035,6 +2035,22 @@ class TestLogLinesNameTheExceptionType:
         assert _format_exc(TimeoutError()) == "TimeoutError"
         assert _format_exc(ValueError("bad")) == "ValueError: bad"
 
+    async def test_a_shutdown_store_logs_the_transport_message(self) -> None:
+        import httpx
+
+        adapter = MagicMock()
+        adapter.memorize = AsyncMock(side_effect=httpx.ReadError("transport closed"))
+        b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+        b._stopping = True
+
+        assert await b.store("s", [{"role": "user", "content": "x"}]) is False
+
+        b._logger.info.assert_called_once()
+        args = b._logger.info.call_args.args
+        assert args[0] % args[1:] == (
+            "EverosBackend.store abandoned at shutdown (ReadError: transport closed); this turn was not indexed"
+        )
+
 
 class TestNotReadyStoresAllReportFalseTheSameWay:
     """The backend no longer keeps its own dropped-write count (that

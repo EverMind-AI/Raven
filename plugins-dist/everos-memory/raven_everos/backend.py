@@ -1556,7 +1556,7 @@ class EverosBackend:
                 # against a state this process invented.
                 self._logger.info(
                     "EverosBackend.store abandoned at shutdown (%s); %s",
-                    type(e).__name__,
+                    _format_exc(e),
                     _not_indexed(len(payload)),
                 )
                 return False
