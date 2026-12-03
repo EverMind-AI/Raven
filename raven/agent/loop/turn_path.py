@@ -160,6 +160,7 @@ from raven.providers import usage_record
 from raven.providers.base import bound_llm_detail, canonical_llm_error, llm_error_summary, parse_llm_error
 from raven.providers.first_byte import first_byte_budget
 from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE, MAX_LOOP_REDIRECTS
+from raven.providers.relay import RelayFaultError
 from raven.providers.text_tool_calls import recover_text_tool_calls
 from raven.providers.tool_calls import openai_tool_call
 from raven.session.manager import BUDGET_STOP_TURN_AT, OUTPUT_LIMIT_TURN_AT, SessionWriterConflictError
@@ -1315,20 +1316,32 @@ class TurnPathMixin:
         own.
         """
         limits = self._recovery_limits
-        return await stream_llm_call(
-            self.provider,
-            messages=messages,
-            tools=tools,
-            model=model,
-            on_token_delta=on_token_delta,
-            on_reasoning_delta=on_reasoning_delta,
-            max_reconnects=self._MAX_STREAM_RECONNECTS,
-            retry_delays=tuple(limits.llm_error_retry_delays),
-            retry_after_output=bool(limits.llm_retry_after_output),
-            fallback_first=fallback_first,
-            hand_back_partial=hand_back_partial,
-            **generation,
-        )
+        try:
+            return await stream_llm_call(
+                self.provider,
+                messages=messages,
+                tools=tools,
+                model=model,
+                on_token_delta=on_token_delta,
+                on_reasoning_delta=on_reasoning_delta,
+                max_reconnects=self._MAX_STREAM_RECONNECTS,
+                retry_delays=tuple(limits.llm_error_retry_delays),
+                retry_after_output=bool(limits.llm_retry_after_output),
+                fallback_first=fallback_first,
+                hand_back_partial=hand_back_partial,
+                **generation,
+            )
+        except Exception as exc:
+            # Everything this call raises is a fault of the model call's own
+            # path -- a provider error, a timeout, a broken transport, a delta
+            # callback this turn wired, a local bug in the accumulation -- and
+            # none of it is evidence about the sandbox. The executor and the
+            # stdio servers it holds are not the suspect, so ``run_turn`` keeps
+            # them. RelayFaultError is the one exclusion: the host refused the
+            # request as malformed, a fault made on this side.
+            if not isinstance(exc, RelayFaultError):
+                exc._model_call_fault = True
+            raise
 
     async def _synthesize_final_on_exhaustion(
         self,
@@ -6064,7 +6077,13 @@ class TurnPathMixin:
                     # A turn the loop gave up on is not a crash: the executor and
                     # the servers it holds are fine, and the next turn needs them.
                     raise
-                except Exception:
+                except Exception as exc:
+                    # Marked by ``_llm_call_stream``: the failure came out of this
+                    # turn's model call, so it says nothing about the executor and
+                    # the servers it holds. Tearing them down here is what lost a
+                    # healthy stdio server until the agent restarted.
+                    if getattr(exc, "_model_call_fault", False):
+                        raise
                     # Before the executor goes: the prewarm this turn started is
                     # still running, and a stdio handshake inside it is spawned
                     # into that executor. Closing under it lands the server in

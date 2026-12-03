@@ -16,13 +16,23 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import httpx
 import pytest
 
+from raven.agent.loop.checkpoint import StagingTimeoutError
 from raven.agent.loop.main import AgentLoop
 from raven.config.schema import MCPServerConfig
+from raven.contracts.llm_provider import ProviderHTTPError
 from raven.contracts.tool import Tool
 from raven.mcp.naming import MCPToolRef
+from raven.providers import relay_wire
 from raven.providers.base import LLMProvider
+from raven.providers.call_timeout import CallTimeoutError
+from raven.providers.first_byte import FirstByteTimeoutError, StreamIdleTimeoutError
+from raven.providers.relay import RelayFaultError
+from raven.providers.relay_wire import RelayedProviderError
+from raven.spine.message import ChatType, Source
+from raven.spine.turn import Origin, TurnRequest
 from tests._notice_log import NoticeLog
 from tests._wiring import wire
 
@@ -106,9 +116,9 @@ def workspace():
         yield Path(td)
 
 
-def _loop(workspace: Path, servers: dict | None = None, **kw) -> AgentLoop:
+def _loop(workspace: Path, servers: dict | None = None, provider: LLMProvider | None = None, **kw) -> AgentLoop:
     return AgentLoop(
-        provider=_StubProvider(),
+        provider=provider or _StubProvider(),
         workspace=workspace,
         model="stub",
         mcp_servers=servers or {},
@@ -1024,6 +1034,187 @@ async def test_a_closed_executor_parks_connected_stdio_servers_in_error(workspac
     assert states["web"][0] == "connected", "an http transport does not ride the executor"
     assert not loop.tools.has("mcp_sd_search"), "the dead transport's tools are withdrawn"
     assert loop.tools.has("mcp_web_search")
+
+
+def _spies(monkeypatch, loop: AgentLoop) -> dict[str, int]:
+    """Count the cleanup calls while still running the real ones."""
+    calls = {"close": 0, "reap": 0}
+    close, reap = loop.close_executor, loop.reap_mcp_prewarm
+
+    async def spy_close():
+        calls["close"] += 1
+        await close()
+
+    async def spy_reap():
+        calls["reap"] += 1
+        await reap()
+
+    monkeypatch.setattr(loop, "close_executor", spy_close)
+    monkeypatch.setattr(loop, "reap_mcp_prewarm", spy_reap)
+    return calls
+
+
+async def _turn_raising(workspace, monkeypatch, exc: BaseException, upstream: bool = False):
+    loop = _loop(workspace)
+    with patch(_PATCH, new=_fake_connect(["search"])):
+        await loop.apply_mcp_config({"sd": MCPServerConfig(command="echo", args=["hi"])})
+
+    async def noop(*args, **kwargs) -> None:
+        return None
+
+    async def boom(*args, **kwargs):
+        if upstream:
+
+            async def fail(*args, **kwargs):
+                raise exc
+
+            with patch("raven.agent.loop.turn_path.stream_llm_call", fail):
+                return await loop._llm_call_stream([], None, "m")
+        raise exc
+
+    calls = _spies(monkeypatch, loop)
+
+    monkeypatch.setattr(loop, "_start_executor", noop)
+    monkeypatch.setattr(loop, "prewarm_mcp", lambda: None)
+    monkeypatch.setattr(loop, "_process_message", boom)
+    request = TurnRequest(Origin.USER, Source("tui", "c1", "user", ChatType.DM), "hi")
+    with pytest.raises(type(exc)):
+        await loop.run_turn(request, None, None)
+    return loop, calls
+
+
+class _RefusingStreamProvider(_StubProvider):
+    """A provider whose stream fails on the wire, as a refused call does.
+
+    Only ``chat_stream`` is scripted: ``run_turn`` attaches a delta sink by
+    default, so the turn's answering call takes the streaming path itself.
+    """
+
+    def __init__(self, exc: BaseException) -> None:
+        super().__init__()
+        self._exc = exc
+        self.stream_calls = 0
+
+    async def chat_stream(self, **kwargs):
+        self.stream_calls += 1
+        raise self._exc
+        yield  # pragma: no cover - never reached; makes this an async generator
+
+
+async def _ignore(_event) -> None:
+    return None
+
+
+def _no_mid_turn_messages() -> list:
+    return []
+
+
+async def test_a_real_turn_keeps_stdio_servers_when_the_model_stream_is_refused(workspace, monkeypatch) -> None:
+    """The dispatch itself, not a stand-in for it: ``run_turn`` reaches
+    ``provider.chat_stream`` through ``_process_message`` -> the Action role ->
+    ``_llm_call_stream`` -> ``stream_llm_call``. A call the endpoint refuses
+    propagates out of ``run_turn`` and the stdio server this turn connected
+    stays connected and callable."""
+    provider = _RefusingStreamProvider(ProviderHTTPError(401, "unauthorized"))
+    loop = _loop(workspace, provider=provider)
+    with patch(_PATCH, new=_fake_connect(["search"])):
+        await loop.apply_mcp_config({"sd": MCPServerConfig(command="echo", args=["hi"])})
+    calls = _spies(monkeypatch, loop)
+
+    request = TurnRequest(Origin.USER, Source("tui", "c1", "user", ChatType.DM), "hi")
+    with pytest.raises(ProviderHTTPError):
+        await loop.run_turn(request, _ignore, _no_mid_turn_messages)
+
+    assert provider.stream_calls == 1, "the turn must have gone out through the real streaming dispatch"
+    assert calls == {"close": 0, "reap": 0}
+    assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
+    assert loop.tools.has("mcp_sd_search")
+    assert await loop.tools.execute("mcp_sd_search", {}) == "ok"
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        StreamIdleTimeoutError(idle=180),
+        FirstByteTimeoutError(phase="open", budget=120, waited=120),
+        CallTimeoutError(budget=30),
+        TimeoutError(),
+        ProviderHTTPError(503, "upstream 503"),
+        RelayedProviderError("upstream 502"),
+        relay_wire.FrameError("relay connection closed inside a frame"),
+        httpx.ConnectError("connection reset"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_an_upstream_model_error_keeps_the_executor_and_stdio_servers(workspace, monkeypatch, exc) -> None:
+    loop, calls = await _turn_raising(workspace, monkeypatch, exc, upstream=True)
+
+    assert calls == {"close": 0, "reap": 0}
+    assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
+    assert loop.tools.has("mcp_sd_search")
+    assert await loop.tools.execute("mcp_sd_search", {}) == "ok"
+
+
+async def test_an_in_flight_stdio_handshake_survives_a_refused_model_stream(workspace, monkeypatch) -> None:
+    """The hazard the marking exists for, with a handshake actually running:
+    ``run_turn`` starts the prewarm, the model call is refused while the
+    connect is still in flight, and the turn leaves the prewarm alone. Reaping
+    it would land the server in ``error``; here it is released afterwards and
+    the connect finishes."""
+    gate = asyncio.Event()
+
+    async def slow_connect(name, cfg, registry, stack, executor=None, http_auth=None):
+        await gate.wait()
+        return await _fake_connect(["search"])(name, cfg, registry, stack, executor=executor, http_auth=http_auth)
+
+    provider = _RefusingStreamProvider(ProviderHTTPError(401, "unauthorized"))
+    server = MCPServerConfig(command="echo", args=["hi"])
+    loop = _loop(workspace, provider=provider, servers={"sd": server})
+    calls = _spies(monkeypatch, loop)
+
+    request = TurnRequest(Origin.USER, Source("tui", "c1", "user", ChatType.DM), "hi")
+    with patch(_PATCH, new=slow_connect):
+        try:
+            with pytest.raises(ProviderHTTPError):
+                await loop.run_turn(request, _ignore, _no_mid_turn_messages)
+            prewarm = loop._mcp_prewarm_task
+            assert prewarm is not None and not prewarm.done(), "the handshake must still be running"
+            assert calls == {"close": 0, "reap": 0}
+            gate.set()
+            await asyncio.wait_for(prewarm, timeout=10)
+        finally:
+            gate.set()
+
+    assert {s["name"]: s["state"] for s in loop.mcp_manager.status()}["sd"] == "connected"
+    assert loop.tools.has("mcp_sd_search")
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [RuntimeError("sandbox died"), TimeoutError("sandbox tool timed out"), StagingTimeoutError()],
+    ids=lambda error: type(error).__name__,
+)
+async def test_a_non_llm_error_still_closes_the_executor(workspace, monkeypatch, exc) -> None:
+    loop, calls = await _turn_raising(workspace, monkeypatch, exc)
+
+    assert calls == {"close": 1, "reap": 1}
+    assert not loop.tools.has("mcp_sd_search")
+
+
+async def test_a_relay_fault_from_the_model_call_still_closes_the_executor(workspace, monkeypatch) -> None:
+    loop, calls = await _turn_raising(workspace, monkeypatch, RelayFaultError("malformed"), upstream=True)
+
+    assert calls == {"close": 1, "reap": 1}
+    assert not loop.tools.has("mcp_sd_search")
+
+
+async def test_a_genuine_turn_crash_still_closes_the_executor(workspace, monkeypatch) -> None:
+    loop, calls = await _turn_raising(workspace, monkeypatch, RuntimeError("sandbox died"))
+
+    assert calls == {"close": 1, "reap": 1}
+    states = {server["name"]: (server["state"], server["error"]) for server in loop.mcp_manager.status()}
+    assert states["sd"] == ("error", "sandbox executor closed")
+    assert not loop.tools.has("mcp_sd_search")
 
 
 # ---------------------------------------------------------------------------
