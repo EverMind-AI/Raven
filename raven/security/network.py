@@ -34,6 +34,7 @@ import os
 import socket
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import TYPE_CHECKING, Protocol, TypeVar
 from urllib.parse import urljoin, urlparse
 
@@ -251,6 +252,22 @@ def resolver_timeout_reason() -> str:
     streak must not count it.
     """
     return f"Resolver timed out after {RESOLVER_TIMEOUT_SECONDS:g} s"
+
+
+def judge_under_deadline_sync(judge: Callable[..., _T], *args: object, timeout: float | None = None) -> _T | None:
+    """The synchronous counterpart of :func:`judge_under_deadline`.
+
+    For a caller already on a worker thread that cannot await: it submits to
+    the same bounded pool and gives up on the same deadline, or on *timeout*
+    when the caller keeps a tighter budget of its own. ``None`` means the
+    judgement did not answer in time, and the caller refuses.
+    """
+    limit = RESOLVER_TIMEOUT_SECONDS if timeout is None else timeout
+    call = functools.partial(contextvars.copy_context().run, judge, *args)
+    try:
+        return _resolver_pool.submit(call).result(timeout=limit)
+    except FuturesTimeoutError:
+        return None
 
 
 async def validate_url_target_async(url: str) -> tuple[bool, str, bool]:

@@ -404,11 +404,14 @@ def _page_pictures(url: str) -> tuple[Picture, ...]:
     the web through a proxy would otherwise have this check silently pass
     everything.
     """
-    from raven.security.network import validate_url_target
+    from raven.security.network import judge_under_deadline_sync, validate_url_target
 
     current, markup = url, ""
     for _ in range(MAX_HOPS + 1):
-        allowed, _why = validate_url_target(current)
+        verdict = judge_under_deadline_sync(validate_url_target, current, timeout=PAGE_TIMEOUT_S)
+        if verdict is None:
+            return ()
+        allowed, _why = verdict
         if not allowed:
             return ()
         with httpx.Client(follow_redirects=False, timeout=PAGE_TIMEOUT_S, trust_env=True) as client:

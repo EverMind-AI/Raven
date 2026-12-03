@@ -758,6 +758,21 @@ async def test_a_judge_under_the_deadline_returns_none_only_when_it_missed_it(mo
     assert net.resolver_timeout_reason() == "Resolver timed out after 0.05 s"
 
 
+def test_the_sync_runner_gives_up_at_its_deadline() -> None:
+    """The helper for a caller already on a worker thread: a verdict passes
+    through, and a miss is ``None`` on the caller's own budget."""
+
+    def slow_answer() -> tuple[bool, str]:
+        time.sleep(0.5)
+        return True, ""
+
+    assert net.judge_under_deadline_sync(lambda: (False, "refused"), timeout=1.0) == (False, "refused")
+
+    started = time.monotonic()
+    assert net.judge_under_deadline_sync(slow_answer, timeout=0.05) is None
+    assert time.monotonic() - started < 0.4, "the sync wait is bounded by the timeout, not the judge"
+
+
 async def test_the_resolver_waits_on_its_own_bounded_pool(monkeypatch) -> None:
     """A hung lookup must not spend a worker the rest of the process shares.
 
