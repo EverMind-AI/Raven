@@ -16,7 +16,7 @@ from raven.config import login_path
 from raven.config.schema import Config
 from raven.home import get_config_path, raven_home, set_config_path
 from raven.sandbox.config import RETIRED_BACKENDS, RETIRED_KEYS
-from raven.utils.atomic_io import atomic_replace, atomic_update
+from raven.utils.atomic_io import atomic_read_text, atomic_replace, atomic_update
 
 # Generation counter for the run-once config migrations below. Bump it, and add
 # the matching rule, when a migration must run exactly once per config rather
@@ -172,17 +172,32 @@ def read_raw_or_raise(path: Path) -> dict[str, Any]:
     ``{}`` and then writing was the bug that wiped a real config over a lone
     JSON syntax error (e.g. a // comment). The single read path for every
     ``update_*`` write module.
+
+    The read goes through the retrying reader, because the writers publish by
+    replacing the file: on Windows a reader that holds the old file is refused
+    with a sharing violation, and a refusal there would be a false one -- the
+    file is being published, not broken.
     """
     if not path.exists():
         return {}
     try:
-        text = path.read_text(encoding="utf-8")
+        text = atomic_read_text(path)
+        if text is None:
+            return {}  # vanished between the check and the read: absent, like above
         if not text.strip():
             return {}  # empty file: no data to lose, safe to create fresh (like absent)
         data = json.loads(text)
         # A valid-JSON non-object (null / list / scalar) is not a usable config;
         # return {} so callers get a mapping (not None) without an AttributeError.
         return data if isinstance(data, dict) else {}
+    except PermissionError as exc:
+        # The retry has already given the writer time to finish, so this is a
+        # reader that lost the race for good -- a file held open by someone
+        # else, not a file that will not parse. Saying "not valid JSON" would
+        # blame the file for the reader's timing.
+        raise ConfigReadError(
+            f"{path} could not be read ({exc}); another process holds it open. Your config was left unchanged."
+        ) from exc
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         raise ConfigReadError(
             f"{path} is not valid JSON ({exc}). Fix it first (JSON allows no comments or "

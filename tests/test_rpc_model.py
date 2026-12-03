@@ -1030,6 +1030,59 @@ async def test_save_key_maps_a_corrupt_config_on_the_key_path_too(fake_home: Pat
     assert config_path.read_text(encoding="utf-8") == broken
 
 
+async def test_save_key_reads_a_config_that_is_being_published(fake_home: Path, monkeypatch) -> None:
+    """A save is not refused because a writer is publishing the config.
+
+    The kept-key lookup reads the config off the event loop, and a config
+    that is being published is refused with a sharing violation on Windows --
+    a reader that holds the file the writer is replacing. The read goes
+    through the retrying reader, so the save goes through: the refusal was
+    the reader's timing, not the user's file.
+    """
+    _write_config(fake_home, {"providers": {"azure_openai": {"apiKey": "sk-azure-stored"}}})
+    config_path = fake_home / ".raven" / "config.json"
+
+    real_read_text = Path.read_text
+    refused = {"count": 0}
+
+    def flaky_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self == config_path and refused["count"] == 0:
+            refused["count"] += 1
+            raise PermissionError(13, "Permission denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+
+    result = await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+
+    assert refused["count"] == 1
+    assert result["provider"]["authenticated"] is True
+    section = json.loads(config_path.read_text(encoding="utf-8"))["providers"]["azure_openai"]
+    assert section["apiKey"] == "sk-azure-stored"
+    assert section["apiBase"] == "https://acme.openai.azure.com"
+
+
+async def test_save_key_names_a_held_config_for_what_it_is(fake_home: Path, monkeypatch) -> None:
+    """A file that stays unreadable is not a file that will not parse.
+
+    The retry is bounded, so a config held open for good still fails the
+    save. The refusal says the file is held rather than that its JSON is
+    wrong: the first sends the user to fix a file that is fine.
+    """
+    _write_config(fake_home, {"providers": {"azure_openai": {"apiKey": "sk-azure-stored"}}})
+
+    def denied_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "read_text", denied_read_text)
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+
+    assert "not valid JSON" not in excinfo.value.detail
+    assert "could not be read" in excinfo.value.detail
+
+
 async def test_save_key_configures_an_address_only_deployment_by_clearing_the_key(fake_home: Path) -> None:
     """An address-only local server is reached by address; a key left in the
     section from an earlier shape would go on being sent to that machine."""
