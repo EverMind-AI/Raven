@@ -109,6 +109,7 @@ async def test_get_answers_one_whole_spec(library: PlaybookStore) -> None:
     # spells it and what the typed client expects. Told apart from `[]`.
     assert "mcps" not in merge
     assert Path(got["path"]).parts[-2:] == ("competitor-scan", "playbook.md")
+    assert Path(got["path"]).is_absolute()
     METHOD_MODELS["playbooks.get"][1].model_validate({"playbook": got})
 
 
