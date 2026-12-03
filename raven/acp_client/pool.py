@@ -288,6 +288,18 @@ SessionStateForget = Callable[[tuple[str, ...]], None]
 """Drops what an agent recorded for a pool slot whose loop has gone."""
 
 _session_state_forget: SessionStateForget | None = None
+
+SessionForget = Callable[[Any, str], None]
+"""Drops what an agent recorded for one session in a pool slot.
+
+The record and the cost baseline both hang off the slot, and both are read by
+the session's next turn, so a session nobody can reach again -- its instance
+was forgotten -- has to give both back or the pool keeps growing one slot at a
+time. Registered from :mod:`raven.acp_client.acp_agent` for the same reason as
+the slot-wide forget below: the pool may not import it back.
+"""
+
+_session_forget: SessionForget | None = None
 SessionStateEmpty = Callable[[tuple[str, ...]], bool]
 """Whether an agent has no session records left for a pool slot."""
 
@@ -311,6 +323,30 @@ def set_session_state_empty(is_empty: SessionStateEmpty) -> None:
     """Take the module's answer to whether a slot still has session records."""
     global _session_state_empty
     _session_state_empty = is_empty
+
+
+def set_session_forget(forget: SessionForget) -> None:
+    """Take the module's way to drop one session's records and cost baseline."""
+    global _session_forget
+    _session_forget = forget
+
+
+def _forget_one_session(connection: _Connection, session_id: str) -> None:
+    """Release what the host recorded for one session of ``connection``'s slot.
+
+    Called when the instance holding the session is forgotten: the row is gone,
+    so nothing can resume it, and its record and cost baseline would otherwise
+    outlive every use of them. ``connection.client`` rather than the slot
+    identity because an unpooled client has no slot, and the module that owns
+    the records knows how to find them either way.
+    """
+    forget = _session_forget
+    if forget is None:
+        return
+    try:
+        forget(connection.client, session_id)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping must not fail a forget
+        logger.debug("acp agent {!r}: cannot forget session records: {}", connection.client.name, exc)
 
 
 def _session_state_is_empty(identity: tuple[str, ...]) -> bool:
@@ -1496,10 +1532,24 @@ class AcpConnectionPool:
         instead. Never launches a process: a forget with no live server has no
         channel to deliver the delete on, and starting one just to delete a
         session would be worse than the leak.
+
+        The host's own record of the session goes either way, and goes here
+        because this is the only call that says the session is unreachable: the
+        registry row is already gone, so no turn can resume it and no clear will
+        ever read its record or its cost baseline again. Left behind they keep
+        the slot's bookkeeping non-empty, which is what holds a closed slot in
+        ``_loop_slots`` for the life of the process.
         """
         connection = self._holder_of(name, session_id, asyncio.get_running_loop(), session_key)
         if connection is None:
             return False
+        try:
+            return await self._send_delete(connection, name, session_id, timeout)
+        finally:
+            _forget_one_session(connection, session_id)
+
+    async def _send_delete(self, connection: _Connection, name: str, session_id: str, timeout: float) -> bool:
+        """Deliver one ``session/delete`` to the connection that holds it."""
         if not handshake_of(connection.initialize).can_delete:
             logger.debug(
                 "acp agent {!r}: not sending session/delete for {!r}: the agent does not advertise it",
