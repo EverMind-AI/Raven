@@ -1007,6 +1007,29 @@ async def test_save_key_reports_a_corrupt_config_as_a_config_validation_error(fa
     assert config_path.read_text(encoding="utf-8") == broken
 
 
+async def test_save_key_maps_a_corrupt_config_on_the_key_path_too(fake_home: Path) -> None:
+    """One corrupt file gets one answer from both paths of this handler.
+
+    A submission that carries a key never runs the kept-key lookup, so the
+    read failure surfaces from the write instead. Left unmapped it reached the
+    dispatcher as an internal error, while the same file on the address-only
+    path was a ``ConfigValidationError`` -- two answers from one method.
+    """
+    cfg_dir = fake_home / ".raven"
+    cfg_dir.mkdir()
+    config_path = cfg_dir / "config.json"
+    broken = '{"providers": {"azure_openai": '
+    config_path.write_text(broken, encoding="utf-8")
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key(
+            {"slug": "azure_openai", "api_key": "sk-typed", "api_base": "https://acme.openai.azure.com"}
+        )
+
+    assert "not valid JSON" in excinfo.value.detail
+    assert config_path.read_text(encoding="utf-8") == broken
+
+
 async def test_save_key_configures_an_address_only_deployment_by_clearing_the_key(fake_home: Path) -> None:
     """An address-only local server is reached by address; a key left in the
     section from an earlier shape would go on being sent to that machine."""

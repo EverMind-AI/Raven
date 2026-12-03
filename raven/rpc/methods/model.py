@@ -651,7 +651,8 @@ def _stored_key(slug: str) -> str:
     than answering ``""``: "no key stored" would blame the credential for a
     file that cannot be read, and the caller would go on to write a config it
     could not load. ``read_raw_or_raise`` raises ``ConfigReadError`` for
-    exactly this, and every other config handler maps it the same way.
+    exactly this, which the save's write path maps to the same error, so one
+    corrupt file gets one answer from both paths of this handler.
     """
     try:
         section = get_provider_config(slug, redact_secrets=False)
@@ -732,6 +733,11 @@ async def model_save_key(params: dict, *, agent_loop_factory: "AgentLoopFactory 
 
     try:
         await asyncio.to_thread(set_provider_fields, parsed.slug, fields)
+    except ConfigReadError as exc:
+        # Same answer as the kept-key read above: one corrupt file must not be
+        # a validation error on the address-only path and an internal error on
+        # the path that carries a key.
+        raise ConfigValidationError(str(exc), data={"slug": parsed.slug}) from exc
     except RuntimeError as exc:
         raise NotSupportedError(str(exc), data={"slug": parsed.slug}) from exc
     except KeyError as exc:
