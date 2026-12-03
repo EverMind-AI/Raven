@@ -441,10 +441,10 @@ describe('reduced color tiers keep their curated surfaces', () => {
   })
 })
 
-describe('16-color selection', () => {
+describe('16-color selection and completion row', () => {
   // The xterm default palette — the ANSI colors a terminal starts from.
-  // A terminal may override them, but these are the numbers the selection
-  // contrast is measured against.
+  // A terminal may override them, but these are the numbers the 16-color
+  // contrasts are measured against.
   const XTERM_16 = {
     black: '#000000',
     red: '#cd0000',
@@ -519,6 +519,28 @@ describe('16-color selection', () => {
     for (const tier of [0, 2, 3] as const) {
       expect(resolveTheme('dark', tier).color.selectionFg).toBe('')
       expect(resolveTheme('light', tier).color.selectionFg).toBe('')
+    }
+  })
+
+  it('draws the current completion row at a contrast the tier can hold', async () => {
+    const { resolveTheme } = await importThemeWithCleanEnv()
+
+    for (const scheme of ['dark', 'light'] as const) {
+      const c = resolveTheme(scheme, 1).color
+
+      expect(c.completionCurrentFg).not.toBe('')
+      // Black on brightYellow = 19.6:1 against the xterm default palette.
+      expect(contrastRatio(ansiHex(c.completionCurrentFg), ansiHex(c.completionCurrentBg))).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(ansiHex(c.completionCurrentFg), ansiHex(c.completionMetaCurrentBg))).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it('leaves the higher tiers their own foreground under the completion highlight', async () => {
+    const { resolveTheme } = await importThemeWithCleanEnv()
+
+    for (const tier of [0, 2, 3] as const) {
+      expect(resolveTheme('dark', tier).color.completionCurrentFg).toBe('')
+      expect(resolveTheme('light', tier).color.completionCurrentFg).toBe('')
     }
   })
 })
@@ -660,6 +682,16 @@ describe('resolveTheme', () => {
 
     expect(resolveTheme('dark', 1).color.primary).toBe('ansi:yellowBright')
     expect(resolveTheme('dark', 1).color.accent).toBe('ansi:yellowBright')
+
+    const expected = 'ansi:yellowBright'
+    for (const scheme of ['dark', 'light'] as const) {
+      const c = resolveTheme(scheme, 1).color
+      expect([c.completionCurrentBg, c.completionMetaCurrentBg]).toEqual([expected, expected])
+      expect(c.completionCurrentBg).not.toBe(c.label)
+      expect(c.completionMetaCurrentBg).not.toBe(c.muted)
+      expect(c.completionCurrentBg).not.toBe(c.completionBg)
+      expect(c.completionMetaCurrentBg).not.toBe(c.completionMetaBg)
+    }
   })
 
   it('gives the prompt block a shade the plain transcript ground does not have', async () => {

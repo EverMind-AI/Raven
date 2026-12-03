@@ -7,11 +7,13 @@
 // `(unset)` instead of being sent through the colorizer; without that branch
 // the row advertises a swatch it cannot actually paint.
 
+import { colorize } from '@hermes/ink'
+import chalk from 'chalk'
 import { describe, expect, it } from 'vitest'
 
 import type { Theme } from '../theme.js'
 
-import { renderColorSwatches } from '../lib/printColors.js'
+import { renderColorPreview, renderColorSwatches } from '../lib/printColors.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 const roleLine = (theme: Theme, role: string) =>
@@ -42,5 +44,35 @@ describe('renderColorSwatches', () => {
 
     expect(line).toContain('████████')
     expect(line).not.toContain('(unset)')
+  })
+})
+
+describe('renderColorPreview', () => {
+  it('paints the current completion row with the current-row foreground', () => {
+    const theme: Theme = {
+      ...DEFAULT_THEME,
+      color: {
+        ...DEFAULT_THEME.color,
+        completionCurrentBg: 'ansi:yellowBright',
+        completionCurrentFg: 'ansi:black',
+        completionMetaCurrentBg: 'ansi:yellowBright'
+      }
+    }
+
+    // The assertion below compares escape codes, so pin the level chalk runs
+    // at -- without the codes it would match the plain text instead.
+    const level = chalk.level
+    chalk.level = 1
+
+    try {
+      const preview = renderColorPreview(theme, 1)
+      const row = colorize(colorize(' /model   ', 'ansi:yellowBright', 'background'), 'ansi:black', 'foreground')
+      const meta = colorize(colorize(' switch model  ', 'ansi:yellowBright', 'background'), 'ansi:black', 'foreground')
+
+      expect(preview).toContain(row)
+      expect(preview).toContain(meta)
+    } finally {
+      chalk.level = level
+    }
   })
 })

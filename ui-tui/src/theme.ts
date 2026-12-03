@@ -14,6 +14,10 @@ export interface ThemeColors {
   completionBg: string
   userBg: string
   completionCurrentBg: string
+  // The foreground the current completion row is drawn with. Empty = the row
+  // keeps the foreground it already had (`label` / `muted`); set = the row's
+  // foreground is replaced, so it can contrast the current row's background.
+  completionCurrentFg: string
   completionMetaBg: string
   completionMetaCurrentBg: string
   detailBg: string
@@ -223,6 +227,7 @@ export const DARK_THEME: Theme = {
     // the canonical dark ground, which is what an unprobed terminal gets.
     userBg: '#242424',
     completionCurrentBg: '#2a260c',
+    completionCurrentFg: '',
     completionMetaBg: '#080808',
     completionMetaCurrentBg: '#221d08',
     detailBg: '#121212',
@@ -273,6 +278,7 @@ export const LIGHT_THEME: Theme = {
     // Derivation over the canonical light ground; see the dark note above.
     userBg: '#eeeeee',
     completionCurrentBg: '#fff8e7',
+    completionCurrentFg: '',
     completionMetaBg: '#eef1f4',
     completionMetaCurrentBg: '#ffefc2',
     detailBg: '#f7f7f7',
@@ -320,6 +326,7 @@ const DARK_256_COLORS: ThemeColors = {
   completionBg: 'ansi256(16)',
   userBg: 'ansi256(235)',
   completionCurrentBg: 'ansi256(234)',
+  completionCurrentFg: '',
   completionMetaBg: 'ansi256(232)',
   completionMetaCurrentBg: 'ansi256(234)',
   detailBg: 'ansi256(234)',
@@ -355,6 +362,7 @@ const LIGHT_256_COLORS: ThemeColors = {
   completionBg: 'ansi256(231)',
   userBg: 'ansi256(254)',
   completionCurrentBg: 'ansi256(230)',
+  completionCurrentFg: '',
   completionMetaBg: 'ansi256(255)',
   completionMetaCurrentBg: 'ansi256(229)',
   label: 'ansi256(243)',
@@ -382,8 +390,9 @@ const LIGHT_256_COLORS: ThemeColors = {
 // ── Tier 1: 16-color (per design tokens, docs/tui-color-problem/tokens.md) ──
 //
 // Three caveats vs the token spec, which a single color string can't encode:
-//   - `reverse` highlights (completionCurrentBg/completionMetaCurrentBg)
-//     fall back to brightBlack — the spec's stated alternative.
+//   - completion current rows use brightYellow plus a completionCurrentFg
+//     drawn on top of it: `label`/`muted` already occupy brightBlack, and no
+//     background can carry brightBlack text at 4.5:1.
 //   - the selection is a saturated background plus a selectionFg drawn on
 //     top of it, instead of a background that merely differs from the text
 //     color. The tier has no shade between the ground and brightBlack, so a
@@ -394,9 +403,10 @@ const LIGHT_256_COLORS: ThemeColors = {
 //     color), leaving it `red` like the spec's base.
 //
 // The 16-color selection pair measures 10.6:1 (dark) and 6.7:1 (light)
-// against the xterm default palette, and black on any standard cyan
-// (#008080 and brighter) stays at 4.4:1 or better; the numbers are checked
-// by the contrast table in src/__tests__/theme.test.ts.
+// against the xterm default palette, the completion row pair (black on
+// brightYellow) measures 19.6:1 in both schemes, and black on any standard
+// cyan (#008080 and brighter) stays at 4.4:1 or better; the numbers are
+// checked by the contrast table in src/__tests__/theme.test.ts.
 
 const DARK_16_COLORS: ThemeColors = {
   detailBg: 'ansi:black',
@@ -407,9 +417,10 @@ const DARK_16_COLORS: ThemeColors = {
   muted: 'ansi:blackBright',
   completionBg: 'ansi:black',
   userBg: 'ansi:blackBright',
-  completionCurrentBg: 'ansi:blackBright',
+  completionCurrentBg: 'ansi:yellowBright',
+  completionCurrentFg: 'ansi:black',
   completionMetaBg: 'ansi:black',
-  completionMetaCurrentBg: 'ansi:blackBright',
+  completionMetaCurrentBg: 'ansi:yellowBright',
   label: 'ansi:blackBright',
   ok: 'ansi:greenBright',
   error: 'ansi:redBright',
@@ -441,9 +452,10 @@ const LIGHT_16_COLORS: ThemeColors = {
   muted: 'ansi:blackBright',
   completionBg: 'ansi:white',
   userBg: 'ansi:white',
-  completionCurrentBg: 'ansi:blackBright',
+  completionCurrentBg: 'ansi:yellowBright',
+  completionCurrentFg: 'ansi:black',
   completionMetaBg: 'ansi:white',
-  completionMetaCurrentBg: 'ansi:blackBright',
+  completionMetaCurrentBg: 'ansi:yellowBright',
   label: 'ansi:blackBright',
   ok: 'ansi:green',
   error: 'ansi:red',
@@ -860,6 +872,7 @@ function skinColors(colors: Record<string, string>): ThemeColors {
     muted,
     completionBg,
     completionCurrentBg,
+    completionCurrentFg: base.completionCurrentFg,
     completionMetaBg,
     completionMetaCurrentBg,
     userBg: c('ui_user_bg') ?? surfaces.userBg,

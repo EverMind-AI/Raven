@@ -114,14 +114,14 @@ export function renderColorPreview(theme: Theme, tier: 0 | 1 | 2 | 3): string {
   )
 
   section('Completion menu (row bg + meta column)')
-  out.push('  ' + fgbg(' /help    ', c.text, c.completionBg) + fgbg(' show commands ', c.muted, c.completionMetaBg))
+  out.push('  ' + fgbg(' /help    ', c.label, c.completionBg) + fgbg(' show commands ', c.muted, c.completionMetaBg))
   out.push(
     '  ' +
-      fgbg(' /model   ', c.text, c.completionCurrentBg) +
-      fgbg(' switch model  ', c.muted, c.completionMetaCurrentBg) +
+      fgbg(' /model   ', c.completionCurrentFg || c.label, c.completionCurrentBg) +
+      fgbg(' switch model  ', c.completionCurrentFg || c.muted, c.completionMetaCurrentBg) +
       fg('  ← current', c.muted)
   )
-  out.push('  ' + fgbg(' /clear   ', c.text, c.completionBg) + fgbg(' reset session ', c.muted, c.completionMetaBg))
+  out.push('  ' + fgbg(' /clear   ', c.label, c.completionBg) + fgbg(' reset session ', c.muted, c.completionMetaBg))
 
   section('Selection')
   out.push(
