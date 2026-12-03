@@ -131,6 +131,25 @@ def test_missing_credentials_detail_omits_terminal_command(monkeypatch: pytest.M
     assert "/model" in caught.value.data["hint"]
 
 
+def test_missing_credentials_address_detail_asks_for_the_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    from raven.providers.auth import credential_status
+    from raven.providers.errors import MissingCredentialsError
+
+    status = credential_status("azure_openai", {"api_key": "az-key"}, include_external=False)
+
+    def _boom(**kwargs):
+        raise MissingCredentialsError.from_status(status, remedy="raven provider set azure-openai --api-base <url>")
+
+    monkeypatch.setattr("raven.core.engine_stack.build_engine", _boom)
+
+    with pytest.raises(InternalError) as caught:
+        _build_agent_loop()
+
+    assert caught.value.detail == "azure_openai needs an address"
+    assert "address" in caught.value.data["hint"]
+    assert "provider key" not in caught.value.data["hint"]
+
+
 # ---------------------------------------------------------------------------
 # RpcError export sanity check
 # ---------------------------------------------------------------------------

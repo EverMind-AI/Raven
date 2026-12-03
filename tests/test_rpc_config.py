@@ -339,6 +339,23 @@ async def test_config_set_model_on_a_first_run_still_needs_the_key(fake_home: Pa
     assert "agents" not in json.loads((cfg / "config.json").read_text())
 
 
+async def test_config_set_model_on_a_first_run_points_an_address_gap_at_the_address(fake_home: Path) -> None:
+    cfg = fake_home / ".raven"
+    cfg.mkdir(exist_ok=True)
+    (cfg / "config.json").write_text(
+        json.dumps({"providers": {"azure_openai": {"apiKey": "az-key"}}}), encoding="utf-8"
+    )
+
+    with pytest.raises(ModelNotAvailableError) as caught:
+        await config_set(
+            {"key": "model", "value": "my-deployment", "provider": "azure_openai"},
+            agent_loop_factory=_first_run_factory,
+        )
+
+    assert "address" in caught.value.data["hint"]
+    assert "provider key" not in caught.value.data["hint"]
+
+
 async def test_config_set_model_on_a_first_run_takes_an_oauth_login(fake_home: Path, monkeypatch) -> None:
     """A provider logged in through OAuth writes no section, and still counts.
 
