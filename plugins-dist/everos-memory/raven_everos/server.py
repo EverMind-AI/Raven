@@ -110,10 +110,9 @@ def _speaks_our_api(base_url: str) -> bool | None:
     ``None`` when the request got no status line at all -- an
     ``httpx.TransportError``: a timeout, a refused or dropped connection, a
     protocol break. ``/health`` has just answered, so that is a server between
-    states, not an old one. Any other exception means the answer could not be
-    read -- a server-side or transport defect, such as a response body that
-    cannot be decoded -- and it propagates rather than being filed as a boot in
-    progress.
+    states, not an old one. Any other exception propagates: it is not evidence
+    that the server is booting, so filing it as a boot in progress would hide a
+    probe defect behind a notice that promises the problem will clear itself.
     """
     import httpx
 

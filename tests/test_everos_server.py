@@ -934,26 +934,25 @@ class TestEnsureEverosServer:
                 assert everos_server._speaks_our_api("http://localhost:18791") is None
 
     @pytest.mark.asyncio
-    async def test_a_probe_bug_surfaces_instead_of_reading_as_still_starting(self) -> None:
+    async def test_a_nontransport_httpx_error_surfaces_instead_of_reading_as_still_starting(self) -> None:
         """Only the transport is allowed to mean "no answer yet".
 
-        Anything else means the request got through and the answer could not be
-        read -- a body that will not decode, say. That is a server-side or
-        transport defect, not a defect in this probe, and not evidence about the
-        server's age either. It propagates rather than being filed as a boot in
-        progress, which would hide it behind a notice that promises the problem
-        will clear itself.
+        A non-transport httpx failure is not evidence about the server's age and
+        must not be filed as a boot in progress. It propagates, rather than
+        hiding behind a notice that promises the problem will clear itself.
         """
-        with patch("httpx.post", side_effect=ValueError("bad probe")):
-            with pytest.raises(ValueError, match="bad probe"):
+        import httpx
+
+        with patch("httpx.post", side_effect=httpx.InvalidURL("bad probe")):
+            with pytest.raises(httpx.InvalidURL, match="bad probe"):
                 everos_server._speaks_our_api("http://localhost:18791")
 
         with (
             patch("raven_everos.server._probe_health", return_value=True),
-            patch("httpx.post", side_effect=ValueError("bad probe")),
+            patch("httpx.post", side_effect=httpx.InvalidURL("bad probe")),
             patch("raven_everos.server._start_server_if_unlocked") as start,
         ):
-            with pytest.raises(ValueError, match="bad probe"):
+            with pytest.raises(httpx.InvalidURL, match="bad probe"):
                 await ensure_everos_server("http://localhost:18791")
         start.assert_not_called()
 
