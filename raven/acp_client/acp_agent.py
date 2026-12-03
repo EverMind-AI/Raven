@@ -32,7 +32,6 @@ import os
 import shutil
 import time
 import weakref
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -1203,6 +1202,11 @@ _LANE_QUIET_SECONDS = 6 * 3600
 # copied in. Nothing can say whether its process is running, so only a week of
 # silence makes it a candidate.
 _LANE_UNOWNED_SECONDS = 7 * 24 * 3600
+# Where a lane's own record lives: one file per lane, beside the lanes rather
+# than inside them. It outlives the lane it names on purpose -- a lane that was
+# reclaimed and is created again has to be announced as empty, and the record is
+# the only thing that remembers there was one.
+_LANE_STATE_DIR = ".lanes"
 # What a lane's owner record carries beyond the pid, where the system names it.
 # Absent from an older build's record, and from a system that cannot read them.
 _OWNER_IDENTITY_FIELDS = ("start", "boot_id", "pid_ns")
@@ -1246,6 +1250,61 @@ def _write_lane_owner(lane: Path) -> None:
         (lane / _LANE_OWNER).write_text(json.dumps(record) + "\n", encoding="utf-8")
     except OSError:
         logger.debug("acp: could not mark lane {} in use", lane, exc_info=True)
+
+
+def _lane_state_path(root: Path, name: str) -> Path:
+    return root / _LANE_STATE_DIR / f"{name}.json"
+
+
+def _lane_state(root: Path, name: str) -> dict[str, Any] | None:
+    """The record of what this lane has already been told, if there is one.
+
+    Written beside the lanes rather than inside one, because the lane is what
+    reclamation removes: a record inside it would go with the files that make a
+    recreated lane need announcing.
+    """
+    try:
+        record = json.loads(_lane_state_path(root, name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _write_lane_state(root: Path, name: str, record: dict[str, Any]) -> None:
+    """Record ``record`` for this lane, replacing any earlier one in a single step."""
+    path = _lane_state_path(root, name)
+    stamp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        os.replace(stamp, path)
+    except OSError:
+        logger.debug("acp: could not record lane state for {}", name, exc_info=True)
+
+
+def _prune_lane_state(root: Path, now: float) -> None:
+    """Forget the record of a lane that is not coming back.
+
+    A record is what lets a recreated lane say it starts empty, so it outlives
+    the lane it names -- but only for as long as an unowned lane would be kept.
+    After that the lane's conversation is gone by the same measure.
+    """
+    state = root / _LANE_STATE_DIR
+    try:
+        entries = list(state.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            age = now - entry.stat().st_mtime
+        except OSError:
+            continue
+        if age < _LANE_UNOWNED_SECONDS or (root / entry.stem).exists():
+            continue
+        try:
+            entry.unlink()
+        except OSError:
+            continue
 
 
 def _owner_state(owner: Mapping[str, Any], mine: Mapping[str, Any] | None) -> str:
@@ -1334,6 +1393,7 @@ def _prune_lanes(root: Path, *, current: Path) -> list[str]:
         shutil.rmtree(lane, ignore_errors=True)
         if not lane.exists():
             dropped.append(lane.name)
+    _prune_lane_state(root, now)
     return dropped
 
 
@@ -1513,54 +1573,56 @@ def _reachable_session_cwd(
         # No answer from the gate: the narrower test this one replaced.
         return str(workspace)
     fallback = child_home.resolve() / "tmp" / "subagents" / _fallback_scope(agent, session_key, handle)
-    lane = str(fallback)
+    root = fallback.parent
+    record = _lane_state(root, fallback.name)
+    was_announced = bool(record and record.get("announced"))
     missing = not fallback.exists()
     try:
         fallback.mkdir(parents=True, exist_ok=True)
     except OSError:
         # The handshake refuses the caller's directory with the reason.
         return str(workspace)
-    if missing and lane in _ANNOUNCED_LANES:
-        # Reclaimed since it was announced. The reader has to hear that this
-        # one starts empty, or the earlier note reads as a record of files that
-        # are no longer there.
-        _ANNOUNCED_LANES.pop(lane, None)
-        _mark_lane_reset(lane)
+    # A lane created again after a reclaim starts empty, and the reader has to
+    # hear that: the earlier note promised files that are no longer there. The
+    # record is what tells this host apart from one that has never announced
+    # the lane -- it is on disk, so a restart or a second process reads it too.
+    reset = missing and was_announced
+    announce = reset or not was_announced
+    if announce:
+        generation = int(record.get("generation", 0)) + (1 if reset else 0) if record else 0
+        _write_lane_state(
+            root, fallback.name, {"generation": generation, "announced": True, "announced_at": int(time.time())}
+        )
     _write_lane_owner(fallback)
-    if reclaimed := _prune_lanes(fallback.parent, current=fallback):
+    if reclaimed := _prune_lanes(root, current=fallback):
         logger.debug("acp: reclaimed {} finished lane(s) under tmp/subagents", len(reclaimed))
-    return str(fallback)
+    gate = "unchecked" if accepted is None else "refused"
+    return _SessionCwd(str(fallback), announce=announce, reset=reset, gate=gate)
 
 
-# Lanes already announced, so a conversation of many turns says it once. Bounded
-# because a long-lived host serves conversations it will never see again.
-_ANNOUNCED_LANES: OrderedDict[str, None] = OrderedDict()
-_ANNOUNCED_LANES_KEPT = 256
-# Lanes that were announced and then reclaimed, so their path has to be
-# announced again. Kept apart from the mapping above because that one is filled
-# when the note is written, and this has to survive from the dispatch that
-# remade the directory until the note of that turn.
-_RESET_LANES: OrderedDict[str, None] = OrderedDict()
-_RESET_LANES_KEPT = 256
+class _SessionCwd(str):
+    """The directory a session opens in, plus what the move decided about it.
 
+    A ``str``, so every caller keeps handing it to ``session/new`` unchanged,
+    and the note that explains the move reads the decision from the value it is
+    given instead of a second table keyed by lane.
+    """
 
-def _announce_lane_once(session_cwd: str) -> bool:
-    """Whether this lane's move is still to be announced; records it if so."""
-    if session_cwd in _ANNOUNCED_LANES:
-        _ANNOUNCED_LANES.move_to_end(session_cwd)
-        return False
-    _ANNOUNCED_LANES[session_cwd] = None
-    while len(_ANNOUNCED_LANES) > _ANNOUNCED_LANES_KEPT:
-        _ANNOUNCED_LANES.popitem(last=False)
-    return True
+    announce: bool
+    reset: bool
+    gate: str
 
+    def __new__(cls, value: str, *, announce: bool = True, reset: bool = False, gate: str = "refused") -> "_SessionCwd":
+        instance = super().__new__(cls, value)
+        instance.announce = announce
+        instance.reset = reset
+        instance.gate = gate
+        return instance
 
-def _mark_lane_reset(lane: str) -> None:
-    """Record that ``lane`` was recreated empty, so its note says so."""
-    _RESET_LANES[lane] = None
-    _RESET_LANES.move_to_end(lane)
-    while len(_RESET_LANES) > _RESET_LANES_KEPT:
-        _RESET_LANES.popitem(last=False)
+    def __reduce__(self):
+        # A copy or a pickle of the cwd is still a cwd: the decisions travel
+        # with it, or a reader of the copy would be told the wrong story.
+        return (type(self), (str(self),), {"announce": self.announce, "reset": self.reset, "gate": self.gate})
 
 
 def _workspace_note(workspace: str | Path, session_cwd: str, launched: Any) -> str | None:
@@ -1573,6 +1635,11 @@ def _workspace_note(workspace: str | Path, session_cwd: str, launched: Any) -> s
     it is announced again, saying that it starts empty, because the earlier
     note promised files that are no longer there.
 
+    What was decided rides on the value the dispatch got from
+    ``_reachable_session_cwd``: whether to announce at all, whether the lane
+    was reset, and what the gate answered. When the gate could not be read the
+    note says so rather than claiming a refusal that never happened.
+
     No path either. The reply is read by whoever the channel is talking to --
     a group chat, a person who is not the operator -- and ``session_cwd`` is
     inside the host's data root, whose absolute path names the operator's home
@@ -1581,20 +1648,20 @@ def _workspace_note(workspace: str | Path, session_cwd: str, launched: Any) -> s
     """
     if launched is not None or session_cwd == str(workspace):
         return None
-    if not _announce_lane_once(session_cwd):
+    if not getattr(session_cwd, "announce", True):
         return None
     logger.debug("acp: session for {} runs in {} instead", workspace, session_cwd)
-    if session_cwd in _RESET_LANES:
-        _RESET_LANES.pop(session_cwd)
-        return (
-            "Worked in a scratch directory under raven's data directory (tmp/subagents) instead of the "
-            "workspace it was given, which the engine will not let a session work in; the one it used "
-            "before had been reclaimed, so this is a new empty directory"
+    if getattr(session_cwd, "gate", "refused") == "unchecked":
+        reason = (
+            "the engine's workspace setting could not be read, so whether it accepts that directory "
+            "could not be checked"
         )
-    return (
-        "Worked in a scratch directory under raven's data directory (tmp/subagents) instead of the "
-        "workspace it was given, which the engine will not let a session work in; the files it wrote are there"
-    )
+    else:
+        reason = "the engine will not let a session work in it"
+    head = f"Worked in a scratch directory under raven's data directory (tmp/subagents) instead of the workspace it was given: {reason}"
+    if getattr(session_cwd, "reset", False):
+        return head + "; the one it used before had been reclaimed, so this is a new empty directory"
+    return head + "; the files it wrote are there"
 
 
 class AcpAgentBackend:

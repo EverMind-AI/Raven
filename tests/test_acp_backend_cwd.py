@@ -68,26 +68,24 @@ def _backend(snapshot=None) -> AcpAgentBackend:
     )
 
 
+def _settle_value(workspace, *, agent="Raven-Code", skey="tui:s", handle="h", initialize=None, env=None, command=None):
+    """What the dispatch gets: the directory, plus what the move decided about it."""
+    return _reachable_session_cwd(
+        workspace,
+        agent,
+        {"agentInfo": {"name": "raven"}} if initialize is None else initialize,
+        session_key=skey,
+        handle=handle,
+        env=env,
+        command=command,
+    )
+
+
 def _settle(
-    workspace,
-    *,
-    agent="Raven-Code",
-    skey="tui:s",
-    handle="h",
-    initialize=None,
-    env=None,
-    command=None,
+    workspace, *, agent="Raven-Code", skey="tui:s", handle="h", initialize=None, env=None, command=None
 ) -> Path:
     return Path(
-        _reachable_session_cwd(
-            workspace,
-            agent,
-            {"agentInfo": {"name": "raven"}} if initialize is None else initialize,
-            session_key=skey,
-            handle=handle,
-            env=env,
-            command=command,
-        )
+        _settle_value(workspace, agent=agent, skey=skey, handle=handle, initialize=initialize, env=env, command=command)
     )
 
 
@@ -708,32 +706,88 @@ def test_a_lane_of_a_host_that_is_gone_is_reclaimed_after_the_quiet_window(tmp_p
 
 
 def test_a_reclaimed_lane_is_announced_again_as_a_new_empty_directory(tmp_path, monkeypatch):
-    """A resumed conversation whose lane was reclaimed kept the announcement
-    state, so the reader was never told the directory was reset -- and the note
-    it did get had promised the files were there."""
-    from raven.acp_client.acp_agent import _ANNOUNCED_LANES, _RESET_LANES, _workspace_note
+    """A resumed conversation whose lane was reclaimed was told the files were
+    still there, because the announcement state was only in one process's memory
+    and a real reclaim happens in another process or after a restart.
+
+    The record is on disk beside the lanes, so the dispatch that recreates a
+    lane reads that it was announced before and says it starts empty."""
+    from raven.acp_client.acp_agent import _workspace_note
 
     home = tmp_path / "home"
     data_root = home / ".raven"
     data_root.mkdir(parents=True)
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
     point_home(monkeypatch, home)
-    _ANNOUNCED_LANES.clear()
-    _RESET_LANES.clear()
 
-    lane = _settle(home, handle="task-a")
-    first = _workspace_note(home, str(lane), None)
+    lane = _settle_value(home, handle="task-a")
+    first = _workspace_note(home, lane, None)
     assert first is not None and "files it wrote are there" in first
-    assert _workspace_note(home, str(lane), None) is None, "once per lane"
+    assert _workspace_note(home, _settle_value(home, handle="task-a"), None) is None, "once per lane"
 
     shutil.rmtree(lane)
-    again = _settle(home, handle="task-a")
+    again = _settle_value(home, handle="task-a")
 
-    assert again == lane
-    note = _workspace_note(home, str(again), None)
+    assert str(again) == str(lane)
+    assert again.reset, "the record says this lane was here before"
+    note = _workspace_note(home, again, None)
     assert note is not None, "a remade lane must be announced again"
     assert "new empty directory" in note
     assert str(data_root) not in note
+
+
+def test_a_second_process_still_knows_a_lane_was_reclaimed(tmp_path, monkeypatch):
+    """The reclaim a user meets in practice happens after a restart, so the
+    process that recreates the lane never saw the first announcement.
+
+    This runs the re-creation in a fresh interpreter: an empty in-process table
+    is exactly the state a restarted host has."""
+    import shutil as shutil_module
+
+    from raven.acp_client.acp_agent import _workspace_note
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    lane = _settle_value(home, handle="task-a")
+    assert "files it wrote are there" in (_workspace_note(home, lane, None) or "")
+
+    shutil_module.rmtree(lane)
+    script = (
+        "import json, sys\n"
+        "from raven.acp_client.acp_agent import _reachable_session_cwd, _workspace_note\n"
+        "lane = _reachable_session_cwd(sys.argv[1], 'Raven-Code', {'agentInfo': {'name': 'raven'}},\n"
+        "                             session_key='tui:s', handle='task-a')\n"
+        "print(json.dumps({'lane': str(lane), 'note': _workspace_note(sys.argv[1], lane, None)}))\n"
+    )
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if "proxy" not in key.lower() and key not in ("RAVEN_HOME", "HOME", "PYTHONPATH")
+    }
+    env.update(
+        {
+            "RAVEN_HOME": str(data_root),
+            "HOME": str(home),
+            "PYTHONPATH": str(Path(__file__).resolve().parent.parent),
+        }
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(home)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    answer = json.loads(completed.stdout.strip().splitlines()[-1])
+
+    assert answer["lane"] == str(lane)
+    assert answer["note"] is not None and "new empty directory" in answer["note"]
+    assert str(data_root) not in answer["note"]
 
 
 def test_the_dispatchs_own_lane_is_never_pruned(tmp_path):

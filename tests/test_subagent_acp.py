@@ -8981,7 +8981,6 @@ async def test_the_fallback_is_announced_once_for_a_lane_of_many_turns(
     """The lane is a property of the dispatch, so a conversation's second turn
     said the same thing again -- and the path in it is one a channel's reader
     should not be handed."""
-    from raven.acp_client.acp_agent import _ANNOUNCED_LANES
     from raven.acp_client.pool import AcpConnectionPool
 
     home = tmp_path / "home"
@@ -8989,7 +8988,6 @@ async def test_the_fallback_is_announced_once_for_a_lane_of_many_turns(
     data_root.mkdir(parents=True)
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
     monkeypatch.setattr("raven.acp_client.capabilities.default_snapshot_path", lambda: tmp_path / "caps.json")
-    _ANNOUNCED_LANES.clear()
 
     real_acquire = AcpConnectionPool.acquire
 
