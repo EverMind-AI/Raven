@@ -15,7 +15,7 @@
   },
   "recommendedLlm": {
     "provider": "custom",
-    "model": "anthropic/claude-opus-5",
+    "model": "anthropic/claude-opus-5.5",
     "apiBase": "https://openrouter.ai/api/v1"
   }
 }

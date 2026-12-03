@@ -700,7 +700,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         passes_default_api_base=True,
         detect_by_base_keyword="longcat",
         default_api_base="https://api.longcat.chat/openai/v1",
-        default_model="longcat/longcat-2.0",
+        default_model="longcat/longcat-2.5",
     ),
     # ModelScope and Qiniu serve other people's weights rather than their own,
     # so a model id here names its maker and the gateway rule applies.
@@ -715,7 +715,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         detect_by_base_keyword="modelscope",
         default_api_base="https://api-inference.modelscope.cn/v1",
         strip_model_prefix=False,
-        default_model="modelscope/Qwen/Qwen3-235B-A22B-Instruct-2507",
+        default_model="modelscope/Qwen/Qwen3.5-397B-A17B",
     ),
     ProviderSpec(
         name="qiniu",
@@ -968,7 +968,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         skip_prefixes=("nvidia_nim/",),
         default_api_base="https://integrate.api.nvidia.com/v1",
         passes_default_api_base=True,
-        default_model="nvidia-nim/nvidia/nemotron-3-super-120b-a12b",
+        default_model="nvidia-nim/nvidia/nemotron-3.5-super-vl-120b-a12b",
     ),
     # MiniMax Global: needs "minimax/" prefix for LiteLLM routing.
     # Uses OpenAI-compatible API at api.minimax.io/v1.
@@ -1135,7 +1135,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         homepage="https://www.together.ai/",
         skip_prefixes=("together_ai/", "together-ai/", "openrouter/"),
         default_api_base="https://api.together.xyz/v1",
-        default_model="together-ai/meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        default_model="together-ai/deepseek-ai/DeepSeek-V4.1-Flash",
     ),
     # Mirrors the key to FIREWORKS_API_KEY: LiteLLM reads either name, and which
     # one it checks differs between the chat and the rerank path.
@@ -1148,7 +1148,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         env_extras=(("FIREWORKS_API_KEY", "{api_key}"),),
         skip_prefixes=("fireworks_ai/", "fireworks-ai/", "openrouter/"),
         default_api_base="https://api.fireworks.ai/inference/v1",
-        default_model="fireworks-ai/accounts/fireworks/models/kimi-k2-instruct",
+        default_model="fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro",
     ),
     # The only one of the six whose API is not under a /v1 path.
     ProviderSpec(
@@ -1196,7 +1196,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         homepage="https://mimo.mi.com/",
         skip_prefixes=("xiaomi_mimo/", "xiaomi-mimo/", "openrouter/"),
         default_api_base="https://api.xiaomimimo.com/v1",
-        default_model="xiaomi-mimo/mimo-v2.5",
+        default_model="xiaomi-mimo/mimo-v2.6-flash",
     ),
     # === Self-hosted servers reached through OpenAI's driver ===============
     # Three more local deployments alongside vLLM, LM Studio and Ollama above,

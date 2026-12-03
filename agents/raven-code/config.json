@@ -3,13 +3,13 @@
     "custom": {
       "apiBase": "https://openrouter.ai/api/v1",
       "models": [
-        "anthropic/claude-opus-5"
+        "anthropic/claude-opus-5.5"
       ]
     }
   },
   "agents": {
     "defaults": {
-      "model": "anthropic/claude-opus-5",
+      "model": "anthropic/claude-opus-5.5",
       "provider": "custom",
       "reasoningEffort": "high",
       "temperature": 1.0,

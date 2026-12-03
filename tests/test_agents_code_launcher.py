@@ -598,7 +598,7 @@ def test_the_render_loads_through_trunks_own_loader(grounded):
 
     rendered = _render(grounded)
     config = load_config(rendered)
-    assert config.agents.defaults.model == "anthropic/claude-opus-5"
+    assert config.agents.defaults.model == "anthropic/claude-opus-5.5"
     extensions = load_raven_config(rendered)
     assert extensions.plugins.disabled == []
     assert extensions.plugins.config["code-flow"] == {

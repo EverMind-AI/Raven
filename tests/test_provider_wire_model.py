@@ -32,6 +32,14 @@ no longer serves to new projects, to ``gemini-3.8-flash``. One entry under
 ``gemini`` gave way to the other, each sent exactly as stored; nothing else in
 any section moved, for the reason the Poe entry gives.
 
+And again when the agent default moved from ``anthropic/claude-opus-4-5`` to
+``anthropic/claude-opus-5-5`` in the same pass that replaced six provider
+defaults whose old ids their vendors no longer serve. Six entries moved, one per
+provider (``fireworks_ai``, ``longcat``, ``modelscope``, ``nvidia_nim``,
+``together_ai``, ``xiaomi_mimo``); each is its provider's new default in stored
+form, so its wire form moved with it. Nothing else in any section moved, for the
+reason the Poe entry gives.
+
 So these tests are a snapshot, not a specification. They assert that today's
 answer for every provider and every shape of model id is byte-for-byte what it
 was before the refactor -- including the answers that are arguably wrong. A

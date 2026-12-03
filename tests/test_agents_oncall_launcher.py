@@ -378,7 +378,7 @@ def test_the_render_loads_through_trunks_own_loader(grounded):
     from raven.config.loader import load_config
 
     config = load_config(grounded.render_config(RUN_PY.parent / "config.json"))
-    assert config.agents.defaults.model == "anthropic/claude-opus-5"
+    assert config.agents.defaults.model == "anthropic/claude-opus-5.5"
 
 
 def test_no_llm_key_anywhere_refuses_before_serving(grounded, monkeypatch):

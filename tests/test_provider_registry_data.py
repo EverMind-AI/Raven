@@ -79,7 +79,7 @@ def test_the_shortlist_comes_back_in_the_order_it_was_ranked() -> None:
     """
     rows = curated_for("anthropic")
     assert [row.rank for row in rows] == sorted(row.rank for row in rows if row.rank is not None)
-    assert rows[0].api_model_id == "claude-opus-5"
+    assert rows[0].api_model_id == "claude-opus-5-5"
 
 
 def test_every_provider_spec_default_model_is_in_its_own_shortlist() -> None:

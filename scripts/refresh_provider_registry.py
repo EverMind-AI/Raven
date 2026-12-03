@@ -11,10 +11,13 @@ from.
 Source: the project's own repository rather than its ``/api.json`` endpoint.
 Both are models.dev; the repository is the one that can be pinned. api.json is
 a rendering of these files served by a small project's app, and an outage there
-is the failure this snapshot exists to survive -- so the refresh should not
-depend on it either. Pinning also makes a refresh reproducible: the recorded
+is the failure this snapshot exists to survive -- so the refresh intentionally
+prefers the repository. Pinning also makes a refresh reproducible: the recorded
 commit sha says exactly which catalogue a snapshot came from, where "whatever
-the site returned that day" said nothing.
+the site returned that day" said nothing. When the repository's TOML moves to a
+schema this reader does not speak (schema 2 nests capabilities and prices), the
+refresh falls back to api.json rather than shipping a catalogue with no tags and
+no prices; the recorded ref says which of the two supplied the rows.
 
 Three files rather than one, following the shape Cherry Studio's provider
 registry settled on, because the catalogue answers three questions that drift
@@ -49,6 +52,7 @@ is gone; edit ``curated`` in place instead.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import subprocess
@@ -65,6 +69,10 @@ REPO = "anomalyco/models.dev"
 REF = "dev"
 TARBALL = f"https://codeload.github.com/{REPO}/tar.gz/refs/heads/{REF}"
 GIT_URL = f"https://github.com/{REPO}.git"
+#: The rendered catalogue. Its rows still carry the flat schema this script
+#: reads, with inheritance already resolved, so it is the fallback once the
+#: repository's TOML moves past ``schema = 1``.
+API_JSON = "https://models.dev/api.json"
 
 DATA = Path(__file__).resolve().parents[1] / "raven" / "providers" / "data"
 MODELS = DATA / "models.json"
@@ -245,7 +253,7 @@ def canonical_ref(upstream_provider: str, model_id: str, raw: dict[str, Any]) ->
     serve every gateway fronting the same model. An entry with no base is its
     own canonical row, filed under the provider that publishes it.
     """
-    base = raw.get("base_model")
+    base = raw.get("base_model") or raw.get("canonical_model_id")
     if isinstance(base, str) and base:
         return base
     return f"{upstream_provider}/{model_id}"
@@ -484,6 +492,43 @@ def resolve_inheritance(providers: dict[str, dict], canonical: dict[str, dict]) 
             vendor["models"][model_id] = entry
 
 
+def uses_schema_two(providers: dict[str, dict]) -> bool:
+    """Whether the repository's rows declare the nested ``schema = 2`` shape.
+
+    The reader below speaks the flat shape only; a nested ``capabilities`` table
+    silently yields no display tags and no prices, which is a worse catalogue
+    than the one already shipped even though every total still looks right.
+    """
+    for vendor in providers.values():
+        for entry in (vendor.get("models") or {}).values():
+            if isinstance(entry, dict) and entry.get("schema") == 2:
+                return True
+    return False
+
+
+def read_api_json(payload: bytes) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Parse models.dev's rendered ``api.json`` into the same two halves.
+
+    Its rows keep the flat field names this script reads and arrive with
+    inheritance already resolved, so the only thing it cannot provide is the
+    repository's shared ``models/`` definitions -- which no row here needs.
+    """
+    catalogue = json.loads(payload.decode("utf-8"))
+    providers: dict[str, dict] = {}
+    for name, vendor in catalogue.items():
+        if not isinstance(vendor, dict):
+            continue
+        models = vendor.get("models")
+        if not isinstance(models, dict):
+            continue
+        providers[name] = {
+            "name": vendor.get("name") or name,
+            "doc": vendor.get("doc"),
+            "models": models,
+        }
+    return providers, {}
+
+
 def read_curated(path: Path) -> list[dict[str, Any]]:
     """The hand-written layer of the existing file, copied through untouched.
 
@@ -545,27 +590,75 @@ def _write(path: Path, payload: dict[str, Any]) -> float:
     return path.stat().st_size / 1048576
 
 
+#: What a freshly built catalogue must carry before it may overwrite the shipped
+#: one. A reader that stops understanding a future schema still emits every row,
+#: only without tags or prices, and the totals stay right -- so a coverage floor
+#: is the only place that degradation shows. The shipped catalogue measures 89%
+#: tagged and 94% priced; the floors sit well below so a normal refresh passes.
+MIN_PRICED_RATIO = 0.80
+MIN_TAGGED_RATIO = 0.50
+
+
+def catalogue_coverage_error(models: list[dict[str, Any]]) -> str | None:
+    """Why the built catalogue is too thin to write, or ``None`` if it is fine."""
+    if not models:
+        return "refusing to write: the built catalogue is empty"
+    priced = sum(1 for row in models if row.get("pricing"))
+    tagged = sum(1 for row in models if row.get("capabilities"))
+    if priced < len(models) * MIN_PRICED_RATIO:
+        return f"refusing to write: only {priced}/{len(models)} models carry pricing"
+    if tagged < len(models) * MIN_TAGGED_RATIO:
+        return f"refusing to write: only {tagged}/{len(models)} models carry capabilities"
+    return None
+
+
+def source_provenance(*, ref: str, commit_sha: str, payload: bytes | None = None) -> dict[str, Any]:
+    """The revision the catalogue was built from.
+
+    ``ref`` names either a git ref, whose commit identifies every file under it,
+    or the rendered ``api.json``, which that commit does not describe: it names
+    the tree the file was rendered from, not the rendering whose rows these are.
+    So a file records the SHA-256 of its own bytes under ``sha``, and
+    ``sha_kind`` says whether ``sha`` is a ``commit`` or ``content`` -- a reader
+    that only knows the old form still finds a 40-character commit and no kind.
+    """
+    if payload is not None:
+        return {"repo": REPO, "ref": ref, "sha": hashlib.sha256(payload).hexdigest(), "sha_kind": "content"}
+    return {"repo": REPO, "ref": ref, "sha": commit_sha, "sha_kind": "commit"}
+
+
 def main() -> int:
     print(f"resolving {REPO}@{REF} ...")
     sha = resolve_sha()
     print(f"fetching {TARBALL} ({sha[:12]}) ...")
     providers, canonical = read_catalogue(_fetch(TARBALL))
+    ref = REF
+    rendered: bytes | None = None
+    if uses_schema_two(providers):
+        print(f"  {REF} uses catalogue schema 2; fetching {API_JSON} ...")
+        rendered = _fetch(API_JSON)
+        providers, canonical = read_api_json(rendered)
+        ref = "api.json"
     print(f"  catalogue: {len(providers)} providers, {len(canonical)} shared model definitions")
 
     wanted = reachable_providers(providers)
     curated = read_curated(PROVIDER_MODELS)
     rows, used = build_provider_models(providers, canonical, wanted=wanted)
     models = build_models(providers, canonical, used)
+    if error := catalogue_coverage_error(models):
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
     provider_rows = build_providers(providers, wanted=wanted)
 
-    source = {"repo": REPO, "ref": REF, "sha": sha}
+    source = source_provenance(ref=ref, commit_sha=sha, payload=rendered)
+    version = source["sha"]
     sizes = {
-        MODELS: _write(MODELS, {"_source": source, "version": sha, "models": models}),
+        MODELS: _write(MODELS, {"_source": source, "version": version, "models": models}),
         PROVIDER_MODELS: _write(
             PROVIDER_MODELS,
-            {"_source": source, "version": sha, "curated": curated, "overrides": rows},
+            {"_source": source, "version": version, "curated": curated, "overrides": rows},
         ),
-        PROVIDERS_FILE: _write(PROVIDERS_FILE, {"_source": source, "version": sha, "providers": provider_rows}),
+        PROVIDERS_FILE: _write(PROVIDERS_FILE, {"_source": source, "version": version, "providers": provider_rows}),
     }
 
     served = {row["providerId"] for row in rows}
