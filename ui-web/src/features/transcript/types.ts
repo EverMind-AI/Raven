@@ -341,6 +341,11 @@ export interface Lane {
      (0: the start of the lane), and the one it stops before (0: the tail). */
   winFrom: number
   winTo: number
+  /* The wire message index (as `session.resume` returned it) of the last
+     history read, mapped to the segment that drew it. A search hit names a
+     stored message; this is how the stage finds the row to reveal. Only a main
+     lane's history read fills it. */
+  hist?: Map<number, number>
   listeners: Set<() => void>
   /* streaming say buffer for the open step, flushed once per frame */
   pend: string
