@@ -19,8 +19,9 @@ Three surfaces, and the splits matter:
   hub endpoint is configured. ``search`` spans both, because a user looking for
   a skill by name does not care which side of that line it is on yet.
 * ``install`` screens the operator blocklist before it downloads, the same
-  list ``use_skill`` refuses: a blocked name is refused everywhere, and the
-  panel marks the skill as blocked right next to the install button.
+  list ``use_skill`` refuses: both hub install faces refuse a blocked name,
+  and the panel marks the skill as blocked right next to the install button.
+  The plugin transaction calls the hub engine directly and skips this screen.
 * ``block`` / ``unblock`` write the operator blocklist. They live here rather
   than behind the generic settings writer because the match is a policy
   decision: the config module trims and casefolds before it compares, and a
