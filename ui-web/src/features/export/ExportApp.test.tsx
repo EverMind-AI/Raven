@@ -155,28 +155,48 @@ describe('the export wizard', () => {
   it('names a failed turn by its code in the catalogue\'s own words, in both languages', async () => {
     /* The case above asserts on keys. This one reads the real catalogue, because a key
        that names an entry with another placeholder, or that the catalogue holds twice,
-       passes that one and shows a placeholder here. The English stop sentences are
+       passes that one and shows a placeholder here. Every English stop sentence is
        asserted as words rather than read back from the catalogue, so a sentence that
-       names the wrong limit is caught. The Chinese words are read from the catalogue the
-       way t() fills them, not spelled in this file. */
+       names the wrong limit, or whose two languages were swapped, is caught. The Chinese
+       words are read from the catalogue the way t() fills them, not spelled in this
+       file. */
     turns = [
       { ...turn(1), failure: 'rate_limit' },
       { ...turn(2), stopped_by: 'wall_clock' },
       { ...turn(3), stopped_by: 'iteration_cap' },
-      turn(4),
+      { ...turn(4), stopped_by: 'stalled_tool' },
+      { ...turn(5), stopped_by: 'report_now' },
+      { ...turn(6), stopped_by: 'action_blocked' },
+      turn(7),
     ]
     resetTranslator()
     const tags = (): Array<string | null> =>
       [...document.querySelectorAll('.export-list .export-turn')].map((row) => row.querySelector('.export-ended')?.textContent ?? null)
     await show()
-    expect(tags()).toEqual(['Failed: rate_limit', 'Stopped by its time limit', 'Stopped at its iteration limit', null])
+    expect(tags()).toEqual([
+      'Failed: rate_limit',
+      'Stopped by its time limit',
+      'Stopped at its iteration limit',
+      'Stopped on a repeating tool call',
+      'Cut short for a report',
+      'Stopped by a blocked action',
+      null,
+    ])
     cleanup()
     store._resetForTests()
     setCode('zh')
     try {
       await show()
       const zh = (key: string): string => String((catalogue.ui as Record<string, { zh?: string }>)[key]?.zh).replace('{code}', 'rate_limit')
-      expect(tags()).toEqual([zh('gui.export.turn_failed'), zh('gui.export.stopped.wall_clock'), zh('gui.export.stopped.iteration_cap'), null])
+      expect(tags()).toEqual([
+        zh('gui.export.turn_failed'),
+        zh('gui.export.stopped.wall_clock'),
+        zh('gui.export.stopped.iteration_cap'),
+        zh('gui.export.stopped.stalled_tool'),
+        zh('gui.export.stopped.report_now'),
+        zh('gui.export.stopped.action_blocked'),
+        null,
+      ])
       /* The expectation above is read from the catalogue, so a failed-turn template that lost
          its placeholder would still match: the page and the expectation would say the same
          words without the code. The code is therefore required here by name. */

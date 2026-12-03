@@ -552,16 +552,25 @@ async def test_an_empty_reply_the_host_s_report_cut_short_with_recovery_off_is_t
         ((_EMPTY,), 10, True, ("completed", "report_now", None)),
         ((_EMPTY,), 1, True, ("completed", "report_now", None)),
         ((_DELIVERS, _EMPTY), 10, False, ("completed", None, None)),
+        ((_ASKS,), 100, False, ("interrupted", "stalled_tool", None)),
     ],
-    ids=["unanswered", "cap-spent", "host-report", "host-report-on-the-last-iteration", "tool-answered"],
+    ids=[
+        "unanswered",
+        "cap-spent",
+        "host-report",
+        "host-report-on-the-last-iteration",
+        "tool-answered",
+        "stalled-tool",
+    ],
 )
 async def test_every_way_a_turn_with_recovery_off_ends_keeps_its_record_consistent(
     tmp_path, replies, cap, asked, expected
 ):
     """``failure`` is set exactly when ``status`` is ``error``, whatever else was true of the turn:
-    which reply came back, whether the cap was spent, whether the host asked for its report, and
-    whether a tool had already answered. The cap and the host's report both rewrite the status
-    after the reply was named, so this table walks every combination of them."""
+    which reply came back, whether the cap was spent, whether the host asked for its report,
+    whether a tool had already answered, and whether the model kept repeating one call. The cap
+    and the host's report both rewrite the status after the reply was named, so this table walks
+    every combination of them."""
     report = TurnReport(execution_id="exec-1")
     agent = _loop(
         tmp_path,
@@ -572,6 +581,8 @@ async def test_every_way_a_turn_with_recovery_off_ends_keeps_its_record_consiste
     )
     if replies[0] is _DELIVERS:
         agent.tools.register(_Delivers())
+    elif replies[0] is _ASKS:
+        agent.tools.register(_Noop())
     meta: dict = {}
 
     _final, _used, _messages, outcome = await agent._run_agent_loop(
