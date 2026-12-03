@@ -6286,7 +6286,7 @@ describe('transcript island, the lane window', () => {
 /* The search dialog names a stored message; the reveal opens the fold it was
    drawn into and marks its row for the reader. */
 describe('a search hit in the drawn history', () => {
-  const hitHistory = (): void => {
+  const hitHistory = (): number => {
     const now = Date.now()
     act(() => {
       mount.history([
@@ -6302,6 +6302,7 @@ describe('a search hit in the drawn history', () => {
         { role: 'assistant', text: 'the second answer', timestamp: iso(now - 55_000) },
       ])
     })
+    return now
   }
 
   it('opens the fold a hit behind the work names, and washes its row', async () => {
@@ -6321,6 +6322,24 @@ describe('a search hit in the drawn history', () => {
       await new Promise<void>((done) => requestAnimationFrame(() => done()))
     })
     const row = document.querySelector<HTMLElement>(`[data-step="${id}"]`)
+    expect(row).not.toBeNull()
+    expect(row!.classList.contains('transcript-hit-flash')).toBe(true)
+  })
+
+  it('uses the timestamp to correct a raw search index after a repaired call', async () => {
+    const now = hitHistory()
+    const lane = mount.shownLane()!
+    const expected = lane.hist!.get(4)
+    expect(expected).toBeDefined()
+
+    act(() => {
+      expect(source.revealHistoryMessage(3, iso(now - 56_000), 'user')).toBe(true)
+    })
+
+    await act(async () => {
+      await new Promise<void>((done) => requestAnimationFrame(() => done()))
+    })
+    const row = document.querySelector<HTMLElement>(`[data-ask="${expected}"]`)
     expect(row).not.toBeNull()
     expect(row!.classList.contains('transcript-hit-flash')).toBe(true)
   })

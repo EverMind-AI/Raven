@@ -40,7 +40,7 @@ import { clearStaged as clearStagedWorkdir } from '../workdir'
 import { reset as wsReset, setOpen as setWs } from '../ws'
 import { noteRow, pitch, readOnly, unpitch } from './conversation'
 import { applyUsage } from './ctxReport'
-import { dropAll as dropHeldHosts } from './hosts'
+import { drop as dropHost, dropAll as dropHeldHosts } from './hosts'
 import * as jump from './jump'
 import { park, resume as resumeInPlace } from './residency'
 import { refreshDag, resume as resumeConversation } from './resume'
@@ -295,7 +295,8 @@ export function switchToDraft(): void {
    slot clears at the worker's unwind). Without it the second pass arms the
    machine off a `running` that is already false in fact, and the stop button
    stays up over a finished answer. */
-export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
+export async function switchTo(s: SessRow, turnOver = false, reload = false): Promise<void> {
+  if (reload && turn.busy()) return
   endRename()
   const gen = nextToken()
   /* What the page was showing, read before `park` releases it. Not the session
@@ -306,6 +307,14 @@ export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
   parkDraft(); loadDraft(s.id)
   const rt = ensure(s.id)
   adoptRuntime(rt)
+  if (reload && !turn.busy()) {
+    rt.events = null
+    if (rt.host) {
+      rt.host.remove()
+      dropHost(rt.host)
+      rt.host = null
+    }
+  }
   /* The window on screen is the conversation left behind's -- its fill, its
      size and its parts -- and nothing on either path below is sure to replace
      it: a resume carries no usage for a session that measured none, and a kept
@@ -358,7 +367,7 @@ export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
   $('#title')!.textContent = plainTitle(s.title)
   // A kept turn resumes in place of a disk reload: the transcript on disk does
   // not have the still-streaming content, the lane this conversation kept does.
-  if (rt.events) {
+  if (rt.events && !reload) {
     sessionSet(s.id)
     resume(rt)
     /* Unconditional, where this used to claim the recorded subscription itself
@@ -499,6 +508,11 @@ export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
     pitch()
     toast(t('gui.op.open_failed', { detail: (e as Error).message || e }))
   }
+}
+
+/** Read an already-open conversation back from disk, even if it kept a lane. */
+export async function replay(s: SessRow): Promise<void> {
+  await switchTo(s, false, true)
 }
 
 /* ---- a fresh socket ---------------------------------------------------- */

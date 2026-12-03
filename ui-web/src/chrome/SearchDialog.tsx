@@ -20,6 +20,7 @@ import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'rea
 
 import { Icon } from '../components/Icon'
 import { composing } from '../features/composer/store'
+import * as turn from '../features/composer/turn'
 import * as store from '../features/rail/store'
 import { revealHistoryMessage, revealTail } from '../features/transcript/source'
 import { t } from '../i18n/t'
@@ -30,6 +31,7 @@ import { gateway } from '../rpc/gateway'
 import * as find from '../state/find'
 import * as lang from '../state/lang'
 import * as jump from '../state/session/jump'
+import * as registry from '../state/session/registry'
 
 import type { SessRow } from '../features/rail/types'
 import type { ResultOf } from '../rpc/generated'
@@ -88,23 +90,42 @@ export function SearchDialog(): JSX.Element {
   const rail = useSyncExternalStore(store.subscribe, store.get)
   useSyncExternalStore(lang.subscribe, lang.get)
   const [active, setActive] = useState(0)
-  const [hits, setHits] = useState<Hit[]>([])
+  const [found, setFound] = useState<{ query: string; hits: Hit[] }>({ query: '', hits: [] })
   const [searching, setSearching] = useState(false)
   const [inComposition, setInComposition] = useState(false)
   const field = useRef<HTMLInputElement>(null)
   const clear = useRef<HTMLButtonElement>(null)
   const veil = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const cancelIdleReplay = useRef<(() => void) | null>(null)
   /* One number per effect run: a slow answer for an older term must not paint
      over the results of the term typed after it. */
   const asked = useRef(0)
+
+  const whenIdle = (run: () => void): (() => void) => {
+    let timer = 0
+    let cancelled = false
+    const check = (): void => {
+      if (cancelled) return
+      if (!turn.busy()) {
+        run()
+        return
+      }
+      timer = window.setTimeout(check, 100)
+    }
+    check()
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }
 
   useEffect(() => {
     asked.current += 1
     const mine = asked.current
     const term = s.query.trim()
     if (!s.open || !term) {
-      setHits((prev) => (prev.length ? [] : prev))
+      setFound({ query: '', hits: [] })
       setSearching((prev) => (prev ? false : prev))
       return
     }
@@ -122,18 +143,21 @@ export function SearchDialog(): JSX.Element {
           .then(
             (r) => {
               if (asked.current !== mine) return
-              setHits(r.hits)
+              setFound({ query: term, hits: r.hits })
               setSearching(false)
             },
             (err) => {
               if (asked.current !== mine) return
               gone('session.search', err)
-              setHits((prev) => (prev.length ? [] : prev))
+              setFound({ query: term, hits: [] })
               setSearching(false)
             },
           )
       } catch {
-        if (asked.current === mine) setSearching(false)
+        if (asked.current === mine) {
+          setFound({ query: term, hits: [] })
+          setSearching(false)
+        }
       }
     }, 250)
     return () => window.clearTimeout(timer)
@@ -143,6 +167,7 @@ export function SearchDialog(): JSX.Element {
      that matched locally or has message hits, its hits beneath it. A hit whose
      conversation is not in the rail (archived while the dialog was open, or
      deleted) has nothing to open and is left out. */
+  const hits = found.query === s.query ? found.hits : []
   const groups = new Map<string, Hit[]>()
   for (const hit of hits) {
     const held = groups.get(hit.session_id)
@@ -195,26 +220,49 @@ export function SearchDialog(): JSX.Element {
     return () => el.removeEventListener('click', away)
   }, [])
 
+  useEffect(() => () => cancelIdleReplay.current?.(), [])
+
   const choose = (row: SessRow | undefined): void => {
     if (!row) return
+    cancelIdleReplay.current?.()
+    cancelIdleReplay.current = null
     store.openSession(row)
     find.toggle(false)
   }
 
   const openHit = (row: SessRow, hit: Hit): void => {
+    cancelIdleReplay.current?.()
+    cancelIdleReplay.current = null
+    const target = {
+      sessionId: hit.session_id,
+      index: hit.message_index,
+      role: hit.role,
+      ...(hit.at ? { at: hit.at } : {}),
+    }
     if (currentSession() === row.id) {
-      /* Already on screen: nothing resumes, so the jump cannot wait for a
-         `session.resume` -- reveal what the last history read recorded. A hit
-         that read did not draw arrived after it (a live turn), and its place
-         is the newest end of the conversation. */
-      if (!revealHistoryMessage(hit.message_index)) revealTail()
+      /* Already on screen: the last history read can reveal a stored row. A
+         live turn added after that read has no recorded row; replaying gives
+         the jump a fresh index map instead of dropping the reader at the tail. */
+      if (!revealHistoryMessage(hit.message_index, hit.at, hit.role)) {
+        if (turn.busy()) {
+          revealTail()
+          cancelIdleReplay.current = whenIdle(() => {
+            cancelIdleReplay.current = null
+            if (currentSession() !== row.id) return
+            jump.want(target)
+            store.openSession(row)
+            void registry.replay(row)
+          })
+        } else {
+          jump.want(target)
+          store.openSession(row)
+          void registry.replay(row)
+          find.toggle(false)
+          return
+        }
+      }
     } else {
-      jump.want({
-        sessionId: hit.session_id,
-        index: hit.message_index,
-        role: hit.role,
-        ...(hit.at ? { at: hit.at } : {}),
-      })
+      jump.want(target)
     }
     store.openSession(row)
     find.toggle(false)

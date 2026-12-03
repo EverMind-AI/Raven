@@ -346,6 +346,10 @@ export interface Lane {
      stored message; this is how the stage finds the row to reveal. Only a main
      lane's history read fills it. */
   hist?: Map<number, number>
+  /* The messages `hist` was built from. A search scans the file before the
+     reader's current resume, so a repaired tool row can shift its raw index;
+     the stored timestamp and role resolve that hit against this payload. */
+  histRows?: HistoryMessage[]
   listeners: Set<() => void>
   /* streaming say buffer for the open step, flushed once per frame */
   pend: string

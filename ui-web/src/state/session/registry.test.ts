@@ -256,6 +256,7 @@ async function harness(
     refreshList: registry.refreshList,
     startDraft: registry.switchToDraft,
     openLiveSession: (row: Row) => registry.switchTo(row as SessRow),
+    reopen: (row: Row) => registry.replay(row as SessRow),
     /* The handler app/connection.ts runs once the transport says the socket
        is back. Registered by installActions(), one registrar today. */
     onReconnect: [...(connection.reconnectHandlers as Set<() => Promise<void>>)][0]!,
@@ -789,6 +790,20 @@ describe('the live session switch', () => {
        the reader each one twice. */
     expect(h.calls).toContainEqual(['viewRefreshDag', 'a'])
     expect(h.calls.filter((c) => c[0] === 'viewResume')).toEqual([])
+  })
+
+  it('replays over a kept lane when a search hit asks for a fresh history read', async () => {
+    const h = await harness({ rows: [{ id: 'a', title: 'Alpha' }] })
+    h.env.subBySession.a = 'sub:a'
+    h.env.parkedTurns.set('a', {})
+
+    const reopened = h.reopen({ id: 'a', title: 'Alpha' })
+    await h.settle('a', { session_id: 'a', messages: [{ text: 'stored answer' }], info: {} })
+    await reopened
+
+    expect(h.asked('session.resume')).toHaveLength(1)
+    expect(painted(h.calls)).toEqual(['stored answer'])
+    expect(h.calls).not.toContainEqual(['restoreTurn'])
   })
 
   it('does not put a left conversation\'s windows back when its subscription lands late', async () => {
