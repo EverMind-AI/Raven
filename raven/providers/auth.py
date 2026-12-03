@@ -60,6 +60,10 @@ class Requirement:
     #: shipped localhost address, a working default the user may still
     #: override. Empty for every requirement but ``_ADDRESS_OR_SPEC_DEFAULT``.
     spec_fallback: str = ""
+    #: The material has to go on one of the section's endpoints, not on the
+    #: flat field: a section with endpoints ignores the flat key, so the flat
+    #: key is not where this gap can be closed.
+    on_endpoint: bool = False
 
     def satisfied_by(self, section: Any, spec: "ProviderSpec | None" = None) -> bool:
         if any(_present(section, name) for name in self.fields):
@@ -146,11 +150,17 @@ class CredentialStatus:
         A key takes precedence over an address: when both are absent the key is
         the first thing to arrange, and Azure's address is only meaningful once
         a key exists.
+
+        A key that has to go on an endpoint is no repair the picker can make:
+        the picker writes the flat key, and a section with endpoints ignores
+        it. Such a gap is left without a hint rather than sent in a circle.
         """
         if any(not requirement.fields for requirement in self.missing):
             return "sign_in"
         fields = {field for requirement in self.missing for field in requirement.fields}
         if fields & {"api_key", "api_key_env", "api_key_list"}:
+            if any(requirement.on_endpoint for requirement in self.missing):
+                return "other"
             return "auth"
         if "api_base" in fields:
             return "address"
@@ -409,8 +419,12 @@ def _localize(req: Requirement, name: str, section: Any = None) -> Requirement:
     """
     hint = req.hint
     endpoints = section.get("endpoints") if isinstance(section, dict) else getattr(section, "endpoints", None)
+    on_endpoint = False
     if "api_key" in req.fields and isinstance(endpoints, (list, tuple)) and endpoints:
         hint = "an API key on an endpoint -- run `raven provider endpoint add {public} --label <label> --api-key <key>`"
+        on_endpoint = True
     if "{public}" not in hint:
         return req
-    return Requirement(req.fields, req.label, hint.replace("{public}", name.replace("_", "-")), req.spec_fallback)
+    return Requirement(
+        req.fields, req.label, hint.replace("{public}", name.replace("_", "-")), req.spec_fallback, on_endpoint
+    )

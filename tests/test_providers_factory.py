@@ -401,6 +401,9 @@ def test_the_headline_keeps_the_qualifier_a_key_carries(tmp_path: Path) -> None:
         _helpers.check_provider_credentials(load_config(cfg))
 
     assert excinfo.value.summary_headline == "openrouter needs an API key on an endpoint"
+    # The picker writes the flat key, and a section with endpoints ignores it,
+    # so the reader is not sent to a step that cannot close the gap.
+    assert excinfo.value.category == "other"
 
 
 def test_a_sign_in_gap_is_named_as_a_sign_in(monkeypatch, tmp_path: Path) -> None:
