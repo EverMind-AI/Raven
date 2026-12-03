@@ -803,11 +803,14 @@ _TURN_TRANSIENT_KEYS = ("_recovery_synthetic", ATTACHED_IMAGE_KEY)
 # to say which one the reader got.
 _ITERATION_CAP_FROM_LOOP = object()
 
-# The reply room at or below which the wrap-up steps one rung down. A reply of
-# ordinary size already reaches the measured p95 (7389 tokens; see the note on
-# ``rates.MAX_OUTPUT_TOKENS_PER_ITERATION``), so 8192 -- the next power of two
-# above it -- is the smallest ceiling in which an ordinary reply still fits;
-# below it a thinking model has little left to answer with once it has thought.
+# The reply room at or below which the wrap-up steps one rung down. 7389 is the
+# p95 of a recorded call's total output -- reasoning included, not just the
+# visible reply -- over 4437 ``llm.call`` events (see the note on
+# ``rates.MAX_OUTPUT_TOKENS_PER_ITERATION``), and 8192 is the next power of two
+# above it. A ceiling this size therefore leaves the calls past that mark almost
+# no headroom once the model has thought. It is a cheap pre-downgrade, not the
+# whole fix: the recorded wrap-up failure behind the empty-length retry below
+# spent all 32768 tokens of its room on reasoning, far above this line.
 _TIGHT_SYNTHESIS_ROOM_TOKENS = 8_192
 
 #: Keys this loop adds to a row after that row may already be on disk. A
