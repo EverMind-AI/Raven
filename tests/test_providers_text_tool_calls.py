@@ -70,6 +70,52 @@ def test_a_block_inside_the_thinking_is_no_call():
         assert recover_text_tool_calls(_reply(thought + "No call after all."), _OFFERED) is None
 
 
+def test_a_thought_the_reply_never_closed_is_no_call():
+    """A reply cut at the output ceiling leaves the think open, so a call in it is a thought."""
+    thought = f"<think>I could write {_BLOCK}"
+
+    assert recover_text_tool_calls(_reply(thought, finish_reason="length"), _OFFERED) is None
+
+    recovered = recover_text_tool_calls(_reply(_BLOCK + "\n" + thought), _OFFERED)
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == thought
+
+
+def test_a_block_inside_a_fenced_example_is_no_call():
+    """A reply that quotes the form names a tool in an example, not in a call."""
+    example = f"Here is the form:\n\n```xml\n{_BLOCK}\n```\n"
+
+    assert recover_text_tool_calls(_reply(example), _OFFERED) is None
+
+
+def test_a_fenced_example_leaves_the_call_after_it_running():
+    example = f"Here is the form:\n\n```xml\n{_BLOCK}\n```\n\nNow searching.\n"
+
+    recovered = recover_text_tool_calls(_reply(example + _BLOCK), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == example.strip()
+
+
+def test_a_fence_that_never_closes_covers_the_rest_of_the_reply():
+    content = f"```xml\n{_BLOCK}\n"
+
+    assert recover_text_tool_calls(_reply(content + _BLOCK), _OFFERED) is None
+
+
+def test_a_fence_closes_only_on_the_character_it_opened_with():
+    """Markdown closes a backtick fence with backticks and a tilde fence with tildes."""
+    mixed = f"~~~\n{_BLOCK}\n```\n{_BLOCK}\n~~~\n"
+
+    assert recover_text_tool_calls(_reply(mixed), _OFFERED) is None
+
+    recovered = recover_text_tool_calls(_reply(f"~~~\n{_BLOCK}\n~~~\n\n{_BLOCK}"), _OFFERED)
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+
+
 def test_repaired_arguments_are_flagged_on_the_call():
     broken = _BLOCK.replace('"count": 10}', '"count": 10')
     call = recover_text_tool_calls(_reply(broken), _OFFERED).tool_calls[0]
