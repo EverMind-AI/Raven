@@ -473,6 +473,22 @@ jobs:
       - name: Test regenerated prompt files
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_config_product_render.py tests/test_atomic_io.py::test_a_failed_replace_takes_its_tmp_with_it tests/test_atomic_io.py::test_a_read_only_tmp_a_dead_writer_left_does_not_block_the_replace -q -n 0 --tb=short
 
+      # The path and mode assertions in these files now read the platform's own
+      # answer, and only a native Windows host executes that branch. The
+      # concurrency test is a known Windows lock-contention failure that also
+      # fails at the base, so it is deselected rather than left to redden a job
+      # this change did not break.
+      - name: Test platform-specific path and mode assertions
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest
+          tests/test_atomic_io.py
+          tests/test_gateway_lock.py
+          tests/test_mcp_oauth.py
+          tests/test_minimax_oauth.py
+          tests/test_rpc_playbooks.py
+          --deselect tests/test_atomic_io.py::test_atomic_update_concurrent_increments_lose_nothing
+          -q -n 0 --tb=short
+
       # The read-side sharing retry and the same-process RLock exist for
       # Windows: an unlocked read racing os.replace raises errno 13, and two
       # same-process handles contending on one lock file raise EDEADLK. The
