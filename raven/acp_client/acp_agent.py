@@ -1277,7 +1277,7 @@ def _lane_owner(lane: Path) -> dict[str, Any] | None:
             record = json.loads(text)
         except ValueError:
             return None
-        if not isinstance(record, dict):
+        if not isinstance(record, dict):  # pragma: no cover - a body that starts with "{" parses as one
             return None
         pid = record.get("pid")
         if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
@@ -1353,6 +1353,26 @@ def _prune_lane_state(root: Path, now: float) -> None:
             entry.unlink()
         except OSError:
             continue
+
+
+def _remember_reclaim(root: Path, name: str) -> None:
+    """Keep the record of a lane that was just reclaimed, so the next dispatch knows.
+
+    The record is what tells a recreated lane that it starts empty, and the
+    sweep that removed the lane would otherwise forget the record with it: a
+    lane announced more than a week before its reclaim is past the age at
+    which the record is forgotten, so the next dispatch would tell the reader
+    that the files it wrote are there -- on a directory that holds nothing.
+
+    A lane with no record is left without one: nothing announced it, so
+    nothing has to be told again.
+    """
+    record = _lane_state(root, name)
+    if record is None:
+        return
+    record["announced"] = True
+    record["reclaimed_at"] = int(time.time())
+    _write_lane_state(root, name, record)
 
 
 def _owner_state(owner: Mapping[str, Any], mine: Mapping[str, Any] | None) -> str:
@@ -1448,8 +1468,11 @@ def _prune_lanes(root: Path, *, current: Path) -> list[str]:
     whose owner is dead are also bounded, oldest first, by
     ``_LaneRetention``: past ``max_dead`` lanes or ``max_bytes`` of disk the
     excess goes even inside the quiet window. A lane an owner still names is
-    never part of that count. A lane that cannot be read or removed is left for
-    the next dispatch, and nothing here raises into the turn.
+    never part of that count. The bound is on the lanes this host finds dead --
+    another host's leftovers and its own finished conversations -- not on the
+    live lanes of a long-lived host, which only a restart bounds. A lane that
+    cannot be read or removed is left for the next dispatch, and nothing here
+    raises into the turn.
     """
     try:
         lanes = [
@@ -1477,6 +1500,7 @@ def _prune_lanes(root: Path, *, current: Path) -> list[str]:
         if now - last_used >= quiet:
             if _drop_lane(lane):
                 dropped.append(lane.name)
+                _remember_reclaim(root, lane.name)
         else:
             finished.append((last_used, lane))
 
@@ -1489,6 +1513,7 @@ def _prune_lanes(root: Path, *, current: Path) -> list[str]:
             held -= sizes[lane]
             if _drop_lane(lane):
                 dropped.append(lane.name)
+                _remember_reclaim(root, lane.name)
 
     _prune_lane_state(root, now)
     return dropped
@@ -1735,6 +1760,11 @@ def _reachable_session_cwd(
         _write_lane_state(
             root, fallback.name, {"generation": generation, "announced": True, "announced_at": int(time.time())}
         )
+    else:
+        # The record's age is what the sweep measures a lane's silence by, so
+        # a lane still in use keeps its record as fresh as its last dispatch.
+        record["seen_at"] = int(time.time())
+        _write_lane_state(root, fallback.name, record)
     _write_lane_owner(fallback)
     _schedule_lane_sweep(root, current=fallback)
     gate = "unchecked" if accepted is None else "refused"
