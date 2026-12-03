@@ -1210,6 +1210,51 @@ async def test_any_model_call_exception_keeps_the_executor_and_stdio_servers(wor
     assert await loop.tools.execute("mcp_sd_search", {}) == "ok"
 
 
+class _SealedFault(RuntimeError):
+    """A caller-defined fault that accepts only the interpreter's dunder writes.
+
+    ``object.__setattr__`` is still needed for ``__traceback__``: unwinding a
+    generator context manager restores it through ``__setattr__``.
+    """
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if not name.startswith("__"):
+            raise AttributeError(f"{type(self).__name__} refuses {name!r}")
+        object.__setattr__(self, name, value)
+
+
+async def test_a_fault_that_refuses_attribute_writes_still_keeps_stdio_servers(workspace, monkeypatch) -> None:
+    """The mark must not depend on the exception's own ``__setattr__``.
+
+    A caller-defined exception may refuse its own attribute writes. Delivering
+    the mark through the instance would then replace the real fault with
+    ``AttributeError``, the cleanup would run after a model error, and the
+    original exception object would be lost. ``run_turn`` must re-raise the
+    same object it caught and leave the executor and the stdio servers alone."""
+    exc = _SealedFault("the call failed")
+    provider = _RefusingStreamProvider(exc)
+    loop = _loop(
+        workspace,
+        provider=provider,
+        empty_recovery=RecoveryLimits(llm_error_retry_delays=()),
+    )
+    loop._MAX_STREAM_RECONNECTS = 0
+    with patch(_PATCH, new=_fake_connect(["search"])):
+        await loop.apply_mcp_config({"sd": MCPServerConfig(command="echo", args=["hi"])})
+    calls = _spies(monkeypatch, loop)
+
+    request = TurnRequest(Origin.USER, Source("tui", "c1", "user", ChatType.DM), "hi")
+    with pytest.raises(_SealedFault) as caught:
+        await loop.run_turn(request, _ignore, _no_mid_turn_messages)
+
+    assert caught.value is exc
+    assert provider.stream_calls == 1, "the turn must have gone out through the real streaming dispatch"
+    assert calls == {"close": 0, "reap": 0}
+    assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
+    assert loop.tools.has("mcp_sd_search")
+    assert await loop.tools.execute("mcp_sd_search", {}) == "ok"
+
+
 async def test_a_non_streaming_upstream_failure_keeps_stdio_servers(workspace, monkeypatch) -> None:
     """The other dispatch: with no delta sink, ``DefaultAction.decide`` calls
     ``provider.chat_with_retry`` directly. A raised upstream failure is turned

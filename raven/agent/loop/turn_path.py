@@ -1103,6 +1103,19 @@ def _record_turn_end(outcome: LoopOutcome) -> None:
         semconv.turn_end(span, stopped_by=outcome.stopped_by, failure=outcome.failure)
 
 
+def _is_model_call_fault(exc: BaseException) -> bool:
+    """Whether ``exc`` was marked by this turn's model call.
+
+    The mark and this read both bypass the exception's own attribute hooks:
+    a caller-defined subclass may refuse writes or hide attributes, and that
+    must not turn the fault into a different exception or into cleanup.
+    """
+    try:
+        return bool(object.__getattribute__(exc, "_model_call_fault"))
+    except AttributeError:
+        return False
+
+
 class TurnPathMixin:
     """The turn execution path: dispatch, the agent loop, streaming, recovery,
     persistence."""
@@ -1337,8 +1350,10 @@ class TurnPathMixin:
             # frame, a delta callback this turn wired, a local bug in the
             # accumulation -- and none of it is evidence about the sandbox. The
             # executor and the stdio servers it holds are not the suspect, so
-            # ``run_turn`` keeps them.
-            exc._model_call_fault = True
+            # ``run_turn`` keeps them. Assign through ``object`` so an
+            # exception subclass's own ``__setattr__`` cannot raise in place of
+            # the fault being marked.
+            object.__setattr__(exc, "_model_call_fault", True)
             raise
 
     async def _synthesize_final_on_exhaustion(
@@ -6080,7 +6095,7 @@ class TurnPathMixin:
                     # turn's model call, so it says nothing about the executor and
                     # the servers it holds. Tearing them down here is what lost a
                     # healthy stdio server until the agent restarted.
-                    if getattr(exc, "_model_call_fault", False):
+                    if _is_model_call_fault(exc):
                         raise
                     # Before the executor goes: the prewarm this turn started is
                     # still running, and a stdio handshake inside it is spawned
