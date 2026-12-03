@@ -18,7 +18,12 @@ classifiers = [
 
 dependencies = [
     "typer>=0.20.0,<1.0.0",
-    "litellm>=1.109.0,<2.0.0",
+    # The floor is the stream-EOF contract, not just the model id: gpt-6.1-terra
+    # enters LiteLLM's table in 1.109.0, but a stream that ends without its
+    # terminal chunk only raises MidStreamFallbackError from 1.112 (1.108 hands
+    # back a synthesized "stop" instead), and tests/test_litellm_provider_stream_end.py
+    # asserts the raising shape. 1.112.0 is measured on 1.112.1.
+    "litellm>=1.112.0,<2.0.0",
     "pydantic>=2.12.0,<3.0.0",
     "pydantic-settings>=2.14.2,<3.0.0",
     "httpx>=0.28.0,<1.0.0",
