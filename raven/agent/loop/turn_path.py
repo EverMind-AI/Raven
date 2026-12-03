@@ -803,6 +803,16 @@ _TURN_TRANSIENT_KEYS = ("_recovery_synthetic", ATTACHED_IMAGE_KEY)
 # to say which one the reader got.
 _ITERATION_CAP_FROM_LOOP = object()
 
+# The reply room at or below which the wrap-up steps one rung down. 7389 is the
+# p95 of a recorded call's total output -- reasoning included, not just the
+# visible reply -- over 4437 ``llm.call`` events (see the note on
+# ``rates.MAX_OUTPUT_TOKENS_PER_ITERATION``), and 8192 is the next power of two
+# above it. A ceiling this size therefore leaves the calls past that mark almost
+# no headroom once the model has thought. It is a cheap pre-downgrade, not the
+# whole fix: the recorded wrap-up failure behind the empty-length retry below
+# spent all 32768 tokens of its room on reasoning, far above this line.
+_TIGHT_SYNTHESIS_ROOM_TOKENS = 8_192
+
 #: Keys this loop adds to a row after that row may already be on disk. A
 #: turn_meta restates these and nothing else: a stored row is not always the
 #: row the loop holds (tool bodies are truncated on the way in).
@@ -933,6 +943,38 @@ def _reasoning_wire_keys(provider: Any, model: str | None) -> Any:
             return effort
 
     return shape
+
+
+def _step_down_synthesis_effort(
+    provider: Any,
+    model: str | None,
+    current: str | None,
+    levels: tuple[str, ...] | None,
+) -> str | None:
+    """The next rung below ``current`` that this model declares, or None to stay.
+
+    The wrap-up borrows Empty-Response Recovery's owner (``next_step_down``)
+    instead of inventing a second ordering: a rung is only ever *below* the one
+    the call just used, ``None`` (nothing below -- ``low`` is the floor) and an
+    unstated effort (the provider's default, not "off") both mean stay, and
+    ``wire_keys`` keeps a rung the provider would serialize like ``current``
+    from being paid for again. A model that does not declare the rung is not
+    sent it: an unreadable table fails open, as it does on every other
+    fallback hop.
+
+    ``levels`` is what the model declares -- the turn's own overlay included
+    (``_model_effort_levels``), so a model LiteLLM's table does not carry
+    still declares the rungs it takes. None is the table being unreadable,
+    which fails open.
+    """
+    if not (isinstance(current, str) and current.strip()):
+        return None
+    rung = next_step_down(current, _reasoning_wire_keys(provider, model))
+    if rung is None:
+        return None
+    if levels is not None and rung not in levels:
+        return None
+    return rung
 
 
 def _file_unanswered(messages: list[dict]) -> None:
@@ -1315,17 +1357,70 @@ class TurnPathMixin:
                 effort_kwargs["max_tokens"] = min(
                     reply_room or synthesis_policy.max_tokens, synthesis_policy.max_tokens
                 )
+        # What this model declares, the turn's own overlay included: a model
+        # LiteLLM's table does not carry still declares the rungs it takes, and
+        # a rung it does not declare is never sent to it.
+        levels = self._model_effort_levels(model or "", getattr(self.provider, "provider_name", "") or "")
+        # The tight room is the ceiling this call carries: a product's own cap
+        # on the wrap-up can make it tight, and the room beside the transcript
+        # is only what the turn would have allowed. The effort it starts from
+        # is the one the call will send -- a product's, when it named one.
+        room = effort_kwargs.get("max_tokens")
+        if room is not None and room <= _TIGHT_SYNTHESIS_ROOM_TOKENS:
+            tighter = _step_down_synthesis_effort(self.provider, model, effort_kwargs["reasoning_effort"], levels)
+            if tighter is not None:
+                effort_kwargs["reasoning_effort"] = tighter
 
-            async def _call(rows: list[dict]) -> str:
-                with _llm_purpose("main"):
-                    response = await self.provider.chat_with_retry(
+        async def _invoke(
+            rows: list[dict],
+            call_kwargs: dict[str, Any],
+            *,
+            stream: bool,
+            stream_reasoning: bool = True,
+        ) -> LLMResponse:
+            with _llm_purpose("main"):
+                if stream:
+                    return await self._llm_call_stream(
                         messages=rows,
                         tools=None,
                         model=model,
-                        fallback_models=fallback_models,
-                        **effort_kwargs,
+                        on_token_delta=on_token_delta,
+                        on_reasoning_delta=on_reasoning_delta if stream_reasoning else None,
+                        **call_kwargs,
                     )
-                return (self._strip_think(response.content) or "") if response.finish_reason != "error" else ""
+                return await self.provider.chat_with_retry(
+                    messages=rows,
+                    tools=None,
+                    model=model,
+                    fallback_models=fallback_models,
+                    **call_kwargs,
+                )
+
+        async def _call_with_length_retry(rows: list[dict], *, stream: bool) -> tuple[LLMResponse, str]:
+            response = await _invoke(rows, effort_kwargs, stream=stream)
+            text = (self._strip_think(response.content) or "") if response.finish_reason != "error" else ""
+            # A context-window cut is not the output ceiling: less thinking
+            # cannot make the prompt fit, so that re-ask only bills it again.
+            if not text and response.finish_reason == "length" and response.truncation_reason != "context_window":
+                rung = _step_down_synthesis_effort(self.provider, model, effort_kwargs.get("reasoning_effort"), levels)
+                if rung is not None:
+                    logger.warning(
+                        "Early-exit synthesis hit length with no visible text (reasoning_effort={}); stepping down to {}",
+                        effort_kwargs.get("reasoning_effort"),
+                        rung,
+                    )
+                    retry_kwargs = {**effort_kwargs, "reasoning_effort": rung}
+                    # The first attempt's reasoning was already shown; a second
+                    # copy of it would read as the model thinking twice.
+                    response = await _invoke(rows, retry_kwargs, stream=stream, stream_reasoning=False)
+                    text = (self._strip_think(response.content) or "") if response.finish_reason != "error" else ""
+            return response, text
+
+        if synthesis_policy is not None:
+
+            async def _call(rows: list[dict]) -> str:
+                _, result_text = await _call_with_length_retry(rows, stream=False)
+                return result_text
 
             try:
                 text = await _call(synth_messages)
@@ -1360,26 +1455,10 @@ class TurnPathMixin:
                 await on_token_delta(text)
             return text
         try:
-            if on_token_delta is not None or on_reasoning_delta is not None:
-                with _llm_purpose("main"):
-                    response = await self._llm_call_stream(
-                        messages=synth_messages,
-                        tools=None,
-                        model=model,
-                        on_token_delta=on_token_delta,
-                        on_reasoning_delta=on_reasoning_delta,
-                        **effort_kwargs,
-                    )
-            else:
-                with _llm_purpose("main"):
-                    response = await self.provider.chat_with_retry(
-                        messages=synth_messages,
-                        tools=None,
-                        model=model,
-                        fallback_models=fallback_models,
-                        **effort_kwargs,
-                    )
-            text = self._strip_think(response.content)
+            response, text = await _call_with_length_retry(
+                synth_messages,
+                stream=on_token_delta is not None or on_reasoning_delta is not None,
+            )
             if response.finish_reason != "error" and text:
                 return text
             logger.warning(

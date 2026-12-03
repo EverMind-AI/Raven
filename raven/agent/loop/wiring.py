@@ -737,6 +737,32 @@ class WiringMixin:
 
         return held(_EFFORT_KEY, lambda: reasoning_effort(self._live_config))
 
+    def _model_effort_levels(self, model_id: str, serving: str = "") -> tuple[str, ...] | None:
+        """The levels this model declares, the turn's own overlay included.
+
+        The overlay is the user's own statement about the model, and it answers
+        before LiteLLM's table: a custom or gateway model the table does not
+        carry still declares the rungs a call may ask it for. ``serving`` names
+        the section the request travels through, which answers for both the
+        overlay and the ladder; the id's own vendor is the fallback for a
+        provider that cannot name a single section.
+        """
+        from raven.providers.overlay import declared_for
+        from raven.providers.registry import find_by_model, split_model_id
+
+        section = serving
+        if not section:
+            prefix, _rest = split_model_id(model_id)
+            if not prefix:
+                spec = find_by_model(model_id)
+                prefix = getattr(spec, "name", "") or ""
+            section = prefix
+        return effort_levels.levels_for(
+            model_id,
+            declared_for(self._live_config.get("providers") or {}, section, model_id),
+            provider=section,
+        )
+
     def session_reasoning_effort(
         self,
         session_key: str | None,
@@ -761,8 +787,6 @@ class WiringMixin:
         nothing imports anything new.
         """
         from raven.agent import session_effort
-        from raven.providers.overlay import declared_for
-        from raven.providers.registry import find_by_model, split_model_id
 
         if model:
             model_id = model
@@ -774,20 +798,11 @@ class WiringMixin:
         else:
             model_id = self.model
             serving = getattr(self.provider, "provider_name", "") or ""
-        provider, _rest = split_model_id(model_id)
-        if not provider:
-            spec = find_by_model(model_id)
-            provider = getattr(spec, "name", "") if spec else ""
         # The section the loop's binding actually sends through answers for
         # both the overlay and the ladder; the id's own vendor is the fallback
         # for a provider that cannot name a single section (a multi-vendor
         # resolver, or a routed endpoint built with no section of its own).
-        provider = serving or provider
-        levels = effort_levels.levels_for(
-            model_id,
-            declared_for(self._live_config.get("providers") or {}, provider, model_id),
-            provider=provider,
-        )
+        levels = self._model_effort_levels(model_id, serving)
         valid_pick = session_effort.downgrade(pick, levels)
         if pick is not None and valid_pick != pick:
             logger.debug(

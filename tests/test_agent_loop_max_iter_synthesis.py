@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import pytest
 
@@ -186,8 +186,9 @@ async def test_exhaustion_repairs_a_product_report_before_streaming_or_persistin
 class _RecordingProvider:
     """Records chat_with_retry kwargs and returns a scripted response."""
 
-    def __init__(self, response=None, raises: Exception | None = None):
+    def __init__(self, response=None, raises: Exception | None = None, responses: list | None = None):
         self._response = response
+        self._responses = list(responses) if responses is not None else None
         self._raises = raises
         self.calls: list[dict] = []
 
@@ -195,17 +196,34 @@ class _RecordingProvider:
         self.calls.append(kwargs)
         if self._raises is not None:
             raise self._raises
+        if self._responses is not None:
+            return self._responses.pop(0)
         return self._response
 
 
-def _bind_synth(provider, max_iterations: int = 40):
+class _OneWireKeyProvider(_RecordingProvider):
+    """A provider that puts every effort on the wire the same way."""
+
+    def reasoning_wire_keys(self, model, effort):
+        return {"reasoning": "high"}
+
+
+def _bind_synth(
+    provider,
+    max_iterations: int = 40,
+    reply_room: int | None = None,
+    providers: dict | None = None,
+):
     fake_self = SimpleNamespace(
         provider=provider,
         max_iterations=max_iterations,
         _strip_think=AgentLoop._strip_think,
         # Room for the whole ceiling: the wrap-up goes out unsized, as it did.
-        _reply_room=lambda messages, tools, model: None,
+        _reply_room=lambda messages, tools, model: reply_room,
+        # The live file the turn reads its provider overlays out of.
+        _live_config={"providers": providers or {}},
     )
+    fake_self._model_effort_levels = MethodType(AgentLoop._model_effort_levels, fake_self)
     return AgentLoop._synthesize_final_on_exhaustion.__get__(fake_self)
 
 
@@ -344,6 +362,361 @@ async def test_synthesis_falls_back_to_static_on_exception():
     synth = _bind_synth(provider, max_iterations=40)
     result = await synth([], "m", None)
     assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+
+
+@pytest.fixture(autouse=True)
+def _models_declare_the_full_ladder(monkeypatch):
+    """The synthesis step-down asks the model which rungs it declares.
+
+    A stub model has no table row, so the real answer is "none"; the tests that
+    exercise a step-down declare the ladder here, and the one that pins "no
+    lower rung declared" overrides this fixture.
+    """
+    from raven.providers import effort_levels
+
+    monkeypatch.setattr(
+        effort_levels,
+        "levels_for",
+        lambda model, declared=(), *, provider=None, refresh=False: (
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("effort", "expected"),
+    [("medium", "low"), ("high", "low"), ("xhigh", "high"), ("max", "high")],
+)
+async def test_synthesis_steps_one_rung_down_when_reply_room_is_tight(effort, expected):
+    provider = _RecordingProvider(response=LLMResponse(content="concise wrap-up", finish_reason="stop"))
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort=effort)
+
+    assert result == "concise wrap-up"
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["max_tokens"] == 4096
+    assert provider.calls[0]["reasoning_effort"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("room", "expected"), [(8_191, "low"), (8_192, "low"), (8_193, "high")])
+async def test_synthesis_tight_room_boundary_is_pinned(room, expected):
+    provider = _RecordingProvider(response=LLMResponse(content="wrapped up", finish_reason="stop"))
+    synth = _bind_synth(provider, reply_room=room)
+
+    await synth([], "m", None, reasoning_effort="high")
+
+    assert provider.calls[0]["max_tokens"] == room
+    assert provider.calls[0]["reasoning_effort"] == expected
+
+
+@pytest.mark.asyncio
+async def test_synthesis_steps_down_one_rung_on_empty_length():
+    provider = _RecordingProvider(
+        responses=[
+            LLMResponse(content="", finish_reason="length", reasoning_content="burnt budget"),
+            LLMResponse(content="recovered summary", finish_reason="stop"),
+        ]
+    )
+    synth = _bind_synth(provider, reply_room=12000)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == "recovered summary"
+    assert [call["reasoning_effort"] for call in provider.calls] == ["high", "low"]
+    assert len(provider.calls) == 2
+    assert provider.calls[0]["max_tokens"] == 12000
+    assert provider.calls[1]["max_tokens"] == 12000
+
+
+@pytest.mark.asyncio
+async def test_synthesis_reasks_from_the_effort_the_first_call_sent():
+    """The re-ask starts from the effort the call actually carried.
+
+    In a tight room the first call already went out one rung down, so there
+    is nothing below it left to ask for: re-asking from the turn's own effort
+    would send the rung the call just sent a second time, at full price.
+    """
+    provider = _RecordingProvider(response=LLMResponse(content="", finish_reason="length"))
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_keeps_the_effort_when_the_provider_would_send_the_same_request():
+    """A rung the provider serializes like the one in hand is the same request
+    at full price, so it is not asked for again."""
+
+    provider = _OneWireKeyProvider(response=LLMResponse(content="concise wrap-up", finish_reason="stop"))
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == "concise wrap-up"
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_never_steps_up_from_low():
+    """``low`` is the floor: Empty-Response Recovery says there is nothing below
+    it, and its None is the provider default (above both rungs), not "off"."""
+    provider = _RecordingProvider(
+        response=LLMResponse(content="", finish_reason="length", reasoning_content="burnt budget"),
+    )
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort="low")
+
+    assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "low"
+
+
+def test_the_synthesis_step_down_only_ever_moves_below_the_current_rung():
+    """The owner's ordering is the only ordering the retry may use: every rung
+    it can name sits strictly below the one the call just used, and the floor
+    (low) names none."""
+    from raven.agent.loop.turn_path import _step_down_synthesis_effort
+    from raven.contracts.llm_provider import REASONING_EFFORT_LADDER
+
+    provider = SimpleNamespace()
+    levels = REASONING_EFFORT_LADDER
+    for current in (*REASONING_EFFORT_LADDER, None, "", "bogus", "HIGH", "High", " Low "):
+        rung = _step_down_synthesis_effort(provider, "m", current, levels)
+        if rung is None:
+            continue
+        assert isinstance(current, str)
+        assert REASONING_EFFORT_LADDER.index(rung) > REASONING_EFFORT_LADDER.index(current.strip().lower())
+
+    assert _step_down_synthesis_effort(provider, "m", "HIGH", levels) == "low"
+    assert _step_down_synthesis_effort(provider, "m", "high", levels) == "low"
+    assert _step_down_synthesis_effort(provider, "m", "low", levels) is None
+    assert _step_down_synthesis_effort(provider, "m", "Low", levels) is None
+    assert _step_down_synthesis_effort(provider, "m", "LOW", levels) is None
+    assert _step_down_synthesis_effort(provider, "m", None, levels) is None
+
+
+def test_the_synthesis_step_down_skips_every_rung_the_provider_would_send_unchanged():
+    """A provider that serializes every effort to the same wire key has no rung
+    worth paying for again, whatever case the effort is written in."""
+    from raven.agent.loop.turn_path import _step_down_synthesis_effort
+    from raven.contracts.llm_provider import REASONING_EFFORT_LADDER
+
+    provider = _OneWireKeyProvider()
+    levels = REASONING_EFFORT_LADDER
+    for current in (*REASONING_EFFORT_LADDER, "HIGH", " High ", "Low"):
+        assert _step_down_synthesis_effort(provider, "m", current, levels) is None
+
+
+@pytest.mark.asyncio
+async def test_synthesis_keeps_an_unstated_effort():
+    provider = _RecordingProvider(response=LLMResponse(content="", finish_reason="length"))
+    synth = _bind_synth(provider, reply_room=12000)
+
+    result = await synth([], "m", None)
+
+    assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] is None
+
+
+@pytest.mark.asyncio
+async def test_synthesis_keeps_reasoning_effort_when_reply_room_exceeds_8192():
+    provider = _RecordingProvider(response=LLMResponse(content="full wrap-up", finish_reason="stop"))
+    synth = _bind_synth(provider, reply_room=12000)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == "full wrap-up"
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["max_tokens"] == 12000
+    assert provider.calls[0]["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_does_not_retry_a_context_window_cut():
+    """A context-window cut is reported as ``length`` too; stepping the effort
+    down cannot make the prompt fit, so it must not be re-asked."""
+    provider = _RecordingProvider(
+        response=LLMResponse(
+            content="",
+            finish_reason="length",
+            truncated=True,
+            truncation_reason="context_window",
+        )
+    )
+    synth = _bind_synth(provider, reply_room=12000)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_stays_when_the_model_declares_no_lower_rung(monkeypatch):
+    """A model that does not declare ``low`` is not sent it; the wrap-up stays
+    at the rung it was asked for even when the room is tight."""
+    from raven.providers import effort_levels
+
+    monkeypatch.setattr(
+        effort_levels,
+        "levels_for",
+        lambda model, declared=(), *, provider=None, refresh=False: ("medium", "high"),
+    )
+    provider = _RecordingProvider(response=LLMResponse(content="", finish_reason="length"))
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_steps_down_when_the_table_cannot_be_read(monkeypatch):
+    """An unreadable table fails open, as every other fallback hop does.
+
+    The step-down goes ahead rather than leaving the wrap-up at an effort that
+    may not fit the room it has; only a table that answers is a model that
+    refuses a rung.
+    """
+    from raven.providers import effort_levels
+
+    monkeypatch.setattr(
+        effort_levels,
+        "levels_for",
+        lambda model, declared=(), *, provider=None, refresh=False: None,
+    )
+    provider = _RecordingProvider(response=LLMResponse(content="concise wrap-up", finish_reason="stop"))
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == "concise wrap-up"
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_steps_down_for_a_model_only_the_config_declares(monkeypatch):
+    """A model LiteLLM's table does not carry still declares its rungs.
+
+    The turn's own overlay is the user's statement about that model, and it
+    answers before the table. Without it the wrap-up never steps down for a
+    custom or gateway model, and the fix is inert exactly where those models
+    live.
+    """
+    from raven.providers import effort_levels
+
+    def levels_for(model, declared=(), *, provider=None, refresh=False):
+        # The table does not carry this model; only the overlay speaks for it.
+        if not declared:
+            return ()
+        known = set(declared)
+        return tuple(name for name in ("minimal", "low", "medium", "high", "xhigh", "max") if name in known)
+
+    monkeypatch.setattr(effort_levels, "levels_for", levels_for)
+    provider = _RecordingProvider(response=LLMResponse(content="concise wrap-up", finish_reason="stop"))
+    provider.provider_name = "openrouter"
+    synth = _bind_synth(
+        provider,
+        reply_room=4096,
+        providers={
+            "openrouter": {
+                "modelOverlay": {"acme/house-reasoner": {"reasoningEfforts": ["low", "high"]}},
+            }
+        },
+    )
+
+    result = await synth([], "acme/house-reasoner", None, reasoning_effort="high")
+
+    assert result == "concise wrap-up"
+    assert provider.calls[0]["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_stream_steps_down_and_does_not_replay_reasoning():
+    stream_calls: list[dict] = []
+    responses = [
+        LLMResponse(content="", finish_reason="length", reasoning_content="burnt budget"),
+        LLMResponse(content="streamed recovery", finish_reason="stop"),
+    ]
+
+    async def fake_stream(**kwargs):
+        stream_calls.append(kwargs)
+        on_reasoning = kwargs.get("on_reasoning_delta")
+        if on_reasoning is not None:
+            await on_reasoning("thinking")
+        return responses.pop(0)
+
+    fake_self = SimpleNamespace(
+        provider=_RecordingProvider(),
+        max_iterations=40,
+        _strip_think=AgentLoop._strip_think,
+        _reply_room=lambda messages, tools, model: 12000,
+        _llm_call_stream=fake_stream,
+        _live_config={"providers": {}},
+    )
+    fake_self._model_effort_levels = MethodType(AgentLoop._model_effort_levels, fake_self)
+    synth = AgentLoop._synthesize_final_on_exhaustion.__get__(fake_self)
+    deltas: list[str] = []
+    reasoning: list[str] = []
+
+    async def on_delta(chunk: str) -> None:
+        deltas.append(chunk)
+
+    async def on_reasoning(chunk: str) -> None:
+        reasoning.append(chunk)
+
+    result = await synth(
+        [],
+        "m",
+        None,
+        on_token_delta=on_delta,
+        on_reasoning_delta=on_reasoning,
+        reasoning_effort="high",
+    )
+
+    assert result == "streamed recovery"
+    assert [call["reasoning_effort"] for call in stream_calls] == ["high", "low"]
+    assert stream_calls[0]["on_reasoning_delta"] is on_reasoning
+    assert stream_calls[1]["on_reasoning_delta"] is None
+    assert reasoning == ["thinking"]
+    assert deltas == []
+
+
+@pytest.mark.asyncio
+async def test_synthesis_policy_steps_down_on_empty_length():
+    provider = _RecordingProvider(
+        responses=[
+            LLMResponse(content="", finish_reason="length"),
+            LLMResponse(content="policy summary", finish_reason="stop"),
+        ]
+    )
+    synth = _bind_synth(provider, reply_room=12000)
+    policy = TurnSynthesisPolicy(guidance="Keep it brief.")
+
+    result = await synth([], "m", None, reasoning_effort="high", synthesis_policy=policy)
+
+    assert result == "policy summary"
+    assert [call["reasoning_effort"] for call in provider.calls] == ["high", "low"]
+    assert len(provider.calls) == 2
 
 
 # --------------------------------------------------------------------------- #
