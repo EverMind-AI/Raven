@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from raven_ppt.contracts.outline import Outline, PagePlan
+from raven_ppt.services import citations as _citations_module
 from raven_ppt.tools.outline import (
     SAME_PROTOTYPE_IS_STRUCTURAL,
     STRUCTURAL_SHARE,
@@ -31,6 +32,10 @@ from raven_ppt.tools.outline import (
     catalogue_ids,
 )
 from tests._ppt_engine_fixtures import deck, image, noise_image, noise_png, product_page, template_file  # noqa: F401
+
+_REAL_PAGE_PICTURES = _citations_module._page_pictures
+"""The file's autouse ``_offline`` fixture swaps the look for a stub; this keeps
+a handle on the implementation for the one test that measures its own wait."""
 
 
 class _State:
@@ -657,6 +662,34 @@ async def test_a_page_that_cannot_be_reached_lets_the_entry_stand(tmp_path, monk
     )
 
     assert body["recorded"] is True
+
+
+def test_a_page_whose_resolver_never_answers_is_not_opened(monkeypatch) -> None:
+    """The look runs inside ppt_outline, on the process that serves every turn.
+
+    Its resolution is under the same deadline as every other judge call, on
+    this path's own request budget: a resolver that never answers means
+    "cannot tell" -- nothing, not a fetch, and not a stall."""
+    import socket
+    import time
+
+    from raven_ppt.services import citations
+
+    monkeypatch.setattr("raven.security.network.RESOLVER_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(citations, "PAGE_TIMEOUT_S", 0.05)
+
+    def hung(host, *_args, **_kwargs):
+        time.sleep(0.3)
+        return [(0, 0, 0, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", hung)
+
+    def must_not_fetch(*_args, **_kwargs):
+        pytest.fail("a page the resolver never judged must not be opened")
+
+    monkeypatch.setattr(citations.httpx, "Client", must_not_fetch)
+
+    assert _REAL_PAGE_PICTURES("https://slow.example/page") == ()
 
 
 def test_only_the_urls_claimed_empty_are_opened() -> None:

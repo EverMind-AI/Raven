@@ -844,6 +844,63 @@ async def test_a_redirect_toward_the_metadata_endpoint_is_refused_before_it_is_r
     )
 
 
+_HUNG_HOST = "hung.example.test"
+"""A hostname whose resolver never answers before the patched deadline."""
+
+
+@pytest.mark.asyncio
+async def test_the_deck_fetch_refuses_a_resolver_that_never_answers(fetch, monkeypatch) -> None:
+    """The pre-check resolves too, and the callers gather one per URL: a resolver
+    that never answers refuses at the deadline instead of holding the gather."""
+    tool = fetch(_png())
+    monkeypatch.setattr("raven.security.network.RESOLVER_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(
+        "raven.security.network.validate_url_target",
+        lambda url: (time.sleep(0.3), (True, ""))[1],
+    )
+
+    body = await _run(tool, url="https://example.com/figure")
+
+    assert body["ok"] is False, body
+    assert "Resolver timed out" in body["error"], body["error"]
+    assert body["retryable"] is True, "a missed deadline is transient, not a policy verdict"
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_hop_whose_resolver_never_answers_is_refused_before_it_is_requested(
+    fetch_routed, monkeypatch
+) -> None:
+    """The download loop judges every hop by hand; that wait is bounded too.
+
+    A resolver that hangs on the redirect target holds the whole download until
+    it answers. The deadline refuses the hop, and the hop it could not judge is
+    never requested.
+    """
+
+    def per_host(host, *_args, **_kwargs):
+        if host == _HUNG_HOST:
+            time.sleep(0.5)
+        return [(0, 0, 0, "", ("93.184.216.34", 0))]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if _named(request) == "https://start.example.test/x":
+            return httpx.Response(302, headers={"location": f"http://{_HUNG_HOST}/next"})
+        return httpx.Response(200, content=_png())
+
+    tool, sent = fetch_routed(handler)
+    monkeypatch.setattr("socket.getaddrinfo", per_host)
+    monkeypatch.setattr("raven.security.network.RESOLVER_TIMEOUT_SECONDS", 0.05)
+
+    body = await _run(tool, url="https://start.example.test/x")
+
+    assert body["ok"] is False, body
+    assert "Resolver timed out" in body["error"], body["error"]
+    assert body["retryable"] is True, "a missed deadline is transient, not a policy verdict"
+    assert [_named(request) for request in sent] == ["https://start.example.test/x"], (
+        "the unjudged hop must not be requested"
+    )
+
+
 @pytest.mark.parametrize(
     "redirect_to",
     ["http://10.1.2.3/secret", "http://127.0.0.1/secret", "http://[::1]/secret"],

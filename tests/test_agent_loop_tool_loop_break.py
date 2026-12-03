@@ -60,6 +60,18 @@ def workspace():
         # Transient markers are tested before the envelope, so a retryable failure
         # stays retryable however it is wrapped.
         ('{"error": "Jina answered HTTP 429", "url": "https://a.example"}', False),
+        # A producer that knows its failure clears on a retry marks the envelope;
+        # only an explicit true counts, and an unmarked envelope stays deterministic.
+        (
+            '{"error": "URL validation failed", "detail": "Resolver did not answer within 30 s", '
+            '"retryable": true, "url": "https://a.example"}',
+            False,
+        ),
+        (
+            '{"error": "URL validation failed", "detail": "Resolver did not answer within 30 s", '
+            '"retryable": false, "url": "https://a.example"}',
+            True,
+        ),
         # An empty error field is not a failure: a tool that reports its outcome in
         # this key and had none must not be read as having failed.
         ('{"error": "", "url": "https://a.example"}', False),

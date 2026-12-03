@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -666,6 +668,145 @@ async def test_a_redirect_hop_judges_off_the_event_loop(monkeypatch) -> None:
     assert answer is None, "the redirected-to hop is refused: nothing is fetched"
     assert rec.requested == ["http://93.184.216.34/start"], "only the first hop went out, pinned to its judged address"
     assert ticks >= 5, f"the loop advanced only {ticks} times while the resolver held"
+
+
+# ---------------------------------------------------------------------------
+# The resolver deadline
+# ---------------------------------------------------------------------------
+
+
+def _hung_resolver(monkeypatch: pytest.MonkeyPatch, hold: float = 0.5) -> None:
+    """A resolver that holds for *hold* seconds -- far past the patched deadline."""
+    _slow_resolver(monkeypatch, "93.184.216.34", hold)
+
+
+async def test_a_resolver_that_never_answers_refuses_the_target(monkeypatch) -> None:
+    """The wait is bounded: a resolver that never answers can stall a turn
+    without ever raising, so the deadline refuses the target -- it does not
+    pass it, which would turn a dead resolver into an unchecked fetch."""
+    _hung_resolver(monkeypatch)
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
+
+    ok, err, retryable = await net.validate_url_target_async("https://cdn.example.test/a.png")
+
+    assert not ok
+    assert "Resolver timed out" in err
+    assert retryable is True, "a missed deadline is transient, not a policy verdict"
+
+
+async def test_guarded_fetch_refuses_a_hop_its_resolver_never_answered(monkeypatch) -> None:
+    """The deadline holds inside the chain too, on hop 0's judge -- and the
+    refusal is still never contact: nothing is requested before the verdict."""
+    _hung_resolver(monkeypatch)
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
+
+    from raven.security.network import guarded_fetch
+
+    rec = _Recorder([(200, "")])
+
+    out = await guarded_fetch(rec, "https://cdn.example.test/a.png", what="test")
+
+    assert out is None
+    assert rec.requested == [], "a hop its resolver never judged is not fetched"
+
+
+async def test_a_redirect_hop_whose_resolver_never_answers_is_refused(monkeypatch) -> None:
+    """The deadline holds on a redirect hop too, where the judge resolves.
+
+    Hop 0 answers and is fetched; the redirect's target hangs in the
+    resolver, and the chain refuses rather than following it unchecked.
+    """
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
+
+    def resolver(host, *_args, **_kwargs):
+        if "slow" in host:
+            time.sleep(0.5)
+        return [(0, 0, 0, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr("socket.getaddrinfo", resolver)
+
+    from raven.security.network import guarded_fetch
+
+    rec = _Recorder([(302, "https://slow.example.test/b.png")])
+
+    out = await guarded_fetch(rec, "https://cdn.example.test/a.png", what="test")
+
+    assert out is None
+    assert rec.requested == ["https://93.184.216.34/a.png"], "only the judged hop 0 is fetched"
+
+
+async def test_a_slow_answer_inside_the_deadline_still_wins(monkeypatch) -> None:
+    """The deadline refuses only what it outwaits: a slow-but-live resolver
+    answers the verdict its own thread returns, unchanged."""
+    _slow_resolver(monkeypatch, "93.184.216.34", 0.1)
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 30.0)
+
+    assert await net.validate_url_target_async("https://cdn.example.test/a.png") == (True, "", False)
+
+
+async def test_a_judge_under_the_deadline_returns_none_only_when_it_missed_it(monkeypatch) -> None:
+    """The shared runner callers outside this module use: a verdict passes
+    through unchanged, and a miss is ``None`` rather than a guess."""
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
+
+    def slow_answer() -> tuple[bool, str]:
+        time.sleep(0.5)
+        return True, ""
+
+    assert await net.judge_under_deadline(lambda: (False, "refused")) == (False, "refused")
+    assert await net.judge_under_deadline(slow_answer) is None
+    assert net.resolver_timeout_reason() == "Resolver timed out after 0.05 s"
+
+
+def test_the_sync_runner_gives_up_at_its_deadline() -> None:
+    """The helper for a caller already on a worker thread: a verdict passes
+    through, and a miss is ``None`` on the caller's own budget."""
+
+    def slow_answer() -> tuple[bool, str]:
+        time.sleep(0.5)
+        return True, ""
+
+    assert net.judge_under_deadline_sync(lambda: (False, "refused"), timeout=1.0) == (False, "refused")
+
+    started = time.monotonic()
+    assert net.judge_under_deadline_sync(slow_answer, timeout=0.05) is None
+    assert time.monotonic() - started < 0.4, "the sync wait is bounded by the timeout, not the judge"
+
+
+async def test_the_resolver_waits_on_its_own_bounded_pool(monkeypatch) -> None:
+    """A hung lookup must not spend a worker the rest of the process shares.
+
+    ``getaddrinfo`` never returns on a dead resolver, so every timed-out judge
+    leaves its worker held. On the loop's default executor that starves every
+    other ``asyncio.to_thread`` caller; the judge's own bounded pool keeps the
+    damage inside URL judging.
+    """
+    seen: list[str] = []
+
+    def judge() -> tuple[bool, str]:
+        seen.append(threading.current_thread().name)
+        return True, ""
+
+    assert await net.judge_under_deadline(judge) == (True, "")
+    assert seen and seen[0].startswith("url-judge"), f"the judge ran on {seen[0]!r}"
+
+
+async def test_a_timed_out_fetch_is_retryable_not_a_hard_failure(monkeypatch) -> None:
+    """A resolver that missed the deadline is transient, and the envelope says
+    so: the loop's stuck-loop streak must not count it as a deterministic
+    failure whose retry would recur unchanged."""
+    _hung_resolver(monkeypatch)
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
+
+    from raven.agent.loop.failure_streak import is_hard_tool_failure
+    from raven.agent.tools.web import WebFetchTool
+
+    raw = await WebFetchTool().execute("https://cdn.example.test/a.png")
+    payload = json.loads(raw)
+
+    assert payload["error"] == "URL validation failed"
+    assert payload["retryable"] is True
+    assert is_hard_tool_failure(raw) is False
 
 
 # ---------------------------------------------------------------------------

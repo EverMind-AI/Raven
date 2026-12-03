@@ -14,8 +14,11 @@ hostname, so Host, SNI and the certificate check still name the site.
 
 The judge resolves, and ``socket.getaddrinfo`` is synchronous: on a slow
 resolver it holds for seconds. One process serves every session's turn, so
-every async caller runs the judge through :func:`asyncio.to_thread` and the
-resolution waits in a worker instead of on the loop.
+every async caller runs the judge in a worker instead of on the loop. The wait
+itself is bounded: a resolver that never answers can stall a turn without ever
+raising, so after :data:`RESOLVER_TIMEOUT_SECONDS` the target is refused with
+the reason spelled out -- never allowed, which would turn a dead resolver into
+an unchecked fetch.
 
 Ported from nanobot/security/network.py (MIT) with the module-level CIDR
 allowlist removed; revisit if a Tailscale-style whitelist becomes needed.
@@ -24,10 +27,15 @@ allowlist removed; revisit if a Tailscale-style whitelist becomes needed.
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import ipaddress
 import os
 import socket
-from typing import TYPE_CHECKING, Protocol
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
+from typing import TYPE_CHECKING, Protocol, TypeVar
 from urllib.parse import urljoin, urlparse
 
 from loguru import logger
@@ -37,9 +45,28 @@ from raven.security.hosts import embedded_v4, not_public
 if TYPE_CHECKING:
     import httpx
 
+_T = TypeVar("_T")
+
 # Redirect chains have to end. Each hop costs a DNS resolution and a request,
 # and no legitimate media URL needs many.
 DEFAULT_MAX_REDIRECTS = 5
+
+#: The longest a DNS answer may take before the target is refused. The
+#: resolver itself takes no deadline -- a hung ``getaddrinfo`` holds its
+#: worker thread past the refusal until the platform's resolver returns.
+RESOLVER_TIMEOUT_SECONDS = 30.0
+
+#: Resolution runs on its own pool rather than the loop's default executor.
+#: A dead resolver never returns from ``getaddrinfo``, so every timed-out judge
+#: leaves a worker held; on the shared pool enough of them starve unrelated
+#: ``asyncio.to_thread`` callers. Bounded here, the damage stays with URL
+#: judging: once every worker is held, later judgements miss their deadline and
+#: are refused like any other timeout, while the rest of the process keeps its
+#: own workers. The held threads are not reclaimed -- a worker blocked in the
+#: platform resolver cannot be cancelled -- so a long outage keeps this pool
+#: unusable until the resolver answers or the process restarts.
+_RESOLVER_WORKERS = 8
+_resolver_pool = ThreadPoolExecutor(max_workers=_RESOLVER_WORKERS, thread_name_prefix="url-judge")
 
 #: Deployment-level widening, the same class of switch as
 #: ``RAVEN_BROWSER_BLOCK_PRIVATE`` but in the other direction: set to
@@ -198,6 +225,79 @@ def validate_resolved_url(url: str) -> tuple[bool, str]:
     return ok, err
 
 
+async def judge_under_deadline(judge: Callable[..., _T], *args: object) -> _T | None:
+    """Run a synchronous URL judge on the resolver pool under the resolver deadline.
+
+    ``None`` means the judgement did not answer in time: callers refuse with
+    :func:`resolver_timeout_reason`, never allow, because a dead resolver is
+    not a reason to fetch unchecked.
+    """
+    # A bare executor submission drops the caller's context vars; carry them the
+    # way ``asyncio.to_thread`` does.
+    call = functools.partial(contextvars.copy_context().run, judge, *args)
+    try:
+        return await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(_resolver_pool, call),
+            timeout=RESOLVER_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        return None
+
+
+def resolver_timeout_reason() -> str:
+    """The refusal a target gets when its judge did not answer within the deadline.
+
+    Spelled with the transient marker on purpose: a resolver stall is
+    infrastructure, not a deterministic failure, so the loop's stuck-call
+    streak must not count it.
+    """
+    return f"Resolver timed out after {RESOLVER_TIMEOUT_SECONDS:g} s"
+
+
+def judge_under_deadline_sync(judge: Callable[..., _T], *args: object, timeout: float | None = None) -> _T | None:
+    """The synchronous counterpart of :func:`judge_under_deadline`.
+
+    For a caller already on a worker thread that cannot await: it submits to
+    the same bounded pool and gives up on the same deadline, or on *timeout*
+    when the caller keeps a tighter budget of its own. ``None`` means the
+    judgement did not answer in time, and the caller refuses.
+    """
+    limit = RESOLVER_TIMEOUT_SECONDS if timeout is None else timeout
+    call = functools.partial(contextvars.copy_context().run, judge, *args)
+    try:
+        return _resolver_pool.submit(call).result(timeout=limit)
+    except FuturesTimeoutError:
+        return None
+
+
+async def validate_url_target_async(url: str) -> tuple[bool, str, bool]:
+    """The bounded, off-loop form of :func:`validate_url_target`.
+
+    The judge waits in a worker so a slow resolver does not hold the loop,
+    and the wait itself is capped: a resolver that never answers can stall a
+    turn without ever raising. On the deadline the target is refused rather
+    than allowed -- a dead resolver is not a reason to fetch unchecked.
+
+    The third element says whether the refusal is transient: ``True`` only for
+    the resolver deadline, which a retry can clear, and ``False`` for every
+    policy verdict.
+    """
+    judged = await judge_under_deadline(validate_url_target, url)
+    if judged is None:
+        return False, resolver_timeout_reason(), True
+    ok, why = judged
+    return ok, why, False
+
+
+async def _judged(url: str, *, resolved: bool) -> tuple[bool, str, tuple[str, ...]]:
+    """One hop's verdict, off the loop and under the resolver deadline."""
+    judge = judge_resolved_url if resolved else judge_url_target
+    verdict = await judge_under_deadline(judge, url)
+    if verdict is None:
+        return False, resolver_timeout_reason(), ()
+    return verdict
+
+
 def _pin_request(current: str, addrs: tuple[str, ...]) -> tuple[str, dict]:
     """The request that connects to a judged address while answering as the hostname.
 
@@ -248,7 +348,9 @@ async def guarded_fetch(
     them (rebinding) has nothing left to bite. The URL keeps the hostname for
     ``Host``, SNI and certificate verification; only the TCP connection is
     pinned. The resolution itself runs in a worker thread, because it is
-    synchronous and one process serves every session's turn.
+    synchronous and one process serves every session's turn, and it is
+    refused after :data:`RESOLVER_TIMEOUT_SECONDS` because a resolver that
+    never answers can stall a turn without ever raising.
 
     The chain is followed by hand, with ``follow_redirects=False`` on each
     request, because that is the only way each hop gets checked: a client that
@@ -264,12 +366,11 @@ async def guarded_fetch(
     """
     current = url
     for hop in range(max_redirects + 1):
-        # Off the loop: ``socket.getaddrinfo`` is synchronous and can hold for
-        # seconds on a slow resolver, and one process serves every session's
-        # turn. The judge is looked up per hop, so a caller that patches the
-        # module's names still lands.
-        judge = judge_url_target if hop == 0 else judge_resolved_url
-        ok, err, addrs = await asyncio.to_thread(judge, current)
+        # Off the loop and bounded: ``socket.getaddrinfo`` is synchronous and
+        # can hold for seconds on a slow resolver -- or never return -- and one
+        # process serves every session's turn. The judge is looked up per hop,
+        # so a caller that patches the module's names still lands.
+        ok, err, addrs = await _judged(current, resolved=hop != 0)
         if not ok:
             logger.warning("{}: refusing {} ({})", what, current, err)
             return None
