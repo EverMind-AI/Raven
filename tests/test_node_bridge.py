@@ -202,6 +202,13 @@ async def test_a_stream_the_host_closes_ends_the_bridge_and_a_bridge_of_no_task_
         await _agent(host, root, tmp_path, task="a@box-1")
         await host.say('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n')
         await host.until(lambda: host.notified(protocol.MCP_OPEN))
+        # The frame is carried before the close: one still on its way when the
+        # daemon hangs up meets the closed socket, and that ending says nothing
+        # (it is the one the in-process test below has a stand-in for). The wait
+        # is load-bearing, not tidying: without it the close races the frame and
+        # this test passes only some of the time, which is how the ending it
+        # asserts was lost before.
+        await host.until(lambda: host.notified(protocol.MCP_FRAME))
         await host.tell(protocol.MCP_CLOSE, {"stream": 1, "reason": "the dispatch ended"})
         await host.until(lambda: host.lines())
         assert host.lines() == ["BRIDGE_EXIT 0 raven node mcp bridge: the stream ended: the dispatch ended"], (
@@ -237,6 +244,22 @@ async def test_a_stream_the_host_closes_ends_the_bridge_and_a_bridge_of_no_task_
         assert nowhere.returncode == 1 and b"cannot reach the daemon under" in err
     finally:
         await _wind_down(host, running, channels=(1, 2))
+
+
+async def test_the_end_that_closes_a_stream_is_not_told_that_it_closed(tmp_path, monkeypatch):
+    """The daemon tells the other end and hangs it up; the end that said the stream was over is not told it back."""
+    root = tmp_path / "n"
+    running, host = await _daemon(root, monkeypatch)
+    try:
+        await _agent(host, root, tmp_path, task="a@box-1")
+        await host.until(lambda: host.notified(protocol.MCP_OPEN))
+        await host.tell(protocol.MCP_CLOSE, {"stream": 1, "reason": "the dispatch ended"})
+        await host.until(lambda: host.lines())
+        assert host.notified(protocol.MCP_CLOSE) == [], (
+            "the bridge is told and hung up; the host that said the stream was over is not told its own word back"
+        )
+    finally:
+        await _wind_down(host, running)
 
 
 # ---- the bridge run in this process, on the daemon's socket ----------------------------------------
