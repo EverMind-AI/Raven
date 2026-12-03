@@ -930,6 +930,44 @@ async def test_an_api_key_list_section_answers_its_key_to_both_questions(fake_ho
     assert section["apiBase"] == "https://gemini.example/v1"
 
 
+async def test_an_api_key_env_section_answers_its_source_to_both_questions(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A section naming an ``apiKeyEnv`` variable is a section with a key.
+
+    The key lives outside the file, and the picker still has to be able to
+    correct the address alone -- the exact repair the refusal's hint names for
+    an Azure section that has a key and no address. `has_key` is what admits
+    that empty key field, so the kept-key lookup has to find the same source,
+    or the picker invites a save the handler refuses on `field=api_key`.
+
+    The variable is deliberately left unset: `credential_status`, the gate
+    every other caller reads, treats a named variable as the key source
+    without resolving it -- only the connectivity probe reports an unset one.
+    A lookup that resolved the value here would answer ``""`` exactly where
+    `has_key` said ``true``, splitting the two answers again.
+    """
+    from raven.rpc.methods.model import _stored_key
+
+    monkeypatch.delenv("RAVEN_TEST_AZURE_OPENAI_ENV_KEY", raising=False)
+    _write_config(
+        fake_home,
+        {"providers": {"azure_openai": {"apiKeyEnv": "RAVEN_TEST_AZURE_OPENAI_ENV_KEY"}}},
+    )
+
+    entry = _entry(await model_options({}), "azure_openai")
+    assert entry["has_key"] is True
+    assert _stored_key("azure_openai") == "RAVEN_TEST_AZURE_OPENAI_ENV_KEY"
+
+    result = await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+
+    assert result["provider"]["authenticated"] is True
+    section = json.loads((fake_home / ".raven" / "config.json").read_text())["providers"]["azure_openai"]
+    assert section["apiKeyEnv"] == "RAVEN_TEST_AZURE_OPENAI_ENV_KEY"
+    assert not section.get("apiKey")
+    assert section["apiBase"] == "https://acme.openai.azure.com"
+
+
 def test_stored_key_answers_nothing_when_the_section_cannot_be_read(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

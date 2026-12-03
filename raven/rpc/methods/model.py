@@ -630,11 +630,18 @@ def _stored_key(slug: str) -> str:
     the value is never written back -- the point is to leave the stored field
     alone, not to copy it -- and never leaves this handler.
 
-    Reads the two sources ``list_providers.has_key`` counts, in the reader's
-    order: a non-empty ``api_key_list`` entry, then the flat ``api_key``. The
-    two answers are one contract -- ``has_key`` lets the picker send an empty
-    key field only where this lookup will find a key to keep -- so a Gemini
-    section holding its key on the list must answer here too, not just there.
+    Reads the sources ``list_providers.has_key`` counts, in the reader's
+    order: a non-empty ``api_key_list`` entry, a named ``api_key_env``, then
+    the flat ``api_key``. The two answers are one contract -- ``has_key`` lets
+    the picker send an empty key field only where this lookup will find a key
+    to keep -- so a Gemini section holding its key on the list must answer
+    here too, not just there. A section naming an ``apiKeyEnv`` variable
+    answers the variable's *name*: the value is resolved in memory at the
+    build, ``credential_status`` (the gate this handler submits to) treats the
+    name as the key source without resolving it, and resolving here would
+    answer ``""`` for an unset variable exactly where ``has_key`` said
+    ``true``. The name is a marker, never a credential, and is written by
+    nothing here.
 
     A section that carries an ``endpoints`` list is answered ``""``: its keys
     live there, neither flat field is the one requests use, and merging a
@@ -659,6 +666,9 @@ def _stored_key(slug: str) -> str:
         for entry in key_list:
             if isinstance(entry, str) and entry:
                 return entry
+    env_name = section.get("api_key_env")
+    if isinstance(env_name, str) and env_name:
+        return env_name
     key = section.get("api_key")
     return key if isinstance(key, str) else ""
 
