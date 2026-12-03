@@ -1177,7 +1177,7 @@
         },
         {
           "name": "api_key",
-          "description": "Empty for a local deployment, which is reached by address and has no key. Required for every other credential shape, and refused for a local one.",
+          "description": "Empty keeps a key the section already holds or names (apiKey, apiKeyList, apiKeyEnv) -- the address-only save -- or means no key at all for a local deployment. A submission with nothing to keep is refused on this field, and a local deployment that takes no key refuses one.",
           "required": false,
           "schema": {
             "type": "string"

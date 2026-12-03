@@ -2582,8 +2582,10 @@ class ModelSetProtocolResult(_Strict):
 
 class ModelSaveKeyParams(_Strict):
     slug: str
-    # Empty for a local deployment, which is reached by address and has no key.
-    # The handler rejects an empty one for every other credential shape.
+    # Empty keeps a key the section already holds or names (``api_key``,
+    # ``api_key_list``, ``api_key_env``) -- the address-only save -- or means
+    # no key at all for a local deployment; a submission with nothing to keep
+    # is refused on this field.
     api_key: str = ""
     api_base: str | None = None
     session_id: str | None = None
