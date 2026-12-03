@@ -5,6 +5,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { skillLabel, skillRows } from '../domain/skills.js'
+import { setLocale } from '../i18n/index.js'
+import { UI_TEXT } from '../i18n/messages.generated.js'
 
 describe('skillRows', () => {
   it('reads the row shape the current server sends', () => {
@@ -49,5 +51,20 @@ describe('skillLabel', () => {
     expect(skillLabel({ blocked: true, name: 'paused' })).toBe('[blocked] paused')
     expect(skillLabel({ blocked: false, name: 'paused' })).toBe('paused')
     expect(skillLabel({ name: 'paused' })).toBe('paused')
+  })
+
+  it('draws the marker in the active locale', () => {
+    const english = UI_TEXT.en['gui.skills.blocked']
+
+    expect(skillLabel({ blocked: true, name: 'paused' })).toBe(`${english} paused`)
+
+    setLocale('zh')
+
+    try {
+      expect(UI_TEXT.zh['gui.skills.blocked']).not.toBe(english)
+      expect(skillLabel({ blocked: true, name: 'paused' })).toBe(`${UI_TEXT.zh['gui.skills.blocked']} paused`)
+    } finally {
+      setLocale('en')
+    }
   })
 })

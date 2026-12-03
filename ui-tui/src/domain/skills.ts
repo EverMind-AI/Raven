@@ -11,6 +11,8 @@
 // field. The bare name is read as a row without block state, so a new
 // client against an old server shows the skill rather than nothing.
 
+import { t } from '../i18n/index.js'
+
 /** One skill as the list returns it. */
 export interface SkillListRow {
   blocked?: boolean
@@ -64,4 +66,5 @@ export const skillRows = (skills: unknown): Record<string, SkillListRow[]> => {
  * The marker leads, so a narrow panel cuts the name instead of the marker:
  * a skill that reads as blocked must not lose that to the terminal width.
  */
-export const skillLabel = (row: SkillListRow): string => (row.blocked ? `[blocked] ${row.name}` : row.name)
+export const skillLabel = (row: SkillListRow): string =>
+  row.blocked ? `${t('gui.skills.blocked', '[blocked]')} ${row.name}` : row.name
