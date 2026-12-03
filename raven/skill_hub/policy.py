@@ -62,11 +62,15 @@ def is_blocked(blocklist: frozenset[str], *identifiers: str | None) -> bool:
     Matching ignores the case and the separators each surface picks for
     the same skill, so an entry written from the installed directory name
     still refuses the hub id that an install would turn into it.
+
+    The fold is only trusted from two characters up: ``C++`` folds to
+    ``c``, and a one-letter core is a spelling variant of nothing, so
+    matching it would refuse every skill whose identifier folds to that
+    letter. The entry's exact spelling still matches.
     """
     if not blocklist:
         return False
-    aliases = {_alias_key(entry) for entry in blocklist}
-    aliases.discard("")
+    aliases = {alias for alias in (_alias_key(entry) for entry in blocklist) if len(alias) > 1}
     for identifier in identifiers:
         if identifier is None:
             continue

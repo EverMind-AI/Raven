@@ -54,6 +54,21 @@ class TestIsBlocked:
         assert is_blocked(bl, "triage-skill")
         assert not is_blocked(bl, "triage")
 
+    def test_a_one_character_alias_is_not_a_match(self) -> None:
+        """The fold strips every non-alphanumeric, leaving one letter from "C++".
+
+        A one-letter core is a spelling variant of nothing, and matching it
+        would refuse every skill whose identifier folds to that letter. The
+        entry itself still matches its exact spelling.
+        """
+        bl = normalize_blocklist(["C++"])
+        assert is_blocked(bl, "C++")
+        assert is_blocked(bl, "c++")
+        assert not is_blocked(bl, "c")
+        assert not is_blocked(bl, "C")
+
+        assert is_blocked(normalize_blocklist(["AI"]), "a-i")
+
 
 class TestRefusesLowSafety:
     def test_missing_score_passes(self) -> None:
