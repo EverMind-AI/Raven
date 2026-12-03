@@ -121,6 +121,14 @@ def test_asked_reads_a_question_that_an_exclamation_mark_follows():
     assert asked("真的吗？！") == ["真的吗？"]
 
 
+def test_the_english_update_instruction_allows_a_handle_on_several_steps():
+    text = build_instruction(Board([], []), [Dispatch("spawn:locate_login_bug", "locate the blank page")])
+
+    assert "each on at least one step" in text
+    assert "exactly one step" not in text
+    assert "a run that advances several groups goes on each of their steps" in text
+
+
 def test_the_zh_update_instruction_renders_the_board_and_handles(zh):
     board = Board([_group("g_1", "修复登录白屏", "定位到 bug")], [])
 
@@ -132,6 +140,9 @@ def test_the_zh_update_instruction_renders_the_board_and_handles(zh):
     assert "{board}" not in text and "{dispatches}" not in text
     assert text.index("[BEGIN BOARD RECORD]") < text.index("修复登录白屏") < text.index("[END BOARD RECORD]")
     assert text.index("[BEGIN DISPATCHES]") < text.index("定位白屏原因") < text.index("[END DISPATCHES]")
+    assert "每个至少放在一个事件下" in text
+    assert "每个恰好放在一个事件下" not in text
+    assert "一个运行推进了几个任务，就放在这几个任务的事件上" in text
 
 
 def test_the_zh_instruction_describes_the_retrieved_completed_groups(zh):

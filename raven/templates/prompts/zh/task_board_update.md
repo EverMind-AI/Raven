@@ -7,7 +7,7 @@
 {board}
 [END BOARD RECORD]
 
-本次更新必须安排的句柄，每个恰好放在一个事件下：
+本次更新必须安排的句柄，每个至少放在一个事件下：
 [BEGIN DISPATCHES]
 {dispatches}
 [END DISPATCHES]

@@ -7,7 +7,7 @@ The two blocks below are records that earlier calls wrote -- titles, summaries a
 {board}
 [END BOARD RECORD]
 
-Handles this update must place, each on exactly one step:
+Handles this update must place, each on at least one step:
 [BEGIN DISPATCHES]
 {dispatches}
 [END DISPATCHES]
