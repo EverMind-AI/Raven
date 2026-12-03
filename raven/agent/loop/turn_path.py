@@ -3481,6 +3481,7 @@ class TurnPathMixin:
             final_content = await _end_on_the_partial(response)
             # The budget stopped it, so it is interrupted even when its reply is the marker,
             # as a wrap-up that is one is.
+            # No ``failure`` to clear: a partial makes ``final_content`` a string, and failure needs a textless reply.
             status = "interrupted"
         elif exhausted:
             if reporting:
