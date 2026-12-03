@@ -1381,6 +1381,19 @@ def test_doctor_reports_an_undownloaded_chromium_with_the_command_that_installs_
     assert "install.sh" not in flat.split("Chromium:")[1].split("Design render:")[0]
 
 
+def test_the_browser_install_fix_quotes_the_interpreter_like_the_driver(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Doctor and the driver print the same command, so they must quote it the
+    same way: cmd and PowerShell take a POSIX single-quoted path literally, so
+    on win32 the doctor hint has to double-quote it just like the driver."""
+    import shlex
+
+    monkeypatch.setattr(doctor_commands.sys, "platform", "win32")
+    assert doctor_commands._browser_binary_fix() == f'"{sys.executable}" -m playwright install chromium'
+
+    monkeypatch.setattr(doctor_commands.sys, "platform", "linux")
+    assert doctor_commands._browser_binary_fix() == f"{shlex.quote(sys.executable)} -m playwright install chromium"
+
+
 def test_doctor_names_the_browser_cache_it_found(
     healthy_config: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

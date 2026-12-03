@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
 import sys
 import time
@@ -492,7 +491,9 @@ _BROWSER_PACKAGE_FIX = (
 
 
 def _browser_binary_fix() -> str:
-    return f"{shlex.quote(sys.executable)} -m playwright install chromium"
+    from raven.browser.driver import quote_interpreter
+
+    return f"{quote_interpreter(sys.executable)} -m playwright install chromium"
 
 
 def _playwright_package_dir() -> Optional[Path]:

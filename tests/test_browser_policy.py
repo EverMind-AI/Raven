@@ -258,8 +258,12 @@ class TestTheInterceptor:
     """
 
     class _Route:
-        def __init__(self, url: str, *, navigation: bool = True) -> None:
-            self.request = SimpleNamespace(url=url, is_navigation_request=lambda: navigation)
+        def __init__(self, url: str, *, navigation: bool = True, page: object = None) -> None:
+            self.request = SimpleNamespace(
+                url=url,
+                is_navigation_request=lambda: navigation,
+                frame=SimpleNamespace(page=page),
+            )
             self.continued = False
             self.aborted: str | None = None
 
@@ -282,8 +286,19 @@ class TestTheInterceptor:
         """A click that goes nowhere with nothing said reads as a dead link."""
         from raven.browser.driver import Browser
 
+        class _Page:
+            url = "https://example.com"
+
+            def is_closed(self) -> bool:
+                return False
+
+            async def title(self) -> str:
+                return "example"
+
+        page = _Page()
         b = Browser()
-        await b._police(self._Route("http://169.254.169.254/latest/meta-data/"))
+        b._s.page = page
+        await b._police(self._Route("http://169.254.169.254/latest/meta-data/", page=page))
         first = await b._state()
         assert "link-local" in (first.get("error") or "")
         # Once, then forgotten: it describes one navigation, not a condition.

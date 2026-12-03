@@ -13,6 +13,7 @@ import base64
 import shlex
 import sys
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -341,15 +342,15 @@ async def test_driver_raises_unavailable_when_the_extra_is_missing(monkeypatch: 
 
 def test_quote_interpreter_quotes_for_the_platform_it_runs_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
-    assert driver_module._quote_interpreter("C:\\tools\\python.exe") == '"C:\\tools\\python.exe"'
-    assert driver_module._quote_interpreter("C:\\Program Files\\Python312\\python.exe") == (
+    assert driver_module.quote_interpreter("C:\\tools\\python.exe") == '"C:\\tools\\python.exe"'
+    assert driver_module.quote_interpreter("C:\\Program Files\\Python312\\python.exe") == (
         '"C:\\Program Files\\Python312\\python.exe"'
     )
-    assert driver_module._quote_interpreter("C:\\Users\\A&B\\python.exe") == '"C:\\Users\\A&B\\python.exe"'
+    assert driver_module.quote_interpreter("C:\\Users\\A&B\\python.exe") == '"C:\\Users\\A&B\\python.exe"'
 
     monkeypatch.setattr(sys, "platform", "linux")
-    assert driver_module._quote_interpreter("/opt/py thon/bin/python") == "'/opt/py thon/bin/python'"
-    assert driver_module._quote_interpreter("/opt/python/bin/python") == "/opt/python/bin/python"
+    assert driver_module.quote_interpreter("/opt/py thon/bin/python") == "'/opt/py thon/bin/python'"
+    assert driver_module.quote_interpreter("/opt/python/bin/python") == "/opt/python/bin/python"
 
 
 async def test_launch_reports_missing_chromium_with_the_interpreter_command(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -912,6 +913,42 @@ async def test_a_refused_target_never_starts_a_browser() -> None:
     assert page.acts == [], "the refusal must come before the page is touched"
 
 
+class _PoliceRoute:
+    def __init__(self, url: str, page: Any) -> None:
+        self.request = SimpleNamespace(
+            url=url,
+            is_navigation_request=lambda: True,
+            frame=SimpleNamespace(page=page),
+        )
+        self.continued = False
+        self.aborted: str | None = None
+
+    async def continue_(self) -> None:
+        self.continued = True
+
+    async def abort(self, reason: str) -> None:
+        self.aborted = reason
+
+
+async def test_a_refusal_is_reported_on_the_page_it_happened_to() -> None:
+    """Acting is per page now, so the refusal has to be too: a state read for
+    page B that carries page A's refused navigation describes a click B never
+    made, and B's own click is what the reader is looking at."""
+    b = get_browser()
+    page_a, page_b = _ActingPage("https://a.test", "A"), _ActingPage("https://b.test", "B")
+    _driving(b, [page_a, page_b], active=1)
+    route = _PoliceRoute("http://169.254.169.254/latest/meta-data/", page_a)
+
+    await b._police(route)
+
+    assert route.aborted == "blockedbyclient"
+    assert "error" not in await b._state(page=page_b), "page B must not inherit page A's refusal"
+    assert "error" not in await b.state(), "the panel's active tab is page B"
+    first = await b._state(page=page_a)
+    assert "link-local" in first["error"]
+    assert "error" not in await b._state(page=page_a), "a refusal describes one navigation, not a condition"
+
+
 async def test_history_moves_go_where_they_are_asked() -> None:
     b = get_browser()
     page = _ActingPage()
@@ -1345,3 +1382,76 @@ async def test_two_owners_on_one_tab_still_act_one_at_a_time() -> None:
         ("goto-start", "https://y.test/"),
         ("goto-end", "https://y.test/"),
     ]
+
+
+class _SettleGatedPage(_ActingPage):
+    """A page whose load wait holds until the test releases it."""
+
+    def __init__(self, url: str = "https://p.test", title: str = "P") -> None:
+        super().__init__(url, title)
+        self.settle_started = asyncio.Event()
+        self.settle_hold = asyncio.Event()
+
+    async def wait_for_load_state(self, state: str, **kw: Any) -> None:
+        self.settle_started.set()
+        await self.settle_hold.wait()
+        self.acts.append(("settled", state))
+
+
+async def test_a_popup_is_settled_under_its_own_act_lock() -> None:
+    """Adoption moves the owner to the popup, so the settle that follows is an
+    act on the popup's page: it must serialize with every other act there, or
+    another agent's click runs inside the settle and the readback reports a
+    page two acts are mutating at once."""
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _SettleGatedPage()
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+    b._s.owners["run:a"] = _Owner(opener, time.monotonic())
+    b._s.owners["run:b"] = _Owner(popup, time.monotonic())
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+
+    clicked = await _started(b.click(x=1, y=1, owner="run:a"))
+    assert popup.settle_started.is_set(), "the click never settled on the popup"
+    other = await _started(b.scroll(dy=1, owner="run:b"))
+
+    assert not other.done(), "an act on the popup ran while its own settle held the lock"
+    popup.settle_hold.set()
+    await asyncio.wait({clicked, other}, timeout=2)
+    assert clicked.done() and other.done()
+
+
+async def test_a_popup_settle_does_not_hold_the_openers_lock() -> None:
+    """The opener and the popup are different pages with different locks.
+
+    Taking the popup's while the opener's is held would order the two locks
+    one way here and the other way for an act that starts on the popup, which
+    is how two tabs deadlock. So the opener's lock is released before the
+    popup's is taken, and an act on the opener can still run.
+    """
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _SettleGatedPage()
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+    b._s.owners["run:a"] = _Owner(opener, time.monotonic())
+    b._s.owners["run:c"] = _Owner(opener, time.monotonic())
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+
+    clicked = await _started(b.click(x=1, y=1, owner="run:a"))
+    assert popup.settle_started.is_set(), "the click never settled on the popup"
+    other = await _started(b.scroll(dy=1, owner="run:c"))
+
+    assert other.done(), "the opener's lock was still held while the popup settled"
+    popup.settle_hold.set()
+    await asyncio.wait({clicked}, timeout=2)
+    assert clicked.done()
