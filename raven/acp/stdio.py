@@ -177,7 +177,24 @@ async def open_stdin(protocol_fd: int) -> AsyncIterator[asyncio.StreamReader]:
 
 @contextlib.contextmanager
 def _feed_stdin(reader: asyncio.StreamReader, protocol_fd: int) -> Generator[None, None, None]:
-    """Give a daemon thread its own descriptor for reads that can outlive the event loop."""
+    """Pump the descriptor into ``reader`` from a daemon thread.
+
+    A daemon thread and not ``run_in_executor``. The read is blocking and cannot
+    be cancelled, so the outstanding call outlives whoever gave up waiting for it
+    -- and asyncio *waits for the default executor* when it closes the loop, which
+    turns that into a process that will not exit. Measured, not predicted: a test
+    over an idle pipe hung until it was killed. A daemon thread has no such hold
+    on interpreter shutdown.
+
+    The reader is fed through ``call_soon_threadsafe`` because ``StreamReader`` is
+    not thread-safe: feeding it directly from here would race the loop's own
+    reads of the same buffer.
+
+    The descriptor is duplicated so the read can outlive the block that owns
+    ``protocol_fd``: the caller closes that one on the way out, and a thread
+    still blocked in ``read`` must not be left on a descriptor that was closed
+    and then reused.
+    """
     loop = asyncio.get_running_loop()
     fd = os.dup(protocol_fd)
     stop = threading.Event()
