@@ -841,6 +841,25 @@ async def test_save_key_address_only_without_a_stored_key_still_rejected(fake_ho
     assert excinfo.value.data["field"] == "api_key"
 
 
+async def test_save_key_refuses_an_empty_key_with_nothing_else_to_write(fake_home: Path) -> None:
+    """An empty key and no address is a no-op, not a repair.
+
+    The kept-key rule exists for the address-only submission: with nothing
+    else to write, keeping the stored key would report a gap closed on a
+    submission that changed nothing, and the handler would answer success for
+    a call that did nothing. It refuses on the key instead.
+    """
+    _write_config(fake_home, {"providers": {"azure_openai": {"apiKey": "sk-azure-stored"}}})
+    config_path = fake_home / ".raven" / "config.json"
+    before = config_path.read_text(encoding="utf-8")
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key({"slug": "azure_openai"})
+
+    assert excinfo.value.data["field"] == "api_key"
+    assert config_path.read_text(encoding="utf-8") == before
+
+
 def test_stored_key_answers_nothing_for_a_section_that_keeps_keys_on_endpoints(fake_home: Path) -> None:
     """The flat field is not what such a section sends, so it is not a key to keep.
 
