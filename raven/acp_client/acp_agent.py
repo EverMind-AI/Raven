@@ -1346,7 +1346,7 @@ def _workspace_note(workspace: str | Path, session_cwd: str, launched: Any) -> s
     logger.debug("acp: session for {} runs in {} instead", workspace, session_cwd)
     return (
         "Worked in a scratch directory under raven's data directory (tmp/subagents) instead of the "
-        "workspace it was given, which contains that data directory; the files it wrote are there"
+        "workspace it was given, which the engine will not let a session work in; the files it wrote are there"
     )
 
 
