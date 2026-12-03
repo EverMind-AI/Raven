@@ -1219,3 +1219,47 @@ def test_a_lane_reclaimed_long_after_it_was_announced_is_announced_again(tmp_pat
 
     assert again.announce is True
     assert again.reset is True, "the lane was reclaimed, so it starts empty"
+
+
+def test_a_lane_record_that_cannot_be_read_is_skipped(tmp_path):
+    """A record the sweep cannot stat is skipped, not guessed at."""
+    from raven.acp_client.acp_agent import _prune_lane_state
+
+    root = tmp_path / "root"
+    state = root / ".lanes"
+    state.mkdir(parents=True)
+    (state / "lane-a.json").symlink_to(tmp_path / "gone.json")
+
+    _prune_lane_state(root, time.time() + 30 * 24 * 3600)
+
+    assert (state / "lane-a.json").is_symlink()
+
+
+def test_a_lane_file_that_vanishes_is_not_counted(tmp_path, monkeypatch):
+    """A file that goes between the walk and the measurement contributes
+    nothing to the size bound rather than ending the sweep."""
+    from raven.acp_client import acp_agent
+
+    lane = tmp_path / "lane"
+    lane.mkdir()
+
+    class _Vanished:
+        path = str(lane / "gone")
+
+        def is_dir(self, follow_symlinks: bool = True) -> bool:
+            return False
+
+        def is_file(self, follow_symlinks: bool = True) -> bool:
+            return True
+
+        def stat(self, follow_symlinks: bool = True):
+            raise OSError("gone")
+
+    real_scandir = os.scandir
+    monkeypatch.setattr(
+        acp_agent.os,
+        "scandir",
+        lambda path: [_Vanished()] if str(path) == str(lane) else real_scandir(path),
+    )
+
+    assert acp_agent._lane_bytes(lane) == 0
