@@ -503,6 +503,44 @@ async def test_a_cancelled_connect_takes_back_what_it_registered():
     assert snap["tool_count"] == 0
 
 
+async def test_cancelling_a_connect_leaves_a_sibling_servers_tools_alone():
+    """A cancel takes back this server's names, never what a sibling added.
+
+    ``apply_config`` connects servers concurrently. A sibling that registers
+    and commits inside this attempt's handshake window used to be caught by a
+    diff against the registry's pre-connect names: its live tool was
+    unregistered while its record still read ``connected``, so the model lost
+    a tool the server was still offering.
+    """
+    import asyncio as _asyncio
+
+    reg = ToolRegistry()
+    mgr = MCPConnectionManager(reg)
+    started = _asyncio.Event()
+
+    async def register_then_hang(name, cfg, registry, stack, executor=None, http_auth=None):
+        full = f"mcp_{name}_a"
+        registry.register(FakeTool(full), origin=MCPToolRef(name=full, server=name, tool="a"))
+        if name == "a":
+            started.set()
+            await _asyncio.sleep(30)
+        return _connected([full])
+
+    with patch(_PATCH, new=register_then_hang):
+        task = _asyncio.create_task(mgr.connect("a", _cfg()))
+        await started.wait()
+        await mgr.connect("b", _cfg())
+        assert reg.has("mcp_b_a"), "the sibling must be registered before the cancel"
+        task.cancel()
+        with pytest.raises(_asyncio.CancelledError):
+            await task
+
+    assert not reg.has("mcp_a_a"), "the cancelled attempt's own tool leaked"
+    assert reg.has("mcp_b_a"), "the cancel swept a sibling's live tool"
+    states = {snap["name"]: snap["state"] for snap in mgr.status()}
+    assert states == {"a": "disconnected", "b": "connected"}
+
+
 async def test_cancelling_a_connect_stops_the_handshake_too():
     """The handshake is shielded, so cancelling the connect does not stop it by
     itself -- and a handshake that outlives its caller registers its tools into
