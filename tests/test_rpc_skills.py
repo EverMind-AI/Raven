@@ -41,17 +41,30 @@ class _Registry:
 
 
 class _Hub:
-    def __init__(self, items: list[dict] | None = None, raises: Exception | None = None) -> None:
+    def __init__(
+        self,
+        items: list[dict] | None = None,
+        raises: Exception | None = None,
+        detail: dict | None = None,
+    ) -> None:
         self._items = items or []
         self._raises = raises
+        self._detail = detail or {}
         self.installed: list[str] = []
+        self.fetched: list[str] = []
 
     async def search(self, q: str, limit: int = 20) -> list[dict]:
         if self._raises is not None:
             raise self._raises
         return self._items[:limit]
 
-    async def install(self, skill_id: str) -> dict:
+    async def get(self, skill_id: str) -> dict:
+        if self._raises is not None:
+            raise self._raises
+        self.fetched.append(skill_id)
+        return dict(self._detail)
+
+    async def install(self, skill_id: str, *, prefetched_meta: dict | None = None) -> dict:
         if self._raises is not None:
             raise self._raises
         self.installed.append(skill_id)
@@ -283,6 +296,28 @@ async def test_install_refuses_a_blocked_skill_the_install_would_rename() -> Non
             await skills_manage({"action": "install", "query": query}, agent_loop_factory=factory)
 
         assert hub.installed == [], f"{query!r} must not reach the hub"
+
+
+async def test_install_refuses_a_blocked_skill_the_query_does_not_name() -> None:
+    """The hub resolves a query to an entry whose identifiers the caller never typed.
+
+    A blocklist entry spelled as the catalogue's name (``Triage Skill``) must
+    refuse an install whose query is the hub id or the slug the download would
+    derive, exactly as ``use_skill`` screens the detail metadata.
+    """
+    from raven.rpc.errors import ConfigValidationError
+
+    for entry in ("Triage Skill", "triage-skill", "triageskill"):
+        hub = _Hub(
+            detail={"id": "uuid-triage", "skill_id": "acme/pack/triage-skill", "name": "Triage Skill"},
+        )
+        factory = _factory(_Registry(_METAS), hub, blocklist=frozenset({entry}))
+
+        with pytest.raises(ConfigValidationError, match="operator blocklist"):
+            await skills_manage({"action": "install", "query": "triage"}, agent_loop_factory=factory)
+
+        assert hub.installed == [], f"blocklist entry {entry!r} must not reach the hub"
+        assert hub.fetched == ["triage"], "the detail lookup happens before the install"
 
 
 async def test_an_unknown_action_is_a_typed_error() -> None:

@@ -484,12 +484,13 @@ async def _action_browse(_query: str, page: int, factory: "AgentLoopFactory | No
 async def _action_install(query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
     """Fetch a hub skill into the workspace skill tree.
 
-    The blocklist is screened before the download. The names on it are
-    refused everywhere, and the agent's skill tools already refuse them, so
-    an install that skipped the screen would put a bundle on disk that the
-    agent may not load.
+    The blocklist is screened twice before the download: first on the caller's
+    spelling, then on the detail's own identifiers. The hub resolves a query to
+    an entry, so the name or id it would unpack can be one the caller never
+    typed; only the detail names the spellings the install is about to create.
     """
-    if is_blocked(_blocklist(factory), query):
+    blocklist = _blocklist(factory)
+    if is_blocked(blocklist, query):
         raise ConfigValidationError(
             f"skill {query!r} is on the operator blocklist (skillForge.blocklist) and cannot be installed."
         )
@@ -497,7 +498,16 @@ async def _action_install(query: str, _page: int, factory: "AgentLoopFactory | N
     if hub is None:
         raise InternalError("no skill hub configured")
     try:
-        installed = await hub.install(query)
+        detail = await hub.get(query)
+    except Exception as exc:
+        raise InternalError(f"install failed: {exc}") from exc
+    name = str(detail.get("name") or query)
+    if is_blocked(blocklist, name, detail.get("slug"), detail.get("skill_id"), detail.get("id")):
+        raise ConfigValidationError(
+            f"skill {name!r} is on the operator blocklist (skillForge.blocklist) and cannot be installed."
+        )
+    try:
+        installed = await hub.install(query, prefetched_meta=detail or None)
     except Exception as exc:
         raise InternalError(f"install failed: {exc}") from exc
 
