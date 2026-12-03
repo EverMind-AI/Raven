@@ -206,6 +206,45 @@ async def test_live_records_scan_leaves_event_loop_responsive(home, monkeypatch)
                 proc.kill()
 
 
+async def test_dead_record_retirement_leaves_event_loop_responsive(home, monkeypatch):
+    """A first scan can retire an unbounded backlog of dead records."""
+    root = home / "background"
+    root.mkdir(parents=True)
+    meta = root / "bg-dead.json"
+    meta.write_text(json.dumps({"task_id": "bg-dead", "pid": 0}), encoding="utf-8")
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    original_unlink = Path.unlink
+
+    def slow_unlink(path, *args, **kwargs):
+        if path == meta and not finished.is_set():
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=5)
+            finished.set()
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", slow_unlink)
+    scan = asyncio.create_task(background_exec.live_records())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=15)
+        await asyncio.sleep(0.01)
+        assert not finished.is_set()
+    finally:
+        release.set()
+        tasks = await scan
+
+    assert tasks == []
+    assert not meta.exists()
+
+
+async def test_a_read_scan_does_not_create_the_record_directory(home):
+    assert not (home / "background").exists()
+    assert await background_exec.live_records("s", execution_id="e") == []
+    assert not (home / "background").exists()
+
+
 async def test_reap_execution_poll_reads_leave_event_loop_responsive(home, monkeypatch):
     """The wait loop's every-50ms scan is a disk read too, not just the first."""
     root = home / "background"

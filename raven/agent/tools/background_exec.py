@@ -82,9 +82,7 @@ LOG_ROTATE_MARK = b"\n[earlier output discarded; the log rotated at its size cap
 
 
 def _root() -> Path:
-    root = raven_home() / _DIRNAME
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+    return raven_home() / _DIRNAME
 
 
 @dataclass(frozen=True)
@@ -174,6 +172,7 @@ def start(
     _register_reaper()
     task_id = _new_task_id()
     log = _log_path(task_id)
+    log.parent.mkdir(parents=True, exist_ok=True)
     handle = log.open("w", encoding="utf-8")
     try:
         proc = subprocess.Popen(
@@ -205,6 +204,7 @@ def start(
 
 def _record(task: BackgroundTask) -> None:
     path = _meta_path(task.task_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(
         {
             "task_id": task.task_id,
@@ -341,13 +341,13 @@ def running(session_key: str | None = None, *, execution_id: str | None = None) 
 
 
 async def live_records(session_key: str | None = None, *, execution_id: str | None = None) -> list[dict]:
-    """``running()`` with the record scan off the event loop.
+    """``running()`` with the whole record scan off the event loop.
 
-    The liveness pass stays on the loop: it consults this process's ``_PROCS``
-    and may unlink one small record per dead task, not a scan.
+    The liveness pass retires every dead record it finds, and a first scan on
+    a long-lived install can retire an unbounded backlog, so it runs in the
+    worker thread with the read rather than on the loop.
     """
-    records = await asyncio.to_thread(_read_records, session_key, execution_id)
-    return _live_records(records)
+    return await asyncio.to_thread(running, session_key, execution_id=execution_id)
 
 
 def _read_records(session_key: str | None, execution_id: str | None) -> list[dict]:
