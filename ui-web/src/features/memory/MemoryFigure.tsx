@@ -90,7 +90,7 @@ export function MemoryFigure({ shape }: { shape: FigShape }) {
 
     /* The engine sees no time pass while it has no visible moving frame, so a
        pause resumes the same pose instead of jumping to wall-clock progress. */
-    const animationNow = (nowMs = performance.now()): number => nowMs - clockSkew
+    const animationNow = (nowMs = performance.now()): number => (pausedAt ?? nowMs) - clockSkew
 
     const syncClock = (nowMs: number, running: boolean): number => {
       if (running) {

@@ -178,7 +178,7 @@ describe('MemoryFigure', () => {
     vi.spyOn(performance, 'now').mockImplementation(() => live)
     const frame = vi.spyOn(FigureEngine.prototype, 'frame')
     setPage(MEMORY)
-    render(<MemoryFigure shape="helix" />)
+    const view = render(<MemoryFigure shape="helix" />)
     flush(1000)
     expect(frame.mock.calls.at(-1)?.[0]).toBe(1000)
     frame.mockClear()
@@ -187,6 +187,11 @@ describe('MemoryFigure', () => {
     setHidden(true)
     expect(queue.size).toBe(0)
     expect(frame).not.toHaveBeenCalled()
+
+    live = 3000
+    const morph = vi.spyOn(FigureEngine.prototype, 'morph')
+    view.rerender(<MemoryFigure shape="cube" />)
+    expect(morph).toHaveBeenCalledWith('cube', 1200)
 
     live = 5000
     setHidden(false)
