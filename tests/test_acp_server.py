@@ -850,9 +850,7 @@ class TestCrashHandlers:
             handler = loop.get_exception_handler()
             assert handler is not None
 
-            reset_exc = ConnectionResetError(
-                10054, "An existing connection was forcibly closed by the remote host"
-            )
+            reset_exc = ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
             reset_exc.winerror = 10054
             handler(
                 loop,
