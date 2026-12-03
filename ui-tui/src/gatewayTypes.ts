@@ -355,12 +355,13 @@ export interface ModelOptionProvider {
   auth_type?: string
   authenticated?: boolean
   /* Whether the save keeps a key the provider already holds when this field
-     is left empty: a non-empty `api_key_list` entry or the flat `api_key` is
-     set, and the section has no `endpoints` list -- endpoint keys cannot be
-     kept that way. `authenticated` cannot answer it: a provider holding a key
-     but no address is not authenticated, and that section's only repair is
-     the address -- so an empty key field must mean "keep the saved key" there
-     rather than refuse the submission. */
+     is left empty: a non-empty `api_key_list` entry, a named `api_key_env`
+     variable, or the flat `api_key` is set, and the section has no
+     `endpoints` list -- endpoint keys cannot be kept that way. `authenticated`
+     cannot answer it: a provider holding a key but no address is not
+     authenticated, and that section's only repair is the address -- so an
+     empty key field must mean "keep the saved key" there rather than refuse
+     the submission. */
   has_key?: boolean
   default_api_base?: string
   /* The vendor's own model index, which is a different link from `homepage`.
