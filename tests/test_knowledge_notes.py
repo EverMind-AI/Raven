@@ -67,3 +67,20 @@ def test_one_line_for_a_row_is_capped_and_counts_the_rest() -> None:
     assert joined([]) == ""
     assert joined(["one", "two"]) == "one two"
     assert joined([str(n) for n in range(6)], limit=2) == "0 1 (+4 more)"
+
+
+def test_the_final_note_survives_the_cap() -> None:
+    """The note that says why a document has nothing in it is written last. A
+    cap that drops it leaves the row explaining everything except the one thing
+    that matters."""
+    with collecting() as notes:
+        note("first")
+        note("second")
+        note("third")
+        note("nothing could be read", final=True)
+
+    rendered = joined(notes)
+
+    assert "nothing could be read" in rendered
+    assert rendered.startswith("first second")
+    assert rendered.endswith("(+1 more)")

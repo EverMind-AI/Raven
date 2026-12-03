@@ -149,7 +149,10 @@ class PdfParser(ParserBase):
                 elements.extend(await self._describe(document, unread, filename))
 
         if not elements:
-            note(f"nothing could be read out of {filename!r}: it has no text layer and no page could be described.")
+            note(
+                f"nothing could be read out of {filename!r}: it has no text layer and no page could be described.",
+                final=True,
+            )
         return sections_from(elements, filename)
 
     def _read_pages(self, document: Any, body: float, by_model: Any) -> "tuple[list[Element], list[int]]":
@@ -197,14 +200,14 @@ class PdfParser(ParserBase):
         from raven.knowledge.parser.deepdoc import _pipeline
 
         if not _pipeline.usable():
-            if self._layout:
-                # Asked for by name and not installed: that is worth saying,
-                # because the alternative is a reader wondering why a document
-                # came out the way it did.
-                note(
-                    "the deepdoc layout model is not installed, so this file was read geometrically; "
-                    "run `raven resources` to install it."
-                )
+            # Asked for by name or taken by default, an install without the
+            # weights reads every file geometrically; say so once per file,
+            # because the alternative is a reader wondering why a document came
+            # out the way it did.
+            note(
+                "the deepdoc layout model is not installed, so this file was read geometrically; "
+                "run `raven resources` to install it."
+            )
             return None
         read = False if self._ocr is False else _pipeline.readable()
         if self._ocr and not read:
@@ -235,6 +238,18 @@ class PdfParser(ParserBase):
                 f"{len(pages)} page(s) of {filename!r} have no text layer and were not read: "
                 "no vision model is configured (Settings, Default models)."
             )
+            from raven.knowledge.parser.deepdoc import _pipeline
+
+            if self._ocr is False:
+                note(
+                    "the deepdoc text recognizer is turned off for this parse, so pages with no text layer "
+                    "were not read here."
+                )
+            elif not _pipeline.readable():
+                note(
+                    "the deepdoc text recognizer is not installed, so pages with no text layer were not read here; "
+                    "run `raven resources` to install it."
+                )
             return []
 
         limit = asyncio.Semaphore(_PAGE_CONCURRENCY)

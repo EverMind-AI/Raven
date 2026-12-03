@@ -55,9 +55,22 @@ def model_path(name: str, *, required: bool = False) -> Path:
     return path
 
 
+def _installed(path: Path) -> bool:
+    """Whether a model file is there and carries bytes.
+
+    A zero-byte file is what an interrupted ``raven resources`` leaves behind.
+    Counting it as installed turns the readers that need it off without a
+    word, which is the failure this whole path reports on.
+    """
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def available(*names: str) -> bool:
-    """Whether every named model is on disk. Asked before one is needed."""
-    return all(model_path(name).is_file() for name in names or ("det", "rec", "layout", "tsr"))
+    """Whether every named model is on disk with bytes in it. Asked before one is needed."""
+    return all(_installed(model_path(name)) for name in names or ("det", "rec", "layout", "tsr"))
 
 
 def providers() -> "list[str]":

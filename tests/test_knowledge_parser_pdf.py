@@ -7,9 +7,10 @@ import asyncio
 import pytest
 
 from raven.knowledge._naive_chunker import NaiveChunker
-from raven.knowledge._notes import collecting
+from raven.knowledge._notes import collecting, joined
 from raven.knowledge.parser import ELEMENTS, LAYOUT_TYPE, PAGE_NUMBER, LayoutType
 from raven.knowledge.parser import pdf_parser as pdf_module
+from raven.knowledge.parser.deepdoc import _pipeline
 from raven.knowledge.parser.pdf_parser import PdfParser
 
 
@@ -65,8 +66,8 @@ class _Vision:
         return self.text
 
 
-def _parse(raw: bytes, model=None, name: str = "report.pdf"):
-    return asyncio.run(PdfParser(model).parse(raw, name))
+def _parse(raw: bytes, model=None, name: str = "report.pdf", *, layout=None, ocr=None):
+    return asyncio.run(PdfParser(model, layout=layout, ocr=ocr).parse(raw, name))
 
 
 # -- what it claims ------------------------------------------------
@@ -246,6 +247,92 @@ def test_no_vision_model_leaves_a_note_rather_than_a_silent_gap(monkeypatch) -> 
 
     assert sections == []
     assert any("no vision model is configured" in n for n in notes)
+
+
+def test_the_default_path_says_when_the_layout_model_is_missing(monkeypatch) -> None:
+    """An install that skipped the weights still reads every PDF geometrically;
+    only an explicit ``layout=True`` was told, so the default path read in
+    silence."""
+    monkeypatch.setattr(_pipeline, "usable", lambda: False)
+
+    with collecting() as notes:
+        _parse(_pdf(lambda d, m: _prose(d, m, heading="Report", body=["Body."])))
+
+    assert any("deepdoc layout model is not installed" in n and "raven resources" in n for n in notes)
+
+
+def test_a_scan_with_no_reader_left_names_the_recognizer_too(monkeypatch) -> None:
+    """The no-vision warning names the vision model; the recognizer is the
+    other reader that could have taken the page, and its absence is named too."""
+    monkeypatch.setattr("raven.knowledge._vision.load_vision_model", lambda: None)
+    monkeypatch.setattr(_pipeline, "usable", lambda: False)
+    monkeypatch.setattr(_pipeline, "readable", lambda: False)
+
+    with collecting() as notes:
+        _parse(_pdf(_scanned))
+
+    assert any("text recognizer is not installed" in n and "raven resources" in n for n in notes)
+
+
+def test_a_scan_with_only_the_recognizer_missing_names_it(monkeypatch) -> None:
+    """``readable()`` is the guard, not ``usable()``: the layout model being
+    installed says nothing about whether a page with no text layer can be
+    read."""
+    monkeypatch.setattr("raven.knowledge._vision.load_vision_model", lambda: None)
+    monkeypatch.setattr(_pipeline, "usable", lambda: True)
+    monkeypatch.setattr(_pipeline, "readable", lambda: False)
+    monkeypatch.setattr(_pipeline, "elements", lambda *_args, **_kwargs: None)
+
+    with collecting() as notes:
+        _parse(_pdf(_scanned))
+
+    assert any("text recognizer is not installed" in n and "raven resources" in n for n in notes)
+
+
+def test_a_scan_with_a_recognizer_is_not_told_one_is_missing(monkeypatch) -> None:
+    """A note that appears whether or not the reader is there names nothing."""
+    monkeypatch.setattr("raven.knowledge._vision.load_vision_model", lambda: None)
+    monkeypatch.setattr(_pipeline, "usable", lambda: True)
+    monkeypatch.setattr(_pipeline, "readable", lambda: True)
+    monkeypatch.setattr(_pipeline, "elements", lambda *_args, **_kwargs: None)
+
+    with collecting() as notes:
+        _parse(_pdf(_scanned))
+
+    assert any("no vision model is configured" in n for n in notes)
+    assert not any("text recognizer is not installed" in n for n in notes)
+
+
+def test_a_scan_with_recognition_turned_off_says_so(monkeypatch) -> None:
+    """The page was skipped on purpose, so naming an install step would send
+    the reader after something installing cannot fix."""
+    monkeypatch.setattr("raven.knowledge._vision.load_vision_model", lambda: None)
+    monkeypatch.setattr(_pipeline, "usable", lambda: False)
+    monkeypatch.setattr(_pipeline, "readable", lambda: True)
+
+    with collecting() as notes:
+        _parse(_pdf(_scanned), ocr=False)
+
+    assert any("text recognizer is turned off" in n for n in notes)
+    assert not any("text recognizer is not installed" in n for n in notes)
+
+
+def test_the_terminal_note_survives_when_every_reader_is_missing(monkeypatch) -> None:
+    """Four notes, a cap of three: the one that says why the document is empty
+    is written last, and dropping it leaves the row explaining everything
+    except the thing that matters."""
+    monkeypatch.setattr("raven.knowledge._vision.load_vision_model", lambda: None)
+    monkeypatch.setattr(_pipeline, "usable", lambda: False)
+    monkeypatch.setattr(_pipeline, "readable", lambda: False)
+
+    with collecting() as notes:
+        _parse(_pdf(_scanned), name="scan.pdf")
+
+    assert len(notes) == 4
+    rendered = joined(notes)
+    assert "nothing could be read out of 'scan.pdf'" in rendered
+    assert "no vision model is configured" in rendered
+    assert rendered.endswith("(+1 more)")
 
 
 @pytest.mark.slow(reason="Rasterises a page with no text through PDFium; a first render cold-imports PIL and numpy.")
