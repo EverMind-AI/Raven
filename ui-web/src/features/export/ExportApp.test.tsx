@@ -155,11 +155,12 @@ describe('the export wizard', () => {
   it('names a failed turn by its code in the catalogue\'s own words, in both languages', async () => {
     /* The case above asserts on keys. This one reads the real catalogue, because a key
        that names an entry with another placeholder, or that the catalogue holds twice,
-       passes that one and shows a placeholder here. Every English stop sentence is
-       asserted as words rather than read back from the catalogue, so a sentence that
-       names the wrong limit, or whose two languages were swapped, is caught. The Chinese
-       words are read from the catalogue the way t() fills them, not spelled in this
-       file. */
+       passes that one and shows a placeholder here. English stop sentences are asserted
+       as words rather than read back from the catalogue, so a sentence that names the
+       wrong limit, or whose two languages were swapped, is caught. The three newest
+       Chinese sentences are spelled here too, as escapes to keep the source ASCII, so a
+       zh entry reverted to English is caught; the older ones are read from the catalogue
+       the way t() fills them. */
     turns = [
       { ...turn(1), failure: 'rate_limit' },
       { ...turn(2), stopped_by: 'wall_clock' },
@@ -192,9 +193,9 @@ describe('the export wizard', () => {
         zh('gui.export.turn_failed'),
         zh('gui.export.stopped.wall_clock'),
         zh('gui.export.stopped.iteration_cap'),
-        zh('gui.export.stopped.stalled_tool'),
-        zh('gui.export.stopped.report_now'),
-        zh('gui.export.stopped.action_blocked'),
+        '\u56e0\u91cd\u590d\u8c03\u7528\u540c\u4e00\u5de5\u5177\u800c\u505c\u6b62',
+        '\u88ab\u8981\u6c42\u63d0\u524d\u6536\u5c3e',
+        '\u56e0\u64cd\u4f5c\u88ab\u62d2\u800c\u505c\u6b62',
         null,
       ])
       /* The expectation above is read from the catalogue, so a failed-turn template that lost

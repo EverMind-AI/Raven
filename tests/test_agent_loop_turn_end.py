@@ -714,6 +714,36 @@ async def test_the_export_page_reads_why_the_turn_ended_off_the_turn_s_own_trace
     assert not any("failure" in entry.meta for entry in turns_entries)
 
 
+async def test_the_export_page_reads_a_stalled_tool_end_off_the_turn_s_own_trace(tmp_path):
+    """The cap's test reads the span, the row and the entries for one end; this reads them for the
+    end the loop names when the model repeats one tool call with recovery off. The cap is far, so
+    the stall is the only exhaustion, and a stall is not a failure -- none of the three names one."""
+    asks = LLMResponse(
+        content="", tool_calls=[ToolCallRequest(id="c1", name="noop", arguments={})], finish_reason="tool_calls"
+    )
+    agent = _loop(tmp_path, _Scripted(asks), [_Present()], max_iterations=100, recovery=RecoveryLimits(enabled=False))
+    agent.tools.register(_Noop())
+
+    await agent._process_message(_req(), session_key="s1")
+
+    closing = _closing_turn_span()
+    assert closing["attributes"]["turn.stopped_by"] == "stalled_tool"
+    assert "turn.failure" not in closing["attributes"]
+    [turn] = selection.session_turns("s1", answering=False)
+    assert _turn_row(turn) == {
+        "trace_id": closing["traceId"],
+        "number": 1,
+        "start": turn.start,
+        "input_preview": "who won?",
+        "in_progress": False,
+        "stopped_by": "stalled_tool",
+    }
+    entries = tent.project_entries(_span_records(), state=tracing_config.state_dir()).entries
+    turns_entries = [entry for entry in entries if entry.span_id == closing["spanId"]]
+    assert turns_entries and all(entry.meta.get("stopped_by") == "stalled_tool" for entry in turns_entries)
+    assert not any("failure" in entry.meta for entry in turns_entries)
+
+
 class _Refused(LLMProvider):
     """Every call is refused with a 401: the plain call answers with an error response, the streamed one raises."""
 
