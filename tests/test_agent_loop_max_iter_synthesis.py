@@ -494,15 +494,31 @@ def test_the_synthesis_step_down_only_ever_moves_below_the_current_rung():
 
     provider = SimpleNamespace()
     levels = REASONING_EFFORT_LADDER
-    for current in (*REASONING_EFFORT_LADDER, None, "", "bogus"):
+    for current in (*REASONING_EFFORT_LADDER, None, "", "bogus", "HIGH", "High", " Low "):
         rung = _step_down_synthesis_effort(provider, "m", current, levels)
         if rung is None:
             continue
-        assert current is not None
+        assert isinstance(current, str)
         assert REASONING_EFFORT_LADDER.index(rung) > REASONING_EFFORT_LADDER.index(current.strip().lower())
 
+    assert _step_down_synthesis_effort(provider, "m", "HIGH", levels) == "low"
+    assert _step_down_synthesis_effort(provider, "m", "high", levels) == "low"
     assert _step_down_synthesis_effort(provider, "m", "low", levels) is None
+    assert _step_down_synthesis_effort(provider, "m", "Low", levels) is None
+    assert _step_down_synthesis_effort(provider, "m", "LOW", levels) is None
     assert _step_down_synthesis_effort(provider, "m", None, levels) is None
+
+
+def test_the_synthesis_step_down_skips_every_rung_the_provider_would_send_unchanged():
+    """A provider that serializes every effort to the same wire key has no rung
+    worth paying for again, whatever case the effort is written in."""
+    from raven.agent.loop.turn_path import _step_down_synthesis_effort
+    from raven.contracts.llm_provider import REASONING_EFFORT_LADDER
+
+    provider = _OneWireKeyProvider()
+    levels = REASONING_EFFORT_LADDER
+    for current in (*REASONING_EFFORT_LADDER, "HIGH", " High ", "Low"):
+        assert _step_down_synthesis_effort(provider, "m", current, levels) is None
 
 
 @pytest.mark.asyncio
