@@ -62,6 +62,7 @@ _NORMAL_STOP_ALIASES = frozenset(
     {
         "stop",
         "stop_sequence",
+        "STOP_SEQUENCE",
         "end_turn",
         "COMPLETE",
         "STOP",
