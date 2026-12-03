@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from raven.acp_client import background_settle, remote, remote_runs
-from raven.acp_client.acp_dialects import AcpDialect, ToolCall, agent_version, dialect_for
+from raven.acp_client.acp_dialects import AcpDialect, ToolCall, agent_info, agent_version, dialect_for
 from raven.acp_client.ask_user import AskUserResponder, clarify_responder
 from raven.acp_client.background_settle import RAW_MESSAGE_METHOD, BackgroundSettle, wake_marker
 from raven.acp_client.capabilities import (
@@ -1286,8 +1286,7 @@ def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any, *
     this host does not know, and moving a workspace the caller chose would
     carry its files out from under it, so a workspace is left alone for it.
     """
-    info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
-    if not isinstance(info, dict) or info.get("name") != "raven":
+    if agent_info(initialize).get("name") != "raven":
         return str(workspace)
     resolved = Path(workspace).expanduser().resolve()
     accepted = _gate_accepts(resolved)
@@ -1304,7 +1303,7 @@ def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any, *
     except OSError:
         # The handshake refuses the caller's directory with the reason.
         return str(workspace)
-    if (reclaimed := _prune_lanes(fallback.parent, current=fallback)):
+    if reclaimed := _prune_lanes(fallback.parent, current=fallback):
         logger.debug("acp: reclaimed {} finished lane(s) under tmp/subagents", len(reclaimed))
     return str(fallback)
 
@@ -2774,8 +2773,7 @@ class AcpAgentBackend:
         conversation (the prompt's ``raven.usage``), so booking its turn here as
         well would count it twice.
         """
-        info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
-        if isinstance(info, dict) and info.get("name") == "raven":
+        if agent_info(initialize).get("name") == "raven":
             return
         before = self._session_spend.get(session_id, None if resumed else 0.0)
         cost, spent = _turn_cost(collector.usage, before)
@@ -3351,7 +3349,7 @@ class AcpAgentBackend:
         if journal is None or start is None:
             return {}
         initialize = getattr(connection, "initialize", None)
-        info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
+        info = agent_info(initialize)
         return {
             "path": str(journal.path),
             "session_id": session_id,
@@ -3363,7 +3361,7 @@ class AcpAgentBackend:
             # read is the only record of which dialect to replay with. Only the
             # agent info is kept -- it is all ``dialect_for`` reads, and the
             # handshake's capabilities belong to the connection, not this run.
-            "initialize": {"agentInfo": info} if isinstance(info, dict) else None,
+            "initialize": {"agentInfo": info} if info else None,
         }
 
     def _record(

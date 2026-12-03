@@ -26,17 +26,24 @@ _SPEC = AcpDialect()
 
 def dialect_for(initialize: Any) -> AcpDialect:
     """The dialect for the agent that answered this ``initialize``."""
-    name = _agent_info(initialize).get("name")
+    name = agent_info(initialize).get("name")
     return _for_name(name if isinstance(name, str) else "")
 
 
 def agent_version(initialize: Any) -> str | None:
     """The version the agent that answered this ``initialize`` reports, if it reports one."""
-    version = _agent_info(initialize).get("version")
+    version = agent_info(initialize).get("version")
     return version if isinstance(version, str) else None
 
 
-def _agent_info(initialize: Any) -> dict[str, Any]:
+def agent_info(initialize: Any) -> dict[str, Any]:
+    """The ``agentInfo`` an ``initialize`` result carries, or an empty mapping.
+
+    The one read of that field: every caller that wants the agent's name or
+    version -- ``dialect_for`` here, the workspace fallback and the usage
+    ledger in :mod:`raven.acp_client.acp_agent` -- goes through it, so a
+    handshake spelled another way is handled once rather than three times.
+    """
     info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
     return info if isinstance(info, dict) else {}
 
@@ -56,6 +63,7 @@ __all__ = [
     "CodexDialect",
     "ToolCall",
     "DialectResult",
+    "agent_info",
     "agent_version",
     "content_texts",
     "dialect_for",
