@@ -10889,10 +10889,7 @@
             "skills": {
               "additionalProperties": {
                 "items": {
-                  "additionalProperties": {
-                    "$ref": "#/components/schemas/JsonValue"
-                  },
-                  "type": "object"
+                  "$ref": "#/components/schemas/SkillListRow"
                 },
                 "type": "array"
               },
@@ -14810,6 +14807,26 @@
               "$ref": "#/components/schemas/JsonValue"
             },
             "description": "JSON Schema for the tool's input arguments."
+          }
+        }
+      },
+      "SkillListRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "source",
+          "blocked"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "blocked": {
+            "type": "boolean"
           }
         }
       },
