@@ -692,6 +692,42 @@ def test_a_page_whose_resolver_never_answers_is_not_opened(monkeypatch) -> None:
     assert _REAL_PAGE_PICTURES("https://slow.example/page") == ()
 
 
+async def test_the_sweep_wait_does_not_stall_the_event_loop(tmp_path, monkeypatch) -> None:
+    """The sweep runs inside an async tool on the process that serves every turn,
+    so waiting for the pages must leave the loop free. The fake page is released
+    only by code running on the loop, so a blocking implementation dead-waits
+    until its timeout instead."""
+    import asyncio
+    import threading
+
+    from raven_ppt.services import citations
+
+    deck = _cited_deck(tmp_path)
+    release = threading.Event()
+
+    def slow_page(url):
+        assert release.wait(timeout=5), "event loop never ran while the sweep was waiting"
+        return ()
+
+    monkeypatch.setattr(citations, "_page_pictures", slow_page)
+
+    task = asyncio.ensure_future(
+        _outlined(
+            deck,
+            swept=[{"url": _MEM0, "found": "text only, no figures"}, {"url": _ZEP, "found": "404"}],
+        )
+    )
+    turns = 0
+    while not task.done() and turns < 20:
+        await asyncio.sleep(0.01)
+        turns += 1
+        if turns >= 3:
+            release.set()
+
+    assert turns >= 3
+    assert (await task)["recorded"] is True
+
+
 def test_only_the_urls_claimed_empty_are_opened() -> None:
     """A page the author granted has pictures is its judgement to make, and a page
     it fetched is already in the manifest -- neither is worth a request."""
