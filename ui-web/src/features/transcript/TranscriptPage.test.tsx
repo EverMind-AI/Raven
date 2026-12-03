@@ -3712,6 +3712,16 @@ describe('transcript island, streaming', () => {
     vi.stubGlobal('cancelAnimationFrame', () => {})
   })
 
+  /* The marker on the element only helps if the stylesheet reads it, and no
+     test on the attributes can see a sheet that stopped. happy-dom lays
+     nothing out, but it does cascade page.css onto the rendered element. */
+  function styled(): HTMLStyleElement {
+    const sheet = document.createElement('style')
+    sheet.textContent = readFileSync('src/styles/page.css', 'utf8') as string
+    document.head.append(sheet)
+    return sheet
+  }
+
   it('promotes the streamed prose into the answer block when the turn lands', () => {
     let st!: ReturnType<typeof mount.step>
     act(() => {
@@ -3794,6 +3804,49 @@ describe('transcript island, streaming', () => {
     flushFrames()
     expect($('.step')?.getAttribute('data-seen')).toBeNull()
     expect($('.step')?.classList.contains('in')).toBe(true)
+  })
+
+  /* The other half of the landing fix: the marker only helps if page.css
+     reads it. These read the element the island rendered and the rule that
+     paints it, not a string match on the sheet. */
+  it('suppresses the arrival animation for the answer and rows the reader saw', () => {
+    let st!: ReturnType<typeof mount.step>
+    act(() => {
+      mount.ask('make me a poster')
+      st = mount.step()
+      st.setSay('dispatching it now')
+      st.tool('spawn', { task: 'draw the poster' }, null, 'call_7')
+      st.seal()
+    })
+    act(() => { mount.finishTurn(st, [st], '11s') })
+    const sheet = styled()
+    try {
+      const answer = $('.answer') as Element
+      const step = $('.tfold .tfb .step') as Element
+      expect([answer.getAttribute('data-promoted'), step.getAttribute('data-seen')]).toEqual(['1', '1'])
+      expect(getComputedStyle(answer).animation).toBe('none')
+      expect(getComputedStyle(step).animation).toBe('none')
+    } finally {
+      sheet.remove()
+    }
+  })
+
+  it('keeps the arrival animation for a step that is arriving now', () => {
+    let st!: ReturnType<typeof mount.step>
+    act(() => {
+      mount.ask('question')
+      st = mount.step()
+      st.sayDelta('first words')
+    })
+    flushFrames()
+    const sheet = styled()
+    try {
+      const step = $('.step') as Element
+      expect(step.getAttribute('data-seen')).toBeNull()
+      expect(getComputedStyle(step).animation).toMatch(/^up\b/)
+    } finally {
+      sheet.remove()
+    }
   })
 })
 
