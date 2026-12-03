@@ -402,11 +402,17 @@ update still in its call is checked against every handle the board holds unplace
 parked beside it would be a handle it was never told of. A turn that dispatched nothing may
 return an empty update.
 
+**A returning result's announce.** Before the host reads a subagent result, the message
+opens with the Task Groups whose steps placed its run -- each by id and title, under a
+sentence marking the titles as board data rather than instructions. One run may advance
+several groups, so every one is named. A run no step has placed yet -- its placing update may
+still be in its call -- names none, and the announce is left as it was.
+
 **What a turn may write.** Any group, a new one included; nothing is confined. Before the
 model is asked, code lists the turn's Candidate Groups (`raven/agent/task_board/matters.py`):
-first its owners -- for a turn a delegated result opened (`TurnRequest.delegated`), the group
+first its owners -- for a turn a delegated result opened (`TurnRequest.delegated`), each group
 whose step placed that run, `spawn:<node_id>`, or `dag:<run_id>` for a graph even when one node
-reports, since a graph is placed whole, and for a descendant run the group that placed the run
+reports, since a graph is placed whole, and for a descendant run the groups that placed the run
 it descends from ("Descendant runs"); for a turn whose message a Move on or an Answer named a
 group for (5.1.1), that group -- resolved on the board the update queue hands over, where the
 update before this one may just have placed the run. Then every other group, open or completed,

@@ -2543,7 +2543,9 @@ Result:
         The summary is delivered verbatim: it is the same text the tool renders
         for a host waiter, and a graph's deliverable is its terminal node
         outputs. Framing it or asking for a two-sentence retelling would put
-        a lossy instruction between the agent and the work product.
+        a lossy instruction between the agent and the work product. The Task
+        Board note before the fence names the groups the run advanced; it is
+        not part of the summary.
         The untrusted fence is not part of that text and stays: node output is
         attacker-influenceable, and unlike a tool result (which the agent knows
         it asked for) this arrives shaped like an inbound message.
