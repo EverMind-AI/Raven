@@ -865,6 +865,44 @@ def test_stored_flat_key_answers_nothing_for_a_section_that_keeps_keys_on_endpoi
     assert _stored_flat_key("openrouter") == ""
 
 
+async def test_an_endpoint_keyed_section_answers_no_key_to_both_questions(fake_home: Path) -> None:
+    """`model.options` and the kept-key lookup must answer the same question.
+
+    `has_key` is what lets the picker send an address with an empty key field,
+    and the save keeps a key only from the flat field: `_stored_flat_key`
+    answers `""` for a section whose keys live on `endpoints`. Reading the
+    reader's precedence in `model.options` instead said `has_key: true` here,
+    so the picker invited a submission the handler then refused on
+    `field=api_key` -- a front end that promises more than the server does.
+
+    Azure with `endpoints` is a shape `make_provider` rejects, so this pins the
+    pair rather than a reachable state: whichever way the pair is answered,
+    both halves have to say it.
+    """
+    _write_config(
+        fake_home,
+        {
+            "providers": {
+                "azure_openai": {
+                    "endpoints": [{"label": "a", "apiKey": "k1", "apiBase": "https://a.example/v1"}],
+                }
+            }
+        },
+    )
+
+    entry = _entry(await model_options({}), "azure_openai")
+
+    assert entry["auth_type"] == "endpoint"
+    assert entry["needs_api_base"] is True
+    # Not authenticated because no flat address is set, and no key to keep
+    # either -- the endpoint key is not one `save_key` can carry forward.
+    assert entry["has_key"] is False
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+    assert excinfo.value.data["field"] == "api_key"
+
+
 def test_stored_flat_key_answers_nothing_when_the_section_cannot_be_read(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
