@@ -211,7 +211,8 @@ def _store_budget(message_count: int) -> float:
     flush, a bulk import); a non-final append has no claim past it, and a slice
     that cannot finish inside it is better reported unindexed -- which is what
     times out, and what tells the caller to retry -- than left swallowing the
-    queue behind it.
+    queue behind it. StorePipeline may reduce this further so retries share
+    one record-level deadline.
     """
     return min(
         _MEMORIZE_TIMEOUT_S,
@@ -1517,6 +1518,9 @@ class EverosBackend:
         # extracts on the add itself, so it takes the extraction budget outright.
         bulk = bool(metadata and metadata.get("bulk"))
         budget = _MEMORIZE_TIMEOUT_S if is_final or bulk else _store_budget(len(payload))
+        remaining_budget = metadata.get("timeout_s") if metadata else None
+        if remaining_budget is not None:
+            budget = min(budget, max(0.0, float(remaining_budget)))
         # Marked before the call, not after: if this is cancelled mid-flight
         # the add may already have landed, and the safe direction is one
         # redundant flush rather than content that is never extracted.

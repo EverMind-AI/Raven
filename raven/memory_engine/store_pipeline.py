@@ -31,6 +31,10 @@ MAX_QUEUED: int = 64
 # global in-flight cap this pipeline replaced, kept at its old value.
 MAX_TOTAL_QUEUED: int = 256
 MAX_CONCURRENCY: int = 4
+# One record gets this much wall-clock time across every attempt and backoff.
+# A backend timeout is a per-call limit, so applying it afresh on each retry
+# let five attempts hold a session's queue for more than five times as long.
+RECORD_TIMEOUT_S: float = 360.0
 # How long ``drain`` waits on workers it has already cancelled, after their own
 # budget ran out. Short because nothing is riding on it: the writes are lost
 # either way and are counted below regardless, so this only buys the tidy
@@ -246,25 +250,36 @@ class StorePipeline:
                 record = q.popleft()
                 self._active[session_key] = record
                 announced = False
+                record_deadline = asyncio.get_running_loop().time() + RECORD_TIMEOUT_S
                 for attempt, delay in enumerate((*BACKOFF_S, None)):
                     landed = False
                     reason = "the backend reported the write did not land"
                     try:
-                        # The slot covers the request only. Holding it across a
-                        # backoff would let one wedged session starve every
-                        # other one out of the global budget.
-                        async with self._slots:
-                            with trace.use_context(record.trace_ctx):
-                                self._in_flight.add(session_key)
-                                try:
-                                    landed = await self._store_once(
-                                        session_key,
-                                        record.messages,
-                                        record.backend,
-                                        attempt=attempt,
-                                    )
-                                finally:
-                                    self._in_flight.discard(session_key)
+                        remaining = record_deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            raise TimeoutError
+                        async with asyncio.timeout(remaining):
+                            # The slot covers the request only. Holding it across
+                            # a backoff would let one wedged session starve every
+                            # other one out of the global budget.
+                            async with self._slots:
+                                with trace.use_context(record.trace_ctx):
+                                    self._in_flight.add(session_key)
+                                    try:
+                                        remaining = record_deadline - asyncio.get_running_loop().time()
+                                        if remaining <= 0:
+                                            raise TimeoutError
+                                        landed = await self._store_once(
+                                            session_key,
+                                            record.messages,
+                                            record.backend,
+                                            attempt=attempt,
+                                            timeout_s=remaining,
+                                        )
+                                    finally:
+                                        self._in_flight.discard(session_key)
+                    except TimeoutError:
+                        reason = f"backend.store exceeded the {RECORD_TIMEOUT_S:g}s record budget"
                     except Exception as e:  # noqa: BLE001 - the turn must survive a failed index
                         reason = str(e)
                         logger.exception(
@@ -287,8 +302,20 @@ class StorePipeline:
                             len(BACKOFF_S) + 1,
                         )
                         break
+                    remaining = record_deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        self._dropped += 1
+                        logger.warning(
+                            "backend.store gave up on a turn for session {} after {} attempts "
+                            "because its {}s record budget was exhausted; the turn stays in the "
+                            "session log but is not indexed",
+                            session_key,
+                            attempt + 1,
+                            RECORD_TIMEOUT_S,
+                        )
+                        break
                     try:
-                        await asyncio.wait_for(self._stopping.wait(), timeout=delay)
+                        await asyncio.wait_for(self._stopping.wait(), timeout=min(delay, remaining))
                     except asyncio.TimeoutError:
                         continue
                     self._dropped += 1
@@ -310,6 +337,7 @@ class StorePipeline:
         backend: Any,
         *,
         attempt: int,
+        timeout_s: float,
     ) -> bool:
         """One attempt at one write, kept separate as the ``memory.store`` span
         boundary: a span per attempt, rather than one span covering a record's
@@ -322,11 +350,20 @@ class StorePipeline:
         ``attempt`` (0 on the first try) is passed through as metadata so a
         backend that tracks its own turn-based state -- EverOS's flush cadence,
         notably -- can advance that state once per record instead of once per
-        attempt. A backend that ignores metadata sees no difference.
+        attempt. ``timeout_s`` is the time left in the record's shared budget;
+        a backend that honors metadata can make its own per-call timeout agree
+        with the outer deadline before cancellation is needed.
         """
         # Only an explicit False is a failure: a backend that returns nothing
         # never claimed the write was lost.
-        return await backend.store(session_key, messages_slice, metadata={"attempt": attempt}) is not False
+        return (
+            await backend.store(
+                session_key,
+                messages_slice,
+                metadata={"attempt": attempt, "timeout_s": timeout_s},
+            )
+            is not False
+        )
 
     async def drain(self, timeout: float) -> DrainOutcome:
         """Settle what is outstanding and report what is left behind.

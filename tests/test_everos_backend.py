@@ -1863,6 +1863,30 @@ class TestWriteBudgetFollowsTheCaller:
 
         assert seen == [mod._MEMORIZE_TIMEOUT_S]
 
+    async def test_a_record_deadline_caps_the_call_budget(self, monkeypatch) -> None:
+        """StorePipeline shares one deadline across retries. EverOS must honor
+        the remaining time instead of taking a fresh extraction budget."""
+        seen: list[float] = []
+
+        async def _spy(coro, timeout=None):
+            seen.append(timeout)
+            return await coro
+
+        from raven_everos import backend as mod
+
+        monkeypatch.setattr(mod.asyncio, "wait_for", _spy)
+        adapter = MagicMock()
+        adapter.memorize = AsyncMock(return_value=None)
+        b = self._backend(adapter)
+
+        await b.store(
+            "s",
+            [{"role": "user", "content": "x"}],
+            metadata={"is_final": True, "timeout_s": 7.5},
+        )
+
+        assert seen == [7.5]
+
     async def test_a_slow_extraction_is_not_a_dead_service(self) -> None:
         """Demoting on a write timeout would drop the *next* write too, so one
         slow extraction would cascade into losing the batch behind it."""
