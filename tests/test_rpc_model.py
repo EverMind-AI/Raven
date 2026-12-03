@@ -841,6 +841,56 @@ async def test_save_key_address_only_without_a_stored_key_still_rejected(fake_ho
     assert excinfo.value.data["field"] == "api_key"
 
 
+def test_stored_flat_key_answers_nothing_for_a_section_that_keeps_keys_on_endpoints(fake_home: Path) -> None:
+    """The flat field is not what such a section sends, so it is not a key to keep.
+
+    Reading the residue here would let `save_key` report a gap closed on a key
+    the request never carries -- and the same residue is what the picker's
+    `has_key` refuses to count (`list_providers`).
+    """
+    from raven.rpc.methods.model import _stored_flat_key
+
+    _write_config(
+        fake_home,
+        {
+            "providers": {
+                "openrouter": {
+                    "apiKey": "stale-flat-key",
+                    "endpoints": [{"label": "a", "apiKey": "k1", "apiBase": "https://a.example/v1"}],
+                }
+            }
+        },
+    )
+
+    assert _stored_flat_key("openrouter") == ""
+
+
+def test_stored_flat_key_answers_nothing_when_the_section_cannot_be_read(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A section that will not load leaves no key to keep, and the refusal below
+    is the honest answer -- raising out of the lookup would turn "no address
+    saved yet" into an internal error."""
+    import raven.rpc.methods.model as model_module
+
+    def _raise(*_a: object, **_k: object) -> dict:
+        raise KeyError("openrouter")
+
+    monkeypatch.setattr(model_module, "get_provider_config", _raise)
+
+    assert model_module._stored_flat_key("openrouter") == ""
+
+
+async def test_save_key_configures_an_address_only_deployment_by_clearing_the_key(fake_home: Path) -> None:
+    """An address-only local server is reached by address; a key left in the
+    section from an earlier shape would go on being sent to that machine."""
+    result = await model_save_key({"slug": "hosted_vllm", "api_base": "http://10.0.0.5:8000/v1"})
+
+    assert result["provider"]["authenticated"] is True
+    section = json.loads((fake_home / ".raven" / "config.json").read_text())["providers"]["hosted_vllm"]
+    assert not section.get("apiKey")
+
+
 async def test_options_reports_a_key_it_has_stored_but_no_address(fake_home: Path) -> None:
     """`has_key` is what lets the picker offer the address field alone.
 
