@@ -292,6 +292,61 @@ def test_the_childs_config_file_outranks_its_home(tmp_path, monkeypatch):
     )
 
 
+def test_a_child_config_that_cannot_be_read_says_the_gate_was_not_checked(tmp_path, monkeypatch):
+    """A broken child config leaves the gate unanswered, and the note must not
+    claim a refusal that never happened.
+
+    The dispatch keeps the narrower containment test, so the move still
+    happens for a workspace holding the data root; what changes is the reason
+    the reader is given."""
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    (data_root / "config.json").mkdir()
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    from raven.acp_client.acp_agent import _workspace_note
+
+    lane = _settle_value(home, handle="task-a")
+
+    assert Path(lane).parent == data_root / "tmp" / "subagents", "the containment test still moves it"
+    assert lane.gate == "unchecked"
+    note = _workspace_note(home, lane, None)
+    assert note is not None
+    assert "could not be checked" in note
+    assert "will not let a session work in" not in note
+    assert str(data_root) not in note
+
+
+def test_an_unchecked_gate_still_keeps_a_workspace_outside_the_data_root(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    (data_root / "config.json").mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    assert _settle(work) == work
+    assert not (data_root / "tmp").exists()
+
+
+def test_the_gate_answers_nothing_when_the_engine_cannot_be_asked(monkeypatch):
+    """``_gate_accepts`` separates "the engine refuses" from "the engine could
+    not be asked": only the first is a boolean, and the second must not be
+    spent as one."""
+    from raven.acp_client import acp_agent
+
+    def unreadable(*args, **kwargs):
+        raise RuntimeError("the config could not be read")
+
+    monkeypatch.setattr("raven.agent.workdir.validate_override", unreadable)
+
+    assert acp_agent._gate_accepts(Path("/work"), Path("/engine")) is None
+
+
 def test_a_fallback_that_cannot_be_made_keeps_the_caller_workspace(tmp_path, monkeypatch):
     """A fallback that cannot be created must not fail the dispatch here: the
     handshake refuses the caller's directory and says why."""

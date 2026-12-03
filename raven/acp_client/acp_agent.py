@@ -1545,11 +1545,12 @@ def _gate_accepts(workspace: Path, engine_workspace: Path | None = None) -> bool
 
     ``engine_workspace`` is the path of the engine that will open the session --
     the child's, not this host's, when an ACP row hands it a ``RAVEN_HOME`` of
-    its own (``_child_workspace_path``). ``None`` reads this host's config.
+    its own. ``None`` reads this host's config.
 
     ``None`` when no answer can be had -- an unreadable config. The caller then
     keeps the narrower containment test this function replaced, so a broken
-    config does not turn the move off.
+    config does not turn the move off, and says in its note that the gate could
+    not be checked rather than claiming a refusal that never happened.
     """
     from raven.agent.workdir import validate_override
     from raven.config.loader import load_config
@@ -1600,8 +1601,13 @@ def _child_config_path(home: Path, command: str | Sequence[str] | None) -> Path:
     return home / CONFIG_FILENAME
 
 
-def _child_workspace_path(home: Path, command: str | Sequence[str] | None) -> Path:
+def _child_workspace_path(home: Path, command: str | Sequence[str] | None) -> Path | None:
     """The ``workspace_path`` the child's own config resolves, not this host's.
+
+    ``None`` when that config cannot be read: the engine boots on defaults, but
+    what its gate will answer is then unknown, and a caller must not present a
+    guess as the gate's answer. The dispatch falls back to the containment test
+    and says in its note that the gate could not be checked.
 
     The gate is per engine instance, and the ACP row may hand the child a
     ``RAVEN_HOME`` of its own. Judging the caller's workspace against this
@@ -1620,9 +1626,9 @@ def _child_workspace_path(home: Path, command: str | Sequence[str] | None) -> Pa
     try:
         config = load_config(_child_config_path(home, command))
         raw = config.agents.defaults.workspace
-    except Exception:  # noqa: BLE001 - a config the child cannot read boots on defaults
+    except Exception:  # noqa: BLE001 - a config the child cannot read answers nothing
         logger.debug("acp: the child config under {} could not be read to gate", home, exc_info=True)
-        return home / "workspace"
+        return None
     if raw == AgentDefaults.model_fields["workspace"].default:
         return home / "workspace"
     return Path(raw).expanduser()
@@ -1701,7 +1707,7 @@ def _reachable_session_cwd(
     child_workspace = _reported_workspace(initialize)
     if child_workspace is None:
         child_workspace = _child_workspace_path(child_home, command)
-    accepted = _gate_accepts(resolved, child_workspace)
+    accepted = None if child_workspace is None else _gate_accepts(resolved, child_workspace)
     if accepted is not None:
         if accepted:
             return str(workspace)
