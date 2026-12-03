@@ -241,6 +241,36 @@ async def test_install_drops_the_registry_cache_so_the_skill_is_loadable() -> No
     assert registry.invalidated == 1
 
 
+async def test_install_refuses_a_blocked_skill_before_the_download() -> None:
+    """A blocked name is refused everywhere, so the hub panel cannot install it."""
+    from raven.rpc.errors import ConfigValidationError
+
+    hub = _Hub()
+    factory = _factory(_Registry(_METAS), hub, blocklist=frozenset({"canary"}))
+
+    with pytest.raises(ConfigValidationError, match="operator blocklist") as excinfo:
+        await skills_manage({"action": "install", "query": "canary"}, agent_loop_factory=factory)
+
+    assert excinfo.value.detail == (
+        "skill 'canary' is on the operator blocklist (skillForge.blocklist) and cannot be installed."
+    )
+    assert excinfo.value.code == -32011
+    assert hub.installed == [], "a blocked skill must not reach the hub"
+
+
+async def test_install_refuses_a_blocked_skill_whatever_the_case() -> None:
+    """The blocklist arrives case-folded from the catalog; the caller's spelling does not."""
+    from raven.rpc.errors import ConfigValidationError
+
+    hub = _Hub()
+    factory = _factory(_Registry(_METAS), hub, blocklist=frozenset({"canary"}))
+
+    with pytest.raises(ConfigValidationError, match="operator blocklist"):
+        await skills_manage({"action": "install", "query": "CANARY"}, agent_loop_factory=factory)
+
+    assert hub.installed == []
+
+
 async def test_an_unknown_action_is_a_typed_error() -> None:
     with pytest.raises(InternalError, match="unknown skills action"):
         await skills_manage({"action": "explode"}, agent_loop_factory=_factory(_Registry(_METAS)))

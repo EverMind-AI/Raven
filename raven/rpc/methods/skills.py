@@ -18,6 +18,9 @@ Three surfaces, and the splits matter:
 * ``browse`` / ``install`` are Skill Hub calls, and are only available when a
   hub endpoint is configured. ``search`` spans both, because a user looking for
   a skill by name does not care which side of that line it is on yet.
+* ``install`` screens the operator blocklist before it downloads, the same
+  list ``use_skill`` refuses: a blocked name is refused everywhere, and the
+  panel marks the skill as blocked right next to the install button.
 * ``block`` / ``unblock`` write the operator blocklist. They live here rather
   than behind the generic settings writer because the match is a policy
   decision: the config module trims and casefolds before it compares, and a
@@ -112,8 +115,9 @@ def _blocklist_names(raw: Any) -> list[str]:
 def _blocklist(agent_loop_factory: "AgentLoopFactory | None") -> frozenset[str]:
     loop = _loop(agent_loop_factory)
     catalog = getattr(getattr(loop, "context", None), "skills", None) if loop is not None else None
-    if catalog is not None and hasattr(catalog, "blocklist"):
-        return frozenset(catalog.blocklist)
+    blocklist = getattr(catalog, "blocklist", None)
+    if blocklist is not None:
+        return frozenset(blocklist)
     from raven.config.loader import get_config_path, read_raw_or_raise
     from raven.skill_hub.policy import normalize_blocklist
 
@@ -242,9 +246,7 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
 
 async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
     """Skill names grouped by origin, with each row carrying its block state."""
-    loop = _loop(factory)
-    catalog = getattr(getattr(loop, "context", None), "skills", None) if loop is not None else None
-    blocklist = getattr(catalog, "blocklist", frozenset())
+    blocklist = _blocklist(factory)
     grouped: dict[str, list[dict[str, object]]] = {}
     for meta in _all_local(factory):
         source = meta.source or "local"
@@ -480,7 +482,17 @@ async def _action_browse(_query: str, page: int, factory: "AgentLoopFactory | No
 
 
 async def _action_install(query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
-    """Fetch a hub skill into the workspace skill tree."""
+    """Fetch a hub skill into the workspace skill tree.
+
+    The blocklist is screened before the download. The names on it are
+    refused everywhere, and the agent's skill tools already refuse them, so
+    an install that skipped the screen would put a bundle on disk that the
+    agent may not load.
+    """
+    if is_blocked(_blocklist(factory), query):
+        raise ConfigValidationError(
+            f"skill {query!r} is on the operator blocklist (skillForge.blocklist) and cannot be installed."
+        )
     hub = _hub(factory)
     if hub is None:
         raise InternalError("no skill hub configured")
