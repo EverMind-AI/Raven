@@ -97,9 +97,7 @@ from raven.agent.loop.recovery import (
     CONTEXT_WINDOW_CONTINUATION,
     CONTEXT_WINDOW_FAILURE,
     EMPTY_REPLY_FAILURE,
-    LOOP_REDIRECT_NOTE,
     MAX_CONTINUATIONS,
-    MAX_LOOP_REDIRECTS,
     NETWORK_CUT_CONTINUATION,
     OUTPUT_LIMIT_CONTINUATION,
     PARTIAL_STREAM_NOTE,
@@ -157,6 +155,7 @@ from raven.permissions.turn import set_current_tool_call_id
 from raven.providers import usage_record
 from raven.providers.base import bound_llm_detail, canonical_llm_error, llm_error_summary, parse_llm_error
 from raven.providers.first_byte import first_byte_budget
+from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE, MAX_LOOP_REDIRECTS
 from raven.providers.text_tool_calls import recover_text_tool_calls
 from raven.providers.tool_calls import openai_tool_call
 from raven.session.manager import BUDGET_STOP_TURN_AT, OUTPUT_LIMIT_TURN_AT, SessionWriterConflictError

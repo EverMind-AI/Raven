@@ -516,7 +516,8 @@ All notable changes to Raven are documented here.
   reports. The loop then asks the same step again without that thought and with
   a note to take the next step, rather than re-feeding the thought, which the
   same turn had continued twice. A second loop in the turn goes on to the lower
-  reasoning effort as before.
+  reasoning effort as before. A delegated run on the in-process sub-agent loop
+  asks its step again the same way, once, instead of ending on an empty reply.
 - A tool call that a model writes into its reply as an MCP `<use_mcp_tool>`
   block now runs as a tool call. MiroThinker-1.7-mini behind vLLM wrote its
   first search that way under a long agent prompt. The server's tool parser
@@ -533,6 +534,8 @@ All notable changes to Raven are documented here.
   draft (a hook may send it back), the reader gets the words around the
   blocks, not the blocks, once, and without the thinking, on an unstreamed
   resend too; otherwise words of the block that already streamed stay shown.
+  A delegated run on the in-process sub-agent loop reads such calls the same
+  way.
 
 - A tool call whose arguments are valid JSON but not an object, such as
   `"bad"` or a list, no longer ends the turn. The parse exits passed such

@@ -21,6 +21,15 @@ from raven.providers.base import ChatDelta
 #: The finish of a call stopped while its thought was repeating itself, before any answer or tool call.
 REASONING_LOOP = "reasoning_loop"
 
+#: What the step is asked again with once a looping thought is dropped; re-fed, the thought is continued.
+LOOP_REDIRECT_NOTE = (
+    "Your last reasoning went in circles and was discarded. Do not reason it through again: take "
+    "the next step now. If what you have gathered answers the task, write the answer; otherwise "
+    "call the one tool you still need."
+)
+#: How many times one turn asks a step again after its thought looped.
+MAX_LOOP_REDIRECTS = 1
+
 # Measured on 2026-11-26: four MiroThinker-2.0 loops ("Need maybe mention X from Y.
 # Good." to the 32768-token ceiling) compressed to 0.04-0.13 of their bytes over this
 # window, while 18 ordinary thoughts and 49 delivered reports never went below 0.34.

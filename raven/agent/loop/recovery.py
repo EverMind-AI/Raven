@@ -81,7 +81,7 @@ from enum import Enum, auto
 from raven.agent.context.silence import SILENT_MARKER, is_silence
 from raven.config import schema as config_schema
 from raven.contracts.llm_provider import REASONING_EFFORT_LADDER, LLMResponse
-from raven.providers.reasoning_loop import REASONING_LOOP
+from raven.providers.reasoning_loop import MAX_LOOP_REDIRECTS, REASONING_LOOP
 from raven.providers.streaming import DECLINED_FINISH_REASONS, STREAM_CUT
 from raven.providers.usage import reported_cost, token_count
 from raven.spine.turn import Origin
@@ -114,12 +114,6 @@ EMPTY_RETRY_MAX_DELAY_S = 60.0
 # no reasoning and no tool call, so it keeps Hermes' frame but cannot ask the model to go on from where
 # it stopped, nor presume an answer was owed rather than a call. POST_TOOL_NUDGE also allows a final
 # answer: the tool results may be all the task needed.
-LOOP_REDIRECT_NOTE = (
-    "Your last reasoning went in circles and was discarded. Do not reason it through again: take "
-    "the next step now. If what you have gathered answers the task, write the answer; otherwise "
-    "call the one tool you still need."
-)
-MAX_LOOP_REDIRECTS = 1
 POST_TOOL_NUDGE = "You just executed tool calls but returned an empty response. Please process the tool results above and continue with the task, or give your final answer now."
 OUTPUT_LIMIT_CONTINUATION = "[System: Your previous response was cut off by the output length limit before it produced any text or tool call, so nothing from it was kept. Keep this response short: answer briefly, or make the tool call the task needs. If a payload you were writing is too large for one response, send it across several smaller calls.]"
 CONTEXT_WINDOW_CONTINUATION = "[System: Your previous response was cut off at the model's context window before it produced any text or tool call, so nothing from it was kept. Continue concisely now that earlier context has been trimmed.]"

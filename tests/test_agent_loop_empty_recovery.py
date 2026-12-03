@@ -32,7 +32,6 @@ from raven.agent.loop._shared import _MAX_ITER_STATIC_FALLBACK
 from raven.agent.loop.bundles import HostWiring, ToolWiring, TurnPolicy
 from raven.agent.loop.recovery import (
     EMPTY_REPLY_FAILURE,
-    LOOP_REDIRECT_NOTE,
     MAX_CONTINUATIONS,
     NETWORK_CUT_CONTINUATION,
     OUTPUT_LIMIT_CONTINUATION,
@@ -78,6 +77,7 @@ from raven.providers.base import (
     send_max_tokens,
 )
 from raven.providers.litellm_provider import LiteLLMProvider
+from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE
 from raven.providers.streaming import STREAM_CUT
 from raven.spine.events import NoticeKind
 from raven.spine.message import ChatType, Source
