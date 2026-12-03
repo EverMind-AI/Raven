@@ -1157,7 +1157,10 @@ def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any) -
     from ``$HOME`` names just such an ancestor. The check stays; when the
     workspace contains the Raven data root, the turn works in a directory
     beside the per-agent session root instead, which the same check accepts.
-    A workspace anywhere else is returned unchanged.
+    That fallback is keyed by agent rather than session so a resumed session
+    finds the same working tree. A workspace anywhere else is returned
+    unchanged, including one equal to or inside the agent home or a protected
+    tree; the engine's handshake remains the refusal for those cases.
     """
     info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
     if not isinstance(info, dict) or info.get("name") != "raven":

@@ -20,6 +20,7 @@ import pytest
 
 from raven.acp_client.acp_agent import AcpAgentBackend, _reachable_session_cwd
 from raven.agent.workdir import validate_override
+from tests._home import point_home
 
 
 class _FakeClient:
@@ -89,6 +90,7 @@ def test_a_workspace_that_contains_the_data_root_gets_a_directory_the_gate_accep
     agent_home = data_root / "subagent_sessions" / "raven-code" / "acp"
     agent_home.mkdir(parents=True)
     home = tmp_path / "home"
+    point_home(monkeypatch, home)
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
 
     with pytest.raises(ValueError, match="must not contain the agent home"):
