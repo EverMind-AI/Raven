@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -623,10 +624,32 @@ class TestAChunkedStoreThatFailsPartway:
 
         assert [len(json.loads(r.content.decode())["messages"]) for r in mock.requests] == [500, 151]
         line = self._logged(b)
-        assert "not fully indexed" in line and "2 batches" in line
+        assert "not fully indexed" in line and "split into 2 batches" in line
         # Still owed a flush: the first batch is with EverOS, and only a flush
         # makes it extract, so the shutdown sweep has to reach this session.
         assert "s" in b._unflushed
+
+    @pytest.mark.parametrize(
+        ("raised", "stopping", "level"),
+        [
+            (asyncio.TimeoutError(), False, "warning"),
+            (httpx.ReadError("transport closed"), True, "info"),
+        ],
+        ids=["timed-out", "abandoned-at-shutdown"],
+    )
+    async def test_the_other_failure_lines_say_it_too(self, tmp_path: Path, raised, stopping, level) -> None:
+        """A timeout can fire between batches and teardown can close the
+        transport between them, so both lines carry the same caveat."""
+        adapter = MagicMock()
+        adapter.memorize = AsyncMock(side_effect=raised)
+        b = EverosBackend(_ctx(tmp_path), adapter=adapter)
+        b._logger = MagicMock()
+        b._stopping = stopping
+
+        assert await b.store("s", self._turn(1001), metadata={"is_final": True}) is False
+
+        args = getattr(b._logger, level).call_args.args
+        assert "not fully indexed" in args[0] % args[1:] and "split into 3 batches" in args[0] % args[1:]
 
     async def test_a_single_add_that_fails_still_reads_as_not_indexed(self, tmp_path: Path) -> None:
         mock = _MockEverOS()

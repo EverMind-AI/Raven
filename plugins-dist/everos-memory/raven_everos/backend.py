@@ -214,7 +214,7 @@ def _not_indexed(message_count: int) -> str:
         return "this turn was not indexed"
     batches = -(-message_count // _MAX_ADD_MESSAGES)
     return (
-        f"this turn was not fully indexed: it went out in {batches} batches, "
+        f"this turn was not fully indexed: it was split into {batches} batches, "
         "and any that landed before the failure stay with EverOS"
     )
 
