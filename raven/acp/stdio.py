@@ -1,14 +1,7 @@
-"""Making stdout safe to speak a protocol on.
+"""Isolate the descriptors used by the ACP protocol.
 
-An ACP agent's stdout is a JSON-RPC channel, not a place to print. Every other
-writer in the process shares that descriptor -- an embedded structlog, a library
-banner, a traceback, a ``print`` left behind from a debug session -- and one line
-from any of them is a frame the client cannot decode. What the client sees is not
-"raven logged something"; it is a protocol violation, and the session it was half
-way through is gone.
-
-Nothing here knows an ACP method name. This is the layer that makes the channel
-speakable, kept apart from anything that speaks.
+An ACP agent's stdin and stdout carry JSON-RPC frames. Isolating them keeps
+subprocesses from consuming requests and keeps incidental output off the wire.
 """
 
 from __future__ import annotations
@@ -19,7 +12,6 @@ import ctypes
 import os
 import sys
 import threading
-import time
 from collections.abc import AsyncIterator, Callable, Generator
 from typing import Any, BinaryIO
 
@@ -38,6 +30,24 @@ _READ_CHUNK = 64 * 1024
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
+
+
+@contextlib.contextmanager
+def claim_stdin() -> Generator[int, None, None]:
+    """Keep protocol input private and let child processes inherit EOF."""
+    inheritable = os.get_inheritable(0)
+    protocol_fd = os.dup(0)
+    try:
+        # On Windows, dup of a standard descriptor can produce an inheritable handle.
+        os.set_inheritable(protocol_fd, False)
+        with open(os.devnull, "rb", buffering=0) as null:
+            os.dup2(null.fileno(), 0)
+        try:
+            yield protocol_fd
+        finally:
+            os.dup2(protocol_fd, 0, inheritable=inheritable)
+    finally:
+        os.close(protocol_fd)
 
 
 @contextlib.contextmanager
@@ -67,10 +77,9 @@ def claim_stdout() -> Generator[BinaryIO, None, None]:
     diagnose.
 
     This is not hypothetical here. :func:`open_stdin`'s ``connect_read_pipe`` sets
-    ``O_NONBLOCK`` on fd 0's open file description, and an interactive shell
-    hands a foreground job fd 0, 1 and 2 as dups of one description -- so the
-    flag lands on this descriptor too whenever somebody runs ``raven acp`` in a
-    terminal rather than letting an editor spawn it.
+    ``O_NONBLOCK`` on the original stdin's open file description. A foreground
+    terminal job gets fd 0, 1 and 2 as dups of one description, so the flag can
+    affect this descriptor too.
     """
     sys.stdout.flush()
     sys.stderr.flush()
@@ -125,8 +134,8 @@ def write_frame(writer: BinaryIO, frame: dict[str, Any]) -> None:
 
 
 @contextlib.asynccontextmanager
-async def open_stdin() -> AsyncIterator[asyncio.StreamReader]:
-    """A reader over fd 0, released on the way out.
+async def open_stdin(protocol_fd: int) -> AsyncIterator[asyncio.StreamReader]:
+    """Read from the descriptor held by :func:`claim_stdin`.
 
     The limit bounds the reader's own buffer, which is backpressure rather than
     a frame cap: framing is :func:`read_frames`'s own, precisely so an oversized
@@ -149,88 +158,71 @@ async def open_stdin() -> AsyncIterator[asyncio.StreamReader]:
     """
     reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES)
     loop = asyncio.get_running_loop()
-    if sys.platform == "win32":
-        _spawn_stdin_feeder(reader)
+    if sys.platform != "win32":
+        with os.fdopen(protocol_fd, "rb", buffering=0, closefd=False) as stream:
+            blocking = os.get_blocking(protocol_fd)
+            try:
+                transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), stream)
+            except (ValueError, OSError) as exc:
+                logger.info("acp: could not attach stdin to the event loop ({}); reading it on a thread", exc)
+            else:
+                with contextlib.closing(transport):
+                    yield reader
+                return
+            finally:
+                os.set_blocking(protocol_fd, blocking)
+    with _feed_stdin(reader, protocol_fd):
         yield reader
-        return
-    try:
-        transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
-    except (ValueError, OSError) as exc:
-        logger.info("acp: stdin is not a pipe ({}); reading it on a thread", exc)
-        _spawn_stdin_feeder(reader)
-        yield reader
-        return
-    try:
-        yield reader
-    finally:
-        transport.close()
 
 
-def _spawn_stdin_feeder(reader: asyncio.StreamReader) -> threading.Thread:
-    """Pump fd 0 into ``reader`` from a daemon thread.
-
-    A daemon thread and not ``run_in_executor``. The read is blocking and cannot
-    be cancelled, so the outstanding call outlives whoever gave up waiting for it
-    -- and asyncio *waits for the default executor* when it closes the loop, which
-    turns that into a process that will not exit. Measured, not predicted: a test
-    over an idle pipe hung until it was killed. A daemon thread has no such hold
-    on interpreter shutdown.
-
-    The reader is fed through ``call_soon_threadsafe`` because ``StreamReader`` is
-    not thread-safe: feeding it directly from here would race the loop's own
-    reads of the same buffer.
-    """
+@contextlib.contextmanager
+def _feed_stdin(reader: asyncio.StreamReader, protocol_fd: int) -> Generator[None, None, None]:
+    """Give a daemon thread its own descriptor for reads that can outlive the event loop."""
     loop = asyncio.get_running_loop()
-    stream = sys.stdin.buffer if hasattr(sys.stdin, "buffer") else sys.stdin
-    # ``read1`` and not ``read``: on a buffered stream ``read(n)`` blocks until it
-    # has all n bytes or sees EOF, so a stream that is merely slow would deliver
-    # nothing until 64 KiB had accumulated -- one frame at a time is exactly the
-    # traffic pattern this has to carry. ``read1`` returns whatever one raw read
-    # produced. The fallback is for a stream object that has no ``read1`` at all.
-    read = _windows_stdin_read(stream) if os.name == "nt" else None
-    read = read or getattr(stream, "read1", None) or stream.read
+    fd = os.dup(protocol_fd)
+    stop = threading.Event()
 
     def _pump() -> None:
         try:
-            while True:
-                chunk = read(_READ_CHUNK)
-                if not isinstance(chunk, bytes):
-                    # A text-mode stdin, which happens in an embedded interpreter
-                    # with no ``buffer`` attribute to prefer.
-                    chunk = str(chunk).encode("utf-8") if chunk else b""
-                if not chunk:
-                    loop.call_soon_threadsafe(reader.feed_eof)
-                    return
-                loop.call_soon_threadsafe(reader.feed_data, chunk)
+            # A buffered read(n) can wait for a full chunk even when a frame is ready.
+            with os.fdopen(fd, "rb", buffering=0, closefd=False) as stream:
+                read = _windows_stdin_read(fd, stop) if os.name == "nt" else None
+                read = read or stream.read
+                while not stop.is_set():
+                    chunk = read(_READ_CHUNK)
+                    if not chunk or stop.is_set():
+                        break
+                    loop.call_soon_threadsafe(reader.feed_data, chunk)
         except Exception as exc:
-            # A read error is EOF as far as the protocol is concerned: there is
-            # nothing more coming, and the frame loop should end rather than
-            # wait. Reported on the way past because a truncated session and a
-            # finished one look identical from the loop. ``feed_eof`` twice is
-            # harmless, which is why this needs no flag to coordinate with the
-            # branch above.
-            logger.warning("acp: reading stdin failed: {}", exc)
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(reader.feed_eof)
+            if not stop.is_set():
+                logger.warning("acp: reading stdin failed: {}", exc)
+        finally:
+            os.close(fd)
+            if not stop.is_set():
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(reader.feed_eof)
 
     thread = threading.Thread(target=_pump, name="acp-stdin", daemon=True)
-    thread.start()
-    return thread
-
-
-def _windows_stdin_read(stream):
-    """Read Windows stdin without a CRT lock that can block native-module imports."""
     try:
-        fd = stream.fileno()
-    except (AttributeError, OSError, ValueError):
-        return None
+        thread.start()
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+def _windows_stdin_read(fd: int, stop: threading.Event):
+    """Read Windows stdin without a CRT lock that can block native-module imports."""
     api = _windows_stdin_api(fd)
     if api is None:
         return None
     read_file, peek_pipe, handle, last_error = api
 
-    def read(size, _stream=stream):
-        while True:
+    def read(size):
+        while not stop.is_set():
             available = ctypes.c_uint32()
             if not peek_pipe(handle, None, 0, None, ctypes.byref(available), None):
                 error = last_error()
@@ -248,7 +240,8 @@ def _windows_stdin_read(stream):
                     raise OSError(error, "reading Windows stdin failed")
                 return buffer.raw[: count.value]
             # A pending read on synchronous stdin can block native imports inspecting its handle.
-            time.sleep(0.01)
+            stop.wait(0.01)
+        return b""
 
     return read
 
@@ -394,6 +387,7 @@ __all__ = [
     "MAX_FRAME_BYTES",
     "PARSE_ERROR",
     "INVALID_REQUEST",
+    "claim_stdin",
     "claim_stdout",
     "open_stdin",
     "read_frames",
