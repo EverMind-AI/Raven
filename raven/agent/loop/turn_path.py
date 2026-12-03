@@ -1307,6 +1307,7 @@ class TurnPathMixin:
             max_reconnects=self._MAX_STREAM_RECONNECTS,
             retry_delays=tuple(limits.llm_error_retry_delays),
             retry_after_output=bool(limits.llm_retry_after_output),
+            fallback_first=True,
             hand_back_partial=hand_back_partial,
             **generation,
         )
@@ -3149,15 +3150,16 @@ class TurnPathMixin:
                         verdict = classify(content=clean or None)
                     # A streamed call whose error came back as a response goes to the
                     # next fallback model before the turn waits. That is every failure
-                    # that arrives without an exception, and a raised one whose recovery
-                    # is the caller's and that came before any output -- a stall (a
-                    # first-byte or idle timeout) or a ``strip_images`` verdict
-                    # (``stream_llm_call``). Any other error the provider raises never
-                    # reaches here: the stream reconnects and waits out this same ladder
-                    # itself (``retry_delays``), then the error fails the turn with no
-                    # fallback model tried. A plain call walks ``[model, *fallbacks]``
-                    # inside the provider's own retry layer, and has already been
-                    # through it by the time it comes back an error.
+                    # that arrives without an exception; a raised one a caller recovers
+                    # from itself, such as a stall or a ``strip_images`` verdict; and a
+                    # raised one that produced nothing and whose verdict says another
+                    # model may answer -- ``stream_llm_call`` hands that one back rather
+                    # than spending its reconnect ladder on the model that just failed.
+                    # A raised error that produced output, or that no other model can
+                    # answer, never reaches here: the stream runs its ladder itself
+                    # (``retry_delays``) and the error fails the turn. A plain call walks
+                    # ``[model, *fallbacks]`` inside the provider's own retry layer, and
+                    # has already been through it by the time it comes back an error.
                     if streamed_call and fallbacks_left and verdict is not None and verdict.should_fallback:
                         previous = _switch_to_next_model()
                         logger.warning(

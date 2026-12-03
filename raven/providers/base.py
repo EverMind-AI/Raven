@@ -585,6 +585,19 @@ class LLMProvider(_LLMProviderPaper):
         ):
             return ErrorClassification("network", retryable=True, should_fallback=True)
 
+        # A stream wrapper's cut, not an upstream 5xx. ``MidStreamFallbackError``
+        # is 503-shaped, but one raised before the first chunk delivered nothing:
+        # it is the transport cut the empty stream's own verdict names network.
+        # Read before the server bucket, which would otherwise report the status;
+        # the earlier and later buckets keep the causes they name (a 429 or a
+        # billing 402 wrapped in this type is still that cause).
+        if (
+            "midstreamfallbackerror" in names
+            and getattr(exc, "is_pre_first_chunk", False)
+            and status in (500, 502, 503, 504)
+        ):
+            return ErrorClassification("network", retryable=True, should_fallback=True)
+
         # Transient server / capacity → retry + fallback.
         if (
             status in (500, 502, 503, 504)

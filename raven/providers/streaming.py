@@ -263,6 +263,84 @@ async def _cut_or_raise(exc: Exception, produced: _Produced) -> LLMResponse:
     return partial
 
 
+def _failure_before_any_output(
+    exc: Exception,
+    produced: _Produced,
+    *,
+    fallback_first: bool,
+) -> tuple[LLMResponse | None, ErrorClassification | None]:
+    """The error response for a raised failure that produced nothing and a fallback model may answer.
+
+    Only a caller that has fallback models and owns the switch asks for this
+    (``fallback_first``). Nothing was emitted, so no reader can see a second
+    attempt, and the verdict names another model as the recovery: raising here
+    would spend the reconnect ladder on the model that just failed before the
+    loop's fallback branch could run. The verdict is returned with no response
+    when this failure is not one a fallback should answer, so the caller
+    classifies it only once.
+    """
+    if not fallback_first:
+        return None, None
+    if produced.content_buf or produced.reasoning_buf or produced.tool_call_slots or produced.thinking_blocks:
+        return None, None
+    classify = getattr(produced.provider, "classify_error", None)
+    classification = classify(exc) if classify is not None else None
+    if classification is None or not classification.should_fallback:
+        return None, classification
+    return (
+        LLMResponse(
+            content=format_llm_error(exc, classification),
+            finish_reason="error",
+            error_classification=classification,
+            usage=produced.usage or {},
+            call_record=produced.record,
+        ),
+        classification,
+    )
+
+
+async def _raised_failure_exit(
+    exc: Exception,
+    produced: _Produced,
+    *,
+    emitted: bool,
+    retry_after_output: bool,
+    fallback_first: bool,
+) -> tuple[LLMResponse | None, ErrorClassification | None]:
+    """The exits a raised failure takes before the reconnect ladder.
+
+    The hand-back for a failure nothing preceded and a fallback may answer comes
+    first; then the answer the reader already saw, when a caller can continue it.
+    Both leave ``None`` for a failure the ladder below owns.
+    """
+    response, classification = _failure_before_any_output(exc, produced, fallback_first=fallback_first)
+    if response is not None:
+        return response, classification
+    if emitted and not retry_after_output:
+        return await _cut_or_raise(exc, produced), classification
+    return None, classification
+
+
+def _classification_or_raise(
+    provider: "LLMProvider | Any",
+    exc: Exception,
+    classification: ErrorClassification | None,
+) -> ErrorClassification:
+    """The verdict for a raised failure, raising the provider's own error when none exists.
+
+    Duck-typed providers need not implement ``classify_error``; a missing
+    classifier is fatal so the real error surfaces instead of an ``AttributeError``
+    raised from inside the handler.
+    """
+    if classification is not None:
+        return classification
+    classify = getattr(provider, "classify_error", None)
+    classification = classify(exc) if classify is not None else None
+    if classification is None:
+        raise exc
+    return classification
+
+
 async def _answer_to_error_delta(
     produced: _Produced,
     *,
@@ -311,6 +389,7 @@ async def stream_llm_call(
     max_reconnects: int = 1,
     retry_delays: Sequence[float] = (),
     retry_after_output: bool = False,
+    fallback_first: bool = False,
     hand_back_partial: bool = False,
     **stream_kwargs: Any,
 ) -> LLMResponse:
@@ -342,9 +421,14 @@ async def stream_llm_call(
     to ``max_reconnects`` times at once, then waits out ``retry_delays`` -- the
     loop's own ladder, seconds to minutes, for a gateway that serves error pages
     for a while -- asking again after each wait. Once both are spent the exception
-    propagates: a mid-turn provider error is the turn's failure (the lane emits
-    TurnFailed), not a text reply about one. Whether a failure that is not handed
-    back comes back as an error response (``finish_reason="error"`` with its
+    propagates, unless the caller asked for ``fallback_first`` and nothing has
+    reached the reader and its verdict says another model may answer
+    (``should_fallback``): that one is handed back as an error response before
+    either ladder starts, so the loop's fallback branch tries that model first. A
+    caller with no fallback list leaves ``fallback_first`` false and keeps the
+    ladder. A mid-turn provider error otherwise is the turn's failure (the lane
+    emits TurnFailed), not a text reply about one. Whether a failure that is not
+    handed back comes back as an error response (``finish_reason="error"`` with its
     classification) or raises follows from how it arrives. One that arrives
     without an exception has nothing to raise and always comes back: the
     provider's terminal error delta, its verdict spent when output had already
@@ -353,10 +437,10 @@ async def stream_llm_call(
     its own ladder -- retryable unless a thought had already reached the watcher;
     and a normal end that carries the evidence of a request the upstream never
     processed, once the reconnects are spent (``upstream_transport_failure``,
-    retryable). One that is raised propagates, unless its recovery belongs to the
-    caller and nothing has reached the reader yet (or the caller asked to
-    ``retry_after_output``): a stall, which this function does not ask again
-    because the idle cap has already waited the full timeout, and a
+    retryable). One that is raised otherwise propagates, unless its recovery
+    belongs to the caller and nothing has reached the reader yet (or the caller
+    asked to ``retry_after_output``): a stall, which this function does not ask
+    again because the idle cap has already waited the full timeout, and a
     ``strip_images`` verdict, whose recovery is a change to the messages that
     only the loop can make.
 
@@ -623,22 +707,33 @@ async def stream_llm_call(
                 call_record=record,
             )
         except Exception as exc:
-            # Every path out of here but two leaves the provider's own exception to
-            # reach the caller unchanged: per N-TURNFAILED the turn must fail (the
+            # Every path out of here but three leaves the provider's own exception
+            # to reach the caller unchanged: per N-TURNFAILED the turn must fail (the
             # lane emits TurnFailed) rather than resolve into a "Sorry" text reply.
-            # The two are the error response `strip_images` asks for below, and the
-            # answer the reader already saw, which a caller that can continue it is
-            # handed instead.
+            # The three are the answer the reader already saw, which a caller that
+            # can continue it is handed instead; the error response `strip_images`
+            # asks for below; and the zero-output failure another model may answer.
+            #
+            # Nothing reached the reader and a fallback model may answer: handing
+            # the failure back here is what lets the loop's fallback branch run
+            # before its wait ladder. Raising instead spends the reconnect ladder
+            # below on the model that just failed, and the turn ends without the
+            # fallback ever being tried.
             emitted = rendered()
-            if emitted and not retry_after_output:
-                return await _cut_or_raise(exc, produced())
+            produced_so_far = produced()
+            response, classification = await _raised_failure_exit(
+                exc,
+                produced_so_far,
+                emitted=emitted,
+                retry_after_output=retry_after_output,
+                fallback_first=fallback_first,
+            )
+            if response is not None:
+                return response
             # Duck-typed providers need not implement classify_error; treat a
             # missing classifier as fatal so the real error surfaces instead of
             # an AttributeError raised from inside this handler.
-            classify = getattr(provider, "classify_error", None)
-            classification = classify(exc) if classify is not None else None
-            if classification is None:
-                raise
+            classification = _classification_or_raise(provider, exc, classification)
             if emitted and classification.retryable:
                 # Asked for by an unattended caller: the words already streamed are
                 # produced again, which its machine client does not mind, against a
