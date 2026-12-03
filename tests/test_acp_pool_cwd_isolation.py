@@ -311,6 +311,63 @@ async def test_two_workspace_processes_can_both_number_a_session_1(tmp_path: Pat
         await pool.close_all()
 
 
+async def test_the_slot_cap_evicts_the_least_recently_used_idle_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A long-lived host cannot keep one process per workspace forever."""
+    from raven.acp_client.pool import AcpConnectionPool
+
+    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(lambda: 2))
+    workspaces = [tmp_path / f"cap_{name}" for name in "abc"]
+    for workspace in workspaces:
+        workspace.mkdir()
+
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {"ACP_STUB_MODE": "ok"}
+    try:
+        conn_a = await pool.acquire(name="cap-agent", command=command, cwd=str(workspaces[0]), env=env)
+        conn_b = await pool.acquire(name="cap-agent", command=command, cwd=str(workspaces[1]), env=env)
+        assert len(pool.connections("cap-agent")) == 2
+
+        leased = await pool.acquire(name="cap-agent", command=command, cwd=str(workspaces[0]), env=env)
+        assert leased is conn_a
+        conn_c = await pool.acquire(name="cap-agent", command=command, cwd=str(workspaces[2]), env=env)
+
+        assert not conn_b.alive, "the least recently used idle workspace was not the one evicted"
+        assert conn_a.alive and conn_c.alive
+        assert len(pool.connections("cap-agent")) == 2
+    finally:
+        await pool.close_all()
+
+
+async def test_the_slot_cap_refuses_instead_of_ending_a_busy_workspace_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the cap with every slot busy, a new workspace fails rather than cancelling a turn."""
+    from raven.acp_client.pool import AcpConnectionPool, AcpPoolFullError
+
+    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(lambda: 1))
+    workspace_a = tmp_path / "busy_cap_a"
+    workspace_b = tmp_path / "busy_cap_b"
+    workspace_a.mkdir()
+    workspace_b.mkdir()
+
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {"ACP_STUB_MODE": "ok"}
+    try:
+        conn_a = await pool.acquire(name="busy-cap-agent", command=command, cwd=str(workspace_a), env=env)
+        async with conn_a.session_lock("s-busy"):
+            with pytest.raises(AcpPoolFullError):
+                await pool.acquire(name="busy-cap-agent", command=command, cwd=str(workspace_b), env=env)
+
+        assert conn_a.alive, "the busy workspace's process must not be closed to make room"
+        assert len(pool.connections("busy-cap-agent")) == 1
+    finally:
+        await pool.close_all()
+
+
 def test_cwd_key_keeps_a_parent_segment_instead_of_folding_it(tmp_path: Path) -> None:
     """`<root>/link/../x` and `<root>/x` can name different physical directories.
 

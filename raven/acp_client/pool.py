@@ -104,6 +104,15 @@ _RESIDENT_ASK_TIMEOUT_S = _PROBE_TIMEOUT_S
 SessionSink = Callable[[str, dict[str, Any]], Awaitable[None]]
 """Receives ``(method, params)`` for one session's notifications."""
 
+
+class AcpPoolFullError(RuntimeError):
+    """An agent is at its per-agent slot cap and every slot is serving a turn.
+
+    The pool never ends an in-flight turn to make room, so a launch that would
+    exceed the cap fails instead. See ``SubagentRuntimeConfig.max_slots_per_agent``.
+    """
+
+
 # The parameters of `acquire` that decide what process gets launched. Named here
 # rather than inlined so `test_the_launch_key_covers_every_launch_parameter` can
 # hold the two in step: a parameter added to `acquire` and not to the key would
@@ -805,6 +814,8 @@ class AcpConnectionPool:
                 logger.info("acp agent {!r}: {}, relaunching", name, reason)
                 await other.client.close()
 
+            await self._make_room(name, loop)
+
             router = _SessionRouter(name)
             elicitors = _SessionElicitors(name)
             responders = _SessionResponders(name)
@@ -891,6 +902,70 @@ class AcpConnectionPool:
                 self._loop_slots.setdefault(token, set()).add((name, bkey, ckey))
             self._watch_idle()
             return connection
+
+    @staticmethod
+    def _slot_cap() -> int | None:
+        """``subagents.runtime.maxSlotsPerAgent`` as the host's config has it now; ``None`` when unbounded."""
+        from raven.config.live import default_live, subagent_runtime
+
+        cap = subagent_runtime(default_live()).max_slots_per_agent
+        return cap if cap is not None and cap > 0 else None
+
+    async def _make_room(self, name: str, loop: asyncio.AbstractEventLoop) -> None:
+        """Keep this agent under its per-agent slot cap before a new slot is launched.
+
+        The cap is per agent name, over every loop: a long-lived host otherwise
+        grows one process for every workspace and binding it has ever served,
+        because a slot's records -- and an agent that cannot reload a session --
+        keep an idle connection around. The least recently used slot with no
+        turn in flight is closed, even when its agent cannot reopen what the
+        session held: at the cap, the oldest workspace is the one to lose its
+        process. A worked-on turn is never ended for a newcomer, so when every
+        slot is in use the launch fails with :class:`AcpPoolFullError` instead
+        of growing past the cap.
+        """
+        cap = self._slot_cap()
+        if cap is None:
+            return
+        with self._registry_lock:
+            current = self._connections.get(name)
+            live = [(slot, conn) for slot, conn in (current or {}).items() if conn.alive]
+        overflow = len(live) + 1 - cap
+        if overflow <= 0:
+            return
+        candidates = sorted(
+            ((slot, conn) for slot, conn in live if _usable_by(conn, loop)),
+            key=lambda item: item[1].leased_at,
+        )
+        victims: list[tuple[tuple[str, str, str], _Connection]] = []
+        for slot, connection in candidates:
+            if len(victims) >= overflow:
+                break
+            if (
+                connection.holds_a_session()
+                or getattr(connection.client, "prompting", False)
+                or getattr(connection.client, "busy", True)
+            ):
+                continue
+            victims.append((slot, connection))
+        if len(victims) < overflow:
+            raise AcpPoolFullError(
+                f"acp agent {name!r}: {len(live)} pooled processes, at its cap of {cap}, and none of "
+                f"this loop's is idle; refusing to start another rather than ending a turn "
+                "(subagents.runtime.maxSlotsPerAgent)"
+            )
+        for slot, connection in victims:
+            with self._registry_lock:
+                current = self._connections.get(name)
+                if current is None or current.get(slot) is not connection:
+                    continue
+                current.pop(slot, None)
+            logger.info(
+                "acp agent {!r}: at its cap of {} pooled processes, closing its least recently used slot",
+                name,
+                cap,
+            )
+            await connection.client.close()
 
     async def adopt(
         self,

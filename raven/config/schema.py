@@ -2773,6 +2773,14 @@ class SubagentRuntimeConfig(Base):
     cron job of its own, a running plugin service -- says so when asked
     (``_raven/residentWork``) and is kept."""
 
+    max_slots_per_agent: int = 64
+    """Live pooled processes one agent may have, one per workspace, binding and
+    loop. At the limit a new slot closes the agent's least recently used slot
+    that has no turn in flight -- even one whose agent cannot reopen a session,
+    because otherwise a long-lived host grows one process per workspace it has
+    ever served. When every slot is in use the launch is refused instead of
+    ending a turn. ``None`` or ``0`` removes the limit."""
+
     llm_relay: bool = True
     """Serve a Raven agent's LiteLLM calls from this process instead of loading
     LiteLLM in each agent. The agent builds the request, retries and records
