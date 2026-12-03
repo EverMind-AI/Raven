@@ -271,16 +271,37 @@ async def test_a_pick_up_beside_a_live_connection_of_the_name_closes_its_own_aft
     assert link.pipe.returncode == 0, "the pick-up's own connection was closed"
 
 
+def _pre_fix_launch_key(*, command: str, cwd: str, env: dict[str, str], machine: str) -> str:
+    """``launch_key`` as the base revision computed it: over ``cwd`` exactly as written.
+
+    A record left by that revision hashes its raw ``remoteCwd`` spelling, before
+    any slot normalization, so a test that reuses today's function to build an
+    "old" record is not testing an old record at all.
+    """
+    import hashlib
+
+    params = {"command": command, "cwd": cwd, "env": env, "binding": {}, "machine": machine}
+    return hashlib.sha256(json.dumps(params, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
 async def test_pre_fix_remote_run_without_launch_cwd_adopts_into_backend_root_slot(_pool):
     """A pre-fix RemoteRun with empty launch_cwd falls back to remote.root_of(backend.remote_cwd)
-    so the adopted connection matches the next acquire() slot."""
+    so the adopted connection matches the next acquire() slot.
+
+    The record's keys are the real old shape: hashed from the raw ``remoteCwd``
+    ``/srv/a/../app``, not from the fallback root computed with today's key.
+    """
     from raven.acp_client import remote
     from raven.acp_client.pool import launch_key
 
-    backend = AcpAgentBackend(name="stub@box", command="stub", machine="box", remote_cwd="/srv/app/")
+    backend = AcpAgentBackend(name="stub@box", command="stub", machine="box", remote_cwd="/srv/a/../app")
     expected_root = remote.root_of(backend.remote_cwd)
-    lkey = launch_key(command="stub", cwd=expected_root, env={}, machine="box")
-    ckey = launch_key(command="stub", cwd=expected_root, env={}, machine="box")
+    assert expected_root == "/srv/a/../app"
+    lkey = _pre_fix_launch_key(command="stub", cwd="/srv/a/../app", env={}, machine="box")
+    ckey = lkey
+    assert launch_key(command="stub", cwd=expected_root, env={}, machine="box") == lkey, (
+        "a parent segment must keep the spelling the old record hashed, or adoption relaunches"
+    )
     link = _Link()
     picking = asyncio.ensure_future(
         remote_resume.pick_up(

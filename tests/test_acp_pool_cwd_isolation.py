@@ -285,6 +285,59 @@ def test_cwd_key_normalization_local_vs_remote() -> None:
         assert _cwd_key("/tmp/a/b/") == _cwd_key("/tmp/a//b")
 
 
+async def test_two_workspace_processes_can_both_number_a_session_1(tmp_path: Path) -> None:
+    """An agent numbers its sessions per process, so the same id is not a global key.
+
+    This is why ``session/delete`` cannot route on the id alone: these two
+    connections are different processes, both holding ``stub-session-1``.
+    """
+    workspace_a = tmp_path / "same_id_a"
+    workspace_b = tmp_path / "same_id_b"
+    workspace_a.mkdir()
+    workspace_b.mkdir()
+
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {"ACP_STUB_MODE": "ok"}
+    try:
+        conn_a = await pool.acquire(name="claude", command=command, cwd=str(workspace_a), env=env)
+        conn_b = await pool.acquire(name="claude", command=command, cwd=str(workspace_b), env=env)
+        session_a = await conn_a.client.request("session/new", {"cwd": str(workspace_a), "mcpServers": []})
+        session_b = await conn_b.client.request("session/new", {"cwd": str(workspace_b), "mcpServers": []})
+
+        assert conn_a.client.session_identity != conn_b.client.session_identity
+        assert session_a["sessionId"] == session_b["sessionId"] == "stub-session-1"
+    finally:
+        await pool.close_all()
+
+
+def test_cwd_key_keeps_a_parent_segment_instead_of_folding_it(tmp_path: Path) -> None:
+    """`<root>/link/../x` and `<root>/x` can name different physical directories.
+
+    Folding the parent lexically put both in one pool slot, so one workspace's
+    launch could evict the other's turn. Keeping the spelling over-opens a slot
+    in the harmless direction instead.
+    """
+    root = tmp_path / "root"
+    other = tmp_path / "other"
+    root.mkdir()
+    other.mkdir()
+    try:
+        (root / "link").symlink_to(other, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    via_link = str(root / "link" / ".." / "x")
+    direct = str(root / "x")
+
+    assert _cwd_key(via_link) != _cwd_key(direct)
+    assert _cwd_key(via_link) == os.path.normcase(via_link)
+    assert _cwd_key("a/../b") == os.path.normcase(os.path.join(os.getcwd(), "a/../b"))
+    assert _cwd_key("/srv/a/../app", machine="box") == "/srv/a/../app"
+    assert _cwd_key("/srv/a/../app/", machine="box") == "/srv/a/../app"
+    assert _cwd_key("/srv/a/../app", machine="box") != _cwd_key("/srv/app", machine="box")
+
+
 def test_cwd_key_rejects_bytes_and_keeps_documented_over_open_spellings() -> None:
     """A bytes cwd raises on both rules; a leading // and a Windows node's backslashes over-open."""
     with pytest.raises(TypeError):
