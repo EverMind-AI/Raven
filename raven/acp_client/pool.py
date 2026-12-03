@@ -138,13 +138,16 @@ def _cwd_key(cwd: str | None, *, machine: str | None = None) -> str:
     an absolute, separator- and case-normalized path (``os.path.normcase`` is an
     identity on POSIX, so case variants stay apart on a case-insensitive macOS
     volume) so ``"."``, ``str(Path.cwd())``, ``C:/repo`` and ``c:\\repo\\``
-    share a slot. Remote POSIX paths collapse repeated inner separators, ``.``
-    and trailing slashes while preserving case. A leading ``//`` is kept on
-    both sides, as ``posixpath.normpath`` and ``os.path.abspath`` keep it, so
-    ``//tmp/x`` and ``/tmp/x`` take two slots even where they name one
-    directory. A remote path is read as POSIX text, so a Windows node's
-    ``C:\\repo`` and ``C:/repo`` also take two slots. Both over-open, which is
-    the safe direction.
+    share a slot. On Windows, ``normcase`` lowercases: that is correct on the
+    usual case-insensitive volumes, but on a case-sensitive Windows volume two
+    distinct directories whose names differ only by case share a slot. That
+    narrow direction is a known limit. Remote POSIX paths collapse repeated
+    inner separators, ``.`` and trailing slashes while preserving case. A
+    leading ``//`` is kept on both sides, as ``posixpath.normpath`` and
+    ``os.path.abspath`` keep it, so ``//tmp/x`` and ``/tmp/x`` take two slots
+    even where they name one directory. A remote path is read as POSIX text,
+    so a Windows node's ``C:\\repo`` and ``C:/repo`` also take two slots. Both
+    over-open, which is the safe direction.
 
     A path that spells ``..`` is kept as written, not collapsed lexically: with
     ``/tmp/link`` a symlink to another directory, ``/tmp/link/../x`` and
