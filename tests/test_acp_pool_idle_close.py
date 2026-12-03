@@ -254,6 +254,19 @@ def test_the_idle_budget_is_read_from_the_host_config(monkeypatch: pytest.Monkey
     assert AcpConnectionPool._idle_budget() == 600
 
 
+def test_the_slot_cap_is_read_from_the_host_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from raven.config import live as live_mod
+
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"subagents": {"runtime": {"maxSlotsPerAgent": 7}}}), encoding="utf-8")
+    monkeypatch.setattr(live_mod, "default_live", lambda: live_mod.LiveConfig(config))
+    assert AcpConnectionPool._slot_cap() == 7
+    config.write_text(json.dumps({"subagents": {"runtime": {"maxSlotsPerAgent": 0}}}), encoding="utf-8")
+    assert AcpConnectionPool._slot_cap() is None
+    config.write_text("{}", encoding="utf-8")
+    assert AcpConnectionPool._slot_cap() == 64
+
+
 def test_a_busy_client_property_reads_requests_both_ways() -> None:
     from raven.acp_client.client import AcpClient
 

@@ -75,14 +75,15 @@ completed; inspect the result, files, and tests or report artifacts.
 
 ### Sharing memory with the host { #sharing-memory-with-the-host }
 
-Each native agent runs as a Raven process of its own. Three settings under
+Each native agent runs as a Raven process of its own. Four settings under
 `subagents.runtime` in the host's `config.json` keep that from costing a whole
-Raven per agent. All three are on by default and are read live, so a change
-applies to the next launch.
+Raven per agent. All four are read live, so a change applies to the next
+launch.
 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `idleCloseS` | `600` | Closes an agent's process once it has been idle this many seconds: no request in flight either way and nothing said. An agent that still holds an armed reminder or a running plugin service is kept. Only an agent that can reopen its sessions (it declares `loadSession` or `sessionCapabilities.resume`) is closed, so the next turn resumes the session in a fresh process. `0` or `null` keeps agents until the host exits. |
+| `maxSlotsPerAgent` | `64` | Live pooled processes one agent may have, one per workspace, binding and loop. At the limit a new slot closes the agent's least recently used slot that has no turn in flight, even when that agent cannot reopen the session it held, so the next turn of that workspace starts a fresh process. When every slot is in use the launch fails instead of ending a turn. `0` or `null` removes the limit. |
 | `llmRelay` | `true` | The host makes a native agent's LiteLLM calls, so the agent never loads LiteLLM. The agent still builds each request, retries and records usage itself. An agent whose own `env` sets an LLM endpoint, a cloud credential, a proxy or a CA bundle makes its calls itself. |
 | `forkTemplate` | `true` | On Linux, native agents are forked from one process that has already loaded Raven, and share those pages instead of each loading its own copy. Other systems launch agents as before. |
 
