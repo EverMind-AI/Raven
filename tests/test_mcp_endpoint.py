@@ -732,3 +732,159 @@ def test_the_socket_mode_falls_back_to_its_path_without_a_descriptor(tmp_path):
     # Windows stat reads a chmod asked for 0o600 as 0o666: its mode bits carry
     # the read-only flag only, not the POSIX owner bits.
     assert stat.S_IMODE(target.stat().st_mode) == (0o600 if os.name != "nt" else 0o666)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or not unix_sockets_available(),
+    reason="the per-account socket folder needs POSIX accounts and unix sockets",
+)
+async def test_the_socket_is_bound_in_the_folder_the_descriptor_names(monkeypatch, tmp_path):
+    """The socket lands in the folder the descriptor names, not in the one at the name.
+
+    The folder's name is public -- it carries the account id -- so anybody who
+    can write in the temp directory can rename it and leave a folder of their
+    own behind. The bind goes through the folder's descriptor, so the socket
+    lands in the folder that was checked even when the name has been swapped.
+    """
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(endpoint, "unix_sockets_available", lambda: True)
+    folder = tmp_path / f"raven-mcp-{os.geteuid()}"
+    moved = tmp_path / "moved"
+    real_start = asyncio.start_unix_server
+    landed: dict[str, list[str]] = {}
+
+    async def _start_after_a_swap(handler, **kwargs):
+        os.rename(folder, moved)
+        folder.mkdir()
+        listener = await real_start(handler, **kwargs)
+        landed["checked"] = sorted(os.listdir(moved))
+        landed["replaced"] = sorted(os.listdir(folder))
+        return listener
+
+    monkeypatch.setattr(asyncio, "start_unix_server", _start_after_a_swap)
+    endpoints = McpEndpoints()
+    cfg = MCPServerConfig(command=sys.executable, args=["-c", _ECHO_SERVER])
+    try:
+        with pytest.raises(OSError, match="not bound inside"):
+            await endpoints.open("node", "server", cfg)
+    finally:
+        await endpoints.aclose()
+    assert landed["checked"] == [endpoints._socket_name("node", "server")]
+    assert landed["replaced"] == []
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="the ownership check needs POSIX accounts")
+def test_the_mode_is_judged_on_the_folder_that_was_opened(monkeypatch, tmp_path):
+    """The folder's mode is read from the descriptor, not from the name.
+
+    The name is public and what stands at it can be swapped between the open
+    and the check, so what the check reads has to be the folder the descriptor
+    holds -- otherwise the mode that gets tightened, and the account it is
+    compared against, are whatever happens to be at the name.
+    """
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    folder = tmp_path / f"raven-mcp-{os.geteuid()}"
+    folder.mkdir()
+    folder.chmod(0o755)
+    moved = tmp_path / "moved"
+    real_open = os.open
+    swapped = False
+
+    def _open_then_replace(path, flags, *args, **kwargs):
+        nonlocal swapped
+        fd = real_open(path, flags, *args, **kwargs)
+        if not swapped and os.fspath(path) == str(folder):
+            swapped = True
+            os.rename(folder, moved)
+            folder.mkdir()
+            folder.chmod(0o700)
+        return fd
+
+    monkeypatch.setattr(os, "open", _open_then_replace)
+    endpoint.socket_dir()
+    assert stat.S_IMODE(moved.stat().st_mode) == 0o700
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or not unix_sockets_available(),
+    reason="the per-account socket folder needs POSIX accounts and unix sockets",
+)
+async def test_closing_removes_the_socket_from_the_folder_that_was_opened(monkeypatch, tmp_path):
+    """The socket is removed from the folder that was checked, not from the name.
+
+    The name is public and can be repointed at another account's folder, so
+    the removal goes through the folder's descriptor: a removal by name would
+    take a file that belongs to somebody else and leave ours behind.
+    """
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(endpoint, "unix_sockets_available", lambda: True)
+    folder = tmp_path / f"raven-mcp-{os.geteuid()}"
+    moved = tmp_path / "moved"
+    endpoints = McpEndpoints()
+    cfg = MCPServerConfig(command=sys.executable, args=["-c", _ECHO_SERVER])
+    try:
+        await endpoints.open("node", "server", cfg)
+        name = endpoints._socket_name("node", "server")
+        os.rename(folder, moved)
+        folder.mkdir()
+        decoy = folder / name
+        decoy.write_text("")
+        await endpoints.close("node")
+    finally:
+        await endpoints.aclose()
+    assert not (moved / name).exists()
+    assert decoy.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "O_DIRECTORY"), reason="a dir_fd needs POSIX")
+def test_the_socket_mode_is_set_in_the_folder_the_descriptor_names(tmp_path):
+    """The mode is set through the folder's descriptor, not through the name.
+
+    The two name different files on purpose: the descriptor names the folder
+    the socket lives in, the name names a file in another folder, and only one
+    of them may be touched.
+    """
+    held = tmp_path / "held"
+    held.mkdir()
+    named = tmp_path / "named"
+    named.mkdir()
+    inside = held / "x.sock"
+    inside.touch()
+    inside.chmod(0o644)
+    elsewhere = named / "x.sock"
+    elsewhere.touch()
+    elsewhere.chmod(0o644)
+    fd = os.open(held, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        endpoint._chmod_socket(fd, elsewhere, 0o600)
+    finally:
+        os.close(fd)
+    assert stat.S_IMODE(inside.stat().st_mode) == 0o600
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o644
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="the parent check needs POSIX accounts")
+def test_socket_dir_refuses_a_parent_another_account_could_take_over(monkeypatch, tmp_path):
+    """A parent folder where another account can rename our folder away is refused.
+
+    The socket folder's name carries the account id and the sub-agent is handed
+    that name, so a parent where another account may rename the folder away
+    would let them answer the bridge in our place.
+    """
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    tmp_path.chmod(0o777)
+    with pytest.raises(OSError, match="sticky"):
+        endpoint.socket_dir()
+    assert not (tmp_path / f"raven-mcp-{os.geteuid()}").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="the parent check needs POSIX accounts")
+def test_socket_dir_accepts_a_sticky_parent(monkeypatch, tmp_path):
+    """A sticky parent is where the folder belongs: /tmp is one."""
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    tmp_path.chmod(0o1777)
+    d = endpoint.socket_dir()
+    assert d == tmp_path / f"raven-mcp-{os.geteuid()}"
