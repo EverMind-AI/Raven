@@ -239,6 +239,20 @@ async def test_dead_record_retirement_leaves_event_loop_responsive(home, monkeyp
     assert not meta.exists()
 
 
+async def test_a_session_scan_does_not_return_a_detached_record(home, monkeypatch):
+    """A command whose record has no session_key is another turn's work."""
+    root = home / "background"
+    root.mkdir(parents=True)
+    (root / "bg-detached.json").write_text(
+        json.dumps({"task_id": "bg-detached", "pid": os.getpid(), "command": "c"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(background_exec._PROCS, "bg-detached", SimpleNamespace(poll=lambda: None))
+
+    assert [task["task_id"] for task in await background_exec.live_records()] == ["bg-detached"]
+    assert await background_exec.live_records("acp:s1") == []
+
+
 async def test_a_read_scan_does_not_create_the_record_directory(home):
     assert not (home / "background").exists()
     assert await background_exec.live_records("s", execution_id="e") == []

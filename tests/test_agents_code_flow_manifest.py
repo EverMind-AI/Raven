@@ -232,11 +232,10 @@ async def test_the_send_leaves_an_explicit_background_command_out_of_the_hold(tm
     repo = tmp_path / "repo"
     make_repo(repo)
     hook = CodeFlowHook(ledger=SessionLedger())
-    monkeypatch.setattr(
-        background_exec,
-        "running",
-        lambda session_key=None: [] if session_key else [{"task_id": "bg-2", "session_key": None}],
-    )
+    async def stubbed_records(session_key=None, **_kwargs):
+        return [] if session_key else [{"task_id": "bg-2", "session_key": None}]
+
+    monkeypatch.setattr(background_exec, "live_records", stubbed_records)
     metadata: dict = {}
     with workdir.bind(repo):
         await hook.before_user_inbound(AgentHookContext(session_key="acp:s1", inbound_content="build"))
