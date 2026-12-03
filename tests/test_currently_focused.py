@@ -108,14 +108,14 @@ async def test_slow_disk_read_leaves_event_loop_responsive(store, session_manage
     def slow_open(path, *args, **kwargs):
         if path == slow_path:
             loop.call_soon_threadsafe(started.set)
-            release.wait(timeout=2)
+            release.wait(timeout=10)
             finished.set()
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", slow_open)
     summary = asyncio.create_task(CurrentlyFocusedProducer(store, session_manager).compute_body(clock()))
     try:
-        await asyncio.wait_for(started.wait(), timeout=5)
+        await asyncio.wait_for(started.wait(), timeout=15)
         await asyncio.sleep(0.01)
         assert not finished.is_set()
     finally:

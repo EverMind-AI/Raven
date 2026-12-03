@@ -360,9 +360,14 @@ def _live_records(records: list[dict]) -> list[dict]:
     return out
 
 
-def reap(task_id: str, *, force: bool = False) -> bool:
-    """Kill a task's whole process group if it is still alive; return True if it was."""
-    data = status(task_id)
+def reap(task_id: str, *, force: bool = False, data: dict | None = None) -> bool:
+    """Kill a task's whole process group if it is still alive; return True if it was.
+
+    ``data`` lets a caller that already read the record (``reap_execution``,
+    off the event loop) skip the read ``status`` would do here.
+    """
+    if data is None:
+        data = status(task_id)
     if not data:
         return False
     pid = int(data.get("pid") or -1)
@@ -385,17 +390,35 @@ def reap(task_id: str, *, force: bool = False) -> bool:
     return True
 
 
+def _log_tails(tasks: list[dict]) -> list[str]:
+    tails = []
+    for task in tasks[:8]:
+        try:
+            with Path(task["log_path"]).open("rb") as log:
+                size = log.seek(0, os.SEEK_END)
+                log.seek(max(0, size - _NOTE_TAIL_BYTES))
+                tail_text = log.read(_NOTE_TAIL_BYTES).decode("utf-8", errors="replace")
+            if tail_text.strip():
+                tails.append(f"{task['task_id']}:\n{tail_text}")
+        except (KeyError, OSError):
+            continue
+    return tails
+
+
 async def reap_execution(session_key: str, execution_id: str) -> str:
     """Wait for this execution's background commands to stop and return their log tails."""
+
     async def find_running() -> list[dict]:
         records = await asyncio.to_thread(_read_records, session_key, execution_id)
+        # The liveness pass stays on the loop: it retires dead records against
+        # this process's _PROCS, and that unlink is one small file per task.
         return _live_records(records)
 
     tasks = await find_running()
     if not tasks:
         return ""
     for task in tasks:
-        reap(task["task_id"])
+        reap(task["task_id"], data=task)
 
     async def wait() -> None:
         while await find_running():
@@ -406,7 +429,7 @@ async def reap_execution(session_key: str, execution_id: str) -> str:
             await wait()
     except TimeoutError:
         for task in await find_running():
-            reap(task["task_id"], force=True)
+            reap(task["task_id"], force=True, data=task)
         try:
             async with asyncio.timeout(2):
                 await wait()
@@ -422,17 +445,7 @@ async def reap_execution(session_key: str, execution_id: str) -> str:
                 ", ".join(survivors) or "none listed",
             )
 
-    tails = []
-    for task in tasks[:8]:
-        try:
-            with Path(task["log_path"]).open("rb") as log:
-                size = log.seek(0, os.SEEK_END)
-                log.seek(max(0, size - _NOTE_TAIL_BYTES))
-                tail_text = log.read(_NOTE_TAIL_BYTES).decode("utf-8", errors="replace")
-            if tail_text.strip():
-                tails.append(f"{task['task_id']}:\n{tail_text}")
-        except (KeyError, OSError):
-            continue
+    tails = await asyncio.to_thread(_log_tails, tasks)
     return "\n\n".join(tails)
 
 
