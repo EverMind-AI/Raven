@@ -1110,8 +1110,11 @@ class AcpConnectionPool:
         Counted against the slot cap only after the fact: the process is
         already running on the machine, so refusing the pick-up would leave
         its turn unrecoverable and the process running anyway. An adopted
-        connection may therefore take the name past the cap; the next launch's
-        ``_make_room`` counts it like any other live slot.
+        connection may therefore take the name past the cap. The next launch's
+        ``_make_room`` counts it like any other live slot and closes idle slots
+        in LRU order until the name is back under the cap. Because the adopted
+        slot is the newest, that launch can close several older idle slots
+        while retaining the adopted one.
         """
         async with self._lock_for(name):
             router = _SessionRouter(name)
