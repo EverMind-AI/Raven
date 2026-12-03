@@ -902,7 +902,11 @@ class LiteLLMProvider(LiteLLMShape):
             args = tc.function.arguments
             sent = args
             repaired = False
-            if isinstance(args, str):
+            if args is None or args == "":
+                # No arguments text is an empty object, not a repair: the
+                # streaming and Anthropic exits read it the same way.
+                args = {}
+            elif isinstance(args, str):
                 try:
                     args = json.loads(args)
                 except Exception:
