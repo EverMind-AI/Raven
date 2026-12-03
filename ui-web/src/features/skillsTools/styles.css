@@ -794,8 +794,6 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--warm); outline
   font-size: 12px; font-weight: 500; color: var(--amber); text-decoration: none;
 }
 .skillsTools-keylink:hover { text-decoration: underline; }
-.skillsTools-selw { width: 100%; }
-.skillsTools-selw .sel { width: 100%; height: 34px; }
 .skillsTools-dinput-row { display: flex; align-items: center; gap: 8px; }
 .skillsTools-dinput-row .keyfield { flex: 1; min-width: 0; }
 .skillsTools-din {
@@ -830,6 +828,12 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--warm); outline
   display: flex; align-items: center; gap: 8px; text-align: left;
 }
 .skillsTools-mpill-btn:hover { background: var(--surface); }
+.skillsTools-mpill-btn:focus-visible { outline: none; box-shadow: none; }
+/* The pill's own edge lights up for the dropdown inside it: the button carries
+   no border, so a glow drawn on it would read as a ring inside the pill. */
+.skillsTools-mpill:has(.skillsTools-mpill-btn:focus-visible) {
+  border-color: var(--warm); box-shadow: var(--ctl-focus);
+}
 .skillsTools-mpill-id { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .skillsTools-mpill-pv { font-size: 12px; color: var(--faint); flex: none; }
 .skillsTools-mpill-ch { color: var(--faint); flex: none; }

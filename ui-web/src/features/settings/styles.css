@@ -134,6 +134,9 @@ textarea.settings-tbox {height:auto}
    wins. The drawer's `.settings-cfg` pair outranks this and stays one step
    down. */
 input.settings-tbox, textarea.settings-tbox, .settings-panel select { font-size: 14px; }
+/* The vendor dropdown in the setup step's web cards, at the size of the key
+   field beside it. */
+.settings-vendor { font-size: 14px; }
 /* The setup step bodies render in the onboarding wizard rather than in the
    settings dialog, so they take the dialog's own button sizes here (page.css
    says why 32 and 8). */

@@ -21,6 +21,7 @@ import { createPortal } from 'react-dom'
 
 import { Icon } from '../../components/Icon'
 import { KeyInput } from '../../components/KeyInput'
+import { Select } from '../../components/Select'
 import { t } from '../../i18n/t'
 import {
   MEDIA_PROVIDER,
@@ -380,15 +381,15 @@ function ToolModal({ id }: { id: string }): JSX.Element {
                 <div className="skillsTools-dfield-label">
                   <span>{t(id === 'web_search' ? 'gui.skillsTools.tools.search_vendor' : 'gui.skillsTools.tools.fetch_vendor')}</span>
                 </div>
-                <span className="selw skillsTools-selw">
-                  <select
-                    className="sel"
+                <span className="skillsTools-mpill">
+                  <Select
+                    className="skillsTools-mpill-btn"
                     value={vendor}
-                    aria-label={t('gui.skillsTools.tools.vendor')}
-                    onChange={(e) => void store.write(pick.path, e.currentTarget.value)}
-                  >
-                    {pick.vendors.map((v) => <option key={v} value={v}>{WEB_VENDOR_LABEL[v] || v}</option>)}
-                  </select>
+                    options={pick.vendors.map((v) => [v, WEB_VENDOR_LABEL[v] || v])}
+                    onPick={(v) => void store.write(pick.path, v)}
+                    label={t('gui.skillsTools.tools.vendor')}
+                    host={document.body}
+                  />
                 </span>
               </div>
               {id === 'web_search' ? <PictureCallout selected={vendor} /> : null}

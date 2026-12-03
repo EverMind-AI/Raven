@@ -5588,6 +5588,39 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
   content: "\2304"; position: absolute; right: 9px; top: 50%; transform: translateY(-60%);
   color: var(--faint); font-size: 11px; pointer-events: none;
 }
+/* A dropdown the page draws itself, for the controls whose native popup was
+   the wrong shape: the browser's own is the OS's to draw, and it opens as a
+   grey list of blue-highlighted rows that knows nothing of this page's type,
+   radius or palette. The button is the control the native select was styled
+   to look like -- the same height, radius and ink as the boxes beside it --
+   and the list it opens is this page's own. `select*` is the component's
+   namespace (components/Select.tsx). */
+.select {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-width: 140px; height: var(--ctl-h); box-sizing: border-box;
+  padding: 0 10px; border: 1px solid var(--line); border-radius: var(--ctl-r);
+  background: var(--paper); color: var(--text);
+  font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.select:hover { background: var(--surface); }
+.select:focus-visible { outline: none; border-color: var(--warm); box-shadow: var(--ctl-focus); }
+.select-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-ch { flex: none; color: var(--faint); font-size: 11px; }
+.select-list {
+  position: fixed; z-index: calc(var(--z-onboarding) + 1);
+  overflow-y: auto; padding: 4px; border-radius: 10px;
+  background: var(--paper); border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 10px 24px -12px rgba(0,0,0,.2), 0 24px 56px -22px rgba(0,0,0,.3);
+}
+.select-opt {
+  display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0;
+  padding: 6px 9px; border: 0; border-radius: 7px; background: none;
+  color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.select-opt:hover, .select-opt:focus-visible { background: var(--surface); outline: none; }
+.select-opt[aria-selected="true"] { background: var(--raised); font-weight: 600; }
+.select-opt-tick { flex: none; display: inline-flex; width: 13px; }
+.select-opt-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The small text vocabulary a settings page reads with, one rule each rather
    than a copy per section: the mono caption over a block of fields, the grey
