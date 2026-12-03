@@ -3409,7 +3409,8 @@ A `subagent.run` entry's `meta` names the run: `label` and `task_id`, and `agent
 `instance`, `handle`, `dispatch`, `outcome`, `dag_run_id`, `node_id` and `attempt` each only
 when recorded with a value; these keys feed the trajectory view's agent rows alongside
 the Sub-agent Scope fields -- the waterfall's one row per agent, keyed by scope.
-Every entry of a turn's own span (`user.input`, `turn.end`) carries the Turn End Record's
+Every entry of a turn's own span (`user.input`, `turn.marker`, `turn.end`; the marker
+stands in when the span has no input record) carries the Turn End Record's
 `stopped_by` and `failure` in its `meta`, each only when the turn had one.
 _Avoid_: calling a Conversation Record an entry — that is the CLI's text
 projection, without identity, structured status or timing.
