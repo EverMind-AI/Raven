@@ -1958,11 +1958,30 @@ async def _log_from_capability_probe(tmp_path: Path) -> MagicMock:
     return module_logger.warning
 
 
+async def _log_from_delete(tmp_path: Path) -> MagicMock:
+    from raven_everos.backend import EverosBackend
+
+    b = TestWriteBudgetFollowsTheCaller._backend(MagicMock())
+    with patch.object(EverosBackend, "_deprecate_episode", new=AsyncMock(side_effect=_Wordless())):
+        assert await b.delete("mem-1", kind="episode") is False
+    return b._logger.warning
+
+
+async def _log_from_aclose(tmp_path: Path) -> MagicMock:
+    adapter = MagicMock()
+    adapter.aclose = AsyncMock(side_effect=_Wordless())
+    b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+    await b.stop()
+    return b._logger.warning
+
+
 class TestLogLinesNameTheExceptionType:
     """An exception with no message logged through a bare ``%s`` leaves "()"
     behind, which says something failed and nothing about what. Every site
-    that logs a caught exception goes through ``_format_exc``; one test per
-    site, because reverting any single one of them is the regression."""
+    that logs a caught exception in the backend goes through ``_format_exc``
+    -- all nine of them, including the two off the request path (``stop``'s
+    adapter close and ``delete``) that a first pass missed; one test per site,
+    because reverting any single one of them is the regression."""
 
     @pytest.mark.parametrize(
         "drive",
@@ -1974,6 +1993,8 @@ class TestLogLinesNameTheExceptionType:
             _log_from_start,
             _log_from_respawn,
             _log_from_capability_probe,
+            _log_from_delete,
+            _log_from_aclose,
         ],
         ids=lambda drive: drive.__name__.removeprefix("_log_from_"),
     )

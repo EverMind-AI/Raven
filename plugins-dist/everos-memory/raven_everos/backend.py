@@ -1220,7 +1220,7 @@ class EverosBackend:
             except Exception as e:
                 self._logger.warning(
                     "EverosBackend: adapter.aclose failed: %s",
-                    e,
+                    _format_exc(e),
                 )
 
     async def health(self) -> BackendHealth:
@@ -1652,7 +1652,12 @@ class EverosBackend:
             if kind == "agent_skill":
                 return await self._delete_agent_skill(memory_id)
         except Exception as e:  # noqa: BLE001 - a failed delete is reported, not raised at a button
-            self._logger.warning("EverosBackend.delete(%s, kind=%s) failed: %s", memory_id, kind, e)
+            self._logger.warning(
+                "EverosBackend.delete(%s, kind=%s) failed: %s",
+                memory_id,
+                kind,
+                _format_exc(e),
+            )
             return False
         return False
 
