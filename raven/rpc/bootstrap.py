@@ -114,7 +114,7 @@ def build_agent_loop(workspace: str | None = None, home: str | None = None, chan
                 "reason": "missing_credentials",
                 "provider": e.provider,
                 "remedy": e.remedy,
-                "hint": provider_error_hint("auth", e.provider, surface="tui"),
+                "hint": provider_error_hint(e.category, e.provider, surface="tui"),
             },
         ) from e
     except (*_TUI_INIT_CRASH_TYPES, ValidationError) as e:

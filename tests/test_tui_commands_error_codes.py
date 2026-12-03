@@ -115,13 +115,11 @@ def test_missing_credentials_detail_omits_terminal_command(monkeypatch: pytest.M
     from raven.providers.auth import credential_status
     from raven.providers.errors import MissingCredentialsError
 
-    summary = credential_status("deepseek", {}, include_external=False).summary
-    assert "raven provider set" in summary
+    status = credential_status("deepseek", {}, include_external=False)
+    assert "raven provider set" in status.summary
 
     def _boom(**kwargs):
-        raise MissingCredentialsError(
-            summary, provider="deepseek", remedy="raven provider set deepseek --api-key <key>"
-        )
+        raise MissingCredentialsError.from_status(status, remedy="raven provider set deepseek --api-key <key>")
 
     monkeypatch.setattr("raven.core.engine_stack.build_engine", _boom)
 

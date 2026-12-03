@@ -54,8 +54,22 @@ describe('rpcErrorMessage', () => {
     })
 
     expect(rpcErrorMessage(err)).toBe(
-      'vendor needs an API key Run /model to check the provider key (disconnect first if it is already saved).'
+      'vendor needs an API key. Run /model to check the provider key (disconnect first if it is already saved).'
     )
+    expect(rpcErrorMessage(err)).not.toContain('raven provider set')
+  })
+
+  it('does not fall back to the terminal remedy when the frame carries no hint', () => {
+    const err = new RpcError({
+      code: -32008,
+      message: 'model_not_available',
+      data: {
+        detail: 'vendor needs an API key',
+        remedy: 'Run: raven provider set <name> --api-key <key>'
+      }
+    })
+
+    expect(rpcErrorMessage(err)).toBe('vendor needs an API key')
     expect(rpcErrorMessage(err)).not.toContain('raven provider set')
   })
 })

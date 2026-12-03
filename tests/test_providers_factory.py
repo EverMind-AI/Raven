@@ -354,8 +354,31 @@ def test_the_credential_check_wants_both_halves_of_an_azure_endpoint(tmp_path: P
     # "no API key" message would not say which half is missing.
     cfg = _config_for(tmp_path, "azure_openai", "my-deployment", {"apiKey": "az-key"})
 
-    with pytest.raises(MissingCredentialsError):
+    with pytest.raises(MissingCredentialsError) as excinfo:
         _helpers.check_provider_credentials(load_config(cfg))
+
+    assert excinfo.value.summary_headline == "azure_openai needs an address"
+    assert excinfo.value.category == "address"
+
+
+def test_the_headline_names_every_missing_azure_requirement(tmp_path: Path) -> None:
+    """Both halves are named, not just the first one before a terminal command.
+
+    The summary appends the command that fixes each gap, so cutting at the first
+    `` -- `` dropped the address and its ``--api-base`` hint when the key was
+    missing too. The headline is built from the requirement labels instead.
+    """
+    from raven.config.loader import load_config
+    from raven.providers.auth import MissingCredentialsError
+
+    cfg = _config_for(tmp_path, "azure_openai", "my-deployment", {})
+
+    with pytest.raises(MissingCredentialsError) as excinfo:
+        _helpers.check_provider_credentials(load_config(cfg))
+
+    assert excinfo.value.summary_headline == "azure_openai needs an API key, an address"
+    assert excinfo.value.category == "auth"
+    assert "an address" in excinfo.value.summary
 
 
 # ---------------------------------------------------------------------------

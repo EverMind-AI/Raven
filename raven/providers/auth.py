@@ -123,6 +123,38 @@ class CredentialStatus:
         parts = [m.hint or m.label for m in self.missing]
         return f"{self.provider} needs {', '.join(parts)}"
 
+    @property
+    def headline(self) -> str:
+        """The diagnosis alone, for a surface that cannot show a terminal command.
+
+        Built from the requirement labels rather than from ``summary``: a
+        summary appends the command that fixes each gap, and cutting at the
+        first command drops every later gap -- Azure missing both a key and an
+        address reported only the key.
+        """
+        if self.ok:
+            return f"{self.provider} is configured"
+        if not self.missing:
+            return f"{self.provider} is not configured"
+        return f"{self.provider} needs {', '.join(m.label for m in self.missing)}"
+
+    @property
+    def category(self) -> str:
+        """What kind of repair the missing requirements need, for surface wording.
+
+        A key takes precedence over an address: when both are absent the key is
+        the first thing to arrange, and Azure's address is only meaningful once
+        a key exists.
+        """
+        if any(not requirement.fields for requirement in self.missing):
+            return "sign_in"
+        fields = {field for requirement in self.missing for field in requirement.fields}
+        if fields & {"api_key", "api_key_env", "api_key_list"}:
+            return "auth"
+        if "api_base" in fields:
+            return "address"
+        return "other"
+
 
 def _present(section: Any, name: str) -> bool:
     """Is this field set to something usable, on a model or a plain dict?

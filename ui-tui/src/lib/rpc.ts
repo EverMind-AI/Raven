@@ -74,5 +74,9 @@ export const rpcErrorMessage = (err: unknown): string => {
     return 'request failed'
   }
 
-  return hint && hint !== base ? `${base} ${hint}` : base
+  if (!hint || hint === base) {
+    return base
+  }
+
+  return `${base}${/[.!?]$/.test(base) ? ' ' : '. '}${hint}`
 }

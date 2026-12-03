@@ -75,12 +75,11 @@ def check_provider_credentials(config: Config, model: str | None = None) -> None
         raise MissingCredentialsError(
             "no provider is configured yet -- run `raven onboard` for guided setup",
             remedy="Already have a key? raven provider set <name> --api-key <key>",
+            headline="no provider is configured yet",
         )
 
-    raise MissingCredentialsError(
-        status.summary,
-        provider=provider_name,
-        remedy="Run `raven onboard` for guided setup.",
+    raise MissingCredentialsError.from_status(
+        status, provider=provider_name, remedy="Run `raven onboard` for guided setup."
     )
 
 
@@ -106,7 +105,7 @@ def make_provider(config: Config, model: str | None = None):
     if p and p.endpoints:
         reason = endpoints_unsupported_reason(provider_name)
         if reason:
-            raise MissingCredentialsError(reason, provider=provider_name or "")
+            raise MissingCredentialsError(reason, provider=provider_name or "", category="other")
 
     protocol = effective_protocol(p, model, provider_name)
 
@@ -146,6 +145,7 @@ def make_provider(config: Config, model: str | None = None):
                     f"{protocol} requires an explicit API base for {provider_name}",
                     provider=provider_name or "",
                     remedy="Set a compatible provider API base, or explicitly select another protocol.",
+                    category="address",
                 )
             return provider_class(
                 api_key=ep.api_key if ep else (p.effective_api_key if p else None),

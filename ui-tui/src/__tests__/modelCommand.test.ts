@@ -105,7 +105,7 @@ describe('/model', () => {
     await flush()
 
     expect(lines).toContain(
-      'error: minimax needs an API key Run /model to check the provider key (disconnect first if it is already saved).'
+      'error: minimax needs an API key. Run /model to check the provider key (disconnect first if it is already saved).'
     )
     expect(lines.join('\n')).not.toContain('raven provider set')
   })

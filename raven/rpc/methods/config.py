@@ -494,8 +494,8 @@ async def config_unset(params: dict) -> dict:
     return {"removed": previous is not None, "previous": previous, "default": _DEFAULTS[key]}
 
 
-def _provider_has_credentials(provider: str) -> bool:
-    """Whether this provider can be reached, asked the way every gate asks it.
+def _provider_status(provider: str) -> Any:
+    """What this provider is missing, asked the way every gate asks it.
 
     Through ``ProvidersConfig`` rather than off the raw payload: the file holds
     camelCase (``apiKey``), a section can carry its credential in more than one
@@ -517,7 +517,7 @@ def _provider_has_credentials(provider: str) -> bool:
     # its credential in a token file and writes no section at all, and
     # `include_external` is the half of the question that sees it. Returning
     # early on the missing section would refuse exactly those first runs.
-    return credential_status(provider, section if section is not None else {}, include_external=True).ok
+    return credential_status(provider, section if section is not None else {}, include_external=True)
 
 
 def _loop_or_none_on_first_run(
@@ -548,14 +548,15 @@ def _loop_or_none_on_first_run(
     except InternalError as exc:
         if (getattr(exc, "data", None) or {}).get("reason") != "missing_credentials":
             raise
-        if not _provider_has_credentials(provider):
+        status = _provider_status(provider)
+        if not status.ok:
             raise ModelNotAvailableError(
                 f"cannot build provider for model {model!r}",
                 data={
                     "model": model,
                     "provider": provider,
                     "remedy": getattr(exc, "data", {}).get("remedy"),
-                    "hint": provider_error_hint("auth", provider, surface="tui"),
+                    "hint": provider_error_hint(status.category, provider, surface="tui"),
                 },
             ) from exc
         return None
@@ -641,7 +642,7 @@ def _set_model(
                     "model": raw_value,
                     "provider": exc.provider,
                     "remedy": exc.remedy,
-                    "hint": provider_error_hint("auth", exc.provider, surface="tui"),
+                    "hint": provider_error_hint(exc.category, exc.provider, surface="tui"),
                 },
             ) from exc
         except (SystemExit, RuntimeError, ValueError) as exc:
