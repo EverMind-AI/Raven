@@ -88,6 +88,13 @@ REPORTED_EARLY_KEY = "raven.reportedEarly"
 RESIDENT_WORK_METHOD = "_raven/residentWork"
 RESIDENT_WORK_CAPABILITY = "raven.residentWork"
 
+# The engine workspace a served raven reports in its ``initialize`` result's
+# ``_meta``: the path its own workdir gate answers for. A parent that has to
+# decide what cwd to hand a session reads it here instead of re-deriving it,
+# because a launcher renders the config its child reads and that file is not
+# the one in ``RAVEN_HOME``.
+ENGINE_WORKSPACE_KEY = "raven.workspace"
+
 # The other one, and a promise rather than a feature flag: a raven that declares
 # this says that ``mcpServers`` on ``session/new`` / ``session/load`` /
 # ``session/resume`` is really connected, and that the tools behind it are

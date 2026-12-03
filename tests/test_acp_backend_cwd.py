@@ -421,6 +421,100 @@ def _dead_pid() -> int:
     return proc.pid
 
 
+def _product_row_command(product: str = "raven-code") -> tuple[str, Path]:
+    """The real command a roster row for a built-in agent spawns, placeholders resolved.
+
+    Read from the shipped manifest rather than retyped: the shape under test is
+    the one a dispatch actually runs (``{PYTHON} {SUBAGENT_DIR}/run.py --acp``),
+    and a change to it has to reach this test.
+    """
+    folder = Path(__file__).resolve().parent.parent / "agents" / product
+    row = json.loads((folder / "subagent.json").read_text(encoding="utf-8"))
+    command = row["command"].replace("{PYTHON}", sys.executable).replace("{SUBAGENT_DIR}", str(folder))
+    return command, folder
+
+
+def _launcher_render(folder: Path) -> Path:
+    """The config the built-in launcher hands its child, rendered by the launcher itself."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(f"row_launcher_{folder.name.replace('-', '_')}", folder / "run.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    return launcher.render_acp_config(launcher.DEFAULT_CONFIG)
+
+
+def test_the_builtin_launchers_rendered_workspace_is_the_one_the_move_gates_on(tmp_path, monkeypatch):
+    """The five built-in agents start through ``agents/<product>/run.py``, and that
+    launcher renders the config its child loads.
+
+    The rendered ``agents.defaults.workspace`` is the product's ACP home, not the
+    host's configured workspace, so the config file in the child's home answers
+    for an engine the child does not run. The review reproduced it: with this
+    host's engine home outside the caller's ``$HOME``, the host's gate accepted
+    ``$HOME`` and the dispatch left it as given -- while the child refused it and
+    answered the original ``-32602 cwd is not usable``.
+
+    The child is asked in its handshake (``_reported_workspace``), and this pins
+    the answer against the launcher's own render: the value the move gates on is
+    the value the child puts in front of its gate.
+    """
+    from raven.acp.capabilities import initialize_result
+    from raven.config.loader import load_config
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    host_engine = tmp_path / "srv" / "host-engine"
+    host_engine.mkdir(parents=True)
+    (data_root / "config.json").write_text(
+        json.dumps({"agents": {"defaults": {"workspace": str(host_engine)}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    monkeypatch.setenv("CODE_API_KEY", "synthetic-own-key")
+    point_home(monkeypatch, home)
+
+    command, folder = _product_row_command()
+    rendered_workspace = Path(
+        json.loads(_launcher_render(folder).read_text(encoding="utf-8"))["agents"]["defaults"]["workspace"]
+    )
+
+    assert rendered_workspace != load_config().workspace_path, "the two configs disagree, which is the bug"
+    assert validate_override(home, load_config().workspace_path) == home, "the host's gate would keep $HOME"
+    with pytest.raises(ValueError, match="must not contain the agent home"):
+        validate_override(home, rendered_workspace)
+
+    reported = initialize_result({"protocolVersion": 1}, workspace=str(rendered_workspace))
+    assert reported["_meta"]["raven.workspace"] == str(rendered_workspace)
+
+    moved = _settle(home, command=command, initialize=reported)
+
+    assert moved.parent == data_root / "tmp" / "subagents", "the move gates on what the child reported"
+    assert validate_override(moved, rendered_workspace) == moved, "the child's gate must accept the lane"
+    assert _settle(home, command=command) == home, "without the report, the old fallback answers for the wrong config"
+
+
+def test_the_reported_workspace_outranks_the_config_file_in_the_childs_home(tmp_path, monkeypatch):
+    """A launcher's rendered config is not the file in ``RAVEN_HOME``, so the
+    handshake's report is what a child that starts through a launcher is held to."""
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    child_home = tmp_path / "child"
+    child_home.mkdir()
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+    rendered = tmp_path / "rendered"
+    rendered.mkdir()
+    (child_home / "config.json").write_text(
+        json.dumps({"agents": {"defaults": {"workspace": str(rendered)}}}), encoding="utf-8"
+    )
+
+    reported = {"agentInfo": {"name": "raven"}, "_meta": {"raven.workspace": str(data_root / "workspace")}}
+    assert _settle(home, env={"RAVEN_HOME": str(child_home)}, initialize=reported) != home
+    assert _settle(home, env={"RAVEN_HOME": str(child_home)}) == home
+
+
 def test_a_lane_its_host_is_still_using_is_never_reclaimed(tmp_path):
     """A turn can run for hours and write nothing for long stretches, so age
     says nothing about whether somebody is still in the directory. The host

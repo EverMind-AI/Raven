@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from raven.acp_client import background_settle, remote, remote_runs
+from raven.acp_client import background_settle, protocol, remote, remote_runs
 from raven.acp_client.acp_dialects import AcpDialect, ToolCall, agent_info, agent_version, dialect_for
 from raven.acp_client.ask_user import AskUserResponder, clarify_responder
 from raven.acp_client.background_settle import RAW_MESSAGE_METHOD, BackgroundSettle, wake_marker
@@ -1398,6 +1398,29 @@ def _child_workspace_path(home: Path, command: str | Sequence[str] | None) -> Pa
     return Path(raw).expanduser()
 
 
+def _reported_workspace(initialize: Any) -> Path | None:
+    """The engine workspace the child reported in its handshake, if it reported one.
+
+    A built-in agent is started by a launcher (``agents/<product>/run.py``),
+    and the launcher renders the config its child loads: ``agents.defaults.
+    workspace`` is a path the launcher computes, not the one in the child's
+    ``RAVEN_HOME``. Reading that file here answered for an engine the child
+    does not run -- a host config with the engine home outside the caller's
+    workspace accepted a directory the rendered config refuses, and the
+    session died on the original ``-32602``.
+
+    The child is already running when this is asked (the pool has completed
+    its handshake), so the answer costs nothing and cannot drift from the gate
+    that will hold the session: the same process reports the same
+    ``workspace_path`` its ``_validated_cwd`` reads.
+    """
+    meta = initialize.get("_meta") if isinstance(initialize, dict) else None
+    value = meta.get(protocol.ENGINE_WORKSPACE_KEY) if isinstance(meta, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return Path(value).expanduser()
+
+
 def _reachable_session_cwd(
     workspace: str | Path,
     agent: str,
@@ -1430,9 +1453,12 @@ def _reachable_session_cwd(
 
     The engine that matters is the child's, not this host's. An ACP row may hand
     the child a ``RAVEN_HOME`` of its own, and then the child's gate is the one
-    the session is held to (``_child_workspace_path``); asking this host's gate
-    would leave the child's refusal, and the original failed handshake, in
-    place. ``env`` is the row's environment, ``command`` its command line.
+    the session is held to. The child is asked first (``_reported_workspace``),
+    because a launcher renders the config its child loads and the file in its
+    home is then only the launcher's source; ``_child_workspace_path`` is the
+    fallback for a child that does not report one. Asking this host's gate
+    instead would leave a child's refusal, and the original failed handshake,
+    in place. ``env`` is the row's environment, ``command`` its command line.
 
     Only raven's own engine, whose gate this is. A peer engine gates on a tree
     this host does not know, and moving a workspace the caller chose would
@@ -1442,7 +1468,9 @@ def _reachable_session_cwd(
         return str(workspace)
     resolved = Path(workspace).expanduser().resolve()
     child_home = _child_home(env or {})
-    child_workspace = _child_workspace_path(child_home, command)
+    child_workspace = _reported_workspace(initialize)
+    if child_workspace is None:
+        child_workspace = _child_workspace_path(child_home, command)
     accepted = _gate_accepts(resolved, child_workspace)
     if accepted is not None:
         if accepted:

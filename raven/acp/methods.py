@@ -157,6 +157,23 @@ class AcpMethodError(Exception):
         self.data = data
 
 
+def _engine_workspace() -> str | None:
+    """The workspace path this process's workdir gate answers for, if it can be read.
+
+    Read through the same ``load_config`` the gate itself reads
+    (``_validated_cwd``), so the value a parent is told is the one the session
+    will be held to. None when the config cannot be read: the handshake must
+    not fail, and a client that gets no answer keeps the route it had.
+    """
+    from raven.config import load_config
+
+    try:
+        return str(load_config().workspace_path)
+    except Exception:  # noqa: BLE001 - a handshake must not fail over this
+        logger.debug("acp: could not read the engine workspace for the handshake", exc_info=True)
+        return None
+
+
 class AcpMethods:
     """Answers inbound ACP frames against an assembled RPC stack.
 
@@ -346,7 +363,7 @@ class AcpMethods:
             # this is a set rather than a one-time bind.
             self._questions.set_client(self.client)
         self.initialized = True
-        return initialize_result(params)
+        return initialize_result(params, workspace=_engine_workspace())
 
     async def _session_new(self, params: dict[str, Any]) -> dict[str, Any]:
         """Mint a session pinned to the client's working directory."""
