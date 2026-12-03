@@ -119,8 +119,17 @@ def _cwd_key(cwd: str | None, *, machine: str | None = None) -> str:
     an absolute, separator- and case-normalized path (``os.path.normcase`` is an
     identity on POSIX, so case variants stay apart on a case-insensitive macOS
     volume) so ``"."``, ``str(Path.cwd())``, ``C:/repo`` and ``c:\\repo\\``
-    share a slot. Remote POSIX paths normalize separators and trailing slashes
-    while preserving case.
+    share a slot. Remote POSIX paths collapse repeated inner separators, ``.``,
+    ``..`` and trailing slashes while preserving case. A leading ``//`` is kept
+    on both sides, as ``posixpath.normpath`` and ``os.path.abspath`` keep it,
+    so ``//tmp/x`` and ``/tmp/x`` take two slots even where they name one
+    directory. A remote path is read as POSIX text, so a Windows node's
+    ``C:\\repo`` and ``C:/repo`` also take two slots. Both over-open, which is
+    the safe direction.
+
+    ``cwd`` must be text or a path whose ``os.fspath`` is text: a ``bytes``
+    path raises ``TypeError`` instead of becoming a key that matches no
+    ``str`` spelling of the same directory.
 
     ``machine`` selects the remote rule only and is not part of the returned
     key: a machine change is a launch-config change that retires the process,
@@ -137,14 +146,13 @@ def _cwd_key(cwd: str | None, *, machine: str | None = None) -> str:
     """
     if cwd is None:
         return ""
-    if machine:
-        text = str(cwd)
-        if not text.strip():
-            return ""
-        return posixpath.normpath(text)
     raw = os.fspath(cwd)
-    if not raw or not raw.strip():
+    if not isinstance(raw, str):
+        raise TypeError(f"cwd must be a str path, not {type(raw).__name__}")
+    if not raw.strip():
         return ""
+    if machine:
+        return posixpath.normpath(raw)
     return os.path.normcase(os.path.abspath(raw))
 
 
@@ -723,6 +731,10 @@ class AcpConnectionPool:
         ckey = _cwd_key(cwd, machine=machine)
         loop = asyncio.get_running_loop()
         token = _loop_token(loop)
+        # `machine` stays out of the slot only because it is per-backend config:
+        # one name runs on one machine at a time, so a machine edit is a config
+        # edit that `config` retires. A per-dispatch `machine` would put two
+        # machines of one name in a single slot to evict each other.
         slot = (bkey, ckey, token)
         launch_env = {**(env or {}), **binding} if binding else env
         # Before the lock: a loop that has gone leaves an agent running with

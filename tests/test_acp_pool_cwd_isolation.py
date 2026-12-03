@@ -7,6 +7,7 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
 from loguru import logger
 
 from raven.acp_client.pool import AcpConnectionPool, _cwd_key, launch_key
@@ -282,3 +283,16 @@ def test_cwd_key_normalization_local_vs_remote() -> None:
         assert _cwd_key(r"C:\Repo\Sub\\") == _cwd_key("c:/repo/sub")
     else:
         assert _cwd_key("/tmp/a/b/") == _cwd_key("/tmp/a//b")
+
+
+def test_cwd_key_rejects_bytes_and_keeps_documented_over_open_spellings() -> None:
+    """A bytes cwd raises on both rules; a leading // and a Windows node's backslashes over-open."""
+    with pytest.raises(TypeError):
+        _cwd_key(b"/tmp/x")
+    with pytest.raises(TypeError):
+        _cwd_key(b"/tmp/x", machine="box")
+    assert _cwd_key(Path("/srv/app"), machine="box") == "/srv/app"
+    assert _cwd_key("//srv/app", machine="box") != _cwd_key("/srv/app", machine="box")
+    assert _cwd_key(r"C:\repo", machine="box") != _cwd_key("C:/repo", machine="box")
+    if os.name != "nt":
+        assert _cwd_key("//tmp/x") != _cwd_key("/tmp/x")
