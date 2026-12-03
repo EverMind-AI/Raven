@@ -2776,10 +2776,12 @@ class SubagentRuntimeConfig(Base):
     max_slots_per_agent: int | None = 64
     """Live pooled processes one agent may have, one per workspace, binding and
     loop. At the limit a new slot closes the agent's least recently used slot
-    that has no turn in flight -- even one whose agent cannot reopen a session,
-    because otherwise a long-lived host grows one process per workspace it has
-    ever served. When every slot is in use the launch is refused instead of
-    ending a turn. ``None`` or ``0`` removes the limit."""
+    that has no turn in flight and no resident work -- even one whose agent
+    cannot reopen a session, because otherwise a long-lived host grows one
+    process per workspace it has ever served. When no slot can be closed
+    without ending a turn or dropping an armed reminder or running plugin
+    service, the launch is refused instead. ``None`` or ``0`` removes the
+    limit."""
 
     llm_relay: bool = True
     """Serve a Raven agent's LiteLLM calls from this process instead of loading
