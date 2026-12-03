@@ -40,6 +40,7 @@ from raven.acp.questions import AcpQuestions
 from raven.acp.stdio import read_frames, write_frame
 from raven.acp.updates import UpdateTranslator
 from raven.config import load_config
+from raven.utils.asyncio_runner import is_benign_proactor_reset
 
 SHUTDOWN_GRACE_S = 5.0
 """How long a handler gets to finish after the client closed stdin.
@@ -254,6 +255,9 @@ def install_crash_handlers() -> None:
 
     def on_loop_error(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
         message = context.get("message") or "asyncio error"
+        if is_benign_proactor_reset(context):
+            logger.debug("acp: ignoring benign Proactor connection reset: {}", message)
+            return
         exception = context.get("exception")
         if exception is not None:
             logger.opt(exception=exception).error("acp: {}", message)

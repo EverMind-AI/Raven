@@ -8,6 +8,7 @@ production never takes -- that is precisely the hole this file exists to close.
 
 from __future__ import annotations
 
+import asyncio
 import signal
 import subprocess
 import sys
@@ -217,3 +218,321 @@ def test_the_bounded_close_caps_both_open_ended_steps_and_restores_the_seams() -
     assert seen["join"] == 0.5, "the 300s executor join was left in place"
     assert runners._cancel_all_tasks is before_cancel
     assert constants.THREAD_JOIN_TIMEOUT == before_join
+
+
+def _make_win10054_reset() -> ConnectionResetError:
+    exc = ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+    exc.winerror = 10054
+    return exc
+
+
+class _ResetShapedOSError(OSError):
+    """An ``OSError`` that carries ``ECONNRESET`` without being a reset error."""
+
+
+def _proactor_call_connection_lost() -> None:
+    """Stands in for the CPython callback the benign reset comes out of."""
+
+
+_proactor_call_connection_lost.__qualname__ = "_ProactorBasePipeTransport._call_connection_lost"
+
+
+def _outer_call_connection_lost() -> None:
+    """A different class whose method names end the same way."""
+
+
+_outer_call_connection_lost.__qualname__ = "Outer._ProactorBasePipeTransport._call_connection_lost"
+
+
+def _handle_for(callback: object) -> asyncio.Handle:
+    """A real ``Handle``, the way the loop hands a failed callback over."""
+    loop = asyncio.new_event_loop()
+    try:
+        return asyncio.Handle(callback, (), loop)
+    finally:
+        loop.close()
+
+
+def test_is_benign_proactor_reset_matches_only_proactor_call_connection_lost() -> None:
+    import errno
+
+    from raven.utils.asyncio_runner import is_benign_proactor_reset
+
+    win_reset = _make_win10054_reset()
+    posix_reset = ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+
+    assert is_benign_proactor_reset(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": win_reset,
+        }
+    )
+
+    # A live handle names the callback itself, which is what the message is
+    # rendered from.
+    assert is_benign_proactor_reset(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost()",
+            "exception": win_reset,
+            "handle": _handle_for(_proactor_call_connection_lost),
+        }
+    )
+
+    class _ReprOnlyHandle:
+        """A handle-shaped object that only renders the callback name."""
+
+        def __repr__(self) -> str:
+            return "<Handle _ProactorBasePipeTransport._call_connection_lost(None)>"
+
+    assert is_benign_proactor_reset(
+        {
+            "message": "Exception in callback",
+            "exception": win_reset,
+            "handle": _ReprOnlyHandle(),
+        }
+    )
+    assert is_benign_proactor_reset(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": posix_reset,
+        }
+    )
+
+    # Normal application callbacks/futures with ConnectionResetError must NOT be suppressed.
+    assert not is_benign_proactor_reset(
+        {
+            "message": "Task exception was never retrieved",
+            "exception": win_reset,
+            "future": "<Task finished name='app-fetch'>",
+        }
+    )
+    assert not is_benign_proactor_reset(
+        {
+            "message": "Exception in callback my_app_callback()",
+            "exception": win_reset,
+        }
+    )
+    # Non-ConnectionResetError or missing exception must NOT match.
+    assert not is_benign_proactor_reset(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": RuntimeError("real bug"),
+        }
+    )
+    assert not is_benign_proactor_reset(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+        }
+    )
+
+
+def test_the_marker_is_the_callback_name_and_not_a_substring_of_it() -> None:
+    """A class whose names end the same way is not the CPython callback."""
+    from raven.utils.asyncio_runner import is_benign_proactor_reset
+
+    win_reset = _make_win10054_reset()
+
+    assert not is_benign_proactor_reset(
+        {
+            "message": "Exception in callback Outer._ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": win_reset,
+        }
+    )
+    assert not is_benign_proactor_reset(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": win_reset,
+            "handle": _handle_for(_outer_call_connection_lost),
+        }
+    )
+
+
+def _report_through_the_runner(context: dict[str, object]) -> tuple[list[dict[str, object]], list[str]]:
+    """Push a context through the runner's own handler and report what it did.
+
+    Returns the contexts the stdlib default handler saw and the debug lines the
+    filter logged, so a test can tell "downgraded" from "swallowed".
+    """
+    from loguru import logger
+
+    from raven.utils import asyncio_runner as bounded_asyncio
+
+    reported: list[dict[str, object]] = []
+    debugged: list[str] = []
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        original = loop.default_exception_handler
+        loop.default_exception_handler = reported.append  # type: ignore[method-assign]
+        try:
+            loop.call_exception_handler(context)
+        finally:
+            loop.default_exception_handler = original  # type: ignore[method-assign]
+
+    sink = logger.add(lambda m: debugged.append(m.record["message"]), level="DEBUG")
+    try:
+        bounded_asyncio.run(main())
+    finally:
+        logger.remove(sink)
+    return reported, debugged
+
+
+def test_a_reset_shaped_os_error_is_reported_and_never_downgraded() -> None:
+    """An ``OSError`` that is not a ``ConnectionResetError`` is not the noise.
+
+    It carries ``ECONNRESET``, so the error-code clause lets it through and
+    only the exception type stands between it and the downgrade.
+    """
+    import errno
+
+    exc = _ResetShapedOSError(errno.ECONNRESET, "Connection reset by peer")
+    assert not isinstance(exc, ConnectionResetError)
+
+    reported, debugged = _report_through_the_runner(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": exc,
+        }
+    )
+
+    assert len(reported) == 1, "the reset-shaped OSError was swallowed instead of reported"
+    assert not any("ignoring benign Proactor" in line for line in debugged)
+
+
+def test_a_reset_with_another_error_code_is_reported_and_never_downgraded() -> None:
+    """A synthetic reset with another error code is reported, not downgraded.
+
+    The code check is a backstop: CPython does not raise
+    ``ConnectionResetError`` with an ``errno`` other than ``ECONNRESET``, so
+    this manually built shape only pins that the backstop never widens the
+    downgrade.
+    """
+    import errno
+
+    exc = ConnectionResetError(errno.ECONNABORTED, "Software caused connection abort")
+    assert exc.errno == errno.ECONNABORTED
+    assert getattr(exc, "winerror", None) != 10054
+
+    reported, debugged = _report_through_the_runner(
+        {
+            "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": exc,
+        }
+    )
+
+    assert len(reported) == 1, "a reset carrying another error code was swallowed"
+    assert not any("ignoring benign Proactor" in line for line in debugged)
+
+
+def test_the_teardown_filter_drops_only_what_it_owns() -> None:
+    """The shutdown handler swallows the pending-task complaint and the benign
+    reset, and hands everything else to the stdlib."""
+    from loguru import logger
+
+    from raven.utils import asyncio_runner
+
+    class _FakeLoop:
+        def __init__(self) -> None:
+            self.reported: list[dict[str, object]] = []
+
+        def default_exception_handler(self, context: dict[str, object]) -> None:
+            self.reported.append(context)
+
+    loop = _FakeLoop()
+    debugged: list[str] = []
+    sink = logger.add(lambda m: debugged.append(m.record["message"]), level="DEBUG")
+    try:
+        asyncio_runner._drop_destroyed_pending(
+            loop,
+            {
+                "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+                "exception": _make_win10054_reset(),
+            },
+        )
+        assert loop.reported == [], "the benign reset was reported instead of downgraded"
+        assert any("ignoring benign Proactor" in line for line in debugged)
+
+        asyncio_runner._drop_destroyed_pending(loop, {"message": "Task was destroyed but it is pending!"})
+        assert loop.reported == [], "the pending-task complaint was reported instead of dropped"
+
+        asyncio_runner._drop_destroyed_pending(
+            loop,
+            {"message": "Exception in callback worker_cb()", "exception": RuntimeError("real error")},
+        )
+        assert len(loop.reported) == 1, "a real error was swallowed by the teardown filter"
+    finally:
+        logger.remove(sink)
+
+
+def test_the_sweep_installs_the_teardown_filter_for_the_pending_task_complaint() -> None:
+    """The filter is only reachable once the sweep gives up on a task."""
+    from raven.utils import asyncio_runner
+
+    async def deaf() -> None:
+        while True:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                continue
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.create_task(deaf())
+        loop.run_until_complete(asyncio.sleep(0))
+        assert loop.get_exception_handler() is None
+        asyncio_runner._sweep(loop, timeout=0.05)
+        assert loop.get_exception_handler() is asyncio_runner._drop_destroyed_pending
+    finally:
+        loop.close()
+
+
+def test_bounded_runner_downgrades_benign_proactor_reset_and_delegates_other_errors() -> None:
+    import asyncio
+
+    from loguru import logger
+
+    from raven.utils import asyncio_runner as bounded_asyncio
+
+    debug_records: list[str] = []
+    delegated: list[dict[str, object]] = []
+    sink_id = logger.add(lambda m: debug_records.append(m.record["message"]), level="DEBUG")
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        orig_default = loop.default_exception_handler
+
+        def spy_default(context: dict[str, object]) -> None:
+            delegated.append(context)
+
+        loop.default_exception_handler = spy_default  # type: ignore[method-assign]
+        try:
+            loop.call_exception_handler(
+                {
+                    "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+                    "exception": _make_win10054_reset(),
+                }
+            )
+            loop.call_exception_handler(
+                {
+                    "message": "Task exception was never retrieved",
+                    "exception": _make_win10054_reset(),
+                }
+            )
+            loop.call_exception_handler(
+                {
+                    "message": "Exception in callback worker_cb()",
+                    "exception": RuntimeError("real error"),
+                }
+            )
+        finally:
+            loop.default_exception_handler = orig_default  # type: ignore[method-assign]
+
+    try:
+        bounded_asyncio.run(main())
+    finally:
+        logger.remove(sink_id)
+
+    assert any("_ProactorBasePipeTransport._call_connection_lost" in msg for msg in debug_records)
+    assert len(delegated) == 2
+    assert delegated[0]["message"] == "Task exception was never retrieved"
+    assert delegated[1]["message"] == "Exception in callback worker_cb()"
