@@ -2,7 +2,7 @@
 
 Serializes cross-process (and cross-thread) writers to a shared file by
 taking an exclusive lock on a sibling ``.lock`` anchor via ``portalocker``
-(POSIX ``fcntl.flock`` + Windows ``LockFileEx`` under the hood).
+(POSIX ``fcntl.flock`` + Windows ``msvcrt.locking`` under the hood).
 
 Used instead of ``fcntl`` directly, which is POSIX-only: an ``import fcntl``
 guarded for Windows degrades to *unlocked* there, and a concurrent write is
@@ -31,7 +31,10 @@ def file_lock(lock_path: Path, *, blocking: bool = True) -> Iterator[None]:
     :class:`LockTimeoutError` is raised immediately if another process holds it.
     A blocking acquire waits for as long as the contention lasts: the Windows
     backend's own blocking call gives up after about ten seconds, so it is
-    retried rather than reported.
+    retried rather than reported. The retry cannot tell another process's
+    contention from a same-process re-entry through a second handle, so a
+    re-entering caller waits indefinitely -- the self-deadlock POSIX ``flock``
+    already has.
     """
     lock_path = Path(lock_path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
