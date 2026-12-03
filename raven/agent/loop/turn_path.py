@@ -156,7 +156,6 @@ from raven.providers import usage_record
 from raven.providers.base import bound_llm_detail, canonical_llm_error, llm_error_summary, parse_llm_error
 from raven.providers.first_byte import first_byte_budget
 from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE, MAX_LOOP_REDIRECTS
-from raven.providers.relay import RelayFaultError
 from raven.providers.text_tool_calls import recover_text_tool_calls
 from raven.providers.tool_calls import openai_tool_call
 from raven.session.manager import BUDGET_STOP_TURN_AT, OUTPUT_LIMIT_TURN_AT, SessionWriterConflictError
@@ -1314,14 +1313,13 @@ class TurnPathMixin:
             )
         except Exception as exc:
             # Everything this call raises is a fault of the model call's own
-            # path -- a provider error, a timeout, a broken transport, a delta
-            # callback this turn wired, a local bug in the accumulation -- and
-            # none of it is evidence about the sandbox. The executor and the
-            # stdio servers it holds are not the suspect, so ``run_turn`` keeps
-            # them. RelayFaultError is the one exclusion: the host refused the
-            # request as malformed, a fault made on this side.
-            if not isinstance(exc, RelayFaultError):
-                exc._model_call_fault = True
+            # path -- a provider error, a timeout, a broken transport, a relay
+            # host that refused the request or ended the stream on an unknown
+            # frame, a delta callback this turn wired, a local bug in the
+            # accumulation -- and none of it is evidence about the sandbox. The
+            # executor and the stdio servers it holds are not the suspect, so
+            # ``run_turn`` keeps them.
+            exc._model_call_fault = True
             raise
 
     async def _synthesize_final_on_exhaustion(

@@ -21,6 +21,7 @@ import pytest
 
 from raven.agent.loop.checkpoint import StagingTimeoutError
 from raven.agent.loop.main import AgentLoop
+from raven.agent.loop.recovery import RecoveryLimits
 from raven.config.schema import MCPServerConfig
 from raven.contracts.llm_provider import ProviderHTTPError
 from raven.contracts.tool import Tool
@@ -1109,20 +1110,38 @@ def _no_mid_turn_messages() -> list:
     return []
 
 
-async def test_a_real_turn_keeps_stdio_servers_when_the_model_stream_is_refused(workspace, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ProviderHTTPError(401, "unauthorized"),
+        relay_wire.FrameError("relay connection closed inside a frame"),
+        httpx.ConnectError("connection reset"),
+        RelayedProviderError("upstream 502"),
+        RelayFaultError("the host ended a stream with an unknown frame"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_a_real_turn_keeps_stdio_servers_when_the_model_stream_fails(workspace, monkeypatch, exc) -> None:
     """The dispatch itself, not a stand-in for it: ``run_turn`` reaches
     ``provider.chat_stream`` through ``_process_message`` -> the Action role ->
-    ``_llm_call_stream`` -> ``stream_llm_call``. A call the endpoint refuses
-    propagates out of ``run_turn`` and the stdio server this turn connected
+    ``_llm_call_stream`` -> ``stream_llm_call``. A call that fails there -- an
+    HTTP refusal, a transport error, a relay protocol or host fault -- comes
+    back out of ``run_turn`` unchanged and the stdio server this turn connected
     stays connected and callable."""
-    provider = _RefusingStreamProvider(ProviderHTTPError(401, "unauthorized"))
-    loop = _loop(workspace, provider=provider)
+    provider = _RefusingStreamProvider(exc)
+    # One attempt per case: the reconnect ladder is not what this test is about.
+    loop = _loop(
+        workspace,
+        provider=provider,
+        empty_recovery=RecoveryLimits(llm_error_retry_delays=()),
+    )
+    loop._MAX_STREAM_RECONNECTS = 0
     with patch(_PATCH, new=_fake_connect(["search"])):
         await loop.apply_mcp_config({"sd": MCPServerConfig(command="echo", args=["hi"])})
     calls = _spies(monkeypatch, loop)
 
     request = TurnRequest(Origin.USER, Source("tui", "c1", "user", ChatType.DM), "hi")
-    with pytest.raises(ProviderHTTPError):
+    with pytest.raises(type(exc)):
         await loop.run_turn(request, _ignore, _no_mid_turn_messages)
 
     assert provider.stream_calls == 1, "the turn must have gone out through the real streaming dispatch"
@@ -1201,11 +1220,17 @@ async def test_a_non_llm_error_still_closes_the_executor(workspace, monkeypatch,
     assert not loop.tools.has("mcp_sd_search")
 
 
-async def test_a_relay_fault_from_the_model_call_still_closes_the_executor(workspace, monkeypatch) -> None:
+async def test_a_relay_fault_from_the_model_call_keeps_the_executor(workspace, monkeypatch) -> None:
+    """A relay fault is the host refusing our request as malformed or ending the
+    stream on a frame it does not know -- a fault of the relay, not evidence
+    that the sandbox is broken. Closing the executor would not fix the request
+    and would kill the healthy stdio servers it holds."""
     loop, calls = await _turn_raising(workspace, monkeypatch, RelayFaultError("malformed"), upstream=True)
 
-    assert calls == {"close": 1, "reap": 1}
-    assert not loop.tools.has("mcp_sd_search")
+    assert calls == {"close": 0, "reap": 0}
+    assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
+    assert loop.tools.has("mcp_sd_search")
+    assert await loop.tools.execute("mcp_sd_search", {}) == "ok"
 
 
 async def test_a_genuine_turn_crash_still_closes_the_executor(workspace, monkeypatch) -> None:
