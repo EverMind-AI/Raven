@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -198,6 +199,46 @@ def test_snapshot_state_does_not_hold_state_lock_during_store_load(tmp_state_dir
 
     assert not snapshot_thread.is_alive()
     assert result and result[0].verdict == "allow"
+
+
+def test_policy_reload_does_not_overwrite_newer_concurrent_write(tmp_state_dir: Path):
+    """A reload must not hydrate an older blob after a local write completed."""
+    import threading
+
+    now = datetime(2026, 12, 3, 12, 0)
+    policy = NudgePolicy(
+        _policy_cfg(),
+        now_fn=lambda: now,
+        store=JsonStateStore(tmp_state_dir / "policy.json"),
+    )
+    policy.record_fired("nudge", "cli:x", "one", topic_tag="topic-one")
+
+    original_load = policy._store.load
+    load_entered = threading.Event()
+    release_load = threading.Event()
+    block_next_load = True
+
+    def blocking_load():
+        nonlocal block_next_load
+        state = original_load()
+        if block_next_load:
+            block_next_load = False
+            load_entered.set()
+            assert release_load.wait(timeout=5)
+        return state
+
+    policy._store.load = blocking_load
+    reloader = threading.Thread(target=policy._reload_from_store)
+    reloader.start()
+    assert load_entered.wait(timeout=5)
+
+    policy.record_fired("nudge", "cli:x", "two", topic_tag="topic-two")
+    release_load.set()
+    reloader.join(timeout=5)
+
+    assert not reloader.is_alive()
+    assert policy.topic_fired_today("topic-two", now)
+    assert "topic-two" in str(policy._store.load())
 
 
 # ---------------------------------------------------------------------------

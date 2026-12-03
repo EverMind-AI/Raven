@@ -172,6 +172,7 @@ class NudgePolicy:
         self._overrides_fn = overrides_fn
         self._store = store
         self._state_lock = threading.RLock()
+        self._state_generation = 0
 
         # Ring buffers of fire timestamps — used for hour/day quotas.
         self._fired_at: deque[datetime] = deque(maxlen=10_000)
@@ -441,6 +442,7 @@ class NudgePolicy:
             if topic_tag or content:
                 self._record_topic_fire(topic_tag, content, now)
             self._prune(now)
+            self._state_generation += 1
             state[self._STATE_KEY] = self._dump_to_blob()
             return state
 
@@ -472,6 +474,7 @@ class NudgePolicy:
         def _mutate(state: dict[str, Any]) -> dict[str, Any]:
             self._hydrate_from_blob(state.get(self._STATE_KEY) or {})
             self._dismissed_at[session_key] = self._now_fn()
+            self._state_generation += 1
             state[self._STATE_KEY] = self._dump_to_blob()
             return state
 
@@ -498,6 +501,7 @@ class NudgePolicy:
         if list(windows) == list(self._user_override_dnd):
             return
         self._user_override_dnd = list(windows)
+        self._state_generation += 1
         from loguru import logger
 
         logger.debug(
@@ -567,6 +571,7 @@ class NudgePolicy:
                         sorted(new_set),
                     )
                 self._dynamic_dnd_hours = new_set
+                self._state_generation += 1
             except Exception as exc:
                 from loguru import logger
 
@@ -600,6 +605,7 @@ class NudgePolicy:
 
         old_mult = self._hour_quota_multiplier
         self._hour_quota_multiplier = new_mult
+        self._state_generation += 1
         logger.info(
             "adaptive policy: hour_quota multiplier {:.2f} → {:.2f} (acceptance={}, dispatched={})",
             old_mult,
@@ -820,16 +826,18 @@ class NudgePolicy:
     def _reload_from_store(self) -> None:
         """Hydrate in-memory state from the store.
 
-        The disk read stays outside the lock so a reload on the assembler
-        worker never makes the event loop wait on it; only the in-memory
-        swap is serialized. Each call hydrates one complete blob under the
-        lock, so concurrent reloaders land on one generation or the other,
-        never a mix of the two.
+        The disk read stays outside the lock. A local mutation that lands
+        while the read is in flight advances the state generation, so the
+        older blob is discarded rather than hydrated over the newer state.
         """
         if self._store is None:
             return
+        with self._state_lock:
+            state_generation = self._state_generation
         blob = (self._store.load() or {}).get(self._STATE_KEY) or {}
         with self._state_lock:
+            if state_generation != self._state_generation:
+                return
             self._hydrate_from_blob(blob)
 
     def activity_snapshot(
