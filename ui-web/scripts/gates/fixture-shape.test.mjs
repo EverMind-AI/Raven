@@ -281,6 +281,14 @@ const UNSENT = new Set([
   'subagents.probe.rows[].last_test_remedy.found', 'subagents.probe.rows[].last_test_remedy.needs', 'subagents.probe.rows[].routes', 'subagents.probe.rows[].stateful', 'subagents.probe.rows[].upgrade_to',
   // subagents.test: 2
   'subagents.test.cancelled', 'subagents.test.reply',
+  // tasks.set_group_status / tasks.ignore_question: 2 each -- a reader's own
+  // write on one group changes neither the pending dispatches nor the lineage,
+  // so both are absent, as the contract says they are while unchanged. The
+  // group's steps answer with no turn behind them, so their turn_id is null.
+  'tasks.set_group_status.lineage', 'tasks.set_group_status.unassigned',
+  'tasks.set_group_status.upserted_groups[].steps[].turn_id',
+  'tasks.ignore_question.lineage', 'tasks.ignore_question.unassigned',
+  'tasks.ignore_question.upserted_groups[].steps[].turn_id',
   // system.hello: 1
   'system.hello.platform',
   // turn.cancel: 1 -- the offline stop always lands, and busy rides a refusal alone

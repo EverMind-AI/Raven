@@ -16,7 +16,7 @@ from raven.agent.loop.bundles import EngineWiring, ToolWiring, TurnPolicy
 from raven.agent.task_board import files as board_files
 from raven.agent.task_board import service as board_service
 from raven.agent.task_board.board import Board, ProgressStep, TaskGroup, TaskLink
-from raven.agent.task_board.store import BOARD_FILENAME, load_board, save_board
+from raven.agent.task_board.store import BOARD_DB_FILENAME, load_board, save_board
 from raven.config.schema import TaskBoardConfig
 from raven.contracts.llm_provider import ErrorClassification, LLMResponse, ToolCallRequest
 from raven.contracts.tool import Tool
@@ -183,10 +183,10 @@ async def test_the_reply_goes_out_before_the_board_call_returns(tmp_path):
     result = await agent._process_message(_turn(), session_key=KEY)
 
     assert result is not None and ANSWER in str(result)
-    assert not (agent.sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (agent.sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
     gate.set()
     await _drain(agent)
-    assert (agent.sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert (agent.sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_the_step_is_keyed_by_the_turns_received_at(tmp_path):
@@ -512,7 +512,7 @@ async def test_a_silent_turn_makes_no_board_call(tmp_path):
     await _drain(agent)
 
     assert [r["purpose"] for r in provider.requests] == ["main"]
-    assert not (agent.sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (agent.sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_the_board_call_is_shown_the_questions_the_reply_asked(tmp_path):
@@ -769,7 +769,7 @@ async def test_a_resident_host_removes_a_deleted_conversations_board(tmp_path):
     finally:
         await agent.stop_plugin_services()
 
-    assert not (agent.sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (agent.sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_an_update_still_on_its_way_at_delete_writes_nothing(tmp_path):
@@ -784,7 +784,7 @@ async def test_an_update_still_on_its_way_at_delete_writes_nothing(tmp_path):
     finally:
         await agent.stop_plugin_services()
 
-    assert not (agent.sessions.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (agent.sessions.session_dir(KEY) / BOARD_DB_FILENAME).exists()
 
 
 async def test_the_hosts_recall_asks_its_own_loop_what_still_runs(tmp_path, monkeypatch):

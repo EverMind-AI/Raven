@@ -14,7 +14,7 @@ import { makeStore } from '../../state/store'
 import * as tasks from './store'
 
 import type { PageId } from '../../state/page'
-import type { TaskBoard, TaskBoardCard, TaskGroup, TaskRow, TasksBoardResult } from './types'
+import type { TaskBoard, TaskBoardCard, TaskGroup, TaskRow, TasksBoardResult, TasksBoardUpdatedPayload } from './types'
 
 export type BoardsView = 'board' | 'list'
 export type Category = TaskBoardCard['category']
@@ -177,12 +177,13 @@ export function toggleCard(card: TaskBoardCard): void {
 }
 
 /* The reader's writes on an unfolded card go to that card's conversation,
-   which need not be the one on screen. The board they answer with is the
-   card's thread now, the sidebar's too when that conversation is the one open
-   there, and the cards are read again for where the group stands. */
-async function adopt(sessionKey: string, got: TasksBoardResult): Promise<void> {
-  keepThread(sessionKey, got, ++asked)
-  tasks.onBoardUpdated({ session_key: sessionKey, board: got.board, lineage: got.lineage })
+   which need not be the one on screen. The delta they answer with lands in the
+   sidebar when that conversation is the one open there; the thread is read
+   whole again -- a delta carries no steps -- and the cards as well, for where
+   the group stands. */
+async function adopt(sessionKey: string, delta: TasksBoardUpdatedPayload): Promise<void> {
+  tasks.onBoardUpdated({ ...delta, session_key: sessionKey })
+  await readThread(sessionKey)
   await refresh()
 }
 

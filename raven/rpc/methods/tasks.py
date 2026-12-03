@@ -29,7 +29,7 @@ from raven.agent.task_board.lineage import board_lineage
 from raven.agent.task_board.overview import Rows, Session
 from raven.agent.task_board.overview import answer as board_answer
 from raven.agent.task_board.overview import scan as scan_boards
-from raven.agent.task_board.store import load_board
+from raven.agent.task_board.store import load_board_with_seq
 from raven.config.loader import load_config
 from raven.rpc.errors import InvalidParamsError
 from raven.rpc.methods.session import _safe_invoke_factory
@@ -113,11 +113,19 @@ async def tasks_list(
     return {"tasks": tasks}
 
 
-def _board_answer(session_dir: Path, board: Board, updating: bool | None = None) -> dict[str, Any]:
-    answer: dict[str, Any] = {"board": board_to_dict(board), "lineage": board_lineage(session_dir, board)}
+def _board_answer(
+    board: Board, lineage: dict[str, str], change_seq: int, updating: bool | None = None
+) -> dict[str, Any]:
+    answer: dict[str, Any] = {"board": board_to_dict(board), "change_seq": change_seq, "lineage": lineage}
     if updating is not None:
         answer["updating"] = updating
     return answer
+
+
+def _read_board(session_dir: Path) -> tuple[Board, int, dict[str, str]]:
+    """The board, its change seq and its lineage, read as one worker-thread job."""
+    board, change_seq = load_board_with_seq(session_dir)
+    return board, change_seq, board_lineage(session_dir, board)
 
 
 async def tasks_board(
@@ -131,7 +139,7 @@ async def tasks_board(
     absent or unknown session is an empty board, as ``tasks.list`` answers one.
     """
     session_key = str(params.get("session_key") or "")
-    empty = {"board": board_to_dict(Board([], [])), "lineage": {}, "updating": False}
+    empty = {"board": board_to_dict(Board([], [])), "change_seq": 0, "lineage": {}, "updating": False}
     if not session_key:
         return empty
     try:
@@ -141,7 +149,8 @@ async def tasks_board(
     loop = _safe_invoke_factory(agent_loop_factory)
     service = getattr(loop, "task_board", None) if loop is not None else None
     updating = service.updating(session_key) if service is not None else False
-    return _board_answer(session_dir, load_board(session_dir), updating)
+    board, change_seq, lineage = await asyncio.to_thread(_read_board, session_dir)
+    return _board_answer(board, lineage, change_seq, updating)
 
 
 @dataclass(frozen=True)
@@ -221,12 +230,11 @@ async def tasks_set_group_status(
     if service is None:
         raise InvalidParamsError("this runtime keeps no task board")
     try:
-        board = await service.set_status(session_key, group_id, status)
+        return await service.set_status(session_key, group_id, status)
     except KeyError:
         raise InvalidParamsError(f"no group {group_id!r} on this conversation's board") from None
     except UpdateRejectedError as exc:
         raise InvalidParamsError(str(exc)) from None
-    return _board_answer(service.session_dir(session_key), board)
 
 
 async def tasks_ignore_question(
@@ -244,10 +252,9 @@ async def tasks_ignore_question(
     if service is None:
         raise InvalidParamsError("this runtime keeps no task board")
     try:
-        board = await service.ignore_question(session_key, group_id, step_id, question)
+        return await service.ignore_question(session_key, group_id, step_id, question)
     except KeyError:
         raise InvalidParamsError(f"no step {step_id!r} of group {group_id!r} on this conversation's board") from None
-    return _board_answer(service.session_dir(session_key), board)
 
 
 def register_tasks_methods(

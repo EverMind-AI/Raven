@@ -2563,7 +2563,7 @@ export interface MediaEvent {
   };
 }
 /**
- * A session's Task Board after a write -- the post-turn update or the reader's own action. Not replayed: a client that reconnects reads tasks.board.
+ * One write's delta -- the post-turn update or the reader's own action. Not replayed: a client that reconnects reads the whole board through tasks.board.
  *
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "TasksBoardUpdatedEvent".
@@ -2573,29 +2573,35 @@ export interface TasksBoardUpdatedEvent {
   payload: TasksBoardUpdatedPayload;
 }
 /**
+ * One write's delta: the groups it changed, at the board state its change_seq names.
+ *
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "TasksBoardUpdatedPayload".
  */
 export interface TasksBoardUpdatedPayload {
   session_key: string;
-  board: TaskBoard;
   /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
+   * The board state this delta leaves.
    */
-  lineage: {
+  change_seq: number;
+  /**
+   * The groups the write touched, whole.
+   */
+  upserted_groups: TaskGroup[];
+  /**
+   * The ids the write removed from the board.
+   */
+  removed_groups: string[];
+  /**
+   * The pending dispatches; present only when the write changed them.
+   */
+  unassigned?: PendingDispatch[];
+  /**
+   * Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it.
+   */
+  lineage?: {
     [k: string]: string;
   };
-}
-/**
- * One host session's Task Board: its Task Groups and any dispatch still waiting for a place.
- *
- * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
- * via the `definition` "TaskBoard".
- */
-export interface TaskBoard {
-  version: number;
-  groups: TaskGroup[];
-  unassigned: PendingDispatch[];
 }
 /**
  * One matter a session is pushing, spanning any number of turns, with its Progress Steps in time order. summary says where the matter stands; any turn may rewrite it.
@@ -3753,6 +3759,17 @@ export interface MachineRow {
    * The agent entries on the machine that are switched off, by name: they still hold the machine for the add, so the card says so instead of counting them nowhere.
    */
   agents_off_here: string[];
+}
+/**
+ * One host session's Task Board: its Task Groups and any dispatch still waiting for a place.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TaskBoard".
+ */
+export interface TaskBoard {
+  version: number;
+  groups: TaskGroup[];
+  unassigned: PendingDispatch[];
 }
 /**
  * One Task Group on the Task Board page: where it came from, what it is, and what it needs. running_since_ms is the earliest start among its runs still running, on a card of any category; null when none runs or none that runs reports a start.
@@ -8837,6 +8854,10 @@ export interface TasksBoardParams {
 export interface TasksBoardResult {
   board: TaskBoard;
   /**
+   * The board state this answer describes; 0 when no board has been written.
+   */
+  change_seq: number;
+  /**
    * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
    */
   lineage: {
@@ -8880,11 +8901,27 @@ export interface TasksSetGroupStatusParams {
  * via the `definition` "TasksSetGroupStatusResult".
  */
 export interface TasksSetGroupStatusResult {
-  board: TaskBoard;
+  session_key: string;
   /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
+   * The board state this delta leaves.
    */
-  lineage: {
+  change_seq: number;
+  /**
+   * The groups the write touched, whole.
+   */
+  upserted_groups: TaskGroup[];
+  /**
+   * The ids the write removed from the board.
+   */
+  removed_groups: string[];
+  /**
+   * The pending dispatches; present only when the write changed them.
+   */
+  unassigned?: PendingDispatch[];
+  /**
+   * Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it.
+   */
+  lineage?: {
     [k: string]: string;
   };
 }
@@ -8903,11 +8940,27 @@ export interface TasksIgnoreQuestionParams {
  * via the `definition` "TasksIgnoreQuestionResult".
  */
 export interface TasksIgnoreQuestionResult {
-  board: TaskBoard;
+  session_key: string;
   /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
+   * The board state this delta leaves.
    */
-  lineage: {
+  change_seq: number;
+  /**
+   * The groups the write touched, whole.
+   */
+  upserted_groups: TaskGroup[];
+  /**
+   * The ids the write removed from the board.
+   */
+  removed_groups: string[];
+  /**
+   * The pending dispatches; present only when the write changed them.
+   */
+  unassigned?: PendingDispatch[];
+  /**
+   * Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it.
+   */
+  lineage?: {
     [k: string]: string;
   };
 }

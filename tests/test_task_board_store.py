@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import sqlite3
 
 import pytest
 from loguru import logger
 
+from raven.agent.task_board import store
 from raven.agent.task_board.board import (
     GROUP_SUMMARY_WORDS,
     TITLE_WORDS,
     Board,
     Dispatch,
+    GroupRevision,
     Pending,
     ProgressStep,
     TaskGroup,
@@ -28,7 +32,16 @@ from raven.agent.task_board.board import (
     set_group_status,
     word_count,
 )
-from raven.agent.task_board.store import BOARD_FILENAME, copy_board, load_board, reset_board, save_board
+from raven.agent.task_board.store import (
+    BOARD_DB_FILENAME,
+    LEGACY_BOARD_FILENAME,
+    WriteResult,
+    copy_board,
+    load_board,
+    load_board_with_seq,
+    reset_board,
+    save_board,
+)
 
 SPAWN = Dispatch("spawn:locate_login_bug", "Locate the blank-page bug")
 DAG = Dispatch("dag:20261029T100213Z-3eb3b470", "Review fixes")
@@ -69,6 +82,18 @@ def _one_group(status: str = "idle") -> Board:
         now_ms=5,
         mint=_counter(),
     )
+
+
+def _write_legacy(path, board):
+    (path / LEGACY_BOARD_FILENAME).write_text(
+        json.dumps(board_to_dict(board, revisions=True), ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+
+
+def _two_groups() -> Board:
+    first = _one_group().groups[0]
+    first.id = "g_a"
+    return Board([first, TaskGroup("g_b", "Fix bug B", "second", "idle", 1, 1)], [])
 
 
 def _words(n: int) -> str:
@@ -660,7 +685,7 @@ def test_save_round_trips_and_leaves_no_temporary_file(tmp_path):
 
     save_board(tmp_path, board)
 
-    assert sorted(p.name for p in tmp_path.iterdir()) == [BOARD_FILENAME]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [BOARD_DB_FILENAME]
     assert board_to_dict(load_board(tmp_path)) == board_to_dict(board)
 
 
@@ -669,7 +694,7 @@ def test_a_missing_file_loads_as_an_empty_board(tmp_path):
 
 
 def test_a_corrupt_file_loads_as_an_empty_board_and_says_so(tmp_path):
-    (tmp_path / BOARD_FILENAME).write_text("{not json", encoding="utf-8")
+    (tmp_path / LEGACY_BOARD_FILENAME).write_text("{not json", encoding="utf-8")
     warnings: list[str] = []
     sink = logger.add(lambda message: warnings.append(str(message)), level="WARNING")
     try:
@@ -678,7 +703,7 @@ def test_a_corrupt_file_loads_as_an_empty_board_and_says_so(tmp_path):
         logger.remove(sink)
 
     assert board.groups == [] and board.unassigned == []
-    assert any(BOARD_FILENAME in w and "set aside as" in w for w in warnings)
+    assert any(LEGACY_BOARD_FILENAME in w and "set aside as" in w for w in warnings)
 
 
 @pytest.mark.parametrize(
@@ -686,24 +711,24 @@ def test_a_corrupt_file_loads_as_an_empty_board_and_says_so(tmp_path):
 )
 def test_an_unreadable_board_is_set_aside_not_lost(tmp_path, text):
     """The next write would replace the only copy; set aside, it can still be read by hand."""
-    path = tmp_path / BOARD_FILENAME
+    path = tmp_path / LEGACY_BOARD_FILENAME
     path.write_bytes(text.encode("utf-8", "surrogateescape"))
 
     assert load_board(tmp_path).groups == []
     save_board(tmp_path, _one_group())
 
-    aside = list(tmp_path.glob(f"{BOARD_FILENAME}.unreadable-*"))
+    aside = list(tmp_path.glob(f"{LEGACY_BOARD_FILENAME}.unreadable-*"))
     assert [p.read_bytes() for p in aside] == [text.encode("utf-8", "surrogateescape")]
     assert load_board(tmp_path).groups[0].title == "Fix bug A"
 
 
 def test_a_board_that_cannot_be_opened_is_left_where_it_is(tmp_path):
     """Not a bad file but a bad read: there may be nothing wrong with it."""
-    (tmp_path / BOARD_FILENAME).mkdir()
+    (tmp_path / LEGACY_BOARD_FILENAME).mkdir()
 
     assert load_board(tmp_path).groups == []
-    assert (tmp_path / BOARD_FILENAME).is_dir()
-    assert list(tmp_path.glob(f"{BOARD_FILENAME}.unreadable-*")) == []
+    assert (tmp_path / LEGACY_BOARD_FILENAME).is_dir()
+    assert list(tmp_path.glob(f"{LEGACY_BOARD_FILENAME}.unreadable-*")) == []
 
 
 def test_reset_and_copy(tmp_path):
@@ -716,7 +741,7 @@ def test_reset_and_copy(tmp_path):
     reset_board(src)
     assert load_board(src).groups == []
     copy_board(tmp_path / "missing", tmp_path / "c")
-    assert not (tmp_path / "c" / BOARD_FILENAME).exists()
+    assert not (tmp_path / "c" / BOARD_DB_FILENAME).exists()
 
 
 def test_malformed_updates_are_refused_not_raised():
@@ -1095,3 +1120,310 @@ def test_a_moved_on_group_belongs_to_the_turn_while_the_board_holds_it():
     assert owning_groups(board, [], ["g_2"]) == ["g_2"]
     assert owning_groups(board, [], ["g_gone"]) == []
     assert owning_groups(board, [DAG.handle], ["g_1"]) == ["g_1", "g_2"], "the board's order, each once"
+
+
+def test_the_board_round_trips_through_sqlite(tmp_path):
+    board = _one_group(status="needs_you")
+    save_board(tmp_path, board)
+    assert (tmp_path / BOARD_DB_FILENAME).is_file()
+    assert not (tmp_path / LEGACY_BOARD_FILENAME).exists()
+    assert board_to_dict(load_board(tmp_path), revisions=True) == board_to_dict(board, revisions=True)
+    assert load_board_with_seq(tmp_path)[1] == 1
+
+
+def test_a_legacy_board_reads_and_starts_at_seq_zero(tmp_path):
+    board = _one_group(status="needs_you")
+    _write_legacy(tmp_path, board)
+    assert board_to_dict(load_board(tmp_path), revisions=True) == board_to_dict(board, revisions=True)
+    assert load_board_with_seq(tmp_path)[1] == 0
+    assert not (tmp_path / BOARD_DB_FILENAME).exists()
+
+
+def test_the_first_write_imports_the_legacy_board_and_bumps_once(tmp_path):
+    before = _one_group(status="needs_you")
+    _write_legacy(tmp_path, before)
+    gid = before.groups[0].id
+    after = copy.deepcopy(before)
+    after.groups[0].title = "Renamed"
+    after.groups[0].updated_at = 20
+    result = save_board(tmp_path, after, previous=before)
+    assert result == WriteResult(1, (gid,), (), False)
+    assert (tmp_path / LEGACY_BOARD_FILENAME).is_file()  # the snapshot stays
+    assert load_board(tmp_path).groups[0].title == "Renamed"
+    assert load_board_with_seq(tmp_path)[1] == 1
+
+
+def test_the_migration_write_does_not_resurrect_a_group_the_new_board_dropped(tmp_path):
+    legacy = _two_groups()
+    _write_legacy(tmp_path, legacy)
+    kept = Board([legacy.groups[1]], [])
+    result = save_board(tmp_path, kept, previous=legacy)
+    assert result.removed == ("g_a",)
+    assert [group.id for group in load_board(tmp_path).groups] == ["g_b"]
+
+
+def test_save_board_with_previous_rewrites_only_changed_groups(tmp_path):
+    two = _two_groups()  # helper: one board with g_a and g_b
+    save_board(tmp_path, two)
+    with sqlite3.connect(tmp_path / BOARD_DB_FILENAME) as conn:
+        conn.execute("UPDATE grp SET title = 'canary' WHERE id = 'g_a'")
+    after = copy.deepcopy(two)
+    after.groups[1].updated_at = 30
+    after.groups[1].steps.append(ProgressStep("s_new", "T2", None, "later", "more", [], []))
+    result = save_board(tmp_path, after, previous=two)
+    assert result.upserted == ("g_b",)
+    assert load_board(tmp_path).groups[0].title == "canary"  # untouched row survived
+    assert load_board(tmp_path).groups[1].steps[-1].id == "s_new"
+
+
+def test_a_restored_updated_at_does_not_hide_an_undo(tmp_path):
+    before = _one_group(status="needs_you")
+    save_board(tmp_path, before)  # first write; seq == 1
+    gid = before.groups[0].id
+    with sqlite3.connect(tmp_path / BOARD_DB_FILENAME) as conn:
+        conn.execute("UPDATE grp SET title = 'canary' WHERE id = ?", (gid,))
+    with_revision = copy.deepcopy(before)
+    with_revision.groups[0].revisions.append(GroupRevision("T1", {"title": "x"}, {"title": "y"}))
+    # `previous` is the board WITH the revision; `before` is the restored one. The two
+    # have the same updated_at and step ids, so only the revision count marks the change.
+    result = save_board(tmp_path, before, previous=with_revision)
+    assert result.upserted == (gid,)
+    assert load_board(tmp_path).groups[0].title == "Fix bug A"  # the canary was rewritten
+
+
+def test_reset_board_removes_the_database_and_sidecars(tmp_path):
+    save_board(tmp_path, _one_group())
+    reset_board(tmp_path)
+    assert not (tmp_path / BOARD_DB_FILENAME).exists()
+    assert not (tmp_path / f"{BOARD_DB_FILENAME}-wal").exists()
+    assert not (tmp_path / f"{BOARD_DB_FILENAME}-shm").exists()
+
+
+def test_copy_board_copies_a_database_that_is_open(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    save_board(src, _one_group())
+    conn = sqlite3.connect(src / BOARD_DB_FILENAME)  # a reader holding it open
+    try:
+        copy_board(src, dst)
+    finally:
+        conn.close()
+    assert board_to_dict(load_board(dst), revisions=True) == board_to_dict(load_board(src), revisions=True)
+
+
+def test_a_reader_never_creates_the_database(tmp_path):
+    assert store.load_board(tmp_path).groups == []
+    assert not (tmp_path / BOARD_DB_FILENAME).exists()
+
+
+def test_a_read_holds_one_snapshot_while_a_write_lands(tmp_path, monkeypatch):
+    board = _one_group(status="needs_you")
+    save_board(tmp_path, board)
+    fired = {"done": False}
+    real_connect = store._connect_ro
+
+    class Hooked:
+        """A read connection that lands one committed write mid-read."""
+
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, sql, *args, **kwargs):
+            cursor = self.connection.execute(sql, *args, **kwargs)
+            if not fired["done"] and sql.startswith("SELECT k, v FROM meta"):
+                fired["done"] = True
+                save_board(tmp_path, Board([], []))
+            return cursor
+
+        def close(self):
+            self.connection.close()
+
+    monkeypatch.setattr(store, "_connect_ro", lambda path: Hooked(real_connect(path)))
+
+    loaded, change_seq = load_board_with_seq(tmp_path)
+
+    assert fired["done"]
+    assert board_to_dict(loaded, revisions=True) == board_to_dict(board, revisions=True)
+    assert change_seq == 1, "the seq belongs to the snapshot the rows came from"
+
+
+def test_ignore_question_rows_match_the_pure_function(tmp_path):
+    board = _one_group(status="needs_you")
+    save_board(tmp_path, board)
+    gid, sid = board.groups[0].id, board.groups[0].steps[0].id
+    expected = ignore_question(copy.deepcopy(board), gid, sid, "Which fix should I apply?", now_ms=99)
+    result = store.ignore_question(tmp_path, gid, sid, "Which fix should I apply?", now_ms=99)
+    assert result.upserted == (gid,)
+    assert board_to_dict(load_board(tmp_path)) == board_to_dict(expected)
+
+
+def test_ignoring_the_last_question_puts_the_group_idle(tmp_path):
+    board = _one_group(status="needs_you")
+    save_board(tmp_path, board)
+    gid, sid = board.groups[0].id, board.groups[0].steps[0].id
+    expected = ignore_question(copy.deepcopy(board), gid, sid, ASKED[0], now_ms=10)
+    expected = ignore_question(expected, gid, sid, ASKED[1], now_ms=11)
+
+    store.ignore_question(tmp_path, gid, sid, ASKED[0], now_ms=10)
+    result = store.ignore_question(tmp_path, gid, sid, ASKED[1], now_ms=11)
+
+    assert result.upserted == (gid,)
+    assert board_to_dict(load_board(tmp_path)) == board_to_dict(expected)
+    group = load_board(tmp_path).groups[0]
+    assert (group.status, group.steps[0].questions, group.updated_at) == ("idle", [], 11)
+
+
+def test_set_group_status_rows_match_the_pure_function(tmp_path):
+    board = _one_group()
+    save_board(tmp_path, board)
+    gid = board.groups[0].id
+    expected = set_group_status(copy.deepcopy(board), gid, "completed", now_ms=9)
+
+    result = store.set_group_status(tmp_path, gid, "completed", now_ms=9)
+
+    assert result.upserted == (gid,)
+    assert board_to_dict(load_board(tmp_path)) == board_to_dict(expected)
+
+
+def test_set_group_status_refuses_a_status_the_reader_never_sets(tmp_path):
+    board = _one_group()
+    save_board(tmp_path, board)
+    gid = board.groups[0].id
+
+    with pytest.raises(ValueError):
+        store.set_group_status(tmp_path, gid, "running", now_ms=9)
+
+    assert load_board_with_seq(tmp_path)[1] == 1
+    assert load_board(tmp_path).groups[0].status == "idle"
+
+
+def test_an_unknown_group_or_step_raises_key_error(tmp_path):
+    board = _one_group(status="needs_you")
+    save_board(tmp_path, board)
+    gid, sid = board.groups[0].id, board.groups[0].steps[0].id
+    before = board_to_dict(load_board(tmp_path))
+
+    with pytest.raises(KeyError):
+        store.ignore_question(tmp_path, "g_x", sid, ASKED[0], now_ms=9)
+    with pytest.raises(KeyError):
+        store.ignore_question(tmp_path, gid, "s_x", ASKED[0], now_ms=9)
+    with pytest.raises(KeyError):
+        store.set_group_status(tmp_path, "g_x", "completed", now_ms=9)
+
+    assert board_to_dict(load_board(tmp_path)) == before
+    assert load_board_with_seq(tmp_path)[1] == 1
+
+
+def test_a_no_op_ignore_keeps_the_change_seq(tmp_path):
+    board = _one_group(status="needs_you")
+    save_board(tmp_path, board)
+    gid, sid = board.groups[0].id, board.groups[0].steps[0].id
+
+    result = store.ignore_question(tmp_path, gid, sid, "Gone already?", now_ms=9)
+
+    assert result == WriteResult(1, (), (), False)
+    loaded, change_seq = load_board_with_seq(tmp_path)
+    assert change_seq == 1
+    assert board_to_dict(loaded) == board_to_dict(board)
+
+
+def test_a_no_op_ignore_imports_a_legacy_board_without_a_bump(tmp_path):
+    board = _one_group(status="needs_you")
+    _write_legacy(tmp_path, board)
+    gid, sid = board.groups[0].id, board.groups[0].steps[0].id
+
+    result = store.ignore_question(tmp_path, gid, sid, "Gone already?", now_ms=9)
+
+    assert result == WriteResult(0, (), (), False)
+    assert (tmp_path / BOARD_DB_FILENAME).is_file()
+    assert load_board_with_seq(tmp_path) == (board, 0)
+
+
+def test_load_group_reads_one_group(tmp_path):
+    board = _two_groups()
+    save_board(tmp_path, board)
+
+    assert store.load_group(tmp_path, "g_a") == load_board(tmp_path).groups[0]
+    assert store.load_group(tmp_path, "g_b") == load_board(tmp_path).groups[1]
+    assert store.load_group(tmp_path, "g_x") is None
+
+
+def test_scan_board_matches_a_whole_load(tmp_path):
+    board = _one_group(status="needs_you")
+    save_board(tmp_path, board)
+    summary = store.scan_board(tmp_path)
+    assert [(g.id, g.title, g.status, g.events) for g in summary.groups] == [
+        (g.id, g.title, g.status, len(g.steps)) for g in board.groups
+    ]
+    assert [(g.summary, g.created_at, g.updated_at) for g in summary.groups] == [
+        (g.summary, g.created_at, g.updated_at) for g in board.groups
+    ]
+    assert {link for g in summary.groups for link in g.links} == {
+        (t.kind, t.id) for g in board.groups for s in g.steps for t in s.tasks
+    }
+    assert summary.dag_runs == tuple(
+        sorted({t.id for g in board.groups for s in g.steps for t in s.tasks if t.kind == "dag"})
+    )
+
+
+def test_scan_board_holds_one_snapshot_while_a_write_lands(tmp_path, monkeypatch):
+    board = _two_groups()
+    save_board(tmp_path, board)
+    fired = {"done": False}
+    real_connect = store._connect_ro
+
+    class Hooked:
+        """A read connection that lands one committed write mid-scan."""
+
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, sql, *args, **kwargs):
+            cursor = self.connection.execute(sql, *args, **kwargs)
+            if not fired["done"] and sql.startswith("SELECT id, title, summary, status"):
+                fired["done"] = True
+                save_board(tmp_path, Board([], []))
+            return cursor
+
+        def close(self):
+            self.connection.close()
+
+    monkeypatch.setattr(store, "_connect_ro", lambda path: Hooked(real_connect(path)))
+
+    summary = store.scan_board(tmp_path)
+
+    assert fired["done"]
+    assert [(g.id, g.events, g.links) for g in summary.groups] == [
+        (g.id, len(g.steps), tuple((t.kind, t.id) for s in g.steps for t in s.tasks)) for g in board.groups
+    ]
+
+
+def test_scan_board_reads_a_legacy_session(tmp_path):
+    board = _two_matters()
+    legacy, database = tmp_path / "legacy", tmp_path / "database"
+    legacy.mkdir()
+    database.mkdir()
+    _write_legacy(legacy, board)
+    save_board(database, board)
+
+    assert store.scan_board(legacy) == store.scan_board(database)
+    assert store.scan_board(legacy).dag_runs == (DAG.handle[4:],)
+    assert not (legacy / BOARD_DB_FILENAME).exists()
+
+
+def test_reader_verbs_never_create_the_database(tmp_path):
+    assert store.scan_board(tmp_path) is None
+    assert store.load_group(tmp_path, "g_1") is None
+    assert store.board_stamp(tmp_path) == ("none", 0)
+    assert not (tmp_path / BOARD_DB_FILENAME).exists()
+
+
+def test_board_stamp_reads_the_database_seq_or_the_legacy_mtime(tmp_path):
+    board = _one_group()
+    _write_legacy(tmp_path, board)
+    mtime = (tmp_path / LEGACY_BOARD_FILENAME).stat().st_mtime_ns
+
+    assert store.board_stamp(tmp_path) == ("json", mtime)
+
+    save_board(tmp_path, board)
+
+    assert store.board_stamp(tmp_path) == ("db", 1)

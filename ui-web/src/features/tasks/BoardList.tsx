@@ -114,20 +114,39 @@ function Chip({ linked, openTask }: { linked: LinkedRow; openTask: OpenTask }): 
   )
 }
 
+/* A refused write re-reads the board. That read is dropped when a pushed delta
+   raised `maxSeenSeq` while it was out (`refreshBoard` answers false), which
+   would leave the optimistic guess on screen for good -- so ask again, bounded. */
+async function rereadAfterRefusal(): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await store.refreshBoard()) break
+  }
+}
+
+/* The card's two writes: drawn on the click frame, confirmed by the delta the
+   write answers with, and re-read from the server when the write is refused. */
 async function setStatus(group: TaskGroup, status: 'completed' | 'idle'): Promise<void> {
   const src = store.source()
   const key = sessionCurrent()
   if (!src?.setGroupStatus || !key) return
-  const got = await src.setGroupStatus(key, group.id, status)
-  store.onBoardUpdated({ session_key: key, board: got.board, lineage: got.lineage })
+  store.applyStatusLocally(group.id, status, Date.now())
+  try {
+    store.onBoardUpdated(await src.setGroupStatus(key, group.id, status))
+  } catch {
+    await rereadAfterRefusal()
+  }
 }
 
 async function setAside(group: TaskGroup, step: ProgressStep, question: string): Promise<void> {
   const src = store.source()
   const key = sessionCurrent()
   if (!src?.ignoreQuestion || !key) return
-  const got = await src.ignoreQuestion(key, group.id, step.id, question)
-  store.onBoardUpdated({ session_key: key, board: got.board, lineage: got.lineage })
+  store.applyIgnoreLocally(group.id, step.id, question, Date.now())
+  try {
+    store.onBoardUpdated(await src.ignoreQuestion(key, group.id, step.id, question))
+  } catch {
+    await rereadAfterRefusal()
+  }
 }
 
 /* What a thread's controls do. The sidebar's act on the conversation on
