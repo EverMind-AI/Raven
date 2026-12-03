@@ -30,7 +30,7 @@ BARE_MODEL = {
     "zai": "glm-4.6",
     "dashscope": "qwen-plus",
     "moonshot": "kimi-k2",
-    "nvidia_nim": "nemotron-3-super-120b-a12b",
+    "nvidia_nim": "nemotron-3.5-super-vl-120b-a12b",
     "minimax": "minimax-m1",
     "minimax_cn_api": "MiniMax-M3",
     "minimax_global": "MiniMax-M2",
@@ -41,18 +41,18 @@ BARE_MODEL = {
     "groq": "openai/gpt-oss-120b",
     "xai": "grok-4.6",
     "mistral": "mistral-large-latest",
-    "together_ai": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-    "fireworks_ai": "accounts/fireworks/models/kimi-k2-instruct",
+    "together_ai": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "fireworks_ai": "accounts/fireworks/models/kimi-k3p1-pro",
     "perplexity": "sonar-pro",
     "cerebras": "gpt-oss-120b",
     "huggingface": "deepseek-ai/DeepSeek-V4-Pro",
     "poe": "anthropic/claude-opus-4.8",
-    "xiaomi_mimo": "mimo-v2.5",
+    "xiaomi_mimo": "mimo-v2.6-flash",
     "baichuan": "Baichuan4-Turbo",
     "baidu_cloud": "ernie-5.1",
     "stepfun": "step-3.7-flash",
-    "longcat": "longcat-2.0",
-    "modelscope": "Qwen/Qwen3-235B-A22B-Instruct-2507",
+    "longcat": "longcat-2.5",
+    "modelscope": "Qwen/Qwen3.5-397B-A17B",
     "qiniu": "deepseek-v3",
     "ai302": "gpt-5.5",
     "dmxapi": "claude-opus-4.8",
@@ -93,7 +93,7 @@ QUALIFIED_RESOLUTION = {
     "zai": "zai/glm-4.6",
     "dashscope": "dashscope/qwen-plus",
     "moonshot": "moonshot/kimi-k2",
-    "nvidia_nim": "nvidia_nim/nemotron-3-super-120b-a12b",
+    "nvidia_nim": "nvidia_nim/nemotron-3.5-super-vl-120b-a12b",
     "minimax": "minimax/minimax-m1",
     "minimax_cn_api": "minimax/MiniMax-M3",
     # MiniMax Global/CN speak Anthropic's API, so the route is the driver's.
@@ -107,21 +107,21 @@ QUALIFIED_RESOLUTION = {
     "mistral": "mistral/mistral-large-latest",
     # LiteLLM routes these two on the underscored name, which is not the
     # hyphenated spelling a picker offers -- both reach the same section.
-    "together_ai": "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo",
-    "fireworks_ai": "fireworks_ai/accounts/fireworks/models/kimi-k2-instruct",
+    "together_ai": "together_ai/deepseek-ai/DeepSeek-V4.1-Flash",
+    "fireworks_ai": "fireworks_ai/accounts/fireworks/models/kimi-k3p1-pro",
     "perplexity": "perplexity/sonar-pro",
     "cerebras": "cerebras/gpt-oss-120b",
     "huggingface": "huggingface/deepseek-ai/DeepSeek-V4-Pro",
     "poe": "poe/anthropic/claude-opus-4.8",
-    "xiaomi_mimo": "xiaomi_mimo/mimo-v2.5",
+    "xiaomi_mimo": "xiaomi_mimo/mimo-v2.6-flash",
     # The six CN vendors LiteLLM has no driver for speak OpenAI's API, so the
     # route is that driver's and the address in config is what distinguishes
     # them -- the same shape SiliconFlow and AiHubMix resolve to above.
     "baichuan": "openai/Baichuan4-Turbo",
     "baidu_cloud": "openai/ernie-5.1",
     "stepfun": "openai/step-3.7-flash",
-    "longcat": "openai/longcat-2.0",
-    "modelscope": "openai/Qwen/Qwen3-235B-A22B-Instruct-2507",
+    "longcat": "openai/longcat-2.5",
+    "modelscope": "openai/Qwen/Qwen3.5-397B-A17B",
     "qiniu": "openai/deepseek-v3",
     # Fourteen resale gateways, all reached through OpenAI's driver: the route
     # is that driver's and the address in config is what tells them apart. The
@@ -174,7 +174,7 @@ BARE_RESOLUTION = {
     "zai": "zai/glm-4.6",
     "dashscope": "dashscope/qwen-plus",
     "moonshot": "moonshot/kimi-k2",
-    "nvidia_nim": "nvidia_nim/nemotron-3-super-120b-a12b",
+    "nvidia_nim": "nvidia_nim/nemotron-3.5-super-vl-120b-a12b",
     "minimax": "minimax/minimax-m1",
     "minimax_cn_api": "minimax/MiniMax-M3",
     "minimax_global": "minimax/MiniMax-M2",
@@ -189,8 +189,8 @@ BARE_RESOLUTION = {
     # so a bare id has a head that claims nobody and is sent as written. That
     # is the safe outcome: prefixing it would hand the call to whichever vendor
     # the path happens to name.
-    "together_ai": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-    "fireworks_ai": "accounts/fireworks/models/kimi-k2-instruct",
+    "together_ai": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "fireworks_ai": "accounts/fireworks/models/kimi-k3p1-pro",
     "perplexity": "perplexity/sonar-pro",
     # Like Groq's entry above: the id names OpenAI's open-weights model and
     # nothing in it names Cerebras, so a bare spelling routes by that keyword.
@@ -201,15 +201,15 @@ BARE_RESOLUTION = {
     # names Anthropic, and only the gateway rule keeps a Poe subscription from
     # being billed as a call to Anthropic with Anthropic's key.
     "poe": "poe/anthropic/claude-opus-4.8",
-    "xiaomi_mimo": "xiaomi_mimo/mimo-v2.5",
+    "xiaomi_mimo": "xiaomi_mimo/mimo-v2.6-flash",
     "baichuan": "openai/Baichuan4-Turbo",
     "baidu_cloud": "openai/ernie-5.1",
     # No keyword of StepFun's appears in its own model ids, so a bare one names
     # nobody and is sent unprefixed rather than claimed by a vendor it does not
     # belong to -- the same outcome as Together's and Hugging Face's above.
     "stepfun": "step-3.7-flash",
-    "longcat": "openai/longcat-2.0",
-    "modelscope": "openai/Qwen/Qwen3-235B-A22B-Instruct-2507",
+    "longcat": "openai/longcat-2.5",
+    "modelscope": "openai/Qwen/Qwen3.5-397B-A17B",
     "qiniu": "openai/deepseek-v3",
     # A gateway prefixes a bare id with its own route, so these answer the
     # same either way -- which is the protection: the id names Anthropic or

@@ -84,6 +84,44 @@ def test_coverage_floor_rejects_a_catalogue_missing_prices_or_tags() -> None:
     assert "capabilities" in (refresh.catalogue_coverage_error([{**row, "capabilities": None} for row in good]) or "")
 
 
+def _coverage_rows(*, priced: int, tagged: int, total: int = 100) -> list[dict]:
+    """``total`` rows, the first ``priced``/``tagged`` of which carry each field."""
+    return [
+        {
+            "id": f"m{i}",
+            "pricing": {"input": {}} if i < priced else None,
+            "capabilities": ["reasoning"] if i < tagged else None,
+        }
+        for i in range(total)
+    ]
+
+
+def test_the_priced_floor_rejects_a_catalogue_just_below_it() -> None:
+    """79% priced is refused, not only a catalogue with no prices at all.
+
+    Without this, the floor could be lowered to any value and the suite stays
+    green until a refresh ships rows a picker cannot price.
+    """
+    error = refresh.catalogue_coverage_error(_coverage_rows(priced=79, tagged=100))
+    assert error is not None
+    assert "pricing" in error
+
+
+def test_the_priced_floor_accepts_a_catalogue_just_above_it() -> None:
+    assert refresh.catalogue_coverage_error(_coverage_rows(priced=81, tagged=100)) is None
+
+
+def test_the_tagged_floor_rejects_a_catalogue_just_below_it() -> None:
+    """49% tagged is refused, not only a catalogue with no tags at all."""
+    error = refresh.catalogue_coverage_error(_coverage_rows(priced=100, tagged=49))
+    assert error is not None
+    assert "capabilities" in error
+
+
+def test_the_tagged_floor_accepts_a_catalogue_just_above_it() -> None:
+    assert refresh.catalogue_coverage_error(_coverage_rows(priced=100, tagged=51)) is None
+
+
 def test_main_refuses_to_write_a_catalogue_without_prices(monkeypatch, capsys) -> None:
     """Zero priced rows must abort before any file is touched."""
     providers = {
@@ -121,3 +159,27 @@ def test_the_shipped_catalogue_clears_the_coverage_floor() -> None:
     """
     models = json.loads(refresh.MODELS.read_text(encoding="utf-8"))["models"]
     assert refresh.catalogue_coverage_error(models) is None
+
+
+def test_source_provenance_hashes_api_json_content_not_the_repo_commit() -> None:
+    """``api.json`` is not the file the commit describes, so it is not what ``sha`` records.
+
+    The commit names the tree the rendering came from; two renderings of that
+    tree can differ, so recording it leaves a reader unable to say which
+    catalogue these rows are. The content hash answers that, and ``sha_kind``
+    keeps it from being mistaken for a commit.
+    """
+    payload = b'{"anthropic":{"models":{"claude-opus-5-5":{}}}}'
+    source = refresh.source_provenance(ref="api.json", commit_sha="0" * 40, payload=payload)
+
+    assert source["ref"] == "api.json"
+    assert source["sha"] == "5e30045275faf18b46ed0b712588369da0eb66589f5b360e43f7c2bbeddd626f"
+    assert len(source["sha"]) == 64
+    assert source["sha_kind"] == "content"
+    assert source["sha"] != "0" * 40
+
+
+def test_source_provenance_keeps_the_commit_for_a_git_ref() -> None:
+    source = refresh.source_provenance(ref=refresh.REF, commit_sha="a" * 40)
+
+    assert source == {"repo": refresh.REPO, "ref": refresh.REF, "sha": "a" * 40, "sha_kind": "commit"}

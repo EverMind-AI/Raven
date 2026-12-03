@@ -52,6 +52,7 @@ is gone; edit ``curated`` in place instead.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import subprocess
@@ -611,15 +612,32 @@ def catalogue_coverage_error(models: list[dict[str, Any]]) -> str | None:
     return None
 
 
+def source_provenance(*, ref: str, commit_sha: str, payload: bytes | None = None) -> dict[str, Any]:
+    """The revision the catalogue was built from.
+
+    ``ref`` names either a git ref, whose commit identifies every file under it,
+    or the rendered ``api.json``, which that commit does not describe: it names
+    the tree the file was rendered from, not the rendering whose rows these are.
+    So a file records the SHA-256 of its own bytes under ``sha``, and
+    ``sha_kind`` says whether ``sha`` is a ``commit`` or ``content`` -- a reader
+    that only knows the old form still finds a 40-character commit and no kind.
+    """
+    if payload is not None:
+        return {"repo": REPO, "ref": ref, "sha": hashlib.sha256(payload).hexdigest(), "sha_kind": "content"}
+    return {"repo": REPO, "ref": ref, "sha": commit_sha, "sha_kind": "commit"}
+
+
 def main() -> int:
     print(f"resolving {REPO}@{REF} ...")
     sha = resolve_sha()
     print(f"fetching {TARBALL} ({sha[:12]}) ...")
     providers, canonical = read_catalogue(_fetch(TARBALL))
     ref = REF
+    rendered: bytes | None = None
     if uses_schema_two(providers):
         print(f"  {REF} uses catalogue schema 2; fetching {API_JSON} ...")
-        providers, canonical = read_api_json(_fetch(API_JSON))
+        rendered = _fetch(API_JSON)
+        providers, canonical = read_api_json(rendered)
         ref = "api.json"
     print(f"  catalogue: {len(providers)} providers, {len(canonical)} shared model definitions")
 
@@ -632,14 +650,15 @@ def main() -> int:
         return 1
     provider_rows = build_providers(providers, wanted=wanted)
 
-    source = {"repo": REPO, "ref": ref, "sha": sha}
+    source = source_provenance(ref=ref, commit_sha=sha, payload=rendered)
+    version = source["sha"]
     sizes = {
-        MODELS: _write(MODELS, {"_source": source, "version": sha, "models": models}),
+        MODELS: _write(MODELS, {"_source": source, "version": version, "models": models}),
         PROVIDER_MODELS: _write(
             PROVIDER_MODELS,
-            {"_source": source, "version": sha, "curated": curated, "overrides": rows},
+            {"_source": source, "version": version, "curated": curated, "overrides": rows},
         ),
-        PROVIDERS_FILE: _write(PROVIDERS_FILE, {"_source": source, "version": sha, "providers": provider_rows}),
+        PROVIDERS_FILE: _write(PROVIDERS_FILE, {"_source": source, "version": version, "providers": provider_rows}),
     }
 
     served = {row["providerId"] for row in rows}

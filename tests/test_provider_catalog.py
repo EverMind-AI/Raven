@@ -472,9 +472,12 @@ def test_the_registry_labels_every_provider_it_labelled_before() -> None:
 def test_the_registry_records_where_it_came_from() -> None:
     """Provenance a reader can act on, not a date they have to trust.
 
-    The catalogue is refreshed from someone else's repository; without the commit
-    it was built at, "the registry is stale" is unanswerable and a regenerated
-    file is unreviewable.
+    The catalogue is refreshed from someone else's repository; without the
+    revision it was built at, "the registry is stale" is unanswerable and a
+    regenerated file is unreviewable. That revision is the commit when the rows
+    came from the repository tree, and the SHA-256 of the rendered ``api.json``
+    when they came from that file -- ``sha_kind`` says which, and a file written
+    before the kind was recorded is a commit.
     """
     import json
 
@@ -484,7 +487,9 @@ def test_the_registry_records_where_it_came_from() -> None:
         source = json.loads(path.read_text(encoding="utf-8")).get("_source")
         assert source, f"{path.name} has no _source; regenerate with scripts/refresh_provider_registry.py"
         assert source.keys() >= {"repo", "ref", "sha"}, source
-        assert len(source["sha"]) == 40, source["sha"]
+        kind = source.get("sha_kind", "commit")
+        assert kind in {"commit", "content"}, source
+        assert len(source["sha"]) == (64 if kind == "content" else 40), source["sha"]
 
 
 def test_the_registry_carries_no_context_window_anywhere() -> None:
