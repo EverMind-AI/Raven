@@ -770,6 +770,7 @@ async def test_the_socket_is_bound_in_the_folder_the_descriptor_names(monkeypatc
             await endpoints.open("node", "server", cfg)
     finally:
         await endpoints.aclose()
+    assert moved.is_dir()
     assert landed["checked"] == [endpoints._socket_name("node", "server")]
     assert landed["replaced"] == []
 
@@ -845,7 +846,9 @@ def test_the_socket_mode_is_set_in_the_folder_the_descriptor_names(tmp_path):
 
     The two name different files on purpose: the descriptor names the folder
     the socket lives in, the name names a file in another folder, and only one
-    of them may be touched.
+    of them may be touched. The bind path cannot tell the two apart -- it
+    compares the very same two files to check the socket landed inside -- so
+    the difference has to be made here.
     """
     held = tmp_path / "held"
     held.mkdir()
