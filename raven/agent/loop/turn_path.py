@@ -2344,14 +2344,13 @@ class TurnPathMixin:
                 if gate is not None:
                     await gate.finish()
                 response.content = cut_reasoning_head(response.content)
-            if response.tool_calls:
+            if response.tool_calls and draft is None and silence_gate is not None:
                 # A preamble beside tool calls is not the answer a hook holds back
                 # as final, nor a reply a marker could be, and holding it would
-                # park it for the whole tool run.
-                if draft is not None:
-                    await draft.release()
-                if silence_gate is not None:
-                    await silence_gate.release()
+                # park it for the whole tool run. A held draft waits only for the
+                # hooks that read the calls before they run (released there): one
+                # of them can still end the turn on a reply in the preamble's place.
+                await silence_gate.release()
             _log_what_the_model_said(response)
             # TokenWise after-hook: strategies observe the response for
             # usage tracking, budget enforcement, etc. Errors are swallowed.
@@ -2498,6 +2497,8 @@ class TurnPathMixin:
                     hook_ctx.response = response
                     decision = await self.hooks.before_execute_tools(hook_ctx)
                     if _hook_rollback(decision):
+                        if draft is not None:
+                            draft.discard()
                         continue
                     _land_hook_note(decision)
                     if decision.short_circuit_result is not None:
@@ -2505,9 +2506,26 @@ class TurnPathMixin:
                         # an assistant message whose tool_calls never executed
                         # leaves dangling calls that strict providers reject.
                         final_content = str(decision.short_circuit_result)
+                        replacement = decision.short_circuit_result
+                        if draft is not None:
+                            # The preamble was held, so the reader is given the reply
+                            # the turn keeps in its place, as the record is.
+                            if isinstance(replacement, str):
+                                draft.restate(replacement, as_written=True)
+                            await draft.release()
+                            if silence_gate is not None:
+                                await silence_gate.release()
+                        elif isinstance(replacement, str) and downstream is not None:
+                            # Nothing held it: the preamble has streamed, and a streamed
+                            # turn sends no closing text, so the reply follows it.
+                            await downstream(("\n\n" if (said_beside or "").strip() else "") + replacement)
                         messages = self.context.add_assistant_message(messages, final_content)
                         _stamp_context_used(messages, response, measured_parts)
                         break
+                if draft is not None:
+                    await draft.release()
+                    if silence_gate is not None:
+                        await silence_gate.release()
                 # Blocking a call is handled where the call is: the
                 # branch below refuses it and cancels the siblings the
                 # model wrote beside it. The only answer that has to
@@ -2978,6 +2996,11 @@ class TurnPathMixin:
                     _land_hook_note(decision)
                     if decision.short_circuit_result is not None:
                         final_content = str(decision.short_circuit_result)
+                        # The step's words went out before its calls ran, and a streamed
+                        # turn sends no closing text: the reply that ends the turn follows
+                        # them for the reader, as it follows them in the record.
+                        if isinstance(decision.short_circuit_result, str) and downstream is not None:
+                            await downstream(("\n\n" if (said_beside or "").strip() else "") + final_content)
                         messages = self.context.add_assistant_message(messages, final_content)
                         break
                 prev_had_tool_calls = True
@@ -3412,7 +3435,7 @@ class TurnPathMixin:
                         # A reply a hook replaced reaches the reader as replaced: a streamed
                         # turn sends no closing text, so what is held is all the reader gets.
                         if isinstance(decision.short_circuit_result, str):
-                            draft.restate(decision.short_circuit_result)
+                            draft.restate(decision.short_circuit_result, as_written=True)
                         await draft.release()
                     await _settle_silence(silence_gate, silent=ends_silent, dropped_marker=dropped_marker)
                     _land_hook_note(decision)

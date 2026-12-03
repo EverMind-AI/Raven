@@ -1817,6 +1817,170 @@ async def test_a_reply_a_hook_replaced_reaches_the_reader_as_replaced(workspace,
     assert "".join(sink.text) == "the **answer**"
 
 
+class _ReplacesWithLowerHead(_HoldsDrafts):
+    """Ends the turn on a reply whose first sentence the continuation cut would take for a fragment."""
+
+    async def after_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        return HookDecision(short_circuit_result="and so it ends. The replaced answer.")
+
+
+@pytest.mark.asyncio
+async def test_a_reply_a_hook_replaced_after_a_cut_thought_reaches_the_reader_whole(workspace, monkeypatch):
+    """The step after a thought cut at the ceiling holds its draft with the head cut armed, because the
+    model continues mid-sentence. A hook's own reply is not that continuation: it reaches the reader
+    whole, as the turn files it."""
+    cut = _Stream(
+        [_thought_chunk("weighing the two sources"), _chunk(finish_reason="length")], received_finish_reason="length"
+    )
+    calls = _served(monkeypatch, [cut, _finished_stream("the answer")])
+    _recorded_sleeps(monkeypatch)
+    sink = _Sink()
+
+    final, _used, messages, _outcome = await _litellm_agent(
+        workspace, hooks=[_ReplacesWithLowerHead()]
+    )._run_agent_loop(_seed(), on_token_delta=sink.delta)
+
+    assert len(calls) == 2, "the cut thought was never continued, so no head cut was armed"
+    assert final == "and so it ends. The replaced answer." == messages[-1]["content"]
+    assert "".join(sink.text) == final
+
+
+def _call_chunk(name: str = "web_search", arguments: str = '{"query": "q"}'):
+    function = SimpleNamespace(name=name, arguments=arguments)
+    call = SimpleNamespace(index=0, id="c1", type="function", function=function)
+    delta = SimpleNamespace(content=None, tool_calls=[call], reasoning_content=None)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=None)], usage=None)
+
+
+def _said_then_called(words: str = "Let me ask you first.") -> _Stream:
+    """A streamed step that says something, then calls a tool."""
+    return _Stream(
+        [_chunk(words), _call_chunk(), _chunk(finish_reason="tool_calls")], received_finish_reason="tool_calls"
+    )
+
+
+_HANDOFF = "Which period do you mean?"
+
+
+class _HandsBackBeforeTools(_HoldsDrafts):
+    """Ends the turn on a reply of its own instead of running the step's calls."""
+
+    async def before_execute_tools(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        return HookDecision(short_circuit_result=_HANDOFF)
+
+
+class _HandsBackAfterTools(_HoldsDrafts):
+    """Ends the turn on a reply of its own once the step's calls have run."""
+
+    async def after_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        if ctx.response is not None and ctx.response.tool_calls:
+            return HookDecision(short_circuit_result=_HANDOFF)
+        return HookDecision()
+
+
+class _HandsBackWithoutHolding(AgentHook):
+    """Replaces a step before its calls run, without declaring it may send one back."""
+
+    @property
+    def name(self) -> str:
+        return "handing_back_probe"
+
+    async def before_execute_tools(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        return HookDecision(short_circuit_result=_HANDOFF)
+
+
+@pytest.mark.asyncio
+async def test_a_step_a_hook_replaced_before_its_calls_reaches_the_reader_as_replaced(workspace, monkeypatch):
+    """The words beside a call are held until the hooks have read the call, so a hook that ends the
+    turn there replaces them for the reader as it does for the turn's record."""
+    _served(monkeypatch, [_said_then_called()])
+    _recorded_sleeps(monkeypatch)
+    agent = _litellm_agent(workspace, hooks=[_HandsBackBeforeTools()])
+    search = _Search()
+    agent.tools.register(search)
+    sink = _Sink()
+
+    final, _used, messages, _outcome = await agent._run_agent_loop(_seed(), on_token_delta=sink.delta)
+
+    assert search.queries == [], "the replaced step's call ran"
+    assert final == _HANDOFF == messages[-1]["content"]
+    assert "".join(sink.text) == _HANDOFF
+
+
+@pytest.mark.asyncio
+async def test_a_step_a_hook_replaced_after_its_calls_reaches_the_reader_after_its_words(workspace, monkeypatch):
+    """Once the calls have run, the words beside them are the reader's and the record's both, so the
+    hook's reply follows them as a reply of its own."""
+    _served(monkeypatch, [_said_then_called()])
+    _recorded_sleeps(monkeypatch)
+    agent = _litellm_agent(workspace, hooks=[_HandsBackAfterTools()])
+    search = _Search()
+    agent.tools.register(search)
+    sink = _Sink()
+
+    final, _used, messages, _outcome = await agent._run_agent_loop(_seed(), on_token_delta=sink.delta)
+
+    assert search.queries == ["q"]
+    assert final == _HANDOFF == messages[-1]["content"]
+    assert "".join(sink.text) == "Let me ask you first.\n\n" + _HANDOFF
+
+
+@pytest.mark.asyncio
+async def test_a_step_replaced_by_a_hook_that_holds_nothing_still_reaches_the_reader(workspace, monkeypatch):
+    """With no hook declaring it may send a step back, the words beside a call are not held and have
+    already streamed; the reply that replaced the step follows them rather than going missing."""
+    _served(monkeypatch, [_said_then_called()])
+    _recorded_sleeps(monkeypatch)
+    agent = _litellm_agent(workspace, hooks=[_HandsBackWithoutHolding()])
+    agent.tools.register(_Search())
+    sink = _Sink()
+
+    final, _used, _messages, _outcome = await agent._run_agent_loop(_seed(), on_token_delta=sink.delta)
+
+    assert final == _HANDOFF
+    assert "".join(sink.text) == "Let me ask you first.\n\n" + _HANDOFF
+
+
+class _RollsBackTheFirstCall(_HoldsDrafts):
+    """Sends the first step that calls a tool back before its call runs."""
+
+    def __init__(self) -> None:
+        self.sent_back = False
+
+    async def before_execute_tools(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        if self.sent_back:
+            return HookDecision()
+        self.sent_back = True
+        return HookDecision(rollback=True)
+
+
+@pytest.mark.asyncio
+async def test_a_step_a_hook_sent_back_before_its_calls_takes_its_held_words_with_it(workspace, monkeypatch):
+    """The words of a step a hook sends back before its calls run are held until the hook has read
+    them, so they go with the step: the reader ends with the reply the turn keeps, here not even the
+    held start of the cut answer that step continued."""
+    _served(monkeypatch, [_DyingStream("[SIL"), _tool_stream(), _finished_stream("done")])
+    _recorded_sleeps(monkeypatch)
+    sink = _Sink()
+
+    final, _used, _messages, _outcome = await _litellm_agent(
+        workspace, hooks=[_RollsBackTheFirstCall()]
+    )._run_agent_loop(_seed(), on_token_delta=sink.delta)
+
+    assert final == "done"
+    assert "".join(sink.text) == final
+
+
 @pytest.mark.asyncio
 async def test_the_unstreamed_resend_leaves_the_model_switch_to_the_loop(workspace, monkeypatch):
     """The provider's own chain walks the fallbacks on an error; the streamed turn's switch is the loop's,

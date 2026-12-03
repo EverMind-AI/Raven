@@ -686,14 +686,19 @@ class DraftGate:
         if text:
             await self._deliver(text)
 
-    def restate(self, text: str | None) -> None:
+    def restate(self, text: str | None, *, as_written: bool = False) -> None:
         """Hold ``text`` in place of what streamed, when the loop read the reply differently.
 
         A reply whose tool calls came as text streamed with its call blocks; once they
-        are read out as calls, what reaches the reader is the words around them.
+        are read out as calls, what reaches the reader is the words around them, still
+        the model's continuation and cut at the head like the reply they came from.
+        ``as_written`` is for a reply the model did not write -- a hook's own -- which
+        continues nothing, so no head is cut from it.
         """
         if not self._dropped and not self._open:
             self._held = text or ""
+            if as_written:
+                self._cut_head = False
 
     def discard(self) -> None:
         """Drop the held draft. Nothing kept it, so nobody reads it."""

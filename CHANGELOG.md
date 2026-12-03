@@ -121,7 +121,12 @@ All notable changes to Raven are documented here.
   `finalShape.boldOnDigestProvider`) names at most three spans a paragraph and
   the report ships with them in place of its own bold, its text unchanged. A
   reply a hook replaces now reaches a streaming reader as replaced, not as the
-  draft it replaced. The reading page takes a report's own list
+  draft it replaced, and whole even on the step after a thought cut at the
+  output ceiling. At a step that calls tools, a hook that ends the turn before
+  the calls run replaces the words beside them for the reader too, and one that
+  ends it after they run, or with nothing held, follows them; before, a reader
+  who had seen any words of the turn never got the hook's reply. The reading
+  page takes a report's own list
   of sources as the list when, under its sources heading, half of the entries
   carry a link, so a list that cites a few papers by arXiv number alone is no
   longer shown twice. The report the write step asks for is checked for talk
