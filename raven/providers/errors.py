@@ -40,7 +40,9 @@ class MissingCredentialsError(Exception):
         self.provider = provider
         #: The command that fixes it, when there is one to name.
         self.remedy = remedy
-        #: The diagnosis without the command; empty when the summary has no command.
+        #: The diagnosis without the command; empty only when the caller supplies
+        #: none. `from_status` always fills it from the status, whose headline is
+        #: a full sentence even when the summary names no command.
         self.headline = headline
         #: What kind of repair the missing material needs, for surface wording.
         self.category = category
