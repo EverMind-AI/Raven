@@ -205,6 +205,7 @@ async def test_the_send_holds_the_turn_for_an_adopted_command(tmp_path, monkeypa
     hook = CodeFlowHook(ledger=SessionLedger())
     turn_clock.set_session("acp:s1")
     turn_clock.set_deadline(time.monotonic() + 30)
+
     async def stubbed_records(session_key=None, **_kwargs):
         return [{"task_id": "bg-1", "session_key": session_key}] if session_key else []
 
