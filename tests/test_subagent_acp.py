@@ -4044,6 +4044,57 @@ async def test_a_session_nobody_can_resume_leaves_no_spend_behind(
     assert backend._session_spend == {}
 
 
+async def test_two_workspaces_holding_the_same_session_id_keep_separate_spend_baselines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An agent numbers its sessions per process, so `s1` in one workspace is not
+    the `s1` another workspace reported: sharing one baseline books a delta
+    against the wrong total."""
+    from raven.acp_client import acp_agent
+
+    monkeypatch.setattr(AcpAgentBackend, "is_stateful", property(lambda self: True))
+    booked: list[float | None] = []
+
+    async def _note(usage: Any, *, model: str, session_key: str | None, task_id: str, counts_known: bool) -> None:
+        booked.append(usage["cost_usd"])
+
+    monkeypatch.setattr(acp_agent.activity, "note_ledger_usage", _note)
+    backend = AcpAgentBackend(name="a", command="stub")
+
+    class _Collector:
+        usage = {"cost": {"amount": 1.0, "currency": "USD"}}
+
+        def turn_counts(self, answered: Any) -> dict[str, int]:
+            return {"inputTokens": 10, "outputTokens": 2}
+
+    class _Client:
+        def __init__(self, *identity: str) -> None:
+            self.session_identity = identity
+
+    async def book(client: Any, *, resumed: bool) -> None:
+        await backend._book_usage(
+            _Collector(),
+            {},
+            client=client,
+            initialize={},
+            session_id="s1",
+            resumed=resumed,
+            session_key="cli:root",
+            task_id="t",
+        )
+
+    workspace_a = _Client("a", "b", "/ws/a", "loop")
+    workspace_b = _Client("a", "b", "/ws/b", "loop")
+    try:
+        await book(workspace_a, resumed=False)
+        await book(workspace_b, resumed=True)
+    finally:
+        for identity in (workspace_a.session_identity, workspace_b.session_identity):
+            acp_agent._SESSION_STATE.pop(identity, None)
+
+    assert booked == [1.0, None], "the second workspace reused the first workspace's cost baseline"
+
+
 async def test_a_raven_agent_is_not_booked_twice(tmp_path: Path) -> None:
     """A raven agent books its own calls under the delegating conversation (the
     prompt's ``raven.usage``); booking its turn here as well counts it twice."""

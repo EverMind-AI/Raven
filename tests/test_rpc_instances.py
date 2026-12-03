@@ -2017,6 +2017,24 @@ async def test_forgetting_a_name_paired_row_takes_the_node_record_too(_isolated_
     assert out["instances"] == []
 
 
+async def test_forgetting_an_acp_row_tells_the_pool_which_session_it_belongs_to(
+    _isolated_registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session id alone cannot route a delete: the pool also needs the raven session that owns it."""
+    await _isolated_registry.commit("s1", "claude", "h", "stub-session-1", kind="acp")
+    calls: list[tuple[str, str, str]] = []
+
+    class _Pool:
+        async def delete_session(self, name: str, session_id: str, *, session_key: str = "") -> bool:
+            calls.append((name, session_id, session_key))
+            return True
+
+    monkeypatch.setattr("raven.acp_client.pool.get_pool", lambda: _Pool())
+
+    assert await instances_forget({"session_key": "s1", "agent": "claude", "handle": "h"}) == {"removed": True}
+    assert calls == [("claude", "stub-session-1", "s1")]
+
+
 async def test_forgetting_a_stateless_nodes_own_row_removes_it(_isolated_registry: Any) -> None:
     """Its handle already *is* ``<run>/<node>``; there is no second record to
     chase, and chasing one would delete the row twice."""

@@ -1107,6 +1107,16 @@ def _records_of(client: Any) -> dict[str, _SessionState]:
     return sessions
 
 
+def _spend_slot(client: Any, session_id: str) -> tuple[tuple[str, ...] | None, str]:
+    """The spend baseline's key: the pool slot the connection holds, and the session id in it.
+
+    The slot is ``AcpClient.session_identity`` (agent, binding, cwd, loop), or
+    ``None`` for an unpooled client -- that client is the slot, and the backend
+    holding this map belongs to one run.
+    """
+    return getattr(client, "session_identity", None), session_id
+
+
 def _session_state(client: Any, session_id: str) -> _SessionState:
     """The record for ``session_id`` on ``client``'s pool slot, created on first use."""
     sessions = _records_of(client)
@@ -1215,7 +1225,10 @@ class AcpAgentBackend:
         # Each session's cumulative cost as last reported, for the cost of its
         # next turn (`_turn_cost`). Only for sessions this process has seen, and
         # only on an agent that resumes them: no other session has a next turn.
-        self._session_spend: dict[str, float] = {}
+        # Keyed by pool slot as well as id: an agent numbers its sessions per
+        # process, so two workspaces' connections can both report ``s1`` and a
+        # baseline shared between them would book the wrong delta.
+        self._session_spend: dict[tuple[tuple[str, ...] | None, str], float] = {}
         self._registry = registry or get_registry()
         # Which pool this backend's turns are served from. Almost always the
         # process-wide one, and held unresolved until it is used so that
@@ -1987,7 +2000,7 @@ class AcpAgentBackend:
                 # `_Connection.session_lock` for why two prompts cannot share one
                 # session id.
                 async with connection.session_lock(session_id):
-                    connection.router.reserve(session_id)
+                    connection.router.reserve(session_id, skey)
                     await connection.router.take_over(session_id, collector)
                     # Once per connection, and here because this is where the pieces
                     # it needs are in hand. What it records is what the agent does
@@ -2578,10 +2591,10 @@ class AcpAgentBackend:
         info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
         if isinstance(info, dict) and info.get("name") == "raven":
             return
-        before = self._session_spend.get(session_id, None if resumed else 0.0)
+        before = self._session_spend.get(_spend_slot(client, session_id), None if resumed else 0.0)
         cost, spent = _turn_cost(collector.usage, before)
         if spent is not None and self.is_stateful:
-            self._session_spend[session_id] = spent
+            self._session_spend[_spend_slot(client, session_id)] = spent
         counts = _ledger_counts(collector.turn_counts(answered))
         if counts is None and cost is None:
             return
