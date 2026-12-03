@@ -518,6 +518,8 @@ All notable changes to Raven are documented here.
   same turn had continued twice. A second loop in the turn goes on to the lower
   reasoning effort as before. A delegated run on the in-process sub-agent loop
   asks its step again the same way, once, instead of ending on an empty reply.
+  The stopped call closes its stream before the usage frame arrives, so it is
+  booked with unknown token counts rather than as a call that used none.
 - A tool call that a model writes into its reply as an MCP `<use_mcp_tool>`
   block now runs as a tool call. MiroThinker-1.7-mini behind vLLM wrote its
   first search that way under a long agent prompt. The server's tool parser

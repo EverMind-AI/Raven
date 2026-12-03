@@ -7433,10 +7433,10 @@ async def test_a_delegated_run_runs_the_call_its_model_wrote_as_text(tmp_path) -
 
 
 @pytest.mark.asyncio
-async def test_a_delegated_run_whose_thought_loops_is_asked_the_step_again_without_it(tmp_path) -> None:
+async def test_a_delegated_run_whose_thought_loops_is_asked_the_step_again_without_it(tmp_path, monkeypatch) -> None:
     """The stream stops a thought that repeats itself in a delegated run too. The run drops it and
     asks the step again with a note, as a host turn does, instead of reading the stop as an empty
-    answer."""
+    answer; and the stopped call, whose usage frame never arrived, is booked with unknown counts."""
     from raven.agent.subagent.backends.raven_loop import RavenLoopBackend
     from raven.providers.base import ChatDelta, LLMProvider
     from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE
@@ -7444,6 +7444,12 @@ async def test_a_delegated_run_whose_thought_loops_is_asked_the_step_again_witho
     workspace = tmp_path / "ws"
     workspace.mkdir()
     loop = "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(400))
+    booked: list[bool] = []
+
+    async def _book(usage, **kwargs):  # noqa: ANN001, ANN003
+        booked.append(kwargs.get("counts_known", True))
+
+    monkeypatch.setattr("raven.token_wise.usage_tracker.record_delegated_usage", _book)
 
     class _LoopsOnce(LLMProvider):
         def __init__(self) -> None:
@@ -7483,3 +7489,4 @@ async def test_a_delegated_run_whose_thought_loops_is_asked_the_step_again_witho
     assert (note["role"], note["content"]) == ("user", LOOP_REDIRECT_NOTE)
     assert "shattered.io" not in str(provider.seen[1]), "the looping thought was carried into the re-ask"
     assert "done" in result
+    assert booked == [False, True]

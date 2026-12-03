@@ -1183,6 +1183,10 @@ class TurnPathMixin:
 
         usage = normalize_usage(response.usage)
         usage.pop("total_tokens")
+        if looped(response) and not response.usage:
+            # Stopped by closing its stream, before the usage frame came: what the
+            # call read and wrote is unknown, and a zero would book it as free.
+            usage.update(input_tokens=None, output_tokens=None)
         return UsageSnapshot(model=model, session_key=session_key or None, **usage)
 
     def _reply_room(self, messages: list[dict], tools: list[dict] | None, model: str | None) -> int | None:

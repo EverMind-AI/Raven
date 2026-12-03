@@ -1981,6 +1981,20 @@ async def test_a_step_a_hook_sent_back_before_its_calls_takes_its_held_words_wit
     assert "".join(sink.text) == final
 
 
+def test_a_call_the_stream_stopped_for_looping_books_its_counts_as_unknown():
+    """A looping thought is stopped by closing the stream, before the upstream's usage frame
+    arrives, so what the call read and wrote is unknown: booked as missing, not as a zero."""
+    from raven.providers.reasoning_loop import REASONING_LOOP
+
+    stopped = LLMResponse(content="", finish_reason=REASONING_LOOP, usage={}, reasoning_content="loop")
+    answered_without_usage = LLMResponse(content="hi", finish_reason="stop", usage={})
+
+    snapshot = AgentLoop._build_usage_snapshot(stopped, "stub", "s1")
+    assert (snapshot.input_tokens, snapshot.output_tokens, snapshot.cost_usd) == (None, None, None)
+    unchanged = AgentLoop._build_usage_snapshot(answered_without_usage, "stub", "s1")
+    assert (unchanged.input_tokens, unchanged.output_tokens) == (0, 0)
+
+
 @pytest.mark.asyncio
 async def test_the_unstreamed_resend_leaves_the_model_switch_to_the_loop(workspace, monkeypatch):
     """The provider's own chain walks the fallbacks on an error; the streamed turn's switch is the loop's,

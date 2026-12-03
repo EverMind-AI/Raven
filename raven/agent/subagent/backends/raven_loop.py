@@ -793,12 +793,15 @@ class RavenLoopBackend:
             # the model once per round and the run's cost is their sum, unlike an
             # ACP agent's one cumulative report for the whole turn. Both arms
             # land here -- a streamed reply costs the same as a waited-for one.
+            # A stream stopped for looping closed before its usage frame came, so
+            # its counts are unknown rather than zero.
             looped = response.finish_reason == REASONING_LOOP
             await activity.note_provider_usage(
                 response.usage,
                 model=str(model or ""),
                 session_key=session_key,
                 task_id=task_id,
+                counts_known=not (looped and not response.usage),
             )
             if looped and redirects < MAX_LOOP_REDIRECTS:
                 # Dropped, not carried: re-fed, a looping thought is continued. The
