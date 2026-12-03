@@ -551,7 +551,10 @@ def _loop_or_none_on_first_run(
         status = _provider_status(provider)
         if not status.ok:
             raise ModelNotAvailableError(
-                f"cannot build provider for model {model!r}",
+                # The gap itself, named the way the credential gate names it:
+                # "cannot build provider for model ..." says that the switch
+                # failed, not what is missing.
+                status.headline,
                 data={
                     "model": model,
                     "provider": provider,

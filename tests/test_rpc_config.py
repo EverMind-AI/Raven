@@ -340,6 +340,11 @@ async def test_config_set_model_on_a_first_run_still_needs_the_key(fake_home: Pa
 
 
 async def test_config_set_model_on_a_first_run_points_an_address_gap_at_the_address(fake_home: Path) -> None:
+    """The refusal names the gap, not only the switch that failed.
+
+    "cannot build provider for model ..." says the switch did not happen; the
+    gap itself is what the reader has to fix.
+    """
     cfg = fake_home / ".raven"
     cfg.mkdir(exist_ok=True)
     (cfg / "config.json").write_text(
@@ -352,6 +357,7 @@ async def test_config_set_model_on_a_first_run_points_an_address_gap_at_the_addr
             agent_loop_factory=_first_run_factory,
         )
 
+    assert caught.value.detail == "azure_openai needs an address"
     assert "address" in caught.value.data["hint"]
     assert "provider key" not in caught.value.data["hint"]
 

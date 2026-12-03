@@ -366,7 +366,7 @@ def test_the_headline_names_every_missing_azure_requirement(tmp_path: Path) -> N
 
     The summary appends the command that fixes each gap, so cutting at the first
     `` -- `` dropped the address and its ``--api-base`` hint when the key was
-    missing too. The headline is built from the requirement labels instead.
+    missing too. The headline is built from the requirement hints instead.
     """
     from raven.config.loader import load_config
     from raven.providers.auth import MissingCredentialsError
@@ -379,6 +379,28 @@ def test_the_headline_names_every_missing_azure_requirement(tmp_path: Path) -> N
     assert excinfo.value.summary_headline == "azure_openai needs an API key, an address"
     assert excinfo.value.category == "auth"
     assert "an address" in excinfo.value.summary
+
+
+def test_the_headline_keeps_the_qualifier_a_key_carries(tmp_path: Path) -> None:
+    """A key that has to go on an endpoint says so.
+
+    A section with endpoints ignores the flat key, so a headline that named
+    only "an API key" would send the reader to a field the gate never reads.
+    """
+    from raven.config.loader import load_config
+    from raven.providers.auth import MissingCredentialsError
+
+    cfg = _config_for(
+        tmp_path,
+        "openrouter",
+        "openrouter/gpt-4o",
+        {"endpoints": [{"label": "primary", "apiBase": "https://example.test"}]},
+    )
+
+    with pytest.raises(MissingCredentialsError) as excinfo:
+        _helpers.check_provider_credentials(load_config(cfg))
+
+    assert excinfo.value.summary_headline == "openrouter needs an API key on an endpoint"
 
 
 def test_a_sign_in_gap_is_named_as_a_sign_in(monkeypatch, tmp_path: Path) -> None:
@@ -644,6 +666,9 @@ def test_nothing_configured_at_all_names_the_wizard(tmp_path: Path) -> None:
 
     assert "no provider is configured yet" in excinfo.value.summary
     assert "raven onboard" in excinfo.value.summary
+    # Not a key gap: there is no provider to hold one yet, so the reader is
+    # sent to set one up rather than to check a key.
+    assert excinfo.value.category == "not_configured"
 
 
 def test_migration_notices_go_to_stderr_not_stdout(tmp_path, capsys, monkeypatch) -> None:

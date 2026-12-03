@@ -123,6 +123,10 @@ def test_each_credential_gap_names_the_step_that_fixes_it() -> None:
     assert provider_error_hint("address", "azure_openai", surface="tui") == "Run /model to set the provider address."
     assert provider_error_hint("sign_in", "openai_codex", surface="tui") == "Run /model to sign in to the provider."
 
+    # A fresh install has no provider to check a key on, so it names the step
+    # that sets one up instead.
+    assert provider_error_hint("not_configured", "anthropic", surface="tui") == "Run /model to set up a provider."
+
     # A terminal and a chat reader hold no provider credentials of their own,
     # so neither is handed a step in the screen that owns them.
     for surface in ("cli", "channel"):

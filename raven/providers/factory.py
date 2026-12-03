@@ -49,6 +49,7 @@ def check_provider_credentials(config: Config, model: str | None = None) -> None
                 "Run: raven provider set <name> --api-key <key>, then raven provider use <name>/<model>\n"
                 "Or run `raven onboard` for guided setup."
             ),
+            category="not_configured",
         )
 
     status = credential_status(provider_name, config.providers.get(provider_name), include_external=True)
@@ -76,6 +77,7 @@ def check_provider_credentials(config: Config, model: str | None = None) -> None
             "no provider is configured yet -- run `raven onboard` for guided setup",
             remedy="Already have a key? raven provider set <name> --api-key <key>",
             headline="no provider is configured yet",
+            category="not_configured",
         )
 
     raise MissingCredentialsError.from_status(

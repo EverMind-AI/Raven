@@ -127,16 +127,17 @@ class CredentialStatus:
     def headline(self) -> str:
         """The diagnosis alone, for a surface that cannot show a terminal command.
 
-        Built from the requirement labels rather than from ``summary``: a
+        Built from the requirement hints rather than from ``summary``: a
         summary appends the command that fixes each gap, and cutting at the
         first command drops every later gap -- Azure missing both a key and an
-        address reported only the key.
+        address reported only the key. The hint carries what the label does
+        not: a key that has to go on an endpoint says so.
         """
         if self.ok:
             return f"{self.provider} is configured"
         if not self.missing:
             return f"{self.provider} is not configured"
-        return f"{self.provider} needs {', '.join(m.label for m in self.missing)}"
+        return f"{self.provider} needs {', '.join((m.hint or m.label).partition(' -- ')[0] for m in self.missing)}"
 
     @property
     def category(self) -> str:
