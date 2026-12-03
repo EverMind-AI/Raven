@@ -430,6 +430,12 @@ jobs:
       - name: Test ACP handshakes and bundled launchers
         run: uv run --frozen --python 3.13 --no-sync pytest tests/integration/test_acp_stdio_smoke.py -m integration -q -n 0 --tb=short
 
+      # The lane fallback is where the Windows branches live: the owner record
+      # carries a creation time there, and the tests read the identity they
+      # need rather than the one the platform can give.
+      - name: Test the ACP workspace fallback on Windows
+        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_acp_backend_cwd.py -q -n 0 --tb=short
+
       - name: Test the registered launcher command
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_cli_agents_commands.py::test_register_pins_the_resolved_row_into_the_host_roster -q -n 0 --tb=short
 
