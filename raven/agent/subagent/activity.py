@@ -684,10 +684,15 @@ async def note_provider_usage(
     model: str,
     session_key: str | None,
     task_id: str,
+    counts_known: bool = True,
 ) -> None:
-    """Record one direct provider call in the run activity and usage ledger."""
+    """Record one direct provider call in the run activity and usage ledger.
+
+    ``counts_known`` false books a call whose usage never arrived as one with
+    unknown counts (see :func:`note_ledger_usage`).
+    """
     note_usage(usage)
-    await note_ledger_usage(usage, model=model, session_key=session_key, task_id=task_id)
+    await note_ledger_usage(usage, model=model, session_key=session_key, task_id=task_id, counts_known=counts_known)
 
 
 async def note_ledger_usage(

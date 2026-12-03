@@ -2367,6 +2367,19 @@ async def test_the_announce_says_the_user_has_not_read_the_report() -> None:
     assert "Summarize this naturally" not in text
 
 
+async def test_the_announce_asks_for_a_file_the_subagent_made_to_be_delivered() -> None:
+    mgr = _make_manager(max_concurrent=1)
+    submitted: list[Any] = []
+    mgr.set_submit(submitted.append)
+
+    await mgr._announce_result("abcd1234", "Report", "write it", "page: /w/r.html", _spawn_origin(None, None), "ok")
+
+    text = submitted[0].text
+    assert manager_mod._FILE_ASK in text
+    assert "made a file for the user to open or keep and you can deliver files" in text
+    assert text.index("[END UNTRUSTED subagent") < text.index("send the user that file itself")
+
+
 async def test_the_summary_instruction_judges_the_outcome_from_the_subagents_own_account() -> None:
     """The guard that moved out of the deleted failure tally.
 
@@ -7476,3 +7489,105 @@ async def test_a_dag_notice_on_the_page_leaves_open_decisions_to_the_board() -> 
 
     assert submitted[0].text.endswith(reply_rules_note(board_shown=True))
     assert submitted[1].text.endswith(reply_rules_note())
+
+
+_TEXT_CALL = (
+    "Reading it first.\n<use_mcp_tool>\n<server_name>files</server_name>\n<tool_name>read_file</tool_name>\n"
+    '<arguments>\n{"path": "notes.txt"}\n</arguments>\n</use_mcp_tool>'
+)
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_run_runs_the_call_its_model_wrote_as_text(tmp_path) -> None:
+    """A model that writes its tool call into the reply as a ``<use_mcp_tool>`` block asks for a
+    call the wire never carried. The delegated run reads it as one, as a host turn does, rather
+    than ending on the block as its answer."""
+    from raven.agent.subagent.backends.raven_loop import RavenLoopBackend
+    from raven.providers.base import LLMProvider
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "notes.txt").write_text("the second table", encoding="utf-8")
+
+    class _WritesItsCall(LLMProvider):
+        def __init__(self) -> None:
+            super().__init__(api_key="test")
+            self.seen: list[list[dict]] = []
+
+        def get_default_model(self) -> str:
+            return "stub"
+
+        async def chat(self, messages, tools=None, model=None, **_):  # noqa: ANN001, ANN003
+            self.seen.append([dict(m) for m in messages])
+            if not any(m.get("role") == "tool" for m in messages):
+                return LLMResponse(content=_TEXT_CALL, finish_reason="stop")
+            return LLMResponse(content="done", finish_reason="stop")
+
+    provider = _WritesItsCall()
+    backend = RavenLoopBackend(provider=provider, model="stub", agent_home=tmp_path / "home")
+    result = await backend.run("read the notes", task_id="t1", workspace=workspace, executor=None)
+
+    results = [m for m in provider.seen[-1] if m.get("role") == "tool"]
+    assert results and "the second table" in str(results[0]["content"]), "the written call never ran"
+    assert "use_mcp_tool" not in str(provider.seen[-1]), "the block was replayed as words"
+    assert "done" in result
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_run_whose_thought_loops_is_asked_the_step_again_without_it(tmp_path, monkeypatch) -> None:
+    """The stream stops a thought that repeats itself in a delegated run too. The run drops it and
+    asks the step again with a note, as a host turn does, instead of reading the stop as an empty
+    answer; and the stopped call, whose usage frame never arrived, is booked with unknown counts."""
+    from raven.agent.subagent.backends.raven_loop import RavenLoopBackend
+    from raven.providers.base import ChatDelta, LLMProvider
+    from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    loop = "".join(f'Need maybe mention "section {i}" from shattered.io. Good.\n' for i in range(400))
+    booked: list[bool] = []
+
+    async def _book(usage, **kwargs):  # noqa: ANN001, ANN003
+        booked.append(kwargs.get("counts_known", True))
+
+    monkeypatch.setattr("raven.token_wise.usage_tracker.record_delegated_usage", _book)
+
+    class _LoopsOnce(LLMProvider):
+        def __init__(self) -> None:
+            super().__init__(api_key="test")
+            self.seen: list[list[dict]] = []
+
+        def get_default_model(self) -> str:
+            return "stub"
+
+        async def chat(self, messages, tools=None, model=None, **_):  # noqa: ANN001, ANN003
+            raise AssertionError("a watched run streams its calls")
+
+        async def chat_stream(self, messages, tools=None, model=None, **_):  # noqa: ANN001, ANN003
+            self.seen.append([dict(m) for m in messages])
+            if len(self.seen) == 1:
+                for i in range(0, len(loop), 200):
+                    yield ChatDelta(content=None, reasoning_content=loop[i : i + 200])
+                yield ChatDelta(
+                    content=None, finish_reason="length", usage={"prompt_tokens": 9, "completion_tokens": 9}
+                )
+                return
+            yield ChatDelta(content="done")
+            yield ChatDelta(content=None, finish_reason="stop", usage={"prompt_tokens": 5, "completion_tokens": 1})
+
+    async def _watch(_text: str) -> None:
+        return None
+
+    provider = _LoopsOnce()
+    backend = RavenLoopBackend(provider=provider, model="stub", agent_home=tmp_path / "home")
+    result = await backend.run(
+        "look it up", task_id="t1", workspace=workspace, executor=None, session_key="s1", on_delta=_watch
+    )
+
+    assert len(provider.seen) == 2
+    placeholder, note = provider.seen[1][-2:]
+    assert (placeholder["role"], placeholder["content"]) == ("assistant", "(empty)")
+    assert (note["role"], note["content"]) == ("user", LOOP_REDIRECT_NOTE)
+    assert "shattered.io" not in str(provider.seen[1]), "the looping thought was carried into the re-ask"
+    assert "done" in result
+    assert booked == [False, True]

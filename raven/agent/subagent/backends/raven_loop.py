@@ -46,7 +46,9 @@ from raven.contracts.participant import StepView
 from raven.contracts.subagent_backend import SubagentActionAbortedError, SubagentNoAnswerError
 from raven.contracts.tool import SKIPPED_AFTER_BLOCKED_CALL, Continuation
 from raven.memory_engine import filter_by_required_tools
+from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE, MAX_LOOP_REDIRECTS, REASONING_LOOP
 from raven.providers.streaming import generation_kwargs, stream_llm_call
+from raven.providers.text_tool_calls import recover_text_tool_calls
 from raven.providers.tool_calls import openai_tool_call
 from raven.security.trust import wrap_untrusted
 from raven.spine.message import Media
@@ -677,6 +679,8 @@ class RavenLoopBackend:
         # has already gone out through ``on_delta``: the wrap-up's has not, and
         # neither has a waited-for call's after a cut stream.
         answer_streamed = False
+        # How many times a looping thought was dropped and its step asked again.
+        redirects = 0
         # What this run has written, so a command of its own that removes one of
         # those files reaches the record. Per run, like everything else here: the
         # backend object is shared and other runs write beside this one.
@@ -792,12 +796,32 @@ class RavenLoopBackend:
             # the model once per round and the run's cost is their sum, unlike an
             # ACP agent's one cumulative report for the whole turn. Both arms
             # land here -- a streamed reply costs the same as a waited-for one.
+            # A stream stopped for looping closed before its usage frame came, so
+            # its counts are unknown rather than zero.
+            looped = response.finish_reason == REASONING_LOOP
             await activity.note_provider_usage(
                 response.usage,
                 model=str(model or ""),
                 session_key=session_key,
                 task_id=task_id,
+                counts_known=not (looped and not response.usage),
             )
+            if looped and redirects < MAX_LOOP_REDIRECTS:
+                # Dropped, not carried: re-fed, a looping thought is continued. The
+                # (empty) assistant keeps the note from following a tool result.
+                redirects += 1
+                logger.warning("Subagent [{}] reasoning went in circles; asking the step again without it", task_id)
+                messages.append(build_assistant_message("(empty)"))
+                messages.append({"role": "user", "content": LOOP_REDIRECT_NOTE})
+                iteration -= 1
+                continue
+            if (recovered := recover_text_tool_calls(response, tools.get_definitions())) is not None:
+                logger.warning(
+                    "Subagent [{}] read {} <use_mcp_tool> block(s) in the reply as calls",
+                    task_id,
+                    len(recovered.tool_calls),
+                )
+                response = recovered
             cut_at_ceiling = response.truncated
             if response.has_tool_calls:
                 tool_call_dicts = [openai_tool_call(tc) for tc in response.tool_calls]
