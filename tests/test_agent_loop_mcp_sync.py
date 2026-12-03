@@ -23,7 +23,7 @@ from raven.agent.loop.checkpoint import StagingTimeoutError
 from raven.agent.loop.main import AgentLoop
 from raven.agent.loop.recovery import RecoveryLimits
 from raven.config.schema import MCPServerConfig
-from raven.contracts.llm_provider import ProviderHTTPError
+from raven.contracts.llm_provider import ChatDelta, ProviderHTTPError
 from raven.contracts.tool import Tool
 from raven.mcp.naming import MCPToolRef
 from raven.providers import relay_wire
@@ -1087,19 +1087,23 @@ async def _turn_raising(workspace, monkeypatch, exc: BaseException, upstream: bo
 class _RefusingStreamProvider(_StubProvider):
     """A provider whose stream fails on the wire, as a refused call does.
 
-    Only ``chat_stream`` is scripted: ``run_turn`` attaches a delta sink by
+    ``before`` is what the stream delivered before the failure: a stall can
+    arrive only after some of the reply had already been rendered. Only
+    ``chat_stream`` is scripted: ``run_turn`` attaches a delta sink by
     default, so the turn's answering call takes the streaming path itself.
     """
 
-    def __init__(self, exc: BaseException) -> None:
+    def __init__(self, exc: BaseException, before: tuple[ChatDelta, ...] = ()) -> None:
         super().__init__()
         self._exc = exc
+        self._before = before
         self.stream_calls = 0
 
     async def chat_stream(self, **kwargs):
         self.stream_calls += 1
+        for delta in self._before:
+            yield delta
         raise self._exc
-        yield  # pragma: no cover - never reached; makes this an async generator
 
 
 class _RefusingChatProvider(_StubProvider):
@@ -1129,24 +1133,35 @@ def _no_mid_turn_messages() -> list:
 
 
 @pytest.mark.parametrize(
-    "exc",
+    "exc,before",
     [
-        ProviderHTTPError(401, "unauthorized"),
-        relay_wire.FrameError("relay connection closed inside a frame"),
-        httpx.ConnectError("connection reset"),
-        RelayedProviderError("upstream 502"),
-        RelayFaultError("the host ended a stream with an unknown frame"),
+        pytest.param(ProviderHTTPError(401, "unauthorized"), (), id="ProviderHTTPError"),
+        pytest.param(relay_wire.FrameError("relay connection closed inside a frame"), (), id="FrameError"),
+        pytest.param(httpx.ConnectError("connection reset"), (), id="ConnectError"),
+        pytest.param(RelayedProviderError("upstream 502"), (), id="RelayedProviderError"),
+        pytest.param(RelayFaultError("the host ended a stream with an unknown frame"), (), id="RelayFaultError"),
+        # A plain RuntimeError is not a provider failure at all: it stands for a
+        # local bug surfacing from the call, which the mark must keep covering.
+        pytest.param(RuntimeError("the accumulation hit a local bug"), (), id="RuntimeError"),
+        # A stall that arrives after a reasoning delta and before any answer is
+        # raised unchanged: `_cut_or_raise` has nothing deliverable to hand back,
+        # so this is the timeout that really does reach the cleanup boundary.
+        pytest.param(
+            StreamIdleTimeoutError(idle=180),
+            (ChatDelta(content=None, reasoning_content="weighing the request"),),
+            id="StreamIdleTimeoutError-reasoning-only",
+        ),
     ],
-    ids=lambda error: type(error).__name__,
 )
-async def test_a_real_turn_keeps_stdio_servers_when_the_model_stream_fails(workspace, monkeypatch, exc) -> None:
+async def test_a_real_turn_keeps_stdio_servers_when_the_model_stream_fails(workspace, monkeypatch, exc, before) -> None:
     """The dispatch itself, not a stand-in for it: ``run_turn`` reaches
     ``provider.chat_stream`` through ``_process_message`` -> the Action role ->
     ``_llm_call_stream`` -> ``stream_llm_call``. A call that fails there -- an
-    HTTP refusal, a transport error, a relay protocol or host fault -- comes
-    back out of ``run_turn`` unchanged and the stdio server this turn connected
-    stays connected and callable."""
-    provider = _RefusingStreamProvider(exc)
+    HTTP refusal, a transport error, a relay protocol or host fault, a local
+    bug, or a stall with only a thought rendered -- comes back out of
+    ``run_turn`` unchanged and the stdio server this turn connected stays
+    connected and callable."""
+    provider = _RefusingStreamProvider(exc, before)
     # One attempt per case: the reconnect ladder is not what this test is about.
     loop = _loop(
         workspace,
@@ -1180,10 +1195,13 @@ async def test_a_real_turn_keeps_stdio_servers_when_the_model_stream_fails(works
         RelayedProviderError("upstream 502"),
         relay_wire.FrameError("relay connection closed inside a frame"),
         httpx.ConnectError("connection reset"),
+        # Not a provider error at all. The mark covers what the model call
+        # raises, not a fixed list of exception types.
+        RuntimeError("the accumulation hit a local bug"),
     ],
     ids=lambda error: type(error).__name__,
 )
-async def test_an_upstream_model_error_keeps_the_executor_and_stdio_servers(workspace, monkeypatch, exc) -> None:
+async def test_any_model_call_exception_keeps_the_executor_and_stdio_servers(workspace, monkeypatch, exc) -> None:
     loop, calls = await _turn_raising(workspace, monkeypatch, exc, upstream=True)
 
     assert calls == {"close": 0, "reap": 0}
