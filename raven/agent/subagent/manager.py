@@ -107,9 +107,9 @@ _DAG_SHUTDOWN_REFUSAL = "Error: the host is shutting down and is starting no mor
 # A sub-agent cannot hand a file to the person, so its result names the file, and the
 # turn that reads the result is the only one that can deliver it.
 _FILE_ASK = (
-    "If the result says the sub-agent made a file for the user to open or keep -- a report page, a deck, a "
-    "document -- and you can deliver files, send the user that file itself rather than its path or its text. "
-    "The Record path is this run's own record, never such a file."
+    "If the result says the sub-agent made a file for the user to open or keep and you can deliver files, send "
+    "the user that file itself rather than its path or its text. The Record path is this run's own record, never "
+    "such a file."
 )
 # How much of a node's own output a report's delivery mark carries for the reader.
 # The mark is stored with the conversation and sent on every replay; the run dir

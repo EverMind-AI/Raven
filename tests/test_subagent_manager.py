@@ -2275,7 +2275,8 @@ async def test_the_announce_asks_for_a_file_the_subagent_made_to_be_delivered() 
     await mgr._announce_result("abcd1234", "Report", "write it", "page: /w/r.html", _spawn_origin(None, None), "ok")
 
     text = submitted[0].text
-    assert "send the user that file itself rather than its path or its text" in text
+    assert manager_mod._FILE_ASK in text
+    assert "made a file for the user to open or keep and you can deliver files" in text
     assert text.index("[END UNTRUSTED subagent") < text.index("send the user that file itself")
 
 
