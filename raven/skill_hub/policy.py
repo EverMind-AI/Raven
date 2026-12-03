@@ -56,9 +56,10 @@ def _alias_key(name: str) -> str:
     Two spellings this fold does not cover: the installer's ``_safe_name``
     truncates a long name and falls back to ``skill`` for a name with no
     usable characters, so the directory such a name lands in is not the one
-    this key was made from. The install ownership check and the use-time
-    screen read the skill's own name, so that is a gap in this line of
-    defence rather than a way past it.
+    this key was made from. The install refuses a directory that already
+    holds another skill, and the use-time screen reads the skill's own
+    name, so a derived directory spelling is a gap in this line of defence
+    rather than a way past it.
     """
     return "".join(ch for ch in name.casefold() if ch.isalnum())
 
