@@ -37,6 +37,7 @@ from raven.providers.reasoning_loop import stop_looping_thought
 from raven.providers.tool_arguments import object_arguments
 from raven.providers.tool_names import normalized_tool_name
 from raven.providers.transport_failure import (
+    answered_with_a_document,
     flag_transport_failure,
     may_fold_to_nothing,
     prompt_chars,
@@ -69,29 +70,6 @@ _ELLIPSIS = "..."
 def _finish_after(held: str | None, incoming: str) -> str:
     """The finish reason a stream stands on once ``incoming`` has arrived."""
     return held if held in DECLINED_FINISH_REASONS else incoming
-
-
-def _answered_with_a_document(record: CallRecord | None) -> str | None:
-    """The content-type of a stream request answered by a JSON document.
-
-    An event stream arrives ``text/event-stream``; ``application/json`` means
-    the endpoint answered the request as a document -- it does not speak the
-    protocol this provider called it with, or the path is not the one it called
-    -- so the empty stream the cut branch below sees is that answer failing to
-    parse, not a connection that died mid-reply. The media type is read on its
-    own, so a charset parameter does not hide it and a structured suffix
-    (``application/problem+json``) reads the same way.
-    """
-    if record is None:
-        return None
-    for name, value in (record.headers or {}).items():
-        if not name.lower().endswith("content-type"):
-            continue
-        text = str(value)
-        mime = text.split(";", 1)[0].strip().lower()
-        if mime == "application/json" or mime.endswith("+json"):
-            return text
-    return None
 
 
 def _cut_account(answered_document: str | None, elapsed: float, reasoning_chars: int) -> tuple[str, str]:
@@ -577,7 +555,7 @@ async def stream_llm_call(
                 # retry before it ever tells them what to check. Same family as
                 # ``auth`` and ``billing``, which are not retried either. Both
                 # keep ``should_fallback``: another model may speak the endpoint.
-                answered_document = _answered_with_a_document(record)
+                answered_document = answered_with_a_document(record)
                 cut_category, cut_detail = _cut_account(answered_document, elapsed, reasoning_chars)
                 stop_thinking()
                 cut_verdict: ErrorClassification | None = ErrorClassification(

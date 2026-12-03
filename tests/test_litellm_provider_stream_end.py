@@ -1,9 +1,21 @@
-"""LiteLLMProvider.chat_stream: a finish reason the library made up is marked as such.
+"""How a LiteLLM stream ends, and what the two layers above it do with that.
 
-LiteLLM's stream wrapper ends a stream whose upstream closed the connection without a
-terminal chunk by fabricating one with ``finish_reason="stop"``, keeping the reason it
-actually received (None) on the wrapper. The provider stamps that delta
-``finish_synthesized`` so the consumer can tell a cut reply from a finished one.
+LiteLLM's ``CustomStreamWrapper`` answers an upstream that closed the connection
+without a terminal chunk by fabricating one with ``finish_reason="stop"``, keeping
+the reason it actually received (None) beside it. On 1.112.1 it does that only for
+a stream that closed before a single chunk was *processed* -- its clean-EOF guard
+sits behind a flag the first processed chunk sets -- and a stream that delivered
+one raises ``MidStreamFallbackError`` instead. Both shapes are measured here by
+driving the library's own wrapper over a scripted upstream, so the attribute names
+the provider reads are bound to the real API rather than to a stub.
+
+The provider stamps a fabricated stop ``finish_synthesized`` so a cut reply never
+reads as a finished one, and normalizes the no-chunk-at-all shape back into the
+same exception (``_clean_eof_failure``): one event, one failure. What
+``stream_llm_call`` then does with it is the contract the last test here pins --
+a caller that can continue a cut answer (``hand_back_partial``) gets the words it
+already saw, finished ``stream_cut``; with nothing to hand back, or with no such
+caller, the exception reaches the turn instead of a retryable error response.
 """
 
 from __future__ import annotations
@@ -170,6 +182,14 @@ def _litellm_chunk(content: str | None = None, finish_reason: str | None = None,
 
 
 @pytest.mark.asyncio
+@pytest.mark.filterwarnings(
+    # pydantic 2.14 warns once per schema it builds about LiteLLM's own TypedDict
+    # declaring a field with the `ReadOnly` qualifier
+    # (`ChatCompletionThinkingBlock.index`). The declaration is the library's, the
+    # warning changes nothing here, and the suite runs without `-W error`; the
+    # filter only keeps these tests' own output readable.
+    "ignore:Item .* on TypedDict class .* is using the `ReadOnly` qualifier:UserWarning"
+)
 @pytest.mark.parametrize(
     ("provider", "model", "chunks", "synthesized"),
     [
@@ -219,3 +239,136 @@ async def test_against_litellms_own_wrapper_only_a_missing_terminal_reason_is_a_
     assert finals, deltas
     assert finals[-1].finish_reason == "stop"
     assert finals[-1].finish_synthesized is False
+
+
+async def _deltas_before_the_cut_raises(monkeypatch: pytest.MonkeyPatch, chunks: list[Any]) -> list[Any]:
+    """The deltas the provider yields before it raises for a stream cut without a
+    terminal chunk, driven through the library's own wrapper."""
+    from litellm.exceptions import MidStreamFallbackError
+
+    wrapper = _real_wrapper("openai", "gpt-4o", chunks)
+
+    async def fake_acompletion(**_kwargs: Any) -> Any:
+        return wrapper
+
+    monkeypatch.setattr("raven.providers.litellm_provider.acompletion", fake_acompletion)
+    provider_obj = LiteLLMProvider(api_key="k", default_model="gpt-4o")
+
+    deltas: list[Any] = []
+    with pytest.raises(MidStreamFallbackError, match="finish_reason"):
+        async for delta in provider_obj.chat_stream(messages=[{"role": "user", "content": "hi"}]):
+            deltas.append(delta)
+    return deltas
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings(
+    "ignore:Item .* on TypedDict class .* is using the `ReadOnly` qualifier:UserWarning"
+)
+async def test_a_stream_that_closed_before_its_first_chunk_fails_like_one_that_closed_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Zero upstream chunks is the same event as one chunk and then a cut, so it
+    fails the same way.
+
+    The library's clean-EOF guard only fires for a stream it processed a chunk of:
+    with none at all it fabricates a ``stop``, which the provider would otherwise
+    stamp ``finish_synthesized`` and hand up as an empty cut -- a retryable error
+    response, where one chunk later the same event raises. Measured, not assumed:
+    the empty case yields nothing but the made-up stop, and on 1.108.0 it did not
+    raise at all.
+    """
+    assert await _deltas_before_the_cut_raises(monkeypatch, []) == []
+    assert [d.content for d in await _deltas_before_the_cut_raises(monkeypatch, [_litellm_chunk("hi")])] == [
+        "hi"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings(
+    "ignore:Item .* on TypedDict class .* is using the `ReadOnly` qualifier:UserWarning"
+)
+@pytest.mark.parametrize(
+    ("hand_back_partial", "has_content", "expected_calls"),
+    [
+        (True, True, 1),  # the words already seen are the answer so far
+        (True, False, 2),  # nothing to hand back: asked again, then raised
+        (False, True, 1),  # no caller to continue it, and a retry would duplicate
+        (False, False, 2),  # nothing rendered: the reconnect ladder runs first
+    ],
+    ids=["words-hand-back", "empty-hand-back", "words-raise", "empty-raise"],
+)
+async def test_stream_llm_call_contract_for_a_stream_that_ended_without_its_terminal_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+    hand_back_partial: bool,
+    has_content: bool,
+    expected_calls: int,
+) -> None:
+    """The four combinations of "may I have the partial?" and "was there one?".
+
+    Driven through ``stream_llm_call`` rather than the provider, because that is
+    the layer that decides: the provider raises one exception for both cut shapes,
+    and this function either hands back what the reader saw as a ``stream_cut``
+    reply or lets the exception reach the turn. The reconnect count is part of the
+    contract too -- one reconnection is the default (``max_reconnects=1``), and an
+    exception with nothing rendered is asked again before it is given up.
+    """
+    from litellm.exceptions import MidStreamFallbackError
+
+    from raven.providers.streaming import stream_llm_call
+
+    opened: list[int] = []
+
+    async def fake_acompletion(**_kwargs: Any) -> Any:
+        # A fresh wrapper per attempt: the library's is consumed by iteration, and a
+        # reused one would answer the second attempt with silence -- which is a
+        # different case (a stream that opens and closes empty) with its own test.
+        opened.append(1)
+        return _real_wrapper("openai", "gpt-4o", [_litellm_chunk("hi")] if has_content else [])
+
+    monkeypatch.setattr("raven.providers.litellm_provider.acompletion", fake_acompletion)
+    provider_obj = LiteLLMProvider(api_key="k", default_model="gpt-4o")
+    call = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": None,
+        "model": "gpt-4o",
+        "hand_back_partial": hand_back_partial,
+        "max_reconnects": 1,
+        "retry_delays": (),
+    }
+
+    if hand_back_partial and has_content:
+        response = await stream_llm_call(provider_obj, **call)
+        assert (response.content, response.finish_reason) == ("hi", "stream_cut")
+        assert response.error_classification is None, "a handed-back answer is not a verdict"
+    else:
+        with pytest.raises(MidStreamFallbackError, match="finish_reason"):
+            await stream_llm_call(provider_obj, **call)
+
+    assert len(opened) == expected_calls
+
+
+def test_the_declared_litellm_floor_covers_the_clean_eof_contract() -> None:
+    """The stream-end behaviour asserted here needs LiteLLM 1.112, so the declared
+    floor may not sit below it.
+
+    Measured on 1.108.0: a cut stream was answered with a synthesized ``stop`` --
+    no ``MidStreamFallbackError`` for this file to assert, and no clean-EOF raise
+    for the provider to normalize. The floor drifted to 1.82.1 once already with
+    the whole suite green, because nothing but ``uv lock --check`` compares the
+    manifest with the resolution, and nothing compared it with what the tests
+    argue from.
+    """
+    import tomllib
+    from pathlib import Path
+
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+
+    manifest = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    declared = next(Requirement(entry) for entry in manifest["project"]["dependencies"] if Requirement(entry).name == "litellm")
+    lower_bounds = [Version(spec.version) for spec in declared.specifier if spec.operator in (">=", ">")]
+    assert lower_bounds, f"litellm is declared without a lower bound: {declared}"
+    assert min(lower_bounds) >= Version("1.112"), (
+        f"pyproject declares {declared}; the clean-EOF contract these tests assert needs litellm>=1.112"
+    )
