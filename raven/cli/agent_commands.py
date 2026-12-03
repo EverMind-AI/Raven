@@ -127,9 +127,11 @@ async def _wait_for_background_work(agent_loop, scheduler, conversation: str) ->
     lanes = {conversation, "cli:direct"}
 
     async def background_running() -> bool:
-        return await asyncio.to_thread(
-            background_exec.running,
-            session_key=conversation,
+        return bool(
+            await asyncio.to_thread(
+                background_exec.running,
+                session_key=conversation,
+            )
         )
 
     def other_busy() -> bool:
