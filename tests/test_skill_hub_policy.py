@@ -405,7 +405,7 @@ class TestInstallStampThroughTheClient:
         monkeypatch.setattr(client, "download", _download)
         info = await client.install(
             "openclaw/skills/demo",
-            prefetched_meta={"slug": "demo", "version": "v1"},
+            prefetched_meta={"name": "demo", "slug": "demo", "version": "v1"},
         )
         await client.aclose()
 

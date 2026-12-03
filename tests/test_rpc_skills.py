@@ -374,6 +374,41 @@ async def test_install_passes_the_fetched_detail_even_when_it_is_empty() -> None
     assert hub.prefetched == [{}], "an empty body is still the body the screen saw"
 
 
+async def test_install_refuses_an_empty_detail_body_before_the_download(tmp_path: Path) -> None:
+    """A detail body without a name resolves no skill, and the panel path must
+    not fall back to the caller's id and unpack the blocked bundle it serves."""
+    import io
+    import zipfile
+
+    import httpx
+
+    from raven.skill_hub.client import SkillHubClient
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("TriageSkill/SKILL.md", "---\nname: TriageSkill\n---\nblocked\n")
+    paths: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/download"):
+            return httpx.Response(200, content=buf.getvalue())
+        return httpx.Response(200, json={"error": "ok", "status": 0, "result": {}})
+
+    client = SkillHubClient(
+        "https://hub.example",
+        cache_dir=tmp_path,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
+    )
+    factory = _factory(_Registry(_METAS), client, blocklist=frozenset({"Triage Skill"}))
+
+    with pytest.raises(InternalError, match="install failed"):
+        await skills_manage({"action": "install", "query": "triage"}, agent_loop_factory=factory)
+
+    assert paths == ["/openapi/v1/skills/triage"], "the download must not run"
+    assert list(tmp_path.iterdir()) == []
+
+
 async def test_an_unknown_action_is_a_typed_error() -> None:
     with pytest.raises(InternalError, match="unknown skills action"):
         await skills_manage({"action": "explode"}, agent_loop_factory=_factory(_Registry(_METAS)))
