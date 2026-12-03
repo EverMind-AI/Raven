@@ -20,6 +20,7 @@ here, at the one moment when what the deck is missing is actually known --
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Sequence
@@ -353,7 +354,7 @@ class PptOutlineTool(Tool):
             )
 
         try:
-            looked = citations.read(as_objects(swept, "swept"))
+            looked = await asyncio.to_thread(citations.read, as_objects(swept, "swept"))
         except (ArgumentError, citations.SweepError) as exc:
             return _return.failed(
                 str(exc),
