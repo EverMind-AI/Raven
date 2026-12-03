@@ -467,6 +467,48 @@ class TestTheTurnNeverWaitsOnIndexing:
         assert reasons == ["backend.store exceeded the 0.15s record budget"]
         assert log.exceptions == []
 
+    async def test_the_give_up_message_counts_store_calls_not_enumeration_steps(self, monkeypatch) -> None:
+        """The budget line said ``attempt + 1``, and ``attempt`` advances even
+        on an iteration the budget cancelled before ``store()`` was reached --
+        so it told the user about a call the backend never received."""
+        from raven.memory_engine import store_pipeline
+
+        record_timeout = 0.3
+        monkeypatch.setattr(store_pipeline, "RECORD_TIMEOUT_S", record_timeout)
+        monkeypatch.setattr(store_pipeline, "BACKOFF_S", (0.2, 0.2, 0.2, 0.2))
+
+        class _AlwaysFails:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def store(self, session_id, messages, **kw):
+                self.calls += 1
+                return False
+
+        class _Recorder:
+            def __init__(self) -> None:
+                self.warnings: list[str] = []
+
+            def exception(self, msg: str, *args: Any) -> None:
+                pass
+
+            def warning(self, msg: str, *args: Any) -> None:
+                self.warnings.append(msg.format(*args))
+
+        b = _AlwaysFails()
+        log = _Recorder()
+        monkeypatch.setattr(store_pipeline, "logger", log)
+        pipe = store_pipeline.StorePipeline(lambda: b, on_ok=lambda: None, on_failure=lambda reason: None)
+        pipe.enqueue("s", [{"role": "user", "content": "x"}])
+        await pipe._workers["s"]
+
+        gave_up = [w for w in log.warnings if "gave up on a turn" in w]
+        assert len(gave_up) == 1
+        # Two calls fit in the budget; the third iteration found none left and
+        # never reached the backend, so it is not an attempt to report.
+        assert b.calls == 2
+        assert "after 2 attempts" in gave_up[0]
+
     async def test_a_backend_that_reports_nothing_is_not_retried(self, tmp_path: Path) -> None:
         """Only an explicit ``False`` means the write failed. A backend that
         returns ``None`` never claimed failure, so retrying it would invent one."""

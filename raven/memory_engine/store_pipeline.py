@@ -267,6 +267,12 @@ class StorePipeline:
                 self._active[session_key] = record
                 announced = False
                 record_deadline = asyncio.get_running_loop().time() + RECORD_TIMEOUT_S
+                # How many times this record actually reached ``store()``.
+                # Counted rather than read off ``attempt``: an iteration the
+                # budget cancelled before the call is an enumeration step but
+                # not a try, and reporting it as one told the user about a call
+                # that never happened.
+                calls = 0
                 for attempt, delay in enumerate((*BACKOFF_S, None)):
                     landed = False
                     reason = "the backend reported the write did not land"
@@ -290,6 +296,7 @@ class StorePipeline:
                                         remaining = record_deadline - asyncio.get_running_loop().time()
                                         if remaining <= 0:
                                             raise _RecordBudgetExhaustedError
+                                        calls += 1
                                         landed = await self._store_once(
                                             session_key,
                                             record.messages,
@@ -340,7 +347,7 @@ class StorePipeline:
                             "backend.store gave up on a turn for session {} after {} attempts; "
                             "the turn stays in the session log but is not indexed",
                             session_key,
-                            len(BACKOFF_S) + 1,
+                            calls,
                         )
                         break
                     remaining = record_deadline - asyncio.get_running_loop().time()
@@ -351,7 +358,7 @@ class StorePipeline:
                             "because its {}s record budget was exhausted; the turn stays in the "
                             "session log but is not indexed",
                             session_key,
-                            attempt + 1,
+                            calls,
                             RECORD_TIMEOUT_S,
                         )
                         break
