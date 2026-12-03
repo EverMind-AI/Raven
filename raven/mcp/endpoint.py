@@ -19,11 +19,13 @@ applied to the frames that cross (:class:`_DenyPolicy`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import itertools
 import os
 import secrets
 import shutil
+import stat
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable
@@ -68,10 +70,218 @@ def _jsonrpc_adapter() -> Any:
     return _jsonrpc_adapter_cache
 
 
+def _socket_dir_path() -> Path:
+    """Where this account's endpoint sockets live.
+
+    The temp directory is shared, so the folder is named per account where the
+    platform can tell accounts apart.
+    """
+    name = _SOCKET_SUBDIR
+    if hasattr(os, "geteuid"):
+        name = f"{name}-{os.geteuid()}"
+    return Path(tempfile.gettempdir()) / name
+
+
+def _socket_dir_error(d: Path, exc: OSError) -> OSError:
+    """The error that says why a socket folder cannot be used as one."""
+    try:
+        st = os.lstat(d)
+    except OSError:  # pragma: no cover - the entry can vanish between the open and the lstat
+        return OSError(f"refusing socket directory {d}: {exc.strerror or exc}")
+    if stat.S_ISLNK(st.st_mode):
+        return OSError(f"refusing socket directory {d}: a symlink, not a directory")
+    if not stat.S_ISDIR(st.st_mode):
+        return OSError(f"refusing socket directory {d}: not a directory")
+    if st.st_uid != os.geteuid():
+        return OSError(f"refusing socket directory {d}: owned by uid {st.st_uid}, not by this account")
+    return OSError(f"refusing socket directory {d}: it cannot be opened")
+
+
+def _socket_dir_parent(parent: Path) -> None:
+    """Refuse a parent folder where another account could rename our folder away.
+
+    The socket folder's name carries the account id and the sub-agent is handed
+    that name, so the name has to keep naming our folder until the bridge is
+    done with it. A folder that other accounts may write allows that only when
+    it is sticky and belongs to this account or to root: a sticky folder lets
+    an account rename only what it owns, and the account that owns the folder
+    can rename anything in it.
+    """
+    try:
+        st = os.stat(parent)
+    except OSError as exc:
+        raise OSError(f"refusing socket directory {parent}: {exc.strerror or exc}") from None
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"refusing socket directory {parent}: not a directory")
+    mode = stat.S_IMODE(st.st_mode)
+    if not mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return
+    if mode & stat.S_ISVTX and st.st_uid in (os.geteuid(), 0):
+        return
+    raise OSError(
+        f"refusing socket directory {parent}: another account could rename the socket folder there, "
+        "because that folder is writable by others and is not a sticky folder this account or root owns; "
+        "point the temp directory (TMPDIR) at a folder private to this account, or at a sticky one such as /tmp"
+    )
+
+
+def _open_socket_dir(d: Path) -> int:
+    """Open the socket folder as a directory, refusing a symlink and a stranger's work.
+
+    Opened rather than named: ``O_NOFOLLOW`` refuses a symlink standing where
+    the folder belongs, and the descriptor describes the folder itself, so what
+    is checked is the folder a socket will live in and not a link's target.
+    """
+    try:
+        return os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:  # pragma: no cover - the folder can vanish between the mkdir and the open
+        raise OSError(f"refusing socket directory {d}: it does not exist") from None
+    except OSError as exc:
+        if isinstance(exc, PermissionError) and hasattr(os, "O_PATH"):
+            # A folder this account owns whose mode keeps it shut: open it
+            # without asking for access, so the mode can be fixed through it.
+            try:
+                return os.open(d, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except OSError as oexc:  # pragma: no cover - the entry can change between the two opens
+                raise _socket_dir_error(d, oexc) from None
+        raise _socket_dir_error(d, exc) from None
+
+
+def _tighten_socket_dir(d: Path, fd: int) -> None:
+    """Give the socket folder this account's mode, through the descriptor.
+
+    The mode is set on the folder the descriptor names, so it cannot land on
+    whatever a link at the path points at.
+    """
+    try:
+        os.fchmod(fd, 0o700)
+        return
+    except OSError:
+        pass
+    # A descriptor opened without access cannot be chmod'ed; the folder it
+    # names still can.
+    os.chmod(f"/proc/self/fd/{fd}", 0o700)
+
+
+def _socket_dir_handle() -> tuple[Path, int | None]:
+    """The socket folder and a descriptor onto it, or None where accounts are not a thing.
+
+    The descriptor is what the socket is later bound through, so the folder
+    that was checked is the folder the socket lives in.
+    """
+    d = _socket_dir_path()
+    if not hasattr(os, "geteuid"):  # pragma: no cover - Windows has no geteuid
+        d.mkdir(mode=0o700, exist_ok=True)
+        return d, None
+    _socket_dir_parent(d.parent)
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    fd = _open_socket_dir(d)
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid():
+            raise OSError(f"refusing socket directory {d}: owned by uid {st.st_uid}, not by this account")
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            _tighten_socket_dir(d, fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    return d, fd
+
+
 def socket_dir() -> Path:
-    d = Path(tempfile.gettempdir()) / _SOCKET_SUBDIR
-    d.mkdir(mode=0o700, exist_ok=True)
+    """The folder this account's endpoint sockets live under, made safe to use.
+
+    A folder that exists already is only used if this account owns it and it is
+    not loose: a folder somebody else owns turns every bind into EACCES at
+    best, and a loose one lets them unlink and rebind the deterministic socket
+    names, which nothing on a unix socket authenticates.
+    """
+    d, fd = _socket_dir_handle()
+    if fd is not None:
+        os.close(fd)
     return d
+
+
+def _bind_target(dir_fd: int | None, path: Path) -> str:
+    """The path to bind the socket through.
+
+    Where the platform can name an open directory, the socket is bound through
+    the descriptor: the folder's name is public -- it comes from the account
+    id -- so anybody who can write in the temp directory can rename it and
+    leave a folder of their own behind.
+    """
+    if dir_fd is not None and Path("/proc/self/fd").is_dir():
+        return str(Path("/proc/self/fd") / str(dir_fd) / path.name)
+    return str(path)
+
+
+def _socket_id(path: Path) -> tuple[int, int] | None:
+    """The socket's device and inode, or None when the path does not hold one."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _socket_inside(dir_fd: int | None, path: Path) -> bool:
+    """Whether the socket that was bound is the one inside the folder that was checked."""
+    if dir_fd is None or os.stat not in os.supports_dir_fd:
+        return True
+    try:
+        inside = os.stat(path.name, dir_fd=dir_fd)
+    except OSError:
+        return False
+    bound = _socket_id(path)
+    return bound is not None and bound == (inside.st_dev, inside.st_ino)
+
+
+def _unlink_socket(dir_fd: int | None, path: Path) -> None:
+    """Remove the socket file, addressed through the folder descriptor where possible."""
+    if dir_fd is not None and os.unlink in os.supports_dir_fd:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path.name, dir_fd=dir_fd)
+        return
+    path.unlink(missing_ok=True)
+
+
+def _chmod_socket(dir_fd: int | None, path: Path, mode: int) -> None:
+    """Set the socket file's mode, addressed through the folder descriptor where possible."""
+    if dir_fd is not None and os.chmod in os.supports_dir_fd:
+        os.chmod(path.name, mode, dir_fd=dir_fd)
+        return
+    path.chmod(mode)
+
+
+async def _listen_unix(
+    handler: Callable[[asyncio.StreamReader, asyncio.StreamWriter], None],
+    path: Path,
+    dir_fd: int | None,
+) -> asyncio.AbstractServer:
+    """Bind one endpoint socket, and keep it inside the folder that was checked.
+
+    The socket is bound and its mode set through the folder's own descriptor,
+    so a folder that was renamed and replaced between the check and the bind
+    cannot move the socket into a folder somebody else owns.
+    """
+    _unlink_socket(dir_fd, path)
+    listener = await asyncio.start_unix_server(handler, path=_bind_target(dir_fd, path))
+    bound = _socket_id(path)
+    try:
+        if not _socket_inside(dir_fd, path):
+            raise OSError(f"refusing socket {path}: it was not bound inside the socket folder")
+        _chmod_socket(dir_fd, path, 0o600)
+    except BaseException:
+        listener.close()
+        await listener.wait_closed()
+        _unlink_socket(dir_fd, path)
+        if bound is not None and _socket_id(path) == bound:  # pragma: no cover - path-bind fallback, no /proc/self/fd
+            path.unlink(missing_ok=True)
+        raise
+    return listener
 
 
 def bridge_command(*, path: str | None = None) -> list[str] | None:
@@ -362,6 +572,11 @@ class _Endpoint:
     connection has detached, so closing the listener alone blocks for as long as
     a sub-agent keeps its bridge open -- which is exactly the moment a node ends.
     """
+    dir_fd: int | None = None
+    """The socket folder's own descriptor, held so the socket file is removed
+    from the folder that was checked rather than from a name that may since
+    have been repointed at somebody else's folder.
+    """
 
 
 async def _settle(endpoint: _Endpoint, relays: list[asyncio.Task]) -> None:
@@ -406,8 +621,11 @@ class McpEndpoints:
         concatenate past that -- where the failure surfaces as a bind error, far
         from its cause.
         """
+        return socket_dir() / self._socket_name(node_id, server)
+
+    def _socket_name(self, node_id: str, server: str) -> str:
         key = f"{self._salt}\0{node_id}\0{server}".encode()
-        return socket_dir() / f"{hashlib.sha256(key).hexdigest()[:_HASH_LEN]}.sock"
+        return f"{hashlib.sha256(key).hexdigest()[:_HASH_LEN]}.sock"
 
     async def _resolve_executor(self) -> Any:
         """The host's MCP executor, started once and shared by every relay.
@@ -435,7 +653,8 @@ class McpEndpoints:
             resolve_executor=self._resolve_executor if self._executor_provider is not None else None,
             disabled_tools=self._disabled_tools,
         )
-        path = self.path_for(node_id, server) if unix_sockets_available() else None
+        directory, dir_fd = _socket_dir_handle() if unix_sockets_available() else (None, None)
+        path = directory / self._socket_name(node_id, server) if directory is not None else None
         token = secrets.token_hex(TOKEN_BYTES) if path is None else None
         relays: set[asyncio.Task] = set()
 
@@ -454,15 +673,18 @@ class McpEndpoints:
             task.add_done_callback(lambda _: writer.close())
 
         if path is not None:
-            path.unlink(missing_ok=True)
-            listener = await asyncio.start_unix_server(_accept, path=str(path))
-            path.chmod(0o600)
+            try:
+                listener = await _listen_unix(_accept, path, dir_fd)
+            except BaseException:
+                if dir_fd is not None:
+                    os.close(dir_fd)
+                raise
             address = path
         else:
             listener = await asyncio.start_server(_accept, "127.0.0.1", 0)
             port = listener.sockets[0].getsockname()[1]
             address = f"tcp://127.0.0.1:{port}/{token}"
-        self._by_node.setdefault(node_id, []).append(_Endpoint(listener, path, relays))
+        self._by_node.setdefault(node_id, []).append(_Endpoint(listener, path, relays, dir_fd))
         return address
 
     async def close(self, node_id: str) -> None:
@@ -475,8 +697,12 @@ class McpEndpoints:
                 await asyncio.wait_for(_settle(endpoint, relays), timeout=_CLOSE_TIMEOUT_S)
             except asyncio.TimeoutError:
                 logger.warning("mcp endpoint: node {!r} did not settle in {}s", node_id, _CLOSE_TIMEOUT_S)
-            if endpoint.path is not None:
-                endpoint.path.unlink(missing_ok=True)
+            try:
+                if endpoint.path is not None:
+                    _unlink_socket(endpoint.dir_fd, endpoint.path)
+            finally:
+                if endpoint.dir_fd is not None:
+                    os.close(endpoint.dir_fd)
 
     async def aclose(self) -> None:
         for node_id in list(self._by_node):
