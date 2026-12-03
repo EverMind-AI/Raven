@@ -547,6 +547,9 @@ def test_list_reports_endpoints_only_provider_key_state_consistently(cfg_path: P
 
     assert row["configured"] is True
     assert row["api_key_redacted"] == "****set**** (2 endpoints)"
+    # The keys are on the endpoints, which is where the reader takes them from;
+    # `has_key` follows the same precedence rather than the flat field.
+    assert row["has_key"] is True
 
 
 def test_list_does_not_call_keyless_endpoints_set(cfg_path: Path) -> None:
@@ -598,6 +601,9 @@ def test_list_flat_key_residue_does_not_paper_over_keyless_endpoints(cfg_path: P
 
     assert row["configured"] is False
     assert row["api_key_redacted"] == "(empty) (1 endpoints)"
+    # And the flat residue is not a key either, so the picker may not offer to
+    # keep it: the section sends its endpoints' keys and ignores this one.
+    assert row["has_key"] is False
 
 
 def test_endpoint_ops_refuse_an_invalid_section_instead_of_wiping_it(cfg_path: Path) -> None:
