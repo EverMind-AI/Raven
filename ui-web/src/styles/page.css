@@ -2885,34 +2885,39 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   border-color: color-mix(in oklab, var(--amber) 55%, transparent);
 }
 .prose code.pth:focus-visible { outline: 1px solid var(--warm); outline-offset: 1px; }
-/* The deliverable chip: a linked FILE wearing the author's words. Bigger than
-   an inline path chip on purpose -- the answer is handing something over, and
-   the hand-off should be the most clickable thing in the paragraph. Amber
-   family like code.pth, because both open in-app. */
+/* The deliverable chip: a linked FILE wearing the author's words. It keeps the
+   paragraph's own line rhythm -- one compact row, not a card -- because a
+   hand-off is still a word in a sentence. Amber stays its accent, in the icon
+   and the wash; the label itself reads in ink, since gold text on a gold wash
+   turned the chip into what looked like a pressed button. The top-heavy
+   padding and the relative lift are both optical: a centred line box carries
+   the font's descender below the baseline, so the label -- and the pill around
+   it -- otherwise reads low against the words beside it. */
 .prose .artf {
-  display: inline-flex; align-items: center; gap: 7px; max-width: 100%;
-  margin: 2px 0; padding: 6px 12px 6px 9px; cursor: pointer;
-  background: var(--amber-dp);
-  border: 1px solid color-mix(in oklab, var(--amber) 28%, transparent);
-  border-radius: 9px;
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  margin: 0 1px; padding: 3px 8px 0 6px; cursor: pointer;
+  line-height: 1.25; vertical-align: middle; position: relative; top: -0.11em;
+  background: color-mix(in oklab, var(--amber) 8%, transparent);
+  border: 1px solid color-mix(in oklab, var(--amber) 26%, transparent);
+  border-radius: 7px;
   transition: background .12s, border-color .12s;
 }
 .prose .artf svg {
-  width: 15px; height: 15px; flex: none;
-  fill: none; stroke: var(--amber); stroke-width: 1.7;
+  width: 13px; height: 13px; flex: none;
+  fill: none; stroke: var(--amber); stroke-width: 1.8;
   stroke-linecap: round; stroke-linejoin: round;
 }
 .prose .artf .tx {
-  color: var(--amber); font-weight: 550; min-width: 0;
+  font-weight: 550; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .prose .artf .pn {
-  flex: none; font-family: var(--mono); font-size: 11px; color: var(--faint);
+  flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--faint);
   max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .prose .artf:hover {
-  background: color-mix(in oklab, var(--amber) 26%, var(--amber-dp));
-  border-color: color-mix(in oklab, var(--amber) 55%, transparent);
+  background: color-mix(in oklab, var(--amber) 14%, transparent);
+  border-color: color-mix(in oklab, var(--amber) 48%, transparent);
 }
 .prose .artf:focus-visible { outline: 1px solid var(--warm); outline-offset: 1px; }
 /* Web links are blue -- the one colour every reader already parses as "goes
