@@ -271,6 +271,20 @@ async def test_install_refuses_a_blocked_skill_whatever_the_case() -> None:
     assert hub.installed == []
 
 
+async def test_install_refuses_a_blocked_skill_the_install_would_rename() -> None:
+    """The installed directory strips spaces, so the hub spellings must hit the same entry."""
+    from raven.rpc.errors import ConfigValidationError
+
+    for query in ("Triage Skill", "triage-skill", "TriageSkill"):
+        hub = _Hub()
+        factory = _factory(_Registry(_METAS), hub, blocklist=frozenset({"triageskill"}))
+
+        with pytest.raises(ConfigValidationError, match="operator blocklist"):
+            await skills_manage({"action": "install", "query": query}, agent_loop_factory=factory)
+
+        assert hub.installed == [], f"{query!r} must not reach the hub"
+
+
 async def test_an_unknown_action_is_a_typed_error() -> None:
     with pytest.raises(InternalError, match="unknown skills action"):
         await skills_manage({"action": "explode"}, agent_loop_factory=_factory(_Registry(_METAS)))

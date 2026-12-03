@@ -46,6 +46,14 @@ class TestIsBlocked:
     def test_none_identifiers_ignored(self) -> None:
         assert not is_blocked(normalize_blocklist(["x"]), None, None)
 
+    def test_matches_the_alias_the_install_would_create(self) -> None:
+        """Settings block the installed name; the hub id and entry name must be refused too."""
+        bl = normalize_blocklist(["triageskill"])
+        assert is_blocked(bl, "Triage Skill")
+        assert is_blocked(bl, "TriageSkill")
+        assert is_blocked(bl, "triage-skill")
+        assert not is_blocked(bl, "triage")
+
 
 class TestRefusesLowSafety:
     def test_missing_score_passes(self) -> None:

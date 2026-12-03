@@ -44,11 +44,35 @@ def normalize_blocklist(names: Iterable[str] | None) -> frozenset[str]:
     return frozenset(n.strip().casefold() for n in names if n and n.strip())
 
 
+def _alias_key(name: str) -> str:
+    """The case-folded alphanumeric core of a skill name.
+
+    One skill reaches this module under several spellings: the hub entry
+    name (``Triage Skill``), the directory the installer derives from it
+    (``TriageSkill``), and the hub id (``triage-skill``). The installer's
+    ``_safe_name`` keeps ``-``, ``_`` and ``.``, so folding to the alnum
+    core is the comparison that catches all three.
+    """
+    return "".join(ch for ch in name.casefold() if ch.isalnum())
+
+
 def is_blocked(blocklist: frozenset[str], *identifiers: str | None) -> bool:
-    """True when any identifier of the skill is on the blocklist."""
+    """True when any identifier of the skill is on the blocklist.
+
+    Matching ignores the case and the separators each surface picks for
+    the same skill, so an entry written from the installed directory name
+    still refuses the hub id that an install would turn into it.
+    """
     if not blocklist:
         return False
-    return any(i is not None and i.casefold() in blocklist for i in identifiers)
+    aliases = {_alias_key(entry) for entry in blocklist}
+    aliases.discard("")
+    for identifier in identifiers:
+        if identifier is None:
+            continue
+        if identifier.casefold() in blocklist or _alias_key(identifier) in aliases:
+            return True
+    return False
 
 
 def refuses_low_safety(score: object, min_safety: float) -> bool:
