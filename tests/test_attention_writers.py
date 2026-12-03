@@ -507,6 +507,27 @@ class _StubProducer:
 
 
 class TestAttentionUpdater:
+    async def test_should_run_gate_runs_off_the_event_loop(self, store, clock) -> None:
+        loop_thread = threading.get_ident()
+        seen_threads: list[int] = []
+
+        class _TrackingProducer(_StubProducer):
+            def should_run(self, now: datetime) -> bool:
+                del now
+                seen_threads.append(threading.get_ident())
+                return False
+
+        updater = AttentionUpdater(
+            memory_store=store,
+            producers=[_TrackingProducer()],
+            now_fn=clock,
+        )
+
+        await updater.update()
+
+        assert seen_threads
+        assert all(thread != loop_thread for thread in seen_threads), seen_threads
+
     async def test_splice_reads_and_writes_off_the_event_loop(self, store, clock, monkeypatch) -> None:
         """The splice is a disk read plus a rewrite; neither may stall the tick."""
         attention = store.attention_file
@@ -537,6 +558,47 @@ class TestAttentionUpdater:
         assert len(seen_threads) == 2, seen_threads
         assert all(thread != loop_thread for thread in seen_threads), seen_threads
         assert "new body" in original_read(attention, encoding="utf-8")
+
+    @pytest.mark.parametrize(
+        "producer_type",
+        [
+            PendingProposalsProducer,
+            RejectedCooldownProducer,
+            ActiveThreadsProducer,
+            RecentlyAbandonedProducer,
+            ArchivedPatternsProducer,
+        ],
+    )
+    async def test_state_store_reads_run_off_the_event_loop(
+        self,
+        producer_type,
+        clock,
+    ) -> None:
+        loop_thread = threading.get_ident()
+        seen_threads: list[int] = []
+
+        class _StateStore:
+            def _seen(self) -> None:
+                seen_threads.append(threading.get_ident())
+
+            def all_active(self, *, now_ms: int):
+                del now_ms
+                self._seen()
+                return []
+
+            def all_decisions(self, *, include_consumed: bool):
+                del include_consumed
+                self._seen()
+                return []
+
+            def all_routines(self):
+                self._seen()
+                return []
+
+        await producer_type(_StateStore()).compute_body(clock())
+
+        assert seen_threads
+        assert all(thread != loop_thread for thread in seen_threads), seen_threads
 
     def test_all_empty_no_write(
         self,

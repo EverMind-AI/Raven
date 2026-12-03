@@ -63,7 +63,7 @@ class AttentionUpdater:
         for p in self.producers:
             header = p.SECTION_HEADER
             try:
-                if not p.should_run(now):
+                if not await asyncio.to_thread(p.should_run, now):
                     continue
             except Exception as exc:  # noqa: BLE001
                 logger.warning(

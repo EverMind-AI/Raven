@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -34,7 +35,10 @@ class RejectedCooldownProducer(AttentionProducer):
     async def compute_body(self, now: datetime) -> str:
         now_ms = int(now.timestamp() * 1000)
         cutoff_ms = now_ms - int(self._cooldown_hours * 3_600_000)
-        decisions = self._store.all_decisions(include_consumed=True)
+        decisions = await asyncio.to_thread(
+            self._store.all_decisions,
+            include_consumed=True,
+        )
         rejected = [
             d
             for d in decisions

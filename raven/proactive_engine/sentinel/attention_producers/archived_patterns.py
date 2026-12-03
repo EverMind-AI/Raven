@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -26,7 +27,8 @@ class ArchivedPatternsProducer(AttentionProducer):
         self._store = routine_store
 
     async def compute_body(self, now: datetime) -> str:
-        retired = [r for r in self._store.all_routines() if r.status == "retired"]
+        all_routines = await asyncio.to_thread(self._store.all_routines)
+        retired = [r for r in all_routines if r.status == "retired"]
         if not retired:
             return ""
         retired.sort(key=lambda r: r.dismissed_at_ms or 0, reverse=True)
