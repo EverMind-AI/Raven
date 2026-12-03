@@ -49,7 +49,7 @@ from raven.acp_client.protocol import (
     AcpRemoteError,
     reason_of,
 )
-from raven.home import subagent_role_env
+from raven.home import SUBAGENT_ENV_VAR, subagent_role_env
 from raven.ops import remote_path
 from raven.utils.atomic_io import atomic_update
 from raven.utils.commands import command_argv
@@ -1152,8 +1152,14 @@ def _mint_session_menus(
     session_id = _dict(result).get("sessionId")
     if not isinstance(session_id, str) or not session_id:
         return None
+    unread = _read_session_menu_unread(result)
     modes = _read_session_modes(result)
-    choices = () if _read_session_menu_unread(result) else _read_session_model_choices(result)
+    choices = () if unread else _read_session_model_choices(result)
+    if unread and not choices:
+        # A menu the agent flagged unread is a stub of what it skipped, not a
+        # measurement: minting a record from it writes model_menu_measured=False
+        # and leaves the row asking for a test the next probe can satisfy.
+        return None
     if not modes and not choices:
         return None
     minted = CapabilitySnapshot(
@@ -1475,6 +1481,11 @@ async def verify_agent(cfg: Any, *, env: dict[str, str] | None = None) -> Capabi
         )
 
     agent_env = dict(env if env is not None else (getattr(cfg, "env", None) or {}))
+    # A probe measures the agent's own menu, so it must not run in the sub-agent
+    # role: that role narrows what the agent advertises (a one-model stub), and a
+    # narrowed menu recorded as a measurement sends the row to "not measured yet"
+    # forever. The role belongs to a dispatch; this launch is not one.
+    agent_env[SUBAGENT_ENV_VAR] = "0"
     command = getattr(cfg, "command", "") or ""
     machine_id = (getattr(cfg, "machine", None) or "").strip()
     there: _OnMachine | None = None

@@ -216,6 +216,30 @@ async def test_verify_reads_capabilities_from_the_handshake() -> None:
     assert snapshot.auth_methods == ("stub-auth",)
 
 
+async def test_a_capability_probe_never_runs_the_agent_in_the_subagent_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A probe measures the agent's own menu. The sub-agent role narrows that menu
+    to a one-model stub, so a probe that inherits the role records the stub as a
+    measurement and the row reads "not measured yet" forever."""
+    from raven.acp_client import capabilities as caps
+    from raven.acp_client.protocol import AcpConnectionError
+
+    seen: list[dict[str, str]] = []
+
+    async def _refuse(**kwargs: Any) -> Any:
+        seen.append(kwargs["env"])
+        raise AcpConnectionError("recorded only")
+
+    monkeypatch.setattr(caps.AcpClient, "launch", _refuse)
+
+    await verify_agent(stub_config())
+    await verify_agent(stub_config(), env={"RAVEN_SUBAGENT": "1"})
+
+    assert len(seen) == 2
+    assert all(env["RAVEN_SUBAGENT"] == "0" for env in seen)
+
+
 def test_the_per_session_mcp_promise_is_read_from_meta_and_survives_storage() -> None:
     """``_meta``, by presence, and through the row a snapshot is stored as.
 
@@ -2043,6 +2067,21 @@ def test_a_minted_record_never_overwrites_the_one_a_probe_wrote(tmp_path: Path) 
 def test_a_first_session_without_a_menu_mints_nothing(tmp_path: Path) -> None:
     store = SnapshotStore(path=tmp_path / "caps.json")
     assert relearn_session_menus(None, {"sessionId": "s1"}, store=store, agent="a", fingerprint="fp") is None
+    assert not (tmp_path / "caps.json").exists()
+
+
+def test_an_unread_stub_session_mints_no_capability_record(tmp_path: Path) -> None:
+    """A dispatch to one of Raven's own rows gets the sub-agent stub: modes but a
+    model menu flagged unread. Recording that as a measurement writes
+    model_menu_measured=False, and the row then asks for a test that keeps
+    producing the same stub until the probe runs without the sub-agent role."""
+    cfg = stub_config("a")
+    store = SnapshotStore(path=tmp_path / "caps.json")
+    stub = _menu_reply(modes=[{"id": "medium"}, {"id": "high"}, {"id": "max"}], unread=True)
+
+    minted = relearn_session_menus(None, stub, store=store, agent="a", fingerprint=snapshot_fingerprint(cfg))
+
+    assert minted is None
     assert not (tmp_path / "caps.json").exists()
 
 
