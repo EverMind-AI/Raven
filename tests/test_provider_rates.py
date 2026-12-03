@@ -170,6 +170,7 @@ def test_the_snapshot_tier_is_silent_about_a_model_it_does_not_carry():
 
 
 def test_an_openrouter_model_litellm_lags_on_is_priced_live(monkeypatch):
+    _patch_litellm_blind(monkeypatch)
     _patch_openrouter(monkeypatch, lambda req: _models_response(_DEEPSEEK_MODELS))
 
     cost = _rate_cost("openrouter/deepseek/deepseek-v4-pro", 1000, 500)
@@ -201,6 +202,8 @@ def test_a_network_failure_falls_through_to_the_bundled_copy(monkeypatch):
     from every tier is still None.
     """
     from raven.providers.catalog import model_cost
+
+    _patch_litellm_blind(monkeypatch)
 
     def boom(req):
         raise httpx.ConnectError("offline")
@@ -275,6 +278,7 @@ def test_the_price_ladder_never_fetches_on_its_first_tier(monkeypatch):
 
 
 def test_the_live_table_is_fetched_once_and_reused(monkeypatch):
+    _patch_litellm_blind(monkeypatch)
     counter = _patch_openrouter(monkeypatch, lambda req: _models_response(_DEEPSEEK_MODELS))
 
     token_rates("openrouter/deepseek/deepseek-v4-pro", 1000, 500)
@@ -362,7 +366,7 @@ def test_a_litellm_mapped_window_comes_from_litellm_with_no_network(monkeypatch)
 
 
 def test_an_openrouter_window_falls_back_to_the_live_table(monkeypatch):
-    _patch_litellm_info(monkeypatch, _litellm_miss)
+    _patch_litellm_blind(monkeypatch)
     _patch_openrouter(monkeypatch, lambda req: _models_response(_DEEPSEEK_MODELS))
 
     assert resolve_context_window("openrouter/deepseek/deepseek-v4-pro") == 163840
@@ -636,7 +640,7 @@ def test_plan_billing_is_declared_not_inferred_from_oauth():
 def test_a_plan_billed_provider_still_reports_a_window(minimax_row):
     """Occupancy is the measure that means something on a subscription, so the
     window resolves even where no per-token figure describes the call."""
-    for model in ("github_copilot/gpt-4o", "openai-codex/gpt-5.3-codex", "minimax-global/MiniMax-M3"):
+    for model in ("github_copilot/gpt-6.1-terra", "openai-codex/gpt-5.3-codex", "minimax-global/MiniMax-M3"):
         assert resolve_context_window(model), f"{model}: window still expected"
 
 
@@ -655,7 +659,7 @@ def test_a_directly_routed_model_is_priced_as_the_vendor_prices_it(monkeypatch):
 
 def test_the_window_those_families_report_is_the_vendors_own(minimax_row):
     """Read from LiteLLM's table offline, so this is the number, not a default."""
-    assert rates._try_litellm_context_window("openai-codex/gpt-5.3-codex") == 128_000
+    assert rates._try_litellm_context_window("openai-codex/gpt-5.3-codex") == 272_000
     assert rates._try_litellm_context_window("minimax-global/MiniMax-M3") == 1_000_000
 
 
@@ -782,6 +786,7 @@ def disk_cache(tmp_path, monkeypatch):
 
 def test_cold_fetch_writes_disk_cache(monkeypatch, disk_cache):
     """A cold network fetch persists the catalog as a versioned envelope."""
+    _patch_litellm_blind(monkeypatch)
     _patch_openrouter(monkeypatch, lambda req: _models_response(_DEEPSEEK_MODELS))
 
     token_rates("openrouter/deepseek/deepseek-v4-pro", 1000, 500)
@@ -806,6 +811,7 @@ def test_warm_disk_hit_skips_network(monkeypatch, disk_cache):
 
 def test_expired_disk_triggers_refetch(monkeypatch, disk_cache):
     """A disk file older than the TTL is not served fresh -- the catalog refetches."""
+    _patch_litellm_blind(monkeypatch)
     stale_at = time.time() - (rates._OPENROUTER_CACHE_TTL + 100)
     disk_cache.write_text(json.dumps(_disk_payload(stale_at, prompt="9", completion="9")), encoding="utf-8")
     counter = _patch_openrouter(monkeypatch, lambda req: _models_response(_DEEPSEEK_MODELS))
@@ -818,6 +824,7 @@ def test_expired_disk_triggers_refetch(monkeypatch, disk_cache):
 
 def test_version_mismatch_ignored(monkeypatch, disk_cache):
     """A file whose version differs from CACHE_VERSION is treated as a miss."""
+    _patch_litellm_blind(monkeypatch)
     disk_cache.write_text(
         json.dumps(_disk_payload(time.time(), prompt="9", completion="9", version=999)),
         encoding="utf-8",
@@ -839,6 +846,7 @@ def test_valid_json_non_dict_cache_is_a_miss(monkeypatch, disk_cache):
     resolve_context_window and token_rates -- the exact raise the loader's
     docstring promises never reaches the cost path.
     """
+    _patch_litellm_blind(monkeypatch)
     disk_cache.write_text("[]", encoding="utf-8")
     counter = _patch_openrouter(monkeypatch, lambda req: _models_response(_DEEPSEEK_MODELS))
 
@@ -850,6 +858,7 @@ def test_valid_json_non_dict_cache_is_a_miss(monkeypatch, disk_cache):
 
 def test_corrupt_disk_degrades_to_network(monkeypatch, disk_cache):
     """An unparseable cache file degrades to a miss and falls through to network."""
+    _patch_litellm_blind(monkeypatch)
     disk_cache.write_text("{ this is not valid json", encoding="utf-8")
     counter = _patch_openrouter(monkeypatch, lambda req: _models_response(_DEEPSEEK_MODELS))
 
@@ -863,6 +872,7 @@ def test_corrupt_disk_degrades_to_network(monkeypatch, disk_cache):
 
 def test_network_fail_falls_back_to_stale_disk(monkeypatch, disk_cache):
     """On a network failure with an empty in-proc cache, the stale disk file is served."""
+    _patch_litellm_blind(monkeypatch)
     stale_at = time.time() - (rates._OPENROUTER_CACHE_TTL + 100)
     disk_cache.write_text(json.dumps(_disk_payload(stale_at)), encoding="utf-8")
 
@@ -878,6 +888,7 @@ def test_network_fail_falls_back_to_stale_disk(monkeypatch, disk_cache):
 
 def test_disk_write_is_atomic(monkeypatch, disk_cache):
     """The write leaves no temp file behind and the cache file parses cleanly."""
+    _patch_litellm_blind(monkeypatch)
     _patch_openrouter(monkeypatch, lambda req: _models_response(_DEEPSEEK_MODELS))
 
     token_rates("openrouter/deepseek/deepseek-v4-pro", 1000, 500)
@@ -918,6 +929,7 @@ def _forbid_network_client(monkeypatch):
 
 def test_allow_fetch_false_serves_an_expired_in_memory_cache(monkeypatch):
     """In-process cache of any age answers -- expired is still better than a stall."""
+    _patch_litellm_blind(monkeypatch)
     counter = _forbid_network_client(monkeypatch)
     rates._OPENROUTER_CACHE.update(
         {
@@ -936,6 +948,7 @@ def test_allow_fetch_false_serves_an_expired_in_memory_cache(monkeypatch):
 
 def test_allow_fetch_false_falls_back_to_an_expired_disk_cache(monkeypatch, disk_cache):
     """Empty in-memory, a stale disk file answers and refills memory -- never network."""
+    _patch_litellm_blind(monkeypatch)
     counter = _forbid_network_client(monkeypatch)
     stale_at = time.time() - (rates._OPENROUTER_CACHE_TTL + 100)
     disk_cache.write_text(json.dumps(_disk_payload(stale_at)), encoding="utf-8")
@@ -948,6 +961,7 @@ def test_allow_fetch_false_falls_back_to_an_expired_disk_cache(monkeypatch, disk
 def test_allow_fetch_false_with_nothing_cached_is_none_and_never_hits_the_network(monkeypatch, disk_cache):
     """Cold everywhere: {} / None, never a synchronous request that could stall
     construction or the event loop for up to 10s."""
+    _patch_litellm_blind(monkeypatch)
     counter = _forbid_network_client(monkeypatch)
 
     assert rates._fetch_openrouter_models(allow_fetch=False) == {}
@@ -971,6 +985,7 @@ def test_allow_fetch_false_never_calls_fetch_with_a_keyword_it_may_not_accept(mo
     fixture, so it stays correct even if the fixture's own lambda changes) and
     asserts the no-fetch ladder still answers.
     """
+    _patch_litellm_blind(monkeypatch)
     monkeypatch.setattr(rates, "_fetch_openrouter_models", lambda: {})
 
     assert resolve_context_window("openrouter/deepseek/deepseek-v4-pro", allow_fetch=False) is None
