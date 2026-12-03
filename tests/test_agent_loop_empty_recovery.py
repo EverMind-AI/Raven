@@ -249,8 +249,10 @@ def _kind(
         ("No reply", STREAM_CUT, {}, Origin.CRON, True, ReplyKind.NETWORK_CUT),
         ("nothing new\n\n[SILENT]", STREAM_CUT, {}, Origin.CRON, True, ReplyKind.NETWORK_CUT),
         ("[SILENT]", STREAM_CUT, {}, Origin.USER, False, ReplyKind.SILENT),
-        # Only a stream that died is cut: a clean close without a terminal chunk, and a whole body that
-        # names no finish, both read ``unknown`` and are whole answers.
+        # A cut is a stream that ended early: on litellm's OpenAI route a clean close after
+        # text reads ``stream_cut``. A whole body that names no finish -- and a stream on a
+        # route still ended by the wrapper's made-up ``stop`` -- read ``unknown`` and are
+        # whole answers.
         ("partial", "unknown", {}, Origin.USER, True, ReplyKind.TEXT),
         ("partial", "unknown", {}, Origin.USER, False, ReplyKind.TEXT),
         ("partial", STREAM_CUT, {}, Origin.USER, False, ReplyKind.TEXT),
@@ -2685,8 +2687,10 @@ async def test_an_upstream_error_on_a_plain_call_is_left_to_the_providers_chain(
 def _unterminated_stream(text: str) -> _Stream:
     """A stream that closed cleanly after ``text`` without the upstream's terminal chunk.
 
-    The wrapper makes up a ``stop`` for it and keeps no finish of its own, which is all a backend
-    that never sends a terminal chunk ever leaves.
+    This stub ends with no finish chunk and raises nothing, which is the route the wrapper
+    leaves on a made-up ``stop`` rather than the OpenAI chat branch that raises
+    ``MidStreamFallbackError`` (see ``test_litellm_provider_stream_end``): the fall-through
+    these loop tests pin.
     """
     return _Stream([_chunk(text)], received_finish_reason=None)
 
@@ -2769,8 +2773,10 @@ async def test_a_continuation_that_comes_back_empty_delivers_what_streamed(works
 
 @pytest.mark.asyncio
 async def test_a_stream_that_closed_without_a_terminal_chunk_is_delivered_as_it_stands(workspace, monkeypatch):
-    """A backend that never sends a terminal chunk has the library make up the ``stop`` of every
-    streamed reply. A clean close is not a cut: the words are the answer, with no continuation and no note."""
+    """On a route the wrapper still ends on a made-up ``stop``, a clean close is not a cut: the
+    words are the answer, with no continuation and no note. Litellm's OpenAI chat branch raises
+    ``MidStreamFallbackError`` for the same close instead and is a cut; see
+    ``test_litellm_provider_stream_end``."""
     calls = _served(monkeypatch, [_unterminated_stream("The answer is 42."), _unterminated_stream(" nobody asked.")])
     agent = _litellm_agent(workspace)
     sink = _Sink()
@@ -2789,7 +2795,7 @@ async def test_a_stream_that_closed_without_a_terminal_chunk_is_delivered_as_it_
 
 @pytest.mark.asyncio
 async def test_a_continuation_that_closes_without_a_terminal_chunk_is_not_cut_again(workspace, monkeypatch):
-    """On the same backend a continuation that says more and closes cleanly is finished: it is not
+    """On the same route, a continuation that says more and closes cleanly is finished: it is not
     asked to go on a second time, so the answer is not repeated and no call is wasted."""
     calls = _served(
         monkeypatch,
