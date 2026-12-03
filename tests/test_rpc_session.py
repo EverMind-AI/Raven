@@ -2227,14 +2227,32 @@ async def test_session_resume_carries_the_breakdown_stored_with_the_reading(
         "assistant",
         "first answer",
         context_used=1_234,
-        context_parts={"system": 1, "tools": 2, "conversation": 3, "files": 4, "memory": 5, "skills": 6},
+        context_parts={
+            "system": 1,
+            "tools": 2,
+            "tool_calls": 3,
+            "tool_output": 4,
+            "conversation": 5,
+            "files": 6,
+            "memory": 7,
+            "skills": 8,
+        },
     )
     session.add_message("user", "and then?")
     session.add_message(
         "assistant",
         "second answer",
         context_used=50_000,
-        context_parts={"system": 10, "tools": 20, "conversation": 30, "files": 40, "memory": 50, "skills": 60},
+        context_parts={
+            "system": 10,
+            "tools": 20,
+            "tool_calls": 30,
+            "tool_output": 40,
+            "conversation": 50,
+            "files": 60,
+            "memory": 70,
+            "skills": 80,
+        },
     )
     mgr.save(session)
 
@@ -2245,10 +2263,12 @@ async def test_session_resume_carries_the_breakdown_stored_with_the_reading(
     assert usage["context_parts"] == {
         "system": 10,
         "tools": 20,
-        "conversation": 30,
-        "files": 40,
-        "memory": 50,
-        "skills": 60,
+        "tool_calls": 30,
+        "tool_output": 40,
+        "conversation": 50,
+        "files": 60,
+        "memory": 70,
+        "skills": 80,
     }
 
 

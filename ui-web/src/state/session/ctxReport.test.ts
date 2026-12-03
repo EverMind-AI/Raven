@@ -52,6 +52,8 @@ describe('a usage report on the context ring', () => {
       context_parts: {
         system: 4_200,
         tools: 12_800,
+        tool_calls: 900,
+        tool_output: 40_000,
         conversation: 108_600,
         files: 1_500,
         memory: 2_100,
@@ -61,6 +63,8 @@ describe('a usage report on the context ring', () => {
     expect(get().parts).toEqual({
       system: 4_200,
       tools: 12_800,
+      tool_calls: 900,
+      tool_output: 40_000,
       conversation: 108_600,
       files: 1_500,
       memory: 2_100,

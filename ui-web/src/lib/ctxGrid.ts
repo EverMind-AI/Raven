@@ -11,11 +11,21 @@
  * of window".
  */
 
-export type CtxPart = 'system' | 'tools' | 'conversation' | 'files' | 'memory' | 'skills'
+export type CtxPart =
+  | 'system'
+  | 'tools'
+  | 'tool_calls'
+  | 'tool_output'
+  | 'conversation'
+  | 'files'
+  | 'memory'
+  | 'skills'
 
 export interface CtxParts {
   readonly system: number
   readonly tools: number
+  readonly tool_calls: number
+  readonly tool_output: number
   readonly conversation: number
   readonly files: number
   readonly memory: number
@@ -28,9 +38,18 @@ export interface CtxCell {
 }
 
 /** The parts, in the order they fill the window: what is fixed first, then the
-    conversation with the files riding in it, and last what this turn recalled
-    on top of it. */
-export const PARTS: readonly CtxPart[] = ['system', 'tools', 'conversation', 'files', 'memory', 'skills']
+    tool traffic of the turn, then the conversation with the files riding in
+    it, and last what this turn recalled on top of it. */
+export const PARTS: readonly CtxPart[] = [
+  'system',
+  'tools',
+  'tool_calls',
+  'tool_output',
+  'conversation',
+  'files',
+  'memory',
+  'skills',
+]
 
 /** The cells a full window is drawn with: a hundred and twelve, twenty-eight
     across. The stylesheet's grid has those twenty-eight columns, and the two

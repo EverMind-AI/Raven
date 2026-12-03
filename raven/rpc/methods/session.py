@@ -858,7 +858,16 @@ _READING_CEILING = 1_000_000_000
 
 # The parts a breakdown may carry, in the order the card draws them. A stored
 # key outside this set is not part of the contract and is not passed on.
-_PART_KEYS = ("system", "tools", "conversation", "files", "memory", "skills")
+_PART_KEYS = (
+    "system",
+    "tools",
+    "tool_calls",
+    "tool_output",
+    "conversation",
+    "files",
+    "memory",
+    "skills",
+)
 
 
 def _last_window_reading(messages: list[Any]) -> tuple[int, dict[str, int] | None]:

@@ -211,7 +211,7 @@ export interface SessionUsage {
    */
   context_estimated?: boolean;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills, as the last measured turn recorded them. Absent when that turn measured none, or the conversation predates the record.
+   * The window divided: tokens by part, keyed system / tools / tool_calls / tool_output / conversation / files / memory / skills, as the last measured turn recorded them. Absent when that turn measured none, or the conversation predates the record.
    */
   context_parts?: {
     [k: string]: number;
@@ -1349,7 +1349,7 @@ export interface TurnUsage {
   context_max?: number;
   context_percent?: number;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills. Absent when no breakdown was measured for this turn.
+   * The window divided: tokens by part, keyed system / tools / tool_calls / tool_output / conversation / files / memory / skills. Absent when no breakdown was measured for this turn.
    */
   context_parts?: {
     [k: string]: number;
@@ -1669,7 +1669,7 @@ export interface TurnUsage1 {
   context_max?: number;
   context_percent?: number;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills. Absent when no breakdown was measured for this turn.
+   * The window divided: tokens by part, keyed system / tools / tool_calls / tool_output / conversation / files / memory / skills. Absent when no breakdown was measured for this turn.
    */
   context_parts?: {
     [k: string]: number;
@@ -5930,7 +5930,7 @@ export interface SessionUsageResult {
    */
   context_estimated: boolean;
   /**
-   * The window divided: tokens by part, keyed system / tools / conversation / files / memory / skills, as the last measured turn recorded them. Absent when that turn measured none, or the conversation predates the record.
+   * The window divided: tokens by part, keyed system / tools / tool_calls / tool_output / conversation / files / memory / skills, as the last measured turn recorded them. Absent when that turn measured none, or the conversation predates the record.
    */
   context_parts?: {
     [k: string]: number;

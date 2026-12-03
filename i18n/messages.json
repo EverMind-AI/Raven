@@ -1953,6 +1953,14 @@
       "en": "Tools",
       "zh": "工具"
     },
+    "gui.ctx.part.tool_calls": {
+      "en": "Tool calls",
+      "zh": "工具调用"
+    },
+    "gui.ctx.part.tool_output": {
+      "en": "Tool output",
+      "zh": "工具输出"
+    },
     "gui.ctx.tip": {
       "en": "Context {used}/{max} {pct}%",
       "zh": "上下文使用 {used}/{max} {pct}%"

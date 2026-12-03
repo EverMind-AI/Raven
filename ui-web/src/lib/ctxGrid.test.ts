@@ -8,10 +8,17 @@ import { describe, expect, it } from 'vitest'
 import { CELLS, ctxCells } from './ctxGrid'
 
 const parts = (
-  over: Partial<Record<'system' | 'tools' | 'conversation' | 'files' | 'memory' | 'skills', number>>,
+  over: Partial<
+    Record<
+      'system' | 'tools' | 'tool_calls' | 'tool_output' | 'conversation' | 'files' | 'memory' | 'skills',
+      number
+    >
+  >,
 ) => ({
   system: 0,
   tools: 0,
+  tool_calls: 0,
+  tool_output: 0,
   conversation: 0,
   files: 0,
   memory: 0,
@@ -84,5 +91,28 @@ describe('the context grid', () => {
     expect(cells.filter((c) => c.part === 'memory')).toHaveLength(17)
     expect(cells.filter((c) => c.part === 'skills')).toHaveLength(11)
     expect(cells).toHaveLength(112)
+  })
+
+  it('gives the tool calls and the tool output their own cells', () => {
+    const cells = ctxCells(
+      parts({
+        system: 25_000,
+        tools: 25_000,
+        tool_calls: 2_000,
+        tool_output: 48_000,
+        conversation: 60_000,
+        memory: 20_000,
+        skills: 20_000,
+      }),
+      200_000,
+      200_000,
+    )
+    expect(cells.filter((c) => c.part === 'tool_calls')).toHaveLength(1)
+    expect(cells.filter((c) => c.part === 'tool_output')).toHaveLength(27)
+    expect(cells).toHaveLength(112)
+    /* And in the order the parts fill the window: the traffic sits between
+       the schemas and the talk. */
+    expect(cells[28]!.part).toBe('tool_calls')
+    expect(cells[29]!.part).toBe('tool_output')
   })
 })

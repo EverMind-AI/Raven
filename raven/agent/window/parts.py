@@ -1,10 +1,18 @@
 """How the window is divided: the parts of one request's prompt.
 
 A window is one number -- how full it is -- and a reader who asks what is
-filling it needs the parts: the system prompt, the tool schemas, the
-conversation, the files it carries, the skill material the prompt carries,
-and what this turn recalled on top of it. This measures the parts apart on
-the request that was sent, so a page can say which of them grew.
+filling it needs the parts: the system prompt, the tool schemas, what the
+model asked its tools for, what the tools answered, the conversation, the
+files it carries, the skill material the prompt carries, and what this turn
+recalled on top of it. This measures the parts apart on the request that was
+sent, so a page can say which of them grew.
+
+The tool traffic is two parts because it is two things: the ``tool_use``
+blocks the model wrote are its own words, and the ``tool_result`` blocks the
+tools answered with are the world's. A request that reads a thousand lines of
+output carries the two in very different sizes -- the calls are tens of
+tokens and their answers are thousands -- and one row for both would say
+"tools" about a bill the reader cannot act on.
 
 Each part is measured on its own content and never as "what is left of the
 whole": the estimator caches a prompt it has already counted and counts a
@@ -22,15 +30,17 @@ from raven.utils.wire import TURN_SCRATCH_PARTS_KEY
 
 SYSTEM = "system"
 TOOLS = "tools"
+TOOL_CALLS = "tool_calls"
+TOOL_OUTPUT = "tool_output"
 CONVERSATION = "conversation"
 FILES = "files"
 MEMORY = "memory"
 SKILLS = "skills"
 
-# The parts, in the order a window fills: what is fixed first, then the
-# conversation with the files riding in it, and last the memory and the
-# skill material it carries.
-PARTS = (SYSTEM, TOOLS, CONVERSATION, FILES, MEMORY, SKILLS)
+# The parts, in the order a window fills: what is fixed first, then the tool
+# traffic of the turn, then the conversation with the files riding in it, and
+# last the memory and the skill material it carries.
+PARTS = (SYSTEM, TOOLS, TOOL_CALLS, TOOL_OUTPUT, CONVERSATION, FILES, MEMORY, SKILLS)
 
 ATTACHMENT_NOTES_KEY = "_attachment_notes"
 """Set on the user message the attachment notes were appended to, holding them.
@@ -73,11 +83,20 @@ def measure_parts(
     """The prompt's tokens, by part.
 
     The system prompt is the request's system message; the tools are the
-    schemas sent beside the messages; the memory and the skills are the
-    recalled texts, each measured on its own text; the files are the
-    attachment notes recorded on the messages that carry them plus the
-    pictures sent as image blocks; and the conversation is what the rest of
-    the prompt is, with the skill results and both taken out.
+    schemas sent beside the messages; the tool calls are the ``tool_use``
+    blocks the model wrote; the tool output is what the tools answered with;
+    the memory and the skills are the recalled texts, each measured on its own
+    text; the files are the attachment notes recorded on the messages that
+    carry them plus the pictures sent as image blocks; and the conversation is
+    what the rest of the prompt is, with the skill results, the tool traffic
+    and both taken out.
+
+    The tool traffic is split, and the two halves are taken out of the
+    conversation rather than counted beside it: a call is the model's own
+    words, an answer is the world's, and the difference between them is the
+    whole reason to look. A skill tool's result is skill material and stays
+    with the skills -- it is counted once, there, and not again as tool
+    output.
 
     A user row that sent a turn scratch carries its own parts
     (:data:`TURN_SCRATCH_PARTS_KEY`, ``[source, text]`` pairs): the current
@@ -120,11 +139,14 @@ def measure_parts(
     system_messages = [m for m in kept if m.get("role") == "system"]
     rest = [_without_images(m) for m in kept if m.get("role") != "system"]
     skill_results = [m for m in rest if _is_skill_result(m)]
-    conversation = [m for m in rest if not _is_skill_result(m)]
+    tool_results = [m for m in rest if _is_tool_result(m) and not _is_skill_result(m)]
+    talk = [m for m in rest if not _is_skill_result(m) and not _is_tool_result(m)]
     return {
         SYSTEM: estimate_prompt_tokens(system_messages) if system_messages else 0,
         TOOLS: estimate_prompt_tokens([], tools) if tools else 0,
-        CONVERSATION: estimate_prompt_tokens(conversation) if conversation else 0,
+        TOOL_CALLS: _calls_tokens(talk),
+        TOOL_OUTPUT: estimate_prompt_tokens(tool_results) if tool_results else 0,
+        CONVERSATION: estimate_prompt_tokens([_without_tool_calls(m) for m in talk]) if talk else 0,
         FILES: _texts_tokens(marks) + _image_tokens(messages),
         MEMORY: _texts_tokens(tuple(memory_texts)),
         SKILLS: _texts_tokens(tuple(skill_texts)) + (estimate_prompt_tokens(skill_results) if skill_results else 0),
@@ -159,6 +181,42 @@ def _texts_tokens(texts: tuple[str, ...]) -> int:
 def _is_skill_result(message: dict[str, Any]) -> bool:
     name = message.get("name")
     return message.get("role") == "tool" and isinstance(name, str) and name in SKILL_TOOLS
+
+
+def _is_tool_result(message: dict[str, Any]) -> bool:
+    """Whether the row is a tool's answer -- the ``tool_result`` a call got."""
+    return message.get("role") == "tool"
+
+
+def _has_tool_calls(message: dict[str, Any]) -> bool:
+    """Whether the row carries the model's own ``tool_use`` blocks.
+
+    An empty list is no calls: the estimator counts none of it either, so the
+    row stays whole and the two measurements agree.
+    """
+    return bool(message.get("tool_calls"))
+
+
+def _calls_only(message: dict[str, Any]) -> dict[str, Any]:
+    """The row's tool calls alone, without the words beside them.
+
+    The calls are what the model asked for; the words beside them are the
+    talk, and the talk is the conversation's.
+    """
+    return {"role": "assistant", "tool_calls": message["tool_calls"]}
+
+
+def _without_tool_calls(message: dict[str, Any]) -> dict[str, Any]:
+    """The row without its tool calls, so the talk is only the talk."""
+    if not _has_tool_calls(message):
+        return message
+    return {k: v for k, v in message.items() if k != "tool_calls"}
+
+
+def _calls_tokens(talk: list[dict[str, Any]]) -> int:
+    """The model's tool calls, measured on the calls alone."""
+    calls = [_calls_only(m) for m in talk if _has_tool_calls(m)]
+    return estimate_prompt_tokens(calls) if calls else 0
 
 
 def _mark(message: dict[str, Any]) -> str:

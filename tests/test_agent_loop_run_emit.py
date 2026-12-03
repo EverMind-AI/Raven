@@ -21,7 +21,7 @@ from raven.agent.loop import AgentLoop
 from raven.agent.loop._shared import _MID_TURN_HEADER, _MID_TURN_USER_KEY
 from raven.agent.loop.bundles import HostWiring
 from raven.agent.loop.recovery import NETWORK_CUT_CONTINUATION
-from raven.agent.window.parts import CONVERSATION, SKILLS, measure_parts
+from raven.agent.window.parts import SKILLS, TOOL_OUTPUT, measure_parts
 from raven.contracts.llm_provider import ChatDelta, LLMResponse, ToolCallRequest
 from raven.contracts.loop_hooks import AgentHook, HookDecision
 from raven.contracts.tool import Tool, ToolResult
@@ -597,7 +597,7 @@ def _record_tool_results(loop: AgentLoop) -> tuple[dict[str, str], dict[str, str
 async def test_a_forwarded_skill_read_is_named_for_the_tool_that_produced_it(tmp_path):
     """Through ``tool_call`` the model names ``read_skill``; the result is the
     skill's, so the window must see that name and count the body as skill
-    bytes rather than as the talk that read it."""
+    bytes rather than as the tool output that read it."""
     provider = _FakeStreamToolProvider(
         [
             [_call_by_route("s1", "read_skill", "tool_call")],
@@ -627,7 +627,8 @@ async def test_a_forwarded_skill_read_is_named_for_the_tool_that_produced_it(tmp
     as_talk = measure_parts([{**m, "name": "tool_call"} if m.get("role") == "tool" else m for m in prompt])
     assert parts[SKILLS] > 0
     assert as_talk[SKILLS] == 0
-    assert parts[CONVERSATION] < as_talk[CONVERSATION]
+    assert parts[TOOL_OUTPUT] == 0
+    assert as_talk[TOOL_OUTPUT] > 0
 
 
 async def test_a_forwarded_skill_read_with_string_arguments_lands_its_body(tmp_path):

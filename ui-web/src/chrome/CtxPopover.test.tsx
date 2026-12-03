@@ -83,6 +83,8 @@ describe('the context panel', () => {
       ctx.set(175_600, 200_000, {
         system: 4_200,
         tools: 12_800,
+        tool_calls: 900,
+        tool_output: 40_000,
         conversation: 108_600,
         files: 0,
         memory: 2_100,
@@ -93,6 +95,8 @@ describe('the context panel', () => {
     expect(rows.map((r) => r.querySelector('.chrome-ctx-name')?.textContent)).toEqual([
       'System prompt',
       'Tools',
+      'Tool calls',
+      'Tool output',
       'Messages',
       'Files',
       'Memory',
@@ -101,6 +105,8 @@ describe('the context panel', () => {
     expect(rows.map((r) => r.querySelector('.chrome-ctx-num')?.textContent)).toEqual([
       '4.2K',
       '12.8K',
+      '900',
+      '40K',
       '108.6K',
       '0',
       '2.1K',

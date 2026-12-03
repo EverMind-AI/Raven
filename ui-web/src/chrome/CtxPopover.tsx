@@ -42,6 +42,8 @@ const fmt = (n: number): string => {
 const LABEL: Record<CtxPart, string> = {
   system: 'gui.ctx.part.system',
   tools: 'gui.ctx.part.tools',
+  tool_calls: 'gui.ctx.part.tool_calls',
+  tool_output: 'gui.ctx.part.tool_output',
   conversation: 'gui.ctx.part.conversation',
   files: 'gui.ctx.part.files',
   memory: 'gui.ctx.part.memory',

@@ -465,8 +465,9 @@ class TurnUsage(_Strict):
     context_parts: dict[str, int] | None = Field(
         default=None,
         description=(
-            "The window divided: tokens by part, keyed system / tools / conversation / "
-            "files / memory / skills. Absent when no breakdown was measured for this turn."
+            "The window divided: tokens by part, keyed system / tools / tool_calls / "
+            "tool_output / conversation / files / memory / skills. Absent when no breakdown "
+            "was measured for this turn."
         ),
     )
 
@@ -2247,9 +2248,10 @@ class SessionUsageResult(_Strict):
     context_parts: dict[str, int] | None = Field(
         default=None,
         description=(
-            "The window divided: tokens by part, keyed system / tools / conversation / "
-            "files / memory / skills, as the last measured turn recorded them. Absent when "
-            "that turn measured none, or the conversation predates the record."
+            "The window divided: tokens by part, keyed system / tools / tool_calls / "
+            "tool_output / conversation / files / memory / skills, as the last measured turn "
+            "recorded them. Absent when that turn measured none, or the conversation "
+            "predates the record."
         ),
     )
 
@@ -4407,9 +4409,10 @@ class SessionUsage(_Strict):
     context_parts: dict[str, int] | None = Field(
         default=None,
         description=(
-            "The window divided: tokens by part, keyed system / tools / conversation / "
-            "files / memory / skills, as the last measured turn recorded them. Absent when "
-            "that turn measured none, or the conversation predates the record."
+            "The window divided: tokens by part, keyed system / tools / tool_calls / "
+            "tool_output / conversation / files / memory / skills, as the last measured turn "
+            "recorded them. Absent when that turn measured none, or the conversation "
+            "predates the record."
         ),
     )
 

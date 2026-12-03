@@ -175,7 +175,16 @@ async def test_usage_sink_carries_the_window_divided(workspace):
     )
 
     parts = sink["context_parts"]
-    assert set(parts) == {"system", "tools", "conversation", "files", "memory", "skills"}
+    assert set(parts) == {
+        "system",
+        "tools",
+        "tool_calls",
+        "tool_output",
+        "conversation",
+        "files",
+        "memory",
+        "skills",
+    }
     assert parts["system"] > 0
     assert parts["conversation"] > 0
     assert parts["memory"] > 0
@@ -1009,7 +1018,16 @@ async def test_each_reply_is_stored_with_the_breakdown_its_call_measured(workspa
     )
 
     replies = _stored_replies(workspace, "tui:c1")
-    keys = {"system", "tools", "conversation", "files", "memory", "skills"}
+    keys = {
+        "system",
+        "tools",
+        "tool_calls",
+        "tool_output",
+        "conversation",
+        "files",
+        "memory",
+        "skills",
+    }
     assert [set(r.get("context_parts") or {}) for r in replies] == [keys, keys]
     assert all("_context_parts" not in r for r in replies), f"the in-flight private key was stored: {replies}"
 
