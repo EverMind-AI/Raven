@@ -14,6 +14,7 @@ each other's files.
 """
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +146,36 @@ def test_an_ordinary_workspace_is_left_alone(tmp_path, monkeypatch):
 
     assert _settle(work) == work
     assert not (data_root / "tmp" / "subagents").exists(), "nothing made for a workspace the gate accepts"
+
+
+def test_a_workspace_the_gate_accepts_keeps_it_even_though_it_holds_the_data_root(tmp_path, monkeypatch):
+    """The move answers the gate, so a workspace the gate accepts keeps its turn.
+
+    ``agents.defaults.workspace`` points this host's engine home outside the
+    data root. From ``$HOME`` the gate then takes the caller's directory -- it
+    is neither the engine home, nor an ancestor of it, nor inside its trees --
+    and the engine opens the session there. The containment test this replaced
+    moved it anyway: a silent redirect of a workspace nothing refused, under a
+    reply that said the workspace "contains raven's data directory".
+    """
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    engine_home = tmp_path / "srv" / "engine"
+    engine_home.mkdir(parents=True)
+    (data_root / "config.json").write_text(
+        json.dumps({"agents": {"defaults": {"workspace": str(engine_home)}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    from raven.config.loader import load_config
+
+    assert load_config().workspace_path == engine_home
+    assert validate_override(home, load_config().workspace_path) == home.resolve()
+
+    assert _settle(home) == home
+    assert not (data_root / "tmp" / "subagents").exists(), "the gate accepts it, so nothing is made or moved"
 
 
 def test_a_relocated_data_root_outside_the_workspace_does_not_move_it(tmp_path, monkeypatch):

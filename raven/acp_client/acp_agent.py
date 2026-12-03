@@ -1175,42 +1175,68 @@ def _fallback_scope(agent: str, session_key: str, handle: str) -> str:
     return f"{name}-{hashlib.sha256(identity).hexdigest()[:16]}"
 
 
+def _gate_accepts(workspace: Path) -> bool | None:
+    """What this host's own workdir gate answers for ``workspace``.
+
+    ``validate_override`` against the host's configured engine home is the very
+    check the engine holds the session's cwd to (:class:`~raven.agent.workdir.
+    WorkdirResolver` is built from it), so asking it here is asking the
+    authority instead of restating its rule. It refuses the engine home, any
+    ancestor of it, and the trees under it; it accepts everything else, an
+    engine home the operator moved out of the data root included.
+
+    ``None`` when no answer can be had -- an unreadable config. The caller then
+    keeps the narrower containment test this function replaced, so a broken
+    config does not turn the move off.
+    """
+    from raven.agent.workdir import validate_override
+    from raven.config.loader import load_config
+
+    try:
+        validate_override(workspace, load_config().workspace_path)
+    except ValueError:
+        return False
+    except Exception:  # noqa: BLE001 - a config that cannot be read answers nothing
+        logger.debug("acp: the host config could not be read to gate {}", workspace, exc_info=True)
+        return None
+    return True
+
+
 def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any, *, session_key: str, handle: str) -> str:
     """The workspace a local session gets, moved off a directory the engine refuses.
 
-    The engine refuses a session whose working directory is the agent home, an
+    The engine refuses a session whose working directory is its own home, an
     ancestor of it, or inside its protected trees: the per-turn checkpoint
     would commit the data directory into a shadow repository. A caller launched
     from ``$HOME`` names just such an ancestor. The check stays; when the
-    workspace contains the Raven data root, the turn works in a directory
-    under the data root's scratch tree instead, which the same check accepts.
-    A workspace anywhere else is returned unchanged.
+    workspace is one it refuses, the turn works in a directory under the data
+    root's scratch tree instead, which the same check accepts.
 
-    The predicate is deliberately the caller's workspace containing the HOST
-    data root, and it is narrower than the gate, which compares against the
-    engine's own home: ``<data_root>/workspace`` for this host unless the config
-    names one, and ``<data_root>/subagent_sessions/<product>/acp`` for a
-    scaffolded product engine. So three groups of workspace are left alone. The gate
-    refuses the engine home itself, the trees under it
-    (``user_memory``/``skills``/``sessions``), and the parent of a product
-    engine's home, and none of those contains the data root. The gate accepts a
-    directory beside this host's default home (``<data_root>/subagent_sessions/...``),
-    which is neither the home, nor above it, nor inside its trees, so that one
-    is a workspace a turn may keep. And a workspace that contains an engine home
-    the operator moved out of the data root (``agents.defaults.workspace``
-    points this host's engine home anywhere) is refused with the gate's reason:
-    ``session/new`` fails and the turn does not run. The host cannot know which
-    tree a peer engine gates on, and moving a workspace the caller chose would
-    carry its files out from under it, so the uncovered set is stated rather
-    than guessed.
+    Which workspaces those are is the gate's own answer, read from it
+    (``_gate_accepts``) rather than restated here. Restating it moved a
+    workspace the gate accepted: with ``agents.defaults.workspace`` pointing
+    this host's engine home outside the data root, a caller's ``$HOME`` is
+    neither the home nor an ancestor nor inside its trees, so the gate takes
+    it, and a containment test on the data root moved it anyway. So the
+    invariant is exact in both directions: accepted is opened as given, refused
+    is moved.
+
+    Only raven's own engine, whose gate this is. A peer engine gates on a tree
+    this host does not know, and moving a workspace the caller chose would
+    carry its files out from under it, so a workspace is left alone for it.
     """
     info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
     if not isinstance(info, dict) or info.get("name") != "raven":
         return str(workspace)
     resolved = Path(workspace).expanduser().resolve()
-    data_root = raven_home().expanduser().resolve()
-    if not data_root.is_relative_to(resolved):
+    accepted = _gate_accepts(resolved)
+    if accepted is not None:
+        if accepted:
+            return str(workspace)
+    elif not raven_home().expanduser().resolve().is_relative_to(resolved):
+        # No answer from the gate: the narrower test this one replaced.
         return str(workspace)
+    data_root = raven_home().expanduser().resolve()
     fallback = data_root / "tmp" / "subagents" / _fallback_scope(agent, session_key, handle)
     try:
         fallback.mkdir(parents=True, exist_ok=True)
