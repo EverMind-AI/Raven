@@ -258,8 +258,11 @@ def test_the_slot_cap_is_read_from_the_host_config(monkeypatch: pytest.MonkeyPat
     from raven.config import live as live_mod
 
     config = tmp_path / "config.json"
+    reader = live_mod.LiveConfig(config)
     config.write_text(json.dumps({"subagents": {"runtime": {"maxSlotsPerAgent": 7}}}), encoding="utf-8")
-    monkeypatch.setattr(live_mod, "default_live", lambda: live_mod.LiveConfig(config))
+    monkeypatch.setattr(live_mod, "default_live", lambda: reader)
+    assert AcpConnectionPool._slot_cap() == 7
+    config.write_text(json.dumps({"subagents": {"runtime": {"maxSlotsPerAgent": -3}}}), encoding="utf-8")
     assert AcpConnectionPool._slot_cap() == 7
     config.write_text(json.dumps({"subagents": {"runtime": {"maxSlotsPerAgent": 0}}}), encoding="utf-8")
     assert AcpConnectionPool._slot_cap() is None
