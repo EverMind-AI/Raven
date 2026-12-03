@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -396,6 +397,122 @@ def test_the_fallback_segment_is_one_bounded_directory_name(tmp_path, monkeypatc
     # eight hex characters are 32 bits, and the width should not have to follow
     # the retention cap.
     assert len(fallback.name.rsplit("-", 1)[1]) == 16
+
+
+def test_finished_lanes_beyond_the_cap_are_reclaimed_oldest_first(tmp_path, monkeypatch):
+    """A long-lived host never restarts, so its finished lanes would pile up
+    forever; the reviewer measured 301 lanes after 300 dispatches.
+
+    The cap counts lanes whose owner is dead, oldest first, and applies inside
+    the quiet window too -- that window governs an uncongested tree, not a tree
+    that has outgrown its bound.
+    """
+    from raven.acp_client.acp_agent import _prune_lanes
+
+    monkeypatch.setenv("RAVEN_SUBAGENT_LANES_MAX", "2")
+    root = tmp_path / "subagents"
+    root.mkdir()
+    dead = _dead_pid()
+    lanes = [_lane(root, f"raven-code-{i}", age_seconds=(i + 1) * 3600, owner=dead) for i in range(4)]
+
+    dropped = _prune_lanes(root, current=root / "raven-code-current")
+
+    assert sorted(dropped) == ["raven-code-2", "raven-code-3"], "the oldest finished lanes go first"
+    assert not lanes[2].exists() and not lanes[3].exists()
+    assert lanes[0].exists() and lanes[1].exists()
+
+
+def test_the_bound_never_counts_a_lane_its_owner_is_still_using(tmp_path, monkeypatch):
+    """Removing a running turn's directory is the worse error, so the bound is
+    measured over finished lanes only -- even with no room left for any."""
+    from raven.acp_client.acp_agent import _prune_lanes
+
+    monkeypatch.setenv("RAVEN_SUBAGENT_LANES_MAX", "0")
+    root = tmp_path / "subagents"
+    root.mkdir()
+    active = _lane(root, "raven-code-active", age_seconds=3600, owner=os.getpid())
+    dead = _lane(root, "raven-code-dead", age_seconds=3600, owner=_dead_pid())
+
+    dropped = _prune_lanes(root, current=root / "raven-code-current")
+
+    assert dropped == ["raven-code-dead"]
+    assert active.exists() and (active / "shadow" / "HEAD").exists()
+    assert not dead.exists()
+
+
+def test_the_byte_bound_reclaims_finished_lanes_oldest_first(tmp_path, monkeypatch):
+    """Disk is the resource the bound exists for, so a tree small in lane
+    count but large in bytes is bounded too."""
+    from raven.acp_client.acp_agent import _prune_lanes
+
+    monkeypatch.setenv("RAVEN_SUBAGENT_LANES_MAX_BYTES", "1500")
+    root = tmp_path / "subagents"
+    root.mkdir()
+    dead = _dead_pid()
+    old = _lane(root, "raven-code-old", age_seconds=7200, owner=dead)
+    (old / "payload.bin").write_bytes(b"x" * 1024)
+    new = _lane(root, "raven-code-new", age_seconds=3600, owner=dead)
+    (new / "payload.bin").write_bytes(b"x" * 1024)
+    for lane, age in ((old, 7200), (new, 3600)):
+        stamp = time.time() - age
+        os.utime(lane, (stamp, stamp))
+        os.utime(lane / ".owner", (stamp, stamp))
+
+    dropped = _prune_lanes(root, current=root / "raven-code-current")
+
+    assert dropped == ["raven-code-old"]
+    assert not old.exists() and new.exists()
+
+
+def test_the_dispatch_schedules_the_sweep_instead_of_running_it(tmp_path, monkeypatch):
+    """The sweep was a full walk of the lane tree, run synchronously in the
+    event loop by every fallback dispatch: 10ms at 500 lanes, 46ms at 2,000.
+
+    Nothing in a turn needs its answer, so the dispatch hands it to the
+    scheduler and returns; the walk itself is the scheduler's thread."""
+    from raven.acp_client import acp_agent
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    scheduled: list[Path] = []
+    monkeypatch.setattr(acp_agent, "_schedule_lane_sweep", lambda root, *, current: scheduled.append(current))
+    monkeypatch.setattr(acp_agent, "_prune_lanes", lambda *a, **k: pytest.fail("the turn ran the sweep"))
+
+    lane = _settle_value(home, handle="task-a")
+
+    assert scheduled == [Path(lane)]
+
+
+def test_the_scheduler_runs_the_walk_on_a_background_thread(tmp_path, monkeypatch):
+    """One sweep per interval, on a thread of its own: two dispatches in the
+    same minute pay for one walk, and neither pays on its own thread."""
+    from raven.acp_client import acp_agent
+
+    root = tmp_path / "subagents"
+    root.mkdir()
+    seen: list[threading.Thread] = []
+
+    def recording_prune(root: Path, *, current: Path) -> list[str]:
+        seen.append(threading.current_thread())
+        return []
+
+    monkeypatch.setattr(acp_agent, "_prune_lanes", recording_prune)
+    monkeypatch.setattr(acp_agent, "_last_sweep", 0.0)
+    monkeypatch.setattr(acp_agent, "_sweep_running", False)
+
+    acp_agent._schedule_lane_sweep(root, current=root / "raven-code-current")
+    deadline = time.monotonic() + 5
+    while not seen and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert seen, "the scheduled sweep must run"
+    assert seen[0] is not threading.main_thread()
+    acp_agent._schedule_lane_sweep(root, current=root / "raven-code-current")
+    assert len(seen) == 1, "the interval debounces a second dispatch in the same minute"
 
 
 def _lane(
