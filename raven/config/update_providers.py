@@ -588,12 +588,16 @@ def list_providers(*, config_path: Path | None = None) -> list[dict[str, Any]]:
     - ``is_oauth`` / ``is_local`` / ``is_gateway``  registry flags
     - ``configured``         True iff key set (or token file present for OAuth,
                              or api_base set for local)
-    - ``has_key``            whether a key is stored for this provider, by the
-                             same precedence the reader uses (endpoints >
-                             api_key_list > flat). The picker asks it before
-                             refusing an empty key field: an address can be
-                             corrected without retyping a key that is already
-                             saved
+    - ``has_key``            whether an empty key field may be submitted and
+                             have the save keep the key already stored: the
+                             flat ``api_key`` is set and the section has no
+                             ``endpoints`` -- the exact thing
+                             `model.save_key`'s kept-key merge reads. The
+                             picker asks it before refusing an empty key
+                             field: an address can be corrected without
+                             retyping a key that is already saved. Endpoint
+                             keys are not keepable that way and are reported
+                             in ``api_key_redacted`` instead
     - ``api_key_redacted``   ``****set****`` / ``(empty)`` / ``(not needed for local)``
     - ``api_base``           current value (or ``None`` if untouched)
     """
@@ -632,6 +636,13 @@ def list_providers(*, config_path: Path | None = None) -> list[dict[str, Any]]:
         api_base = getattr(instance, "api_base", None)
         api_key_list = list(getattr(instance, "api_key_list", []) or [])
         endpoints = list(getattr(instance, "endpoints", []) or [])
+        # Is a key actually in the field? Not `bool(api_key_list)`: a Gemini
+        # section can carry `[""]` -- an empty entry left by a hand-edit or an
+        # older writer -- which is a non-empty list and was read as a stored
+        # key here while `credential_status`, the gate every other caller uses,
+        # and `_present` in `providers.auth` (which asks `any(bool(v))`) both
+        # called the section unconfigured.
+        has_any_key = bool(api_key) or any(bool(k) for k in api_key_list)
 
         # One rule for every gate: credential_status decides.
         from raven.providers.auth import credential_status
@@ -658,19 +669,23 @@ def list_providers(*, config_path: Path | None = None) -> list[dict[str, Any]]:
                 api_key_redacted = f"(empty) {suffix}"
         elif is_local:
             api_key_redacted = "(not needed for local)" if not api_key else "****set****"
-        elif api_key or api_key_list:
+        elif has_any_key:
             api_key_redacted = "****set****"
         else:
             api_key_redacted = "(empty)"
 
-        # Whether the key this provider would send is already stored, by the
-        # reader's own precedence (endpoints > api_key_list > flat): a section
-        # with endpoints ignores the flat key, so a stale one there is not a
-        # key the picker may tell the user to keep.
-        if endpoints:
-            has_key = any(bool(ep.api_key) for ep in endpoints)
-        else:
-            has_key = bool(api_key or api_key_list)
+        # Whether the picker may send an empty key field and have the save keep
+        # a key that is already stored. That is exactly what `model.save_key`'s
+        # kept-key merge reads -- `_stored_flat_key`, the flat `api_key` of a
+        # section with no endpoints -- so this answers the same question and
+        # must not answer it differently. A section with endpoints keeps its
+        # keys there, which the merge does not reach, so `true` here would let
+        # the picker through only for the handler to refuse the submission on
+        # `field=api_key`; the endpoint keys are reported by the
+        # "(N endpoints)" column instead. Reported before this rule as the
+        # reader's precedence instead (`azure_openai` with one endpoint key
+        # said `true` while its address-only save failed).
+        has_key = has_any_key and not endpoints
 
         out.append(
             {
