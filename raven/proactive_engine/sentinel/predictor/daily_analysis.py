@@ -298,7 +298,7 @@ class DailyAnalysisService:
                 result = None
 
             if result is None and self._config.enable_prefix_fallback:
-                stance = self._prefix_fallback_stance(now)
+                stance = await asyncio.to_thread(self._prefix_fallback_stance, now)
                 if stance:
                     result = DailyAnalysisResult(
                         generated_at=now,

@@ -364,6 +364,47 @@ class TestPrefixFallback:
         assert "I prefer terse output" in texts
         assert "random small talk" not in texts
 
+    def test_prefix_fallback_scan_runs_off_the_event_loop(
+        self,
+        store,
+        routine_store,
+        session_manager,
+        config,
+        clock,
+        monkeypatch,
+    ) -> None:
+        import threading
+
+        _seed_inbound(
+            session_manager,
+            "cli",
+            "default",
+            [(clock() - timedelta(hours=2), "I prefer terse output")],
+        )
+        svc = DailyAnalysisService(
+            memory_store=store,
+            routine_store=routine_store,
+            session_manager=session_manager,
+            provider=_provider_failing(),
+            config=config,
+            model="m",
+            now_fn=clock,
+        )
+        loop_thread = threading.get_ident()
+        seen: list[int] = []
+        original = svc._prefix_fallback_stance
+
+        def tracked(now):
+            seen.append(threading.get_ident())
+            return original(now)
+
+        monkeypatch.setattr(svc, "_prefix_fallback_stance", tracked)
+        result = _run(svc.get(clock()))
+
+        assert result is not None
+        assert seen
+        assert all(thread != loop_thread for thread in seen), seen
+
     def test_disable_fallback_caches_empty_on_failure(
         self,
         store,
