@@ -211,7 +211,7 @@ class MemoryBackend(Protocol):
         or ``is_final``; normal AgentLoop turns leave it ``None``.
         Backends that do not consume metadata ignore it silently.
 
-        Two keys are conventions every backend should honour if it can:
+        These keys are conventions every backend should honour if it can:
 
         ``flush``
             ``True`` means extract from this slice now rather than when the
@@ -229,6 +229,24 @@ class MemoryBackend(Protocol):
             own identity, which stays the one the host granted at build time;
             it is an explicit per-call override and nothing reads it as a
             default.
+
+        ``attempt``
+            ``0`` on a record's first try, one more on each retry of that same
+            record, and never reused for a different turn. A backend that
+            advances its own state on "a new turn arrived" -- a turn-based
+            flush cadence, a generated timestamp -- advances it on
+            ``attempt == 0`` only, so a retry cannot look like fresh content.
+
+        ``timeout_s``
+            The time left, in seconds, before the caller gives up on this
+            record altogether. It is the *record's* remaining budget, not a
+            fresh per-call limit: a retry receives a smaller number than the
+            attempt before it, and an attempt still running when it reaches
+            zero is cancelled and counted as unindexed. A backend that honours
+            it builds its own request timeout from it, so the caller sees the
+            backend's own retryable error rather than a cancellation it cannot
+            attribute. Absent from a caller that keeps no such budget -- a bulk
+            import has nothing waiting on it.
 
         Does not raise on transport / auth errors; it reports them.
         Both known callers act on the return value: the AgentLoop
