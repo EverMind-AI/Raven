@@ -193,7 +193,7 @@ def _login_github_copilot() -> None:
 
         litellm = import_litellm()
         await litellm.acompletion(
-            model="github_copilot/gpt-4o",
+            model="github_copilot/gpt-6.1-terra",
             messages=[{"role": "user", "content": "hi"}],
             # One token, deliberately: this is a connectivity check, not a
             # reply. A round trip that returns anything at all proves the
