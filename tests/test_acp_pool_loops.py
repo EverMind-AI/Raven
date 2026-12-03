@@ -674,11 +674,18 @@ async def test_the_slot_cap_holds_when_two_loops_launch_at_the_same_moment(
     Both loops used to read the same live count before either registered and
     both launched at cap 1. A launch now holds a reservation from before it
     looks for room until it registers, so the earlier one fits and the later
-    one is refused instead of starting a second process.
+    one is refused instead of starting a second process. The cap read waits
+    until both loops have reserved, so process-start timing cannot hide the race.
     """
     from raven.acp_client.pool import AcpPoolFullError
 
-    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(lambda: 1))
+    barrier = threading.Barrier(2)
+
+    def cap_after_both_reserved() -> int:
+        barrier.wait(timeout=10)
+        return 1
+
+    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(cap_after_both_reserved))
     pool = AcpConnectionPool()
     workspaces = [tmp_path / f"cap_race_{name}" for name in "ab"]
     for workspace in workspaces:
