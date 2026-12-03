@@ -611,6 +611,78 @@ async def test_a_drop_survives_a_close_that_raises() -> None:
     assert pool.connections("stub") == []
 
 
+async def test_the_slot_cap_holds_when_two_loops_launch_at_the_same_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The per-agent lock is per loop, so a cap read under it can be passed twice.
+
+    Both loops used to read the same live count before either registered and
+    both launched at cap 1. A launch now holds a reservation from before it
+    looks for room until it registers, so the earlier one fits and the later
+    one is refused instead of starting a second process.
+    """
+    from raven.acp_client.pool import AcpPoolFullError
+
+    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(lambda: 1))
+    pool = AcpConnectionPool()
+    workspaces = [tmp_path / f"cap_race_{name}" for name in "ab"]
+    for workspace in workspaces:
+        workspace.mkdir()
+    command = _command()
+    threads = [_LoopThread() for _ in workspaces]
+    for thread in threads:
+        thread.start()
+
+    async def acquire(thread: _LoopThread, cwd: Path) -> Any:
+        try:
+            return await pool.acquire(name="cap-agent", command=command, cwd=str(cwd), env={"ACP_STUB_MODE": "ok"})
+        except AcpPoolFullError as exc:
+            return exc
+
+    try:
+        results = await asyncio.gather(*(thread.run(acquire(thread, cwd)) for thread, cwd in zip(threads, workspaces)))
+        refused = [result for result in results if isinstance(result, AcpPoolFullError)]
+        started = [result for result in results if not isinstance(result, BaseException)]
+        assert len(started) == 1 and len(refused) == 1, f"exactly one launch may pass the cap: {results}"
+        assert len(pool.connections("cap-agent")) == 1
+        await pool.close_all()
+    finally:
+        for thread in threads:
+            thread.stop()
+
+
+async def test_the_slot_cap_refuses_a_second_loop_when_only_another_loops_slot_is_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the asking loop's slots are candidates: another loop's pipes are not ours to close.
+
+    The cap still counts that loop's live slot, so with nothing of this loop to
+    close the launch is refused rather than started past the cap.
+    """
+    from raven.acp_client.pool import AcpPoolFullError
+
+    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(lambda: 1))
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {"ACP_STUB_MODE": "ok"}
+    other = tmp_path / "cap_other_loop"
+    other.mkdir()
+    thread = _LoopThread()
+    thread.start()
+    try:
+        held = await pool.acquire(name="cap-agent", command=command, cwd=str(tmp_path), env=env)
+        assert held.alive and not held.client.busy, "the slot the second loop cannot use is idle"
+
+        with pytest.raises(AcpPoolFullError, match="no slot of this loop"):
+            await thread.run(pool.acquire(name="cap-agent", command=command, cwd=str(other), env=env))
+
+        assert held.alive, "the other loop's idle slot must not be closed from this loop"
+        assert pool.connections("cap-agent") == [held]
+        await pool.close_all()
+    finally:
+        thread.stop()
+
+
 async def test_an_idle_close_leaves_a_slot_replaced_while_it_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

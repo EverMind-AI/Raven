@@ -619,8 +619,19 @@ class AcpConnectionPool:
             weakref.WeakKeyDictionary()
         )
         self._idle_tasks: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
+        self._launching: dict[str, set[int]] = {}
+        """Ids of the launches in flight per agent name, counted with the live connections.
+
+        A launch takes one from just before it looks for room until it
+        registers its connection, so the slot cap holds across loops: the
+        per-agent lock only serialises launches on one loop, and two loops that
+        read the same live count would both start a process. The id orders the
+        reservations, so an earlier launch is counted once -- either still
+        reserved or already live -- and a later one is what refuses.
+        """
+        self._launch_seq = itertools.count(1)
         self._registry_lock = threading.Lock()
-        """Guards the three tables above, because more than one thread writes them.
+        """Guards the tables above, because more than one thread writes them.
 
         ``_lock_for`` is per loop: it keeps two launches on one loop from
         stacking, and it cannot serialise a change made by another loop's
@@ -815,94 +826,105 @@ class AcpConnectionPool:
                 logger.info("acp agent {!r}: {}, relaunching", name, reason)
                 await other.client.close()
 
-            await self._make_room(name, loop)
-
-            router = _SessionRouter(name)
-            elicitors = _SessionElicitors(name)
-            responders = _SessionResponders(name)
-            # Opened before launch so the handshake is the head of the file: the
-            # `initialize` exchange belongs to the connection, not to whichever
-            # call happened to be the one that started it.
-            journal = open_journal(name)
-            # Defaulted here rather than at the caller: answering a
-            # permission request is a property of raven-as-an-ACP-client,
-            # not of whichever backend happens to hold the turn, and every
-            # caller leaving it unset is how an unanswered request came to
-            # cancel turns.
-            answering = (
-                on_request if on_request is not None else request_dispatcher(name, router.dispatch, elicitors=elicitors)
-            )
-            # Wrapped rather than routed straight through: an
-            # `ask_user_request` is a question raven has to answer with a
-            # request of its own, and a sink returns nothing. See
-            # `ask_user.notification_dispatcher` -- everything still routes.
-            notifying = notification_dispatcher(name, router.dispatch, responders=responders)
-            if launcher is not None:
-                try:
-                    endpoint = await launcher()
-                except BaseException:
-                    if journal is not None:
-                        journal.close()
-                    raise
-                client = AcpClient.over(
-                    endpoint, name=name, on_request=answering, on_notification=notifying, journal=journal
-                )
-            else:
-                client = await AcpClient.launch(
-                    name=name,
-                    command=command,
-                    cwd=cwd,
-                    env=launch_env,
-                    on_request=answering,
-                    on_notification=notifying,
-                    journal=journal,
-                )
-            # The handshake belongs to establishing the connection, not to the
-            # first caller: ACP has no usable state before `initialize`, and an
-            # agent is entitled to reject anything sent ahead of it. Two of the
-            # three servers measured here tolerate a `session/new` without one
-            # and simply work; `codex-acp` answers `-32603 Internal error`, which
-            # is the correct reading of the protocol and the one to build against.
+            reservation = await self._make_room(name, loop)
+            released = False
             try:
-                initialize = await client.request(
-                    "initialize",
-                    protocol.initialize_params(),
-                    timeout=ready_timeout_s or _HANDSHAKE_TIMEOUT_S,
+                router = _SessionRouter(name)
+                elicitors = _SessionElicitors(name)
+                responders = _SessionResponders(name)
+                # Opened before launch so the handshake is the head of the file: the
+                # `initialize` exchange belongs to the connection, not to whichever
+                # call happened to be the one that started it.
+                journal = open_journal(name)
+                # Defaulted here rather than at the caller: answering a
+                # permission request is a property of raven-as-an-ACP-client,
+                # not of whichever backend happens to hold the turn, and every
+                # caller leaving it unset is how an unanswered request came to
+                # cancel turns.
+                answering = (
+                    on_request
+                    if on_request is not None
+                    else request_dispatcher(name, router.dispatch, elicitors=elicitors)
                 )
-            except BaseException:
-                # A connection that never handshook is unusable, and leaving the
-                # process running would leak it behind a failed acquire. Catching
-                # BaseException rather than Exception because cancellation is the
-                # likeliest way out of this await -- an adapter fetched by `npx`
-                # can sit here for a minute -- and a connection abandoned here is
-                # in nobody's bookkeeping: it never reached `_connections`, so
-                # shutdown cannot find it either.
-                await client.close()
-                raise
-            client.session_identity = (name, bkey, ckey, token)
-            # After the handshake, so a call's own range starts where its own
-            # work does and a reader can still find the handshake at [0, here).
-            connection = _Connection(
-                client,
-                router,
-                elicitors,
-                responders,
-                key,
-                initialize,
-                handshake_bytes=journal.offset if journal is not None else 0,
-                config=config,
-            )
-            with self._registry_lock:
-                # The name's entry is read again, not reused: an idle check on
-                # another loop may have emptied it while this launch handshook,
-                # and writing into that dropped dict would leave the connection
-                # outside the pool's bookkeeping.
-                self._connections.setdefault(name, {})[slot] = connection
-                # The loop's token is what can still name this slot after the
-                # connection is gone; its session records are dropped then.
-                self._loop_slots.setdefault(token, set()).add((name, bkey, ckey))
-            self._watch_idle()
-            return connection
+                # Wrapped rather than routed straight through: an
+                # `ask_user_request` is a question raven has to answer with a
+                # request of its own, and a sink returns nothing. See
+                # `ask_user.notification_dispatcher` -- everything still routes.
+                notifying = notification_dispatcher(name, router.dispatch, responders=responders)
+                if launcher is not None:
+                    try:
+                        endpoint = await launcher()
+                    except BaseException:
+                        if journal is not None:
+                            journal.close()
+                        raise
+                    client = AcpClient.over(
+                        endpoint, name=name, on_request=answering, on_notification=notifying, journal=journal
+                    )
+                else:
+                    client = await AcpClient.launch(
+                        name=name,
+                        command=command,
+                        cwd=cwd,
+                        env=launch_env,
+                        on_request=answering,
+                        on_notification=notifying,
+                        journal=journal,
+                    )
+                # The handshake belongs to establishing the connection, not to the
+                # first caller: ACP has no usable state before `initialize`, and an
+                # agent is entitled to reject anything sent ahead of it. Two of the
+                # three servers measured here tolerate a `session/new` without one
+                # and simply work; `codex-acp` answers `-32603 Internal error`, which
+                # is the correct reading of the protocol and the one to build against.
+                try:
+                    initialize = await client.request(
+                        "initialize",
+                        protocol.initialize_params(),
+                        timeout=ready_timeout_s or _HANDSHAKE_TIMEOUT_S,
+                    )
+                except BaseException:
+                    # A connection that never handshook is unusable, and leaving the
+                    # process running would leak it behind a failed acquire. Catching
+                    # BaseException rather than Exception because cancellation is the
+                    # likeliest way out of this await -- an adapter fetched by `npx`
+                    # can sit here for a minute -- and a connection abandoned here is
+                    # in nobody's bookkeeping: it never reached `_connections`, so
+                    # shutdown cannot find it either.
+                    await client.close()
+                    raise
+                client.session_identity = (name, bkey, ckey, token)
+                # After the handshake, so a call's own range starts where its own
+                # work does and a reader can still find the handshake at [0, here).
+                connection = _Connection(
+                    client,
+                    router,
+                    elicitors,
+                    responders,
+                    key,
+                    initialize,
+                    handshake_bytes=journal.offset if journal is not None else 0,
+                    config=config,
+                )
+                with self._registry_lock:
+                    # The name's entry is read again, not reused: an idle check on
+                    # another loop may have emptied it while this launch handshook,
+                    # and writing into that dropped dict would leave the connection
+                    # outside the pool's bookkeeping.
+                    self._connections.setdefault(name, {})[slot] = connection
+                    # The loop's token is what can still name this slot after the
+                    # connection is gone; its session records are dropped then.
+                    self._loop_slots.setdefault(token, set()).add((name, bkey, ckey))
+                    # Same lock as the registration: a connection is never counted
+                    # both live and reserved, which would make the next launch
+                    # believe it has less room than it does.
+                    self._release_launch_locked(name, reservation)
+                released = True
+                self._watch_idle()
+                return connection
+            finally:
+                if not released:
+                    self._release_launch(name, reservation)
 
     @staticmethod
     def _slot_cap() -> int | None:
@@ -912,28 +934,71 @@ class AcpConnectionPool:
         cap = subagent_runtime(default_live()).max_slots_per_agent
         return cap if cap is not None and cap > 0 else None
 
-    async def _make_room(self, name: str, loop: asyncio.AbstractEventLoop) -> None:
-        """Keep this agent under its per-agent slot cap before a new slot is launched.
+    def _reserve_launch(self, name: str) -> int:
+        """Take a reservation for one launch under ``name``; its id orders it against the others."""
+        reservation = next(self._launch_seq)
+        with self._registry_lock:
+            self._launching.setdefault(name, set()).add(reservation)
+        return reservation
+
+    def _release_launch(self, name: str, reservation: int) -> None:
+        with self._registry_lock:
+            self._release_launch_locked(name, reservation)
+
+    def _release_launch_locked(self, name: str, reservation: int) -> None:
+        pending = self._launching.get(name)
+        if pending is None:
+            return
+        pending.discard(reservation)
+        if not pending:
+            self._launching.pop(name, None)
+
+    async def _make_room(self, name: str, loop: asyncio.AbstractEventLoop) -> int:
+        """Reserve a slot for a launch that is about to start, keeping the agent under its cap.
 
         The cap is per agent name, over every loop: a long-lived host otherwise
         grows one process for every workspace and binding it has ever served,
         because a slot's records -- and an agent that cannot reload a session --
-        keep an idle connection around. The least recently used slot with no
-        turn in flight and no resident work is closed, even when its agent
-        cannot reopen what the session held: at the cap, the oldest workspace is
-        the one to lose its process. A worked-on turn is never ended for a
-        newcomer, and a slot that reports an armed wake or a running plugin
-        service is not closed either, so when no slot of this loop can be
-        closed the launch fails with :class:`AcpPoolFullError` instead of
-        growing past the cap.
+        keep an idle connection around. Live connections on every loop and the
+        launches that reserved before this one are counted together, so two
+        loops starting at the same moment cannot both pass the cap: the first
+        reservation fits and the later one sees it, whether it has launched yet
+        or already registered. A launch counts only the reservations ahead of
+        it, so a later launch's refusal never makes this one wait.
+
+        Only the asking loop's connections are candidates -- a connection's
+        pipes belong to the loop that made them, so another loop's slot is that
+        loop's to close. The least recently used of them with no turn in flight
+        and no resident work is closed, even when its agent cannot reopen what
+        the session held: at the cap, the oldest workspace is the one to lose
+        its process. A worked-on turn is never ended for a newcomer, and a slot
+        that reports an armed wake or a running plugin service is not closed
+        either, so when no slot of this loop can be closed the launch fails with
+        :class:`AcpPoolFullError` instead of growing past the cap.
+
+        The caller holds the reservation until it calls
+        :meth:`_release_launch`, whether its launch registered a connection or
+        failed; the registration path releases it under the registry lock so a
+        connection is never counted both live and reserved.
         """
+        reservation = self._reserve_launch(name)
+        try:
+            await self._evict_for_launch(name, loop, reservation)
+        except BaseException:
+            self._release_launch(name, reservation)
+            raise
+        return reservation
+
+    async def _evict_for_launch(self, name: str, loop: asyncio.AbstractEventLoop, reservation: int) -> None:
+        """Close this loop's least recently used idle slots until one more fits under the cap."""
         cap = self._slot_cap()
-        if cap is None:
-            return
         with self._registry_lock:
             current = self._connections.get(name)
             live = [(slot, conn) for slot, conn in (current or {}).items() if conn.alive]
-        overflow = len(live) + 1 - cap
+            ahead = sum(1 for other in self._launching.get(name, ()) if other < reservation)
+        if cap is None:
+            return
+        overflow = len(live) + ahead + 1 - cap
         if overflow <= 0:
             return
         candidates = sorted(
@@ -954,9 +1019,10 @@ class AcpConnectionPool:
             victims.append((slot, connection))
         if len(victims) < overflow:
             raise AcpPoolFullError(
-                f"acp agent {name!r}: {len(live)} pooled processes, at its cap of {cap}, and none of "
-                f"this loop's is idle with no resident work; refusing to start another rather than "
-                "ending a turn or losing work nobody is asking for (subagents.runtime.maxSlotsPerAgent)"
+                f"acp agent {name!r}: this launch would make {len(live) + ahead + 1} live or launching "
+                f"processes, past its cap of {cap}, and no slot of this loop is idle with no resident "
+                "work; refusing to start another rather than ending a turn or losing work nobody is "
+                "asking for (subagents.runtime.maxSlotsPerAgent)"
             )
         for slot, connection in victims:
             with self._registry_lock:
