@@ -2773,7 +2773,7 @@ class SubagentRuntimeConfig(Base):
     cron job of its own, a running plugin service -- says so when asked
     (``_raven/residentWork``) and is kept."""
 
-    max_slots_per_agent: int | None = 64
+    max_slots_per_agent: int | None = Field(default=64, ge=0)
     """Live pooled processes one agent may have, one per workspace, binding and
     loop. At the limit a new slot closes the asking loop's least recently used
     slot that has no turn in flight and no resident work -- even one whose
