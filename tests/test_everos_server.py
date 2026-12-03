@@ -923,6 +923,34 @@ class TestEnsureEverosServer:
                 await ensure_everos_server("http://localhost:18791")
         start.assert_not_called()
 
+    def test_a_probe_that_reached_no_answer_reads_as_still_starting(self) -> None:
+        """Every transport failure, not only a timeout: /health has just
+        answered, so a refused or dropped connection on the next request is a
+        server between states, and none of them is evidence of an old one."""
+        import httpx
+
+        for exc in (httpx.ConnectError("refused"), httpx.ReadError("reset"), httpx.RemoteProtocolError("cut")):
+            with patch("httpx.post", side_effect=exc):
+                assert everos_server._speaks_our_api("http://localhost:18791") is None
+
+    @pytest.mark.asyncio
+    async def test_a_probe_bug_surfaces_instead_of_reading_as_still_starting(self) -> None:
+        """Only the transport is allowed to mean "no answer yet". Anything else
+        is a defect in the probe, and filing it as a boot in progress would
+        hide it behind a notice that promises the problem will clear itself."""
+        with patch("httpx.post", side_effect=ValueError("bad probe")):
+            with pytest.raises(ValueError, match="bad probe"):
+                everos_server._speaks_our_api("http://localhost:18791")
+
+        with (
+            patch("raven_everos.server._probe_health", return_value=True),
+            patch("httpx.post", side_effect=ValueError("bad probe")),
+            patch("raven_everos.server._start_server_if_unlocked") as start,
+        ):
+            with pytest.raises(ValueError, match="bad probe"):
+                await ensure_everos_server("http://localhost:18791")
+        start.assert_not_called()
+
     @pytest.mark.asyncio
     async def test_auto_start_on_connection_error(self, tmp_path, everos_toml) -> None:
         _pin_llm_role(everos_toml)
