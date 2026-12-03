@@ -72,4 +72,19 @@ describe('rpcErrorMessage', () => {
     expect(rpcErrorMessage(err)).toBe('vendor needs an API key')
     expect(rpcErrorMessage(err)).not.toContain('raven provider set')
   })
+
+  it('keeps one space when the sentence already ends in punctuation', () => {
+    const err = new RpcError({
+      code: -32008,
+      message: 'model_not_available',
+      data: {
+        detail: 'vendor needs an API key.',
+        hint: 'Run /model to check the provider key (disconnect first if it is already saved).'
+      }
+    })
+
+    expect(rpcErrorMessage(err)).toBe(
+      'vendor needs an API key. Run /model to check the provider key (disconnect first if it is already saved).'
+    )
+  })
 })
