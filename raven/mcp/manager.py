@@ -720,9 +720,11 @@ class MCPConnectionManager:
         stack = AsyncExitStack()
         await stack.__aenter__()
         # Registrations happen inside the handshake, so a cancelled attempt gives
-        # us no list of what it added. The diff against this is how those names
-        # are still found and removed.
-        before_names = set(self._registry.names())
+        # us no list of what it added. A diff is how those names are still found
+        # and removed -- scoped to this server, never the whole registry:
+        # ``apply_config`` connects servers concurrently, and a sibling that
+        # registers inside this attempt's window is not ours to take back.
+        before_names = set(self._registry.names_from(name))
         try:
             executor = await executor_provider() if executor_provider is not None else None
             result = await self._handshake_watchdog(
@@ -754,7 +756,7 @@ class MCPConnectionManager:
                 # * the record must leave `connecting`. `apply_config` skips a
                 #   record that is not `disconnected`, so one left mid-connect is
                 #   never retried again for the life of the process.
-                added = [t for t in self._registry.names() if t not in before_names]
+                added = [t for t in self._registry.names_from(name) if t not in before_names]
                 async with self._lock:
                     await self._abort_attempt_locked(conn, epoch, stack, added, "disconnected", "")
                 raise
