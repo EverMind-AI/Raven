@@ -52,6 +52,7 @@ class _Hub:
         self._detail = detail or {}
         self.installed: list[str] = []
         self.fetched: list[str] = []
+        self.prefetched: list[dict | None] = []
 
     async def search(self, q: str, limit: int = 20) -> list[dict]:
         if self._raises is not None:
@@ -67,6 +68,7 @@ class _Hub:
     async def install(self, skill_id: str, *, prefetched_meta: dict | None = None) -> dict:
         if self._raises is not None:
             raise self._raises
+        self.prefetched.append(prefetched_meta)
         self.installed.append(skill_id)
         return {"slug": skill_id, "version": "v1", "dir": "/tmp/x"}
 
@@ -147,6 +149,36 @@ async def test_list_reads_the_blocklist_once() -> None:
     result = await skills_manage({"action": "list"}, agent_loop_factory=lambda: loop)
 
     assert reads["n"] == 1
+    assert result["skills"]["builtin"][-1] == {"blocked": True, "name": "triage", "source": "builtin"}
+
+
+async def test_list_folds_the_blocklist_once_for_every_row(monkeypatch) -> None:
+    """A listing marks every row, so the alias fold is per list, not per row."""
+    import raven.rpc.methods.skills as skills_module
+    import raven.skill_hub.policy as policy_module
+
+    counts = {"handler": 0, "fallback": 0}
+    real = skills_module.blocklist_aliases
+
+    def _handler_fold(blocklist: frozenset[str]) -> frozenset[str]:
+        counts["handler"] += 1
+        return real(blocklist)
+
+    def _fallback_fold(blocklist: frozenset[str]) -> frozenset[str]:
+        counts["fallback"] += 1
+        return real(blocklist)
+
+    monkeypatch.setattr(skills_module, "blocklist_aliases", _handler_fold)
+    monkeypatch.setattr(policy_module, "blocklist_aliases", _fallback_fold)
+
+    result = await skills_manage(
+        {"action": "list"},
+        agent_loop_factory=_factory(_Registry(_METAS), blocklist=frozenset({"triage"})),
+    )
+
+    assert len(_METAS) > 1, "several rows must be marked for this to prove anything"
+    assert counts["handler"] == 1, "the listing folds the list once"
+    assert counts["fallback"] == 0, "no row may fall back to folding the list again"
     assert result["skills"]["builtin"][-1] == {"blocked": True, "name": "triage", "source": "builtin"}
 
 
@@ -323,6 +355,23 @@ async def test_install_refuses_a_blocked_skill_the_query_does_not_name() -> None
 
         assert hub.installed == [], f"blocklist entry {entry!r} must not reach the hub"
         assert hub.fetched == ["triage"], "the detail lookup happens before the install"
+
+
+async def test_install_passes_the_fetched_detail_even_when_it_is_empty() -> None:
+    """An empty detail must not reopen the fetch window.
+
+    ``prefetched_meta=detail or None`` sent ``None`` for ``{}``, and the
+    client answers ``None`` by fetching the detail again -- the same
+    second-answer hazard the install screen exists to close. The body the
+    screen saw is passed unconditionally.
+    """
+    hub = _Hub(detail={})
+    factory = _factory(_Registry(_METAS), hub)
+
+    await skills_manage({"action": "install", "query": "canary"}, agent_loop_factory=factory)
+
+    assert hub.fetched == ["canary"]
+    assert hub.prefetched == [{}], "an empty body is still the body the screen saw"
 
 
 async def test_an_unknown_action_is_a_typed_error() -> None:

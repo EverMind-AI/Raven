@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from raven.rpc.errors import ConfigValidationError, InternalError
-from raven.skill_hub.policy import is_blocked
+from raven.skill_hub.policy import blocklist_aliases, is_blocked
 
 if TYPE_CHECKING:
     from raven.rpc.dispatcher import Dispatcher
@@ -217,10 +217,11 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
     """List project skills discovered under ``.agents/skills`` for a chosen project directory."""
     from raven.config.live import project_skills_on
     from raven.config.loader import get_config_path, read_raw_or_raise
-    from raven.skill_hub.policy import is_blocked
+    from raven.skill_hub.policy import blocklist_aliases, is_blocked
 
     resolved, _roots, metas = await _project_skills_for_dir(project_dir, factory)
     blocked_now = _blocklist(factory)
+    aliases = blocklist_aliases(blocked_now)
     try:
         enabled = project_skills_on(read_raw_or_raise(get_config_path()))
     except Exception:
@@ -237,7 +238,7 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
                 "always": False,
                 "hub": False,
                 "hub_id": "",
-                "blocked": is_blocked(blocked_now, m.name),
+                "blocked": is_blocked(blocked_now, m.name, aliases=aliases),
             }
             for m in metas
         ],
@@ -247,11 +248,12 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
 async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
     """Skill names grouped by origin, with each row carrying its block state."""
     blocklist = _blocklist(factory)
+    aliases = blocklist_aliases(blocklist)
     grouped: dict[str, list[dict[str, object]]] = {}
     for meta in _all_local(factory):
         source = meta.source or "local"
         grouped.setdefault(source, []).append(
-            {"name": meta.name, "source": source, "blocked": is_blocked(blocklist, meta.name)}
+            {"name": meta.name, "source": source, "blocked": is_blocked(blocklist, meta.name, aliases=aliases)}
         )
     return {
         "skills": {group: sorted(rows, key=lambda row: str(row["name"])) for group, rows in sorted(grouped.items())}
@@ -507,7 +509,7 @@ async def _action_install(query: str, _page: int, factory: "AgentLoopFactory | N
             f"skill {name!r} is on the operator blocklist (skillForge.blocklist) and cannot be installed."
         )
     try:
-        installed = await hub.install(query, prefetched_meta=detail or None)
+        installed = await hub.install(query, prefetched_meta=detail)
     except Exception as exc:
         raise InternalError(f"install failed: {exc}") from exc
 

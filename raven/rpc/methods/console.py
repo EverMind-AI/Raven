@@ -32,7 +32,7 @@ from raven.rpc.files import UPLOAD_DIR as _UPLOAD_DIR
 from raven.rpc.files import viewer_root as _viewer_root_from
 from raven.rpc.files import workspace_root as _workspace_root
 from raven.rpc.folder_dialog import pick_dir_argv
-from raven.skill_hub.policy import is_blocked
+from raven.skill_hub.policy import blocklist_aliases, is_blocked
 from raven.utils.atomic_io import atomic_update
 
 if TYPE_CHECKING:
@@ -162,6 +162,7 @@ async def ext_list(params: dict, *, agent_loop_factory: "AgentLoopFactory | None
             # answer this cannot be described, and defaulting to empty would
             # report every row as active.
             blocked_now = catalog.blocklist
+            aliases = blocklist_aliases(blocked_now)
             for m in catalog.gather_all_skills():
                 path = getattr(m, "path", None)
                 hub_id = ""
@@ -184,7 +185,7 @@ async def ext_list(params: dict, *, agent_loop_factory: "AgentLoopFactory | None
                         "always": bool(getattr(m, "always", False)),
                         "hub": from_market or from_bundle,
                         "hub_id": hub_id,
-                        "blocked": is_blocked(blocked_now, m.name),
+                        "blocked": is_blocked(blocked_now, m.name, aliases=aliases),
                     }
                 )
         except Exception:

@@ -16,6 +16,7 @@ from raven.skill_hub.audit import record_install, write_install_meta
 from raven.skill_hub.client import SkillHubClient
 from raven.skill_hub.policy import (
     SkillPolicy,
+    blocklist_aliases,
     is_blocked,
     lint_external_paths,
     normalize_blocklist,
@@ -53,6 +54,14 @@ class TestIsBlocked:
         assert is_blocked(bl, "TriageSkill")
         assert is_blocked(bl, "triage-skill")
         assert not is_blocked(bl, "triage")
+
+    def test_a_precomputed_alias_set_answers_the_same(self) -> None:
+        """A listing folds the list once; the precomputed set must not change a verdict."""
+        bl = normalize_blocklist(["Triage Skill", "C++", "tag-memory"])
+        aliases = blocklist_aliases(bl)
+
+        for identifier in ("TriageSkill", "triage-skill", "C++", "c", "Tag-Memory", "fine", None):
+            assert is_blocked(bl, identifier, aliases=aliases) == is_blocked(bl, identifier)
 
     def test_a_one_character_alias_is_not_a_match(self) -> None:
         """The fold strips every non-alphanumeric, leaving one letter from "C++".

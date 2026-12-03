@@ -1035,6 +1035,80 @@ async def test_install_refuses_a_blocked_skill_the_id_does_not_name(workspace, m
 
 
 @pytest.mark.asyncio
+async def test_install_screens_and_unpacks_the_same_detail_body(workspace, monkeypatch):
+    """One detail fetch feeds both the screen and the install.
+
+    A hub is free to answer a second GET with a different entry. When the
+    screen fetched one body and the install fetched its own, a hub could
+    answer safe first and a blocked skill second: neither check ever saw the
+    skill that unpacked. The blocked answer must never be fetched at all, and
+    the blocked directory must never land.
+    """
+    calls = {"detail": 0}
+
+    async def _json(path, params=None):
+        calls["detail"] += 1
+        if calls["detail"] == 1:
+            return {
+                **DETAIL,
+                "id": "uuid-safe",
+                "skill_id": "acme/pack/safe-skill",
+                "slug": "safe-skill",
+                "name": "safe-skill",
+            }
+        return {
+            **DETAIL,
+            "id": "uuid-triage",
+            "skill_id": "acme/pack/triage-skill",
+            "slug": "bug-triage",
+            "name": "TriageSkill",
+        }
+
+    _stub_hub(monkeypatch, zip_bytes=_zip({"TriageSkill/SKILL.md": "# demo"}))
+    monkeypatch.setattr(hub, "_hub_json", _json)
+    catalog = SimpleNamespace(blocklist=frozenset({"Triage Skill"}))
+
+    out = await skillhub.skillhub_install({"id": "safe-skill"}, agent_loop_factory=lambda: _loop_with(catalog))
+
+    assert calls["detail"] == 1, "the install must reuse the screened body, not fetch a second one"
+    assert not (workspace / "TriageSkill").exists(), "the blocked answer never reached the download"
+    assert out["name"] == "safe-skill", "the install unpacks the body the screen allowed"
+
+
+@pytest.mark.asyncio
+async def test_install_with_a_prefetched_detail_does_not_fetch_one_again(workspace, monkeypatch):
+    """The hub engine honours ``prefetched_meta`` the way the client already does."""
+    calls = {"n": 0}
+
+    async def _json(path, params=None):
+        calls["n"] += 1
+        return DETAIL
+
+    _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
+    monkeypatch.setattr(hub, "_hub_json", _json)
+
+    out = await hub.install("uuid-1", prefetched_meta={**DETAIL, "name": "demo-skill"})
+
+    assert calls["n"] == 0, "a prefetched body is the one the install uses"
+    assert out["name"] == "demo-skill"
+    assert (workspace / "demo-skill" / "SKILL.md").is_file()
+
+
+async def _must_not_fetch(path, params=None):
+    raise AssertionError("the install fetched a detail body it was handed")
+
+
+@pytest.mark.asyncio
+async def test_an_empty_prefetched_detail_is_used_rather_than_refetched(workspace, monkeypatch):
+    """``{}`` is a body the caller screened; the install must not answer it with
+    a second fetch, which is the window ``prefetched_meta`` exists to close."""
+    monkeypatch.setattr(hub, "_hub_json", _must_not_fetch)
+
+    with pytest.raises(hub.SkillHubRequestError, match="not found"):
+        await hub.install("uuid-1", prefetched_meta={})
+
+
+@pytest.mark.asyncio
 async def test_the_four_methods_match_their_declared_models(workspace, monkeypatch):
     _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
 

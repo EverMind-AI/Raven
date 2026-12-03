@@ -56,7 +56,21 @@ def _alias_key(name: str) -> str:
     return "".join(ch for ch in name.casefold() if ch.isalnum())
 
 
-def is_blocked(blocklist: frozenset[str], *identifiers: str | None) -> bool:
+def blocklist_aliases(blocklist: frozenset[str]) -> frozenset[str]:
+    """The folded aliases :func:`is_blocked` matches against.
+
+    Folding costs one pass over the list, so a caller that screens many
+    names against one list -- a skill listing marks every row -- computes
+    this once and passes it back in rather than paying the pass per name.
+    """
+    return frozenset(alias for alias in (_alias_key(entry) for entry in blocklist) if len(alias) > 1)
+
+
+def is_blocked(
+    blocklist: frozenset[str],
+    *identifiers: str | None,
+    aliases: frozenset[str] | None = None,
+) -> bool:
     """True when any identifier of the skill is on the blocklist.
 
     Matching ignores the case and the separators each surface picks for
@@ -67,10 +81,14 @@ def is_blocked(blocklist: frozenset[str], *identifiers: str | None) -> bool:
     ``c``, and a one-letter core is a spelling variant of nothing, so
     matching it would refuse every skill whose identifier folds to that
     letter. The entry's exact spelling still matches.
+
+    ``aliases`` is :func:`blocklist_aliases` for this same list; a caller
+    that omits it pays the fold on every call.
     """
     if not blocklist:
         return False
-    aliases = {alias for alias in (_alias_key(entry) for entry in blocklist) if len(alias) > 1}
+    if aliases is None:
+        aliases = blocklist_aliases(blocklist)
     for identifier in identifiers:
         if identifier is None:
             continue
@@ -272,6 +290,7 @@ class SkillPolicy:
 
 __all__ = [
     "SkillPolicy",
+    "blocklist_aliases",
     "is_blocked",
     "lint_external_paths",
     "normalize_blocklist",
