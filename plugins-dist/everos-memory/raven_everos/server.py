@@ -1121,8 +1121,7 @@ async def ensure_everos_server(
             )
         if speaks_api is None:
             raise EverosStillStartingError(
-                f"EverOS server at {base_url} answered /health but timed out or failed "
-                f"on {_API_PROBE_PATH} probe."
+                f"EverOS server at {base_url} answered /health but timed out or failed on {_API_PROBE_PATH} probe."
             )
         from raven_everos.config import everos_root
 

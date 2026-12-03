@@ -399,10 +399,7 @@ class TestHttpAdapterMemorize:
 
     async def test_chunks_over_500_messages_then_flushes(self, mock, http_client) -> None:
         adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
-        msgs = [
-            {"sender_id": "alice", "role": "user", "timestamp": i, "content": f"m{i}"}
-            for i in range(651)
-        ]
+        msgs = [{"sender_id": "alice", "role": "user", "timestamp": i, "content": f"m{i}"} for i in range(651)]
         await adapter.memorize("session-big", msgs, is_final=True, app_id="app-1", project_id="proj-1")
 
         paths = [r.url.path for r in mock.requests]
@@ -423,10 +420,7 @@ class TestHttpAdapterMemorize:
 
     async def test_500_messages_stays_single_add_request(self, mock, http_client) -> None:
         adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
-        msgs = [
-            {"sender_id": "alice", "role": "user", "timestamp": i, "content": f"m{i}"}
-            for i in range(500)
-        ]
+        msgs = [{"sender_id": "alice", "role": "user", "timestamp": i, "content": f"m{i}"} for i in range(500)]
         await adapter.memorize("session-500", msgs)
 
         assert [r.url.path for r in mock.requests] == ["/api/v2/memory/add"]
