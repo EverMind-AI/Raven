@@ -2506,6 +2506,26 @@ class TestConvertMessagesTimestamps:
         out = convert_messages([{"role": "user", "content": "hi"}], agent_id="coder", user_id="liv")
         assert out[0]["timestamp"] >= before
 
+    def test_a_caller_s_reading_replaces_the_clock(self) -> None:
+        """A retry must not restamp a row: everos builds the message id out of
+        the timestamp, so a new reading is a new row."""
+        out = convert_messages(
+            [{"role": "user", "content": "hi"}, {"role": "user", "content": "there"}],
+            agent_id="coder",
+            user_id="liv",
+            fallback_ts=1_700_000_000_123,
+        )
+        assert [m["timestamp"] for m in out] == [1_700_000_000_123, 1_700_000_000_123]
+
+    def test_a_row_with_its_own_timestamp_keeps_it(self) -> None:
+        out = convert_messages(
+            [{"role": "user", "content": "hi", "timestamp": 1_700_000_000_042}],
+            agent_id="coder",
+            user_id="liv",
+            fallback_ts=1_700_000_000_123,
+        )
+        assert out[0]["timestamp"] == 1_700_000_000_042
+
     def test_nan_returns_none(self) -> None:
         assert as_ms_epoch(float("nan")) is None
 
@@ -3212,7 +3232,7 @@ class TestStoreConventions:
         adapter.memorize = AsyncMock(return_value=None)
         backend = self._ready(adapter)
         captured: dict = {}
-        backend._convert_messages = lambda messages, *, agent_id, user_id: (
+        backend._convert_messages = lambda messages, *, agent_id, user_id, fallback_ts=None: (
             captured.update(  # type: ignore[method-assign]
                 agent_id=agent_id, user_id=user_id
             )

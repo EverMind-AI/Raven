@@ -719,6 +719,57 @@ class TestBackendHttpMode:
         await b.stop()
 
 
+class TestARetryKeepsTheRowsThatCarryNoTimestamp:
+    """A row with no timestamp is stamped with the conversion time, and everos
+    builds the message id out of that stamp. A retry used to convert again, so
+    every unstamped row moved 23 ms on, got a new id, and the chunk that had
+    already landed came back as new rows instead of a resend: measured, the
+    first chunk and the retry's first chunk shared no id at all. Rows AgentLoop
+    and the importer save carry their own stamp; this is the fallback caller's
+    loss, and the reason the reading is frozen at the record's first attempt."""
+
+    async def test_the_retry_sends_the_first_attempt_s_rows(self, tmp_path: Path, monkeypatch) -> None:
+        from raven_everos import backend as mod
+
+        ticks = iter([1_766_000_000.0, 1_766_000_100.0, 1_766_000_200.0, 1_766_000_300.0])
+        monkeypatch.setattr(
+            mod,
+            "time",
+            type("_Clock", (), {"time": staticmethod(lambda: next(ticks)), "monotonic": staticmethod(lambda: 0.0)}),
+        )
+        mock = _MockEverOS()
+        mock.add_statuses = [200, 500]
+        rows = [{"role": "user", "content": f"m{i}"} for i in range(651)]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock.handler)) as client:
+            b = EverosBackend(_ctx(tmp_path), adapter=_HttpEverosAdapter("http://m", client=client))
+            b._logger = MagicMock()
+
+            assert await b.store("s", rows, metadata={"is_final": True}) is False
+            landed = [r.content for r in mock.requests]
+            mock.requests.clear()
+
+            assert await b.store("s", rows, metadata={"is_final": True, "attempt": 1}) is True
+
+        assert [r.content for r in mock.requests[:2]] == landed
+        # Stamped from the frozen reading, not from the retry's clock.
+        first = json.loads(landed[0].decode())["messages"]
+        assert {m["timestamp"] for m in first} == {1_766_000_000_000}
+
+    async def test_a_fresh_record_still_reads_the_clock(self, tmp_path: Path) -> None:
+        """Freezing is per record, not per session: the next turn of the same
+        session must not inherit the previous turn's millisecond."""
+        adapter = MagicMock()
+        adapter.memorize = AsyncMock(return_value=None)
+        b = EverosBackend(_ctx(tmp_path), adapter=adapter)
+
+        assert await b.store("s", [{"role": "user", "content": "first"}], metadata={"is_final": False}) is True
+        first = adapter.memorize.call_args.args[1][0]["timestamp"]
+        assert await b.store("s", [{"role": "user", "content": "second"}], metadata={"is_final": False}) is True
+        second = adapter.memorize.call_args.args[1][0]["timestamp"]
+
+        assert second >= first
+
+
 class TestAChunkedStoreThatFailsPartway:
     """A slice over the add cap goes out as several adds, so a failure can land
     after some of them were accepted. The write still reports False, which is

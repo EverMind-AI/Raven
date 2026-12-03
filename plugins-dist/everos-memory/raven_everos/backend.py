@@ -707,6 +707,13 @@ class EverosBackend:
         # fresh turn never reached, or a flush's 360s budget could be handed
         # to an attempt that was never meant to get it.
         self._last_is_final: dict[str, bool] = {}
+        # The clock reading ``convert_messages`` stamps a row that carries no
+        # timestamp with, frozen at the record's first attempt. everos builds a
+        # message id out of that timestamp, so a retry that read the clock again
+        # would give every unstamped row a new id, and the rows that already
+        # landed would be stored a second time instead of being recognised as a
+        # resend. One int per session, and only for sessions that need it.
+        self._fallback_ms: dict[str, int] = {}
         # Sessions whose buffer on the server may hold content no flush has
         # confirmed. Marked before the request goes out and cleared only when a
         # flush returns, so a call that is cancelled or times out -- which is
@@ -1510,6 +1517,26 @@ class EverosBackend:
         # applies to the whole list, after sorting.
         return self._search_data_to_memories(data, owner_type)[:top_k]
 
+    def _fallback_timestamp(self, session_id: str, attempt: int) -> int:
+        """The clock reading a row with no timestamp is stamped with.
+
+        Frozen at the record's first attempt and handed to every retry of it.
+        everos builds a message id out of the timestamp, so a retry that read
+        the clock again would give each unstamped row a new millisecond, a new
+        id, and ``merge_dedupe_sort`` would keep both the copy that already
+        landed and the copy the retry sent -- a partially failed write stored
+        twice. Measured before this: a first chunk that landed and the retry's
+        same chunk shared no id at all, 23 ms apart.
+
+        Only rows without a timestamp need it, and every row AgentLoop and the
+        importer save carries one, so this is the fallback caller's problem
+        only. An attempt that finds no frozen reading (a retry after a restart)
+        reads the clock, which is the best that is left.
+        """
+        if attempt == 0 or session_id not in self._fallback_ms:
+            self._fallback_ms[session_id] = int(time.time() * 1000)
+        return self._fallback_ms[session_id]
+
     async def store(
         self,
         session_id: str,
@@ -1537,6 +1564,11 @@ class EverosBackend:
         """
         if not messages:
             return True
+        # Which attempt this is decides two things below: whether the turn
+        # counter advances, and which clock reading a row with no timestamp is
+        # stamped with. It is the caller's count for this exact record, so it
+        # reads the same before the conversion as after.
+        attempt = int(metadata.get("attempt", 0)) if metadata else 0
         # Per-call owners when the caller named them: the host writes on
         # behalf of a sub-agent that ran elsewhere, and the content is that
         # agent's. Filing it under this backend's own identity would put it
@@ -1546,6 +1578,7 @@ class EverosBackend:
             messages,
             agent_id=_owner_override(metadata, "agent_id") or self._agent_id,
             user_id=_owner_override(metadata, "user_id") or self._user_id,
+            fallback_ts=self._fallback_timestamp(session_id, attempt),
         )
         if not payload:
             # Nothing to write is not a failed write: the conversion drops
@@ -1571,14 +1604,13 @@ class EverosBackend:
             is_final = bool(metadata["is_final"])
         else:
             # ``attempt`` is the caller's own retry count for this exact
-            # record (0 on the first try). Only the first attempt
+            # record (0 on the first try), read above. Only the first attempt
             # advances the turn counter and decides is_final; a retry reuses
             # that decision instead of asking the counter to advance again --
             # otherwise a record stuck retrying could cross the flush
             # boundary (or land on it) on an attempt a fresh turn never
             # would have reached, drifting the flush cadence and handing a
             # plain retry the 360s extraction budget meant for one flush.
-            attempt = int(metadata.get("attempt", 0)) if metadata else 0
             if attempt == 0 or session_id not in self._last_is_final:
                 n = self._turn_counts.get(session_id, 0) + 1
                 self._turn_counts[session_id] = n
@@ -1886,8 +1918,9 @@ class EverosBackend:
         *,
         agent_id: str,
         user_id: str = "default",
+        fallback_ts: int | None = None,
     ) -> list[dict[str, Any]]:
-        return convert_messages(messages, agent_id=agent_id, user_id=user_id)
+        return convert_messages(messages, agent_id=agent_id, user_id=user_id, fallback_ts=fallback_ts)
 
 
 def as_ms_epoch(value: Any) -> int | None:
@@ -1924,6 +1957,7 @@ def convert_messages(
     *,
     agent_id: str,
     user_id: str = "default",
+    fallback_ts: int | None = None,
 ) -> list[dict[str, Any]]:
     """Adapt raven AgentLoop messages into EverOS's MessageItemDTO shape.
 
@@ -1944,11 +1978,16 @@ def convert_messages(
 
     Other conversions: drop ``system``; missing ``sender_id`` on a
     user message → ``user_id``; missing or unreadable ``timestamp`` ->
-    now (ms); an ISO 8601 string or a seconds-epoch number -> ms epoch
-    (everos's DTO takes only ms, and ``build_turn`` stamps ISO);
-    multimodal ``content`` → space-joined text; empty text → drop.
+    ``fallback_ts``, or the wall clock when the caller passes none; an ISO 8601
+    string or a seconds-epoch number -> ms epoch (everos's DTO takes only ms,
+    and ``build_turn`` stamps ISO); multimodal ``content`` → space-joined text;
+    empty text → drop.
+
+    ``fallback_ts`` exists because everos derives a message id from the
+    timestamp: a caller that retries a record must hand back the same reading,
+    or the rows it already stored come back with new ids and are stored twice.
     """
-    now_ms = int(time.time() * 1000)
+    now_ms = int(time.time() * 1000) if fallback_ts is None else int(fallback_ts)
     out: list[dict[str, Any]] = []
     for m in messages:
         role = m.get("role")
