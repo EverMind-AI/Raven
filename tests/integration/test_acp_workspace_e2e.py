@@ -28,6 +28,11 @@ from raven.acp_client.client import command_argv
 from raven.agent.workdir import validate_override
 from tests._home import point_home
 
+# The unit shards leave tests/integration out, so this file runs only where a
+# job names it: the ACP job, which asks the real launcher for the workspace
+# its child holds a session to.
+pytestmark = pytest.mark.integration
+
 # The launcher renders, then serves; on a loaded machine that is seconds, and a
 # hung child must fail the test rather than hang the run.
 _HANDSHAKE_TIMEOUT_S = 180

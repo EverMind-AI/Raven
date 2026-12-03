@@ -150,6 +150,18 @@ jobs:
         # job runs pytest with --noconftest, where the option does not exist.
         run: make coverage-shard COVERAGE_SHARD=${{ matrix.shard }} PYTEST_ARGS=--idle-ceiling-strict
 
+      # The unit shards leave tests/integration out, and this file is the only
+      # check that asks the shipped launcher which workspace its child holds a
+      # session to: it spawns the real launcher and reads the real handshake.
+      # It needs no LLM and takes about fifteen seconds, so it runs in one
+      # shard rather than four.
+      - name: Test the ACP workspace handshake against the shipped launcher
+        if: matrix.shard == '1/4'
+        run: >-
+          uv run --frozen --python ${{ matrix.python }} --no-sync pytest
+          tests/integration/test_acp_workspace_e2e.py -m integration
+          -q -n 0 --tb=short
+
       - name: Name the data file after the shard
         run: mv .coverage .coverage.shard-${{ strategy.job-index }}
 
