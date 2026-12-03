@@ -429,34 +429,39 @@ async def test_a_registration_that_dies_mid_list_takes_its_tools_back_out(monkey
     stay in the registry pointing at a session the caller then closes -- the
     model saw tools that always fail until a disconnect swept the server.
     The loop now takes back out what it put in and re-raises, so the caller's
-    abort finds nothing of ours left to roll back.
+    abort finds nothing of ours left to roll back -- and nothing this server
+    registered before the connect.
     """
     import mcp
 
     import raven.mcp.client as client_mod
 
-    pages = {None: SimpleNamespace(tools=[_tool_def("a"), _tool_def("b"), _tool_def("c")], next_cursor=None)}
+    pages = {None: SimpleNamespace(tools=[_tool_def(n) for n in "abcde"], next_cursor=None)}
     session_cls, _asked = _paged_session(pages)
     monkeypatch.setattr(mcp, "ClientSession", session_cls)
     monkeypatch.setattr(client_mod, "open_mcp_transport", _fake_transport)
 
     cfg = MCPServerConfig(url="https://example.test/mcp")
     reg = ToolRegistry()
+    stale = MCPToolWrapper(_Session(None), "srv", _tool_def("old"), tool_timeout=30, taken=frozenset())
+    reg.register(stale, origin=stale.ref)
     real_register = reg.register
     seen = {"n": 0}
 
-    def dies_on_the_second(wrapper, *, origin):
+    def dies_on_the_third(wrapper, *, origin):
         seen["n"] += 1
-        if seen["n"] == 2:
+        if seen["n"] == 3:
             raise RuntimeError("admission exploded")
         return real_register(wrapper, origin=origin)
 
-    monkeypatch.setattr(reg, "register", dies_on_the_second)
+    monkeypatch.setattr(reg, "register", dies_on_the_third)
 
     async with AsyncExitStack() as stack:
         with pytest.raises(RuntimeError, match="admission exploded"):
             await connect_mcp_server("srv", cfg, reg, stack)
 
-    assert seen["n"] == 2
-    assert not any(reg.has(tool_name) for tool_name in ("mcp_srv_a", "mcp_srv_b", "mcp_srv_c"))
-    assert reg.names() == []
+    assert seen["n"] == 3
+    assert not any(
+        reg.has(tool_name) for tool_name in ("mcp_srv_a", "mcp_srv_b", "mcp_srv_c", "mcp_srv_d", "mcp_srv_e")
+    )
+    assert reg.names() == ["mcp_srv_old"]
