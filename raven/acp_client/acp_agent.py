@@ -88,6 +88,7 @@ from raven.agent.subagent.mirasim_presets import MIRASIM_SHIM_PRESETS
 from raven.agent.tools.removals import RemovalWatch
 from raven.agent.tools.snapshot import take as take_snapshot
 from raven.agent.turn_report import REPORT_INSTRUCTION
+from raven.config.agent_names import canonical_agent_name
 from raven.contracts.subagent_backend import SubagentActionAbortedError
 from raven.contracts.tool import FileChange
 from raven.home import raven_home, subagent_role_env
@@ -1160,10 +1161,17 @@ def _fallback_scope(agent: str, session_key: str, handle: str) -> str:
     their own. Bounded rather than spelled out: ``handle`` is caller-supplied
     and ``session_key`` is a channel key, and neither may reach a filesystem
     name limit.
+
+    The agent is spelled the way the registry spells it, so two spellings of
+    one agent cannot land in two directories. The digest is wide enough that
+    two lanes do not collide: the lanes are never reclaimed, so the count
+    grows with the life of the installation, and eight hex characters are 32
+    bits.
     """
-    name = safe_path_segment(agent.lower())[:40] or "agent"
-    identity = f"{session_key}\x00{agent}\x00{handle}".encode("utf-8")
-    return f"{name}-{hashlib.sha256(identity).hexdigest()[:8]}"
+    canonical = canonical_agent_name(agent) if agent else agent
+    name = safe_path_segment(canonical.lower())[:40] or "agent"
+    identity = f"{session_key}\x00{canonical}\x00{handle}".encode("utf-8")
+    return f"{name}-{hashlib.sha256(identity).hexdigest()[:16]}"
 
 
 def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any, *, session_key: str, handle: str) -> str:
@@ -1179,15 +1187,16 @@ def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any, *
 
     The predicate is deliberately the caller's workspace containing the HOST
     data root, and it is narrower than the gate. It covers the reported case
-    and every workspace above the data root, and it does not move a workspace
-    that is the engine's own home, one inside that home's
-    ``user_memory``/``skills``/``sessions`` trees, or one between the data root
-    and that home (``<data_root>/subagent_sessions/...``): the gate refuses
-    those too, and the handshake still explains the refusal. It is also blind
-    to an engine home relocated outside this data root by the product's own
-    ACP-home override, which the host cannot see. Widening it to guess at
-    those trees would move sessions off directories the gate accepts, so the
-    uncovered set is stated rather than guessed.
+    and every workspace above the data root. It does not move a workspace
+    inside the engine home's own trees (``user_memory``/``skills``/``sessions``),
+    nor one between the data root and that home (a scaffolded product engine
+    gates on ``<data_root>/subagent_sessions/<product>/acp``, so the directory
+    above it is refused and left alone), nor one that contains an engine home
+    the operator moved out of the data root (``agents.defaults.workspace``
+    points the host's own engine home anywhere). The host cannot know which
+    tree the engine gates on, and moving a workspace the caller chose would
+    carry its files out from under it, so the uncovered set is stated rather
+    than guessed.
     """
     info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
     if not isinstance(info, dict) or info.get("name") != "raven":
