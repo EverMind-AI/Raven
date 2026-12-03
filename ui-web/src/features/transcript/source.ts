@@ -14,6 +14,7 @@ import { current as sessionCurrent, setCurrent as sessionSet } from '../../lib/s
 import { has } from '../../rpc/capabilities'
 import { gateway } from '../../rpc/gateway'
 import { unpitch } from '../../state/session/conversation'
+import * as jump from '../../state/session/jump'
 import { open as sessionOpen, rows as sessionRows } from '../../state/session/rows'
 import { ds } from '../../state/sources'
 import { show as toast } from '../../state/toast'
@@ -74,14 +75,25 @@ export function renderHistory(messages: HistoryMessage[]): void {
 }
 
 /* Scroll the row a search hit named, in the transcript now on the stage.
-   `index` is the wire index the hit carried; the history read that just ran
-   recorded which segment drew it. False when that message drew no row (an
-   assistant answer folded behind its work, for one) -- the caller then leaves
-   the reader at the conversation's own place rather than scrolling to a guess. */
-export function revealHistoryMessage(index: number): boolean {
+   `index` is the wire index the hit carried; a resume whose repair inserted a
+   synthetic tool row may have shifted it, so the history read also keeps the
+   stored message list and resolves the hit by timestamp and role first. False
+   when that message drew no row (an assistant answer folded behind its work,
+   for one); the caller can replay the transcript rather than scroll to a
+   guess. */
+export function revealHistoryMessage(index: number, at?: string, role?: string): boolean {
   const lane = shownLane()
-  const id = lane?.hist?.get(index)
-  if (!lane || id == null) return false
+  if (!lane) return false
+  const resolved = lane.histRows
+    ? jump.indexOf(lane.histRows, {
+        sessionId: '',
+        index,
+        ...(at ? { at } : {}),
+        ...(role ? { role } : {}),
+      })
+    : index
+  const id = lane.hist?.get(resolved)
+  if (id == null) return false
   /* A step is folded into its turn's card as soon as that turn settles, so the
      window anchor is the fold (a top-level segment) and the fold is opened
      first -- otherwise the row this hit names is not in the DOM to scroll to. */

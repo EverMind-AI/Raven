@@ -1768,7 +1768,10 @@ const SILENT_KIND = 'silent_turn'
 export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMessage[] = []): void {
   /* Every read replaces the map: the indices address one resume payload, and a
      reopened conversation hands over a fresh list. */
-  if (lane.main) lane.hist = new Map()
+  if (lane.main) {
+    lane.hist = new Map()
+    lane.histRows = messages.slice()
+  }
   /* A different conversation, so a different roster -- but only on the lane that
      IS one.
 

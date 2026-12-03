@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as turn from '../features/composer/turn'
 import * as store from '../features/rail/store'
 import * as source from '../features/transcript/source'
 import { setTranslator } from '../i18n/t'
@@ -11,6 +12,7 @@ import { setGateway } from '../rpc/gateway'
 import * as find from '../state/find'
 import * as pageStore from '../state/page'
 import * as jump from '../state/session/jump'
+import * as registry from '../state/session/registry'
 import { resetSources, setSources } from '../state/sources'
 import { SearchDialog } from './SearchDialog'
 
@@ -73,6 +75,7 @@ afterEach(() => {
   setGateway(null)
   resetCapabilities()
   jump._resetForTests()
+  turn._resetForTests()
   document.body.innerHTML = ''
 })
 
@@ -253,13 +256,13 @@ describe('the message hits', () => {
   })
 
   it('reveals a hit in the conversation already on screen', async () => {
-    const reveal = vi.spyOn(source, 'revealHistoryMessage')
+    const reveal = vi.spyOn(source, 'revealHistoryMessage').mockReturnValue(true)
     const want = vi.spyOn(jump, 'want')
     mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit()] })
     await waitFor(() => expect(messages()).toHaveLength(1))
     setCurrent('a')
     fireEvent.click(messages()[0]!)
-    expect(reveal).toHaveBeenCalledWith(2)
+    expect(reveal).toHaveBeenCalledWith(2, undefined, 'assistant')
     expect(want).not.toHaveBeenCalled()
     expect(find.get().open).toBe(false)
   })
@@ -293,16 +296,54 @@ describe('the message hits', () => {
     await waitFor(() => expect(asked).toEqual(['session.search']))
   })
 
-  it('goes to the tail when the open conversation has not drawn the hit yet', async () => {
-    /* A live turn can put a message in the transcript after the resume the
-       open lane was drawn from; the hit then names no recorded row, and the
-       newest end of the conversation is where it sits. */
+  it('replays the open conversation when a live hit has no recorded row', async () => {
+    /* The current lane's history read predates the live turn. Replaying the
+       conversation gives the hit a fresh wire-index map; tail fallback would
+       only take the reader to the wrong turn if the live turn has more than
+       one message. */
     vi.spyOn(source, 'revealHistoryMessage').mockReturnValue(false)
-    const toTail = vi.spyOn(source, 'revealTail').mockImplementation(() => {})
+    const want = vi.spyOn(jump, 'want')
+    const replay = vi.spyOn(registry, 'replay').mockResolvedValue(undefined)
     mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit()] })
     await waitFor(() => expect(messages()).toHaveLength(1))
     setCurrent('a')
     fireEvent.click(messages()[0]!)
+    expect(want).toHaveBeenCalledWith({ sessionId: 'a', index: 2, role: 'assistant' })
+    expect(replay).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
+  })
+
+  it('replays a live hit when the running turn settles', async () => {
+    vi.spyOn(source, 'revealHistoryMessage').mockReturnValue(false)
+    const toTail = vi.spyOn(source, 'revealTail').mockImplementation(() => {})
+    const want = vi.spyOn(jump, 'want')
+    const replay = vi.spyOn(registry, 'replay').mockResolvedValue(undefined)
+    turn.dispatch({ type: 'stream', cancellable: true })
+    mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit()] })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+    setCurrent('a')
+
+    fireEvent.click(messages()[0]!)
+
     expect(toTail).toHaveBeenCalledTimes(1)
+    expect(replay).not.toHaveBeenCalled()
+    act(() => turn.dispatch({ type: 'idle' }))
+    await waitFor(() => expect(want).toHaveBeenCalledWith({ sessionId: 'a', index: 2, role: 'assistant' }))
+    expect(replay).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
+  })
+
+  it('does not draw a previous term hit while the replacement is pending', async () => {
+    mount([{ id: 'a', title: 'Alpha' }], 'beta', {
+      reply: (_method, params) => {
+        if ((params as { query?: string }).query === 'beta') {
+          return Promise.resolve({ hits: [hit()], scanned: 1, truncated: false })
+        }
+        return new Promise(() => {})
+      },
+    })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+
+    fireEvent.input(field(), { target: { value: 'gamma' } })
+
+    expect(messages()).toHaveLength(0)
   })
 })
