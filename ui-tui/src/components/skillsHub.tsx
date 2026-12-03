@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react'
 import type { GatewayClient } from '../gatewayClientStub.js'
 import type { Theme } from '../theme.js'
 
+import { skillLabel, skillRows, type SkillListRow } from '../domain/skills.js'
 import { t as uiText } from '../i18n/index.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { OverlayHint, useOverlayKeys, windowItems, windowOffset } from './overlayControls.js'
@@ -32,9 +33,9 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
   const width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, (stdout?.columns ?? 80) - 6))
 
   useEffect(() => {
-    gw.request<{ skills?: Record<string, SkillListRow[]> }>('skills.manage', { action: 'list' })
+    gw.request<{ skills?: unknown }>('skills.manage', { action: 'list' })
       .then(r => {
-        setSkillsByCat(r?.skills ?? {})
+        setSkillsByCat(skillRows(r?.skills))
         setErr('')
         setLoading(false)
       })
@@ -245,7 +246,7 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
   }
 
   if (stage === 'skill') {
-    const labels = skills.map(skill => `${skill.name}${skill.blocked ? ' [blocked]' : ''}`)
+    const labels = skills.map(skillLabel)
     const { items, offset } = windowItems(labels, skillIdx, VISIBLE)
 
     return (
@@ -308,12 +309,6 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
       <OverlayHint t={t}>{uiText('gui.panel.k_skill')}</OverlayHint>
     </Box>
   )
-}
-
-interface SkillListRow {
-  blocked?: boolean
-  name: string
-  source?: string
 }
 
 interface SkillInfo {

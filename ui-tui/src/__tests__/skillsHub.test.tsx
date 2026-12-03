@@ -20,18 +20,11 @@ const normalize = (raw: string) =>
     .replace(ESC_RE, ' ')
     .replace(/\s+/g, ' ')
 
-const mount = () => {
+const mount = (skills: unknown, columns = 100) => {
   const gw = {
     request: async (method: string, params: Record<string, unknown> = {}) => {
       if (method === 'skills.manage' && params.action === 'list') {
-        return {
-          skills: {
-            workspace: [
-              { blocked: false, name: 'active', source: 'workspace' },
-              { blocked: true, name: 'paused', source: 'workspace' }
-            ]
-          }
-        }
+        return { skills }
       }
       return {}
     }
@@ -41,7 +34,7 @@ const mount = () => {
   const stderr = new PassThrough()
   let output = ''
 
-  Object.assign(stdout, { columns: 100, isTTY: true, rows: 40 })
+  Object.assign(stdout, { columns, isTTY: true, rows: 40 })
   Object.assign(stdin, { isTTY: true, ref: () => {}, setRawMode: () => {}, unref: () => {} })
   Object.assign(stderr, { isTTY: true })
   stdout.on('data', chunk => {
@@ -80,14 +73,50 @@ const waitForFrame = async (app: ReturnType<typeof mount>, text: string) => {
 
 describe('SkillsHub blocked marker', () => {
   it('marks a blocked skill without hiding it', async () => {
-    const app = mount()
+    const app = mount({
+      workspace: [
+        { blocked: false, name: 'active', source: 'workspace' },
+        { blocked: true, name: 'paused', source: 'workspace' }
+      ]
+    })
 
     await waitForFrame(app, 'workspace')
     await app.type('\r')
-    await waitForFrame(app, 'paused [blocked]')
+    await waitForFrame(app, '[blocked] paused')
 
     expect(app.frame()).toContain('active')
-    expect(app.frame()).not.toContain('active [blocked]')
+    expect(app.frame()).not.toContain('[blocked] active')
+    app.unmount()
+  })
+
+  it('shows a bare-name list from an older server without inventing fields', async () => {
+    // A server that predates the row shape sends the names alone. Read as a
+    // row, every field of a bare name is undefined, and the overlay draws
+    // "undefined" for a skill that is really there.
+    const app = mount({ workspace: ['active', 'paused'] })
+
+    await waitForFrame(app, 'workspace')
+    await app.type('\r')
+    await waitForFrame(app, 'paused')
+
+    expect(app.frame()).toContain('active')
+    expect(app.frame()).not.toContain('undefined')
+    app.unmount()
+  })
+
+  it('keeps the marker readable when the name overruns a narrow overlay', async () => {
+    const app = mount(
+      {
+        workspace: [{ blocked: true, name: 'a-name-long-enough-to-overrun-the-overlay-width', source: 'workspace' }]
+      },
+      40
+    )
+
+    await waitForFrame(app, 'workspace')
+    await app.type('\r')
+    await waitForFrame(app, '[blocked]')
+
+    expect(app.frame()).not.toContain('undefined')
     app.unmount()
   })
 })
