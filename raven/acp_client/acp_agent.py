@@ -1435,7 +1435,12 @@ def _lane_bytes(lane: Path) -> int:
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    stack.append(Path(entry.path))
+                    # A junction reports as a directory and is not a symlink,
+                    # so the no-follow check above lets it through; its target
+                    # is outside the lane, and counting it would inflate the
+                    # bound by a tree this lane does not hold.
+                    if not entry.is_junction():
+                        stack.append(Path(entry.path))
                 elif entry.is_file(follow_symlinks=False):
                     total += entry.stat(follow_symlinks=False).st_size
             except OSError:

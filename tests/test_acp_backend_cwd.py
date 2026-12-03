@@ -1332,3 +1332,45 @@ def test_a_windows_lane_owner_whose_number_was_reused_is_reclaimed(tmp_path, mon
 
     assert dropped == ["raven-code-windows-reused"]
     assert not reused.exists()
+
+
+def test_a_junction_out_of_the_lane_is_not_counted(tmp_path, monkeypatch):
+    """A junction is a directory that points somewhere else.
+
+    It reports as a directory and not as a symlink, so the walk would step into
+    a tree the lane does not hold: the size bound would count another
+    directory's bytes, and a slow target would stall the sweep."""
+    from raven.acp_client import acp_agent
+
+    lane = tmp_path / "lane"
+    (lane / "shadow").mkdir(parents=True)
+    head = "ref: refs/heads/lane\n"
+    (lane / "shadow" / "HEAD").write_text(head, encoding="utf-8")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "big.bin").write_bytes(b"x" * 4096)
+
+    class _Junction:
+        path = str(outside)
+
+        def is_dir(self, follow_symlinks: bool = True) -> bool:
+            return True
+
+        def is_file(self, follow_symlinks: bool = True) -> bool:
+            return False
+
+        def is_junction(self) -> bool:
+            return True
+
+        def stat(self, follow_symlinks: bool = True):
+            raise OSError("a junction is not measured")
+
+    real_scandir = os.scandir
+    monkeypatch.setattr(
+        acp_agent.os,
+        "scandir",
+        lambda path: [*real_scandir(path), _Junction()] if str(path) == str(lane) else real_scandir(path),
+    )
+
+    assert acp_agent._lane_bytes(lane) == len(head)
