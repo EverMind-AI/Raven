@@ -8928,6 +8928,53 @@ async def test_a_workspace_that_contains_the_data_root_opens_the_session_in_the_
 
 
 @pytest.mark.asyncio
+async def test_a_dispatch_gates_on_the_home_the_row_hands_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row's environment reaches the move decision, and only the child's
+    home decides it.
+
+    This host's engine home is the default under the data root, so its own gate
+    refuses ``$HOME`` and would move the session. The row hands the child
+    another instance, whose config puts the engine home outside ``$HOME``; that
+    child accepts the directory, so the dispatch keeps it. A gate read from this
+    host instead would move it under the child's data root.
+    """
+    from raven.acp_client.pool import AcpConnectionPool
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    child_home = tmp_path / "child"
+    child_home.mkdir()
+    engine = tmp_path / "srv"
+    engine.mkdir()
+    (child_home / "config.json").write_text(
+        json.dumps({"agents": {"defaults": {"workspace": str(engine)}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    monkeypatch.setattr("raven.acp_client.capabilities.default_snapshot_path", lambda: tmp_path / "caps.json")
+
+    real_acquire = AcpConnectionPool.acquire
+
+    async def spy_acquire(self: Any, *args: Any, **kwargs: Any) -> Any:
+        connection = await real_acquire(self, *args, **kwargs)
+        connection.initialize["agentInfo"]["name"] = "raven"
+        return connection
+
+    monkeypatch.setattr(AcpConnectionPool, "acquire", spy_acquire)
+
+    backend = build_third_party_backend(stub_config("a"))
+    backend.env = {**backend.env, "RAVEN_HOME": str(child_home)}
+
+    reply = await backend.run("ping", task_id="t1", workspace=home, executor=None)
+
+    assert "scratch directory" not in reply, "the child accepts $HOME, so the dispatch keeps it"
+    assert not (child_home / "tmp").exists()
+    assert not (data_root / "tmp" / "subagents").exists()
+
+
+@pytest.mark.asyncio
 async def test_the_fallback_is_announced_once_for_a_lane_of_many_turns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -8960,6 +9007,19 @@ async def test_the_fallback_is_announced_once_for_a_lane_of_many_turns(
     assert "scratch directory" in first
     assert "scratch directory" not in second
     assert str(data_root) not in first + second
+
+    import shutil
+
+    from raven.acp_client.acp_agent import _fallback_scope
+
+    lane = data_root / "tmp" / "subagents" / _fallback_scope("a", "default", "t1")
+    assert lane.is_dir()
+    shutil.rmtree(lane)
+
+    third = await backend.run("ping", task_id="t1", workspace=home, executor=None)
+
+    assert "new empty directory" in third, "a remade lane must be announced again, as empty"
+    assert str(data_root) not in third
 
 
 @pytest.mark.asyncio

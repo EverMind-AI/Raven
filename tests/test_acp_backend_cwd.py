@@ -16,6 +16,9 @@ each other's files.
 import asyncio
 import json
 import os
+import shutil
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -65,7 +68,16 @@ def _backend(snapshot=None) -> AcpAgentBackend:
     )
 
 
-def _settle(workspace, *, agent="Raven-Code", skey="tui:s", handle="h", initialize=None) -> Path:
+def _settle(
+    workspace,
+    *,
+    agent="Raven-Code",
+    skey="tui:s",
+    handle="h",
+    initialize=None,
+    env=None,
+    command=None,
+) -> Path:
     return Path(
         _reachable_session_cwd(
             workspace,
@@ -73,6 +85,8 @@ def _settle(workspace, *, agent="Raven-Code", skey="tui:s", handle="h", initiali
             {"agentInfo": {"name": "raven"}} if initialize is None else initialize,
             session_key=skey,
             handle=handle,
+            env=env,
+            command=command,
         )
     )
 
@@ -193,6 +207,92 @@ def test_a_relocated_data_root_outside_the_workspace_does_not_move_it(tmp_path, 
     assert _settle(work) == work
 
 
+def test_the_child_home_gates_the_move_not_the_hosts(tmp_path, monkeypatch):
+    """An ACP row may hand the child another instance's ``RAVEN_HOME``, and the
+    child's gate is then the one the session is held to.
+
+    Reproduced at the head before the fix: this host's engine home sits outside
+    the caller's workspace, so the host gate accepts ``$HOME`` and nothing is
+    moved; the child reads its own config and refuses ``$HOME`` as an ancestor
+    of its workspace, so the handshake dies on the original
+    ``-32602 cwd is not usable`` -- the very failure the fallback exists to
+    prevent.
+    """
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    host_engine = tmp_path / "srv" / "host-engine"
+    host_engine.mkdir(parents=True)
+    (data_root / "config.json").write_text(
+        json.dumps({"agents": {"defaults": {"workspace": str(host_engine)}}}), encoding="utf-8"
+    )
+    child_home = home / ".raven-main"
+    child_home.mkdir()
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    # The host's gate takes the caller's workspace; the child's does not.
+    assert validate_override(home, host_engine) == home
+    assert _settle(home) == home
+    with pytest.raises(ValueError, match="must not contain the agent home"):
+        validate_override(home, child_home / "workspace")
+
+    moved = _settle(home, env={"RAVEN_HOME": str(child_home)})
+
+    assert moved.parent == child_home / "tmp" / "subagents", "the lane belongs to the instance that will use it"
+    assert validate_override(moved, child_home / "workspace") == moved, "the child's own gate must accept it"
+    assert not (data_root / "tmp" / "subagents").exists()
+
+
+def test_the_child_home_can_accept_a_workspace_the_host_refuses(tmp_path, monkeypatch):
+    """The same equivalence read the other way. A child whose engine home is
+    outside the caller's workspace opens the caller's directory as given, though
+    this host's own gate would have moved it."""
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    child_home = tmp_path / "instances" / "child"
+    child_home.mkdir(parents=True)
+    child_engine = tmp_path / "srv" / "engine"
+    child_engine.mkdir(parents=True)
+    (child_home / "config.json").write_text(
+        json.dumps({"agents": {"defaults": {"workspace": str(child_engine)}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    with pytest.raises(ValueError, match="must not contain the agent home"):
+        validate_override(home, data_root / "workspace")
+
+    assert _settle(home, env={"RAVEN_HOME": str(child_home)}) == home
+    assert not (child_home / "tmp").exists(), "nothing is moved for a workspace the child accepts"
+
+
+def test_the_childs_config_file_outranks_its_home(tmp_path, monkeypatch):
+    """A row launched with ``--config`` reads that file, not the one in
+    ``RAVEN_HOME``. The env alone does not name the gate the child answers."""
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    child_home = home / "child"
+    child_home.mkdir()
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    engine = tmp_path / "srv"
+    engine.mkdir()
+    (explicit / "config.json").write_text(
+        json.dumps({"agents": {"defaults": {"workspace": str(engine)}}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    assert _settle(home, env={"RAVEN_HOME": str(child_home)}) != home
+    assert (
+        _settle(home, env={"RAVEN_HOME": str(child_home)}, command=f"raven acp --config {explicit / 'config.json'}")
+        == home
+    )
+
+
 def test_a_fallback_that_cannot_be_made_keeps_the_caller_workspace(tmp_path, monkeypatch):
     """A fallback that cannot be created must not fail the dispatch here: the
     handshake refuses the caller's directory and says why."""
@@ -300,87 +400,117 @@ def test_the_fallback_segment_is_one_bounded_directory_name(tmp_path, monkeypatc
     assert len(fallback.name.rsplit("-", 1)[1]) == 16
 
 
-def _lane(root: Path, name: str, *, age_seconds: float) -> Path:
+def _lane(root: Path, name: str, *, age_seconds: float, owner: int | None = None) -> Path:
     lane = root / name
     lane.mkdir(parents=True)
     (lane / "shadow").mkdir()
     (lane / "shadow" / "HEAD").write_text("ref: refs/heads/lane\n", encoding="utf-8")
+    if owner is not None:
+        (lane / ".owner").write_text(f"{owner}\n", encoding="utf-8")
     stamp = time.time() - age_seconds
     os.utime(lane, (stamp, stamp))
+    if owner is not None:
+        os.utime(lane / ".owner", (stamp, stamp))
     return lane
 
 
-def test_the_lanes_of_finished_dispatches_are_reclaimed(tmp_path, monkeypatch):
-    """A bare spawn's handle is a fresh task id, so every dispatch makes a lane,
-    and the engine keeps a shadow repository inside it. Left alone the tree
-    grows by one repository per dispatch for the life of the installation.
+def _dead_pid() -> int:
+    """A pid that named a process which has since exited."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
 
-    The cap is a count and the order is last use, so the lanes a conversation
-    may still resume are the ones kept.
+
+def test_a_lane_its_host_is_still_using_is_never_reclaimed(tmp_path):
+    """A turn can run for hours and write nothing for long stretches, so age
+    says nothing about whether somebody is still in the directory. The host
+    process recorded in the lane is the only proof there is, and while it lives
+    no queue position may reclaim the lane.
+
+    Reproduced before the fix: a dispatch with forty newer lanes removed the
+    working directory of a running turn, which then held a `(deleted)` cwd.
     """
-    from raven.acp_client.acp_agent import _LANES_KEPT
-
-    home = tmp_path / "home"
-    data_root = home / ".raven"
-    data_root.mkdir(parents=True)
-    monkeypatch.setenv("RAVEN_HOME", str(data_root))
-    point_home(monkeypatch, home)
-
-    root = data_root / "tmp" / "subagents"
-    root.mkdir(parents=True)
-    stale = [_lane(root, f"raven-code-{i:016x}", age_seconds=7 * 24 * 3600 - i) for i in range(_LANES_KEPT + 8)]
-
-    fresh = _settle(home, handle="task-new")
-
-    assert sorted(p.name for p in root.iterdir()) == sorted(
-        [fresh.name] + [lane.name for lane in stale[-(_LANES_KEPT):]]
-    ), "the cap keeps the newest, the dispatch's own lane included"
-    assert not stale[0].exists()
-    assert all(lane.exists() for lane in stale[-4:])
-
-
-def test_a_lane_written_recently_is_not_reclaimed_under_a_running_dispatch(tmp_path, monkeypatch):
-    """Sibling dispatches run at once, and a turn can run for hours. A lane
-    touched inside the quiet window can be a working directory somebody is
-    still in, so it is held back even when the queue puts it past the cap."""
-    from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _LANES_KEPT
-
-    home = tmp_path / "home"
-    data_root = home / ".raven"
-    data_root.mkdir(parents=True)
-    monkeypatch.setenv("RAVEN_HOME", str(data_root))
-    point_home(monkeypatch, home)
-
-    root = data_root / "tmp" / "subagents"
-    root.mkdir(parents=True)
-    ancient = [_lane(root, f"raven-code-{i:016x}", age_seconds=9 * 24 * 3600) for i in range(8)]
-    # Older than the cap allows, but each written within the quiet window.
-    running = [
-        _lane(root, f"raven-code-run-{i:03d}", age_seconds=_LANE_QUIET_SECONDS - 3600 + i)
-        for i in range(_LANES_KEPT + 4)
-    ]
-    assert _LANE_QUIET_SECONDS - 3600 + len(running) < _LANE_QUIET_SECONDS
-
-    _settle(home, handle="task-new")
-
-    assert all(lane.exists() for lane in running), "a lane touched inside the quiet window is still in use"
-    assert all((lane / "shadow" / "HEAD").exists() for lane in running)
-    assert not any(lane.exists() for lane in ancient), "the finished ones beyond the cap are gone"
-    # 32 kept, the dispatch's own lane, and the four the quiet window held back.
-    assert len(list(root.iterdir())) == 32 + 1 + 4
-
-
-def test_the_dispatchs_own_lane_is_never_pruned(tmp_path, monkeypatch):
-    """Whatever the queue says, the lane this dispatch is about to open is not a
-    candidate: it is the one in use."""
-    from raven.acp_client.acp_agent import _prune_lanes
+    from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
 
     root = tmp_path / "subagents"
-    current = _lane(root, "raven-code-current", age_seconds=30 * 24 * 3600)
-    for i in range(3):
-        _lane(root, f"raven-code-{i}", age_seconds=30 * 24 * 3600)
+    root.mkdir()
+    active = _lane(root, "raven-code-active", age_seconds=30 * 24 * 3600, owner=os.getpid())
+    dead = _dead_pid()
+    for i in range(40):
+        _lane(root, f"raven-code-{i:03d}", age_seconds=_LANE_QUIET_SECONDS + 600, owner=dead)
 
-    dropped = _prune_lanes(root, current=current, keep=0)
+    dropped = _prune_lanes(root, current=root / "raven-code-current")
+
+    assert active.exists(), "the host named by the lane is alive, so the lane is in use"
+    assert (active / "shadow" / "HEAD").exists()
+    assert sorted(dropped) == [f"raven-code-{i:03d}" for i in range(40)]
+
+
+def test_a_lane_of_a_host_that_is_gone_is_reclaimed_after_the_quiet_window(tmp_path):
+    """A process that has exited leaves its lanes behind; they go, but not before
+    the quiet window, so a conversation a gone process would have resumed is not
+    deleted the moment that process exits.
+
+    A lane without the marker predates it, so it gets a week of silence instead:
+    nothing can say whether the process that made it is still running.
+    """
+    from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _LANE_UNOWNED_SECONDS, _prune_lanes
+
+    root = tmp_path / "subagents"
+    root.mkdir()
+    dead = _dead_pid()
+    gone = _lane(root, "raven-code-gone", age_seconds=_LANE_QUIET_SECONDS + 600, owner=dead)
+    recent = _lane(root, "raven-code-recent", age_seconds=_LANE_QUIET_SECONDS - 600, owner=dead)
+    unowned_old = _lane(root, "raven-code-unowned-old", age_seconds=_LANE_UNOWNED_SECONDS + 600)
+    unowned_recent = _lane(root, "raven-code-unowned-recent", age_seconds=24 * 3600)
+
+    dropped = _prune_lanes(root, current=root / "raven-code-current")
+
+    assert sorted(dropped) == ["raven-code-gone", "raven-code-unowned-old"]
+    assert not gone.exists() and not unowned_old.exists()
+    assert recent.exists() and unowned_recent.exists()
+
+
+def test_a_reclaimed_lane_is_announced_again_as_a_new_empty_directory(tmp_path, monkeypatch):
+    """A resumed conversation whose lane was reclaimed kept the announcement
+    state, so the reader was never told the directory was reset -- and the note
+    it did get had promised the files were there."""
+    from raven.acp_client.acp_agent import _ANNOUNCED_LANES, _RESET_LANES, _workspace_note
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+    _ANNOUNCED_LANES.clear()
+    _RESET_LANES.clear()
+
+    lane = _settle(home, handle="task-a")
+    first = _workspace_note(home, str(lane), None)
+    assert first is not None and "files it wrote are there" in first
+    assert _workspace_note(home, str(lane), None) is None, "once per lane"
+
+    shutil.rmtree(lane)
+    again = _settle(home, handle="task-a")
+
+    assert again == lane
+    note = _workspace_note(home, str(again), None)
+    assert note is not None, "a remade lane must be announced again"
+    assert "new empty directory" in note
+    assert str(data_root) not in note
+
+
+def test_the_dispatchs_own_lane_is_never_pruned(tmp_path):
+    """Whatever the queue says, the lane this dispatch is about to open is not a
+    candidate: it is the one in use."""
+    from raven.acp_client.acp_agent import _LANE_UNOWNED_SECONDS, _prune_lanes
+
+    root = tmp_path / "subagents"
+    current = _lane(root, "raven-code-current", age_seconds=_LANE_UNOWNED_SECONDS + 600)
+    for i in range(3):
+        _lane(root, f"raven-code-{i}", age_seconds=_LANE_UNOWNED_SECONDS + 600)
+
+    dropped = _prune_lanes(root, current=current)
 
     assert current.exists()
     assert sorted(dropped) == ["raven-code-0", "raven-code-1", "raven-code-2"]
