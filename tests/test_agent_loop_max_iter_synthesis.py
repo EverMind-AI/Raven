@@ -201,6 +201,13 @@ class _RecordingProvider:
         return self._response
 
 
+class _OneWireKeyProvider(_RecordingProvider):
+    """A provider that puts every effort on the wire the same way."""
+
+    def reasoning_wire_keys(self, model, effort):
+        return {"reasoning": "high"}
+
+
 def _bind_synth(
     provider,
     max_iterations: int = 40,
@@ -430,6 +437,39 @@ async def test_synthesis_steps_down_one_rung_on_empty_length():
 
 
 @pytest.mark.asyncio
+async def test_synthesis_reasks_from_the_effort_the_first_call_sent():
+    """The re-ask starts from the effort the call actually carried.
+
+    In a tight room the first call already went out one rung down, so there
+    is nothing below it left to ask for: re-asking from the turn's own effort
+    would send the rung the call just sent a second time, at full price.
+    """
+    provider = _RecordingProvider(response=LLMResponse(content="", finish_reason="length"))
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_keeps_the_effort_when_the_provider_would_send_the_same_request():
+    """A rung the provider serializes like the one in hand is the same request
+    at full price, so it is not asked for again."""
+
+    provider = _OneWireKeyProvider(response=LLMResponse(content="concise wrap-up", finish_reason="stop"))
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == "concise wrap-up"
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
 async def test_synthesis_never_steps_up_from_low():
     """``low`` is the floor: Empty-Response Recovery says there is nothing below
     it, and its None is the provider default (above both rungs), not "off"."""
@@ -530,6 +570,31 @@ async def test_synthesis_stays_when_the_model_declares_no_lower_rung(monkeypatch
     assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
     assert len(provider.calls) == 1
     assert provider.calls[0]["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_steps_down_when_the_table_cannot_be_read(monkeypatch):
+    """An unreadable table fails open, as every other fallback hop does.
+
+    The step-down goes ahead rather than leaving the wrap-up at an effort that
+    may not fit the room it has; only a table that answers is a model that
+    refuses a rung.
+    """
+    from raven.providers import effort_levels
+
+    monkeypatch.setattr(
+        effort_levels,
+        "levels_for",
+        lambda model, declared=(), *, provider=None, refresh=False: None,
+    )
+    provider = _RecordingProvider(response=LLMResponse(content="concise wrap-up", finish_reason="stop"))
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == "concise wrap-up"
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "low"
 
 
 @pytest.mark.asyncio
