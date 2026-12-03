@@ -746,6 +746,11 @@ class _StubTickRunner:
         self.defer_manager = MagicMock()
         self.task_discoverer = MagicMock()
         self.assembler = MagicMock()
+        self.tick_once_calls = 0
+
+    async def tick_once(self):
+        self.tick_once_calls += 1
+        return await self.tick_with_context(MagicMock())
 
     async def tick_with_context(self, _ctx):
         return _stub_tick_outcome()
@@ -791,6 +796,8 @@ def test_ticks_live_wires_headless_nudge_sink(runner, monkeypatch):
     )
     assert result.exit_code == 0, result.stdout
     stub_runner.dispatcher.set_post.assert_called_once_with(_headless_nudge_sink)
+    assert stub_runner.tick_once_calls == 1, "ticks must use the shared off-loop tick path"
+    stub_runner.assembler.assemble.assert_not_called()
 
 
 @pytest.mark.asyncio

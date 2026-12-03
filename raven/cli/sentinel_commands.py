@@ -333,7 +333,7 @@ def sentinel_ticks(
         current = start
         while current <= end:
             clock.now = current
-            outcome = await runner.tick_with_context(runner.assembler.assemble())
+            outcome = await runner.tick_once()
             d = outcome.decision
             line = {
                 "fake_now": current.isoformat(),
