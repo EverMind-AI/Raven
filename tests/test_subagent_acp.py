@@ -216,6 +216,93 @@ async def test_verify_reads_capabilities_from_the_handshake() -> None:
     assert snapshot.auth_methods == ("stub-auth",)
 
 
+async def test_a_capability_probe_never_runs_the_agent_in_the_subagent_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A probe measures the agent's own menu. The sub-agent role narrows that menu
+    to a one-model stub, so a probe that inherits the role records the stub as a
+    measurement and the row reads "not measured yet" forever."""
+    from raven.acp_client import capabilities as caps
+    from raven.acp_client.protocol import AcpConnectionError
+
+    seen: list[dict[str, str]] = []
+
+    async def _refuse(**kwargs: Any) -> Any:
+        seen.append(kwargs["env"])
+        raise AcpConnectionError("recorded only")
+
+    monkeypatch.setattr(caps.AcpClient, "launch", _refuse)
+
+    await verify_agent(stub_config())
+    await verify_agent(stub_config(), env={"RAVEN_SUBAGENT": "1"})
+
+    assert len(seen) == 2
+    assert all(env["RAVEN_SUBAGENT"] == "0" for env in seen)
+
+
+async def test_a_capability_probe_spawns_the_agent_outside_the_subagent_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The child's own environment, not the dict handed to ``launch``.
+
+    ``launch`` composes the environment it spawns with -- the login shell's,
+    this host's identity, the sub-agent role, then the caller's map -- so a
+    test that stops at the ``launch`` argument cannot see that composition: it
+    passes even when the role is merged after the caller's map and overrides
+    the ``RAVEN_SUBAGENT=0`` a probe sets. The spawn is the only place the
+    composed environment is observable.
+
+    One limitation: a Raven agent on this interpreter is started by the fork
+    template instead, which resets ``os.environ`` from the request's own env in
+    another process state. That path is not covered here; the stub agent takes
+    the direct spawn both here and on a machine.
+    """
+    spawned: list[dict[str, str]] = []
+
+    async def _refuse_spawn(*argv: Any, **kwargs: Any) -> Any:
+        spawned.append(dict(kwargs.get("env") or {}))
+        raise OSError("recorded only")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _refuse_spawn)
+
+    await verify_agent(stub_config(), env={"RAVEN_SUBAGENT": "1"})
+
+    assert spawned, "the probe never reached a spawn"
+    assert all(env["RAVEN_SUBAGENT"] == "0" for env in spawned)
+
+
+async def test_a_capability_probe_on_a_machine_gives_the_caller_env_the_last_word(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A remote probe's environment is composed where the channel opens.
+
+    There is no local spawn to intercept -- the agent runs on the machine -- so
+    the env handed to ``open_channel`` is the one its launcher receives. The
+    role overlay is applied at that call, and the caller's ``RAVEN_SUBAGENT=0``
+    has to be merged after it, or the probe measures the sub-agent's stubbed
+    menu again.
+    """
+    from raven.acp_client import capabilities as caps
+    from raven.ops import remote_path
+
+    sent: list[dict[str, str]] = []
+
+    class _Link:
+        async def open_channel(self, machine_id: str, **kwargs: Any) -> Any:
+            sent.append(dict(kwargs.get("env") or {}))
+            raise remote_path.NodeCallError("recorded only")
+
+    async def _reach(machine_id: str, command: str, env: dict[str, str]) -> Any:
+        return caps._OnMachine(link=_Link(), target=SimpleNamespace(label="box"))
+
+    monkeypatch.setattr(caps, "_reach", _reach)
+
+    await verify_agent(stub_config(machine="box"), env={"RAVEN_SUBAGENT": "1"})
+
+    assert sent, "the probe never opened a channel"
+    assert all(env["RAVEN_SUBAGENT"] == "0" for env in sent)
+
+
 def test_the_per_session_mcp_promise_is_read_from_meta_and_survives_storage() -> None:
     """``_meta``, by presence, and through the row a snapshot is stored as.
 
@@ -2044,6 +2131,72 @@ def test_a_first_session_without_a_menu_mints_nothing(tmp_path: Path) -> None:
     store = SnapshotStore(path=tmp_path / "caps.json")
     assert relearn_session_menus(None, {"sessionId": "s1"}, store=store, agent="a", fingerprint="fp") is None
     assert not (tmp_path / "caps.json").exists()
+
+
+def test_an_unread_stub_session_mints_no_capability_record(tmp_path: Path) -> None:
+    """A dispatch to one of Raven's own rows gets the sub-agent stub: modes but a
+    model menu flagged unread. Recording that as a measurement writes
+    model_menu_measured=False, and the row then asks for a test that keeps
+    producing the same stub until the probe runs without the sub-agent role."""
+    cfg = stub_config("a")
+    store = SnapshotStore(path=tmp_path / "caps.json")
+    stub = _menu_reply(modes=[{"id": "medium"}, {"id": "high"}, {"id": "max"}], unread=True)
+
+    minted = relearn_session_menus(None, stub, store=store, agent="a", fingerprint=snapshot_fingerprint(cfg))
+
+    assert minted is None
+    assert not (tmp_path / "caps.json").exists()
+
+
+def test_an_unread_stub_with_its_current_group_still_mints_no_capability_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real stub is not empty, so the unread marker must reject a menu that
+    carries choices.
+
+    Without ``include_providers`` the sub-agent's ``session/new`` still returns
+    a ``configOptions`` entry, holding the one model it is on in a ``current``
+    group, beside ``_meta.raven.modelMenuUnread``. The sibling test builds the
+    unread reply with no menu at all, so it passes for the wrong reason: a
+    branch that read the choices anyway would find none there. With the real
+    shape those choices are present, and reading them turns the stub into a
+    measured one-model record -- ``model_menu_measured=True`` for a menu the
+    agent skipped building.
+
+    The parse is spied on as well as the result asserted: an unread menu must
+    be rejected before its choices are read, so a branch that reads them is
+    caught even where the guard would discard them afterwards.
+    """
+    from raven.acp_client import capabilities as caps
+
+    parsed: list[Any] = []
+    real_reader = caps._read_session_model_choices
+
+    def _spy(result: Any) -> Any:
+        parsed.append(result)
+        return real_reader(result)
+
+    monkeypatch.setattr(caps, "_read_session_model_choices", _spy)
+
+    cfg = stub_config("a")
+    store = SnapshotStore(path=tmp_path / "caps.json")
+    stub = _menu_reply(
+        models=[
+            {
+                "group": "current",
+                "name": "Current",
+                "options": [{"value": "anthropic/opus-5", "name": "anthropic/opus-5"}],
+            }
+        ],
+        modes=[{"id": "medium"}, {"id": "high"}, {"id": "max"}],
+        unread=True,
+    )
+
+    minted = relearn_session_menus(None, stub, store=store, agent="a", fingerprint=snapshot_fingerprint(cfg))
+
+    assert minted is None
+    assert not (tmp_path / "caps.json").exists()
+    assert parsed == []
 
 
 def test_a_first_session_without_an_id_mints_nothing(tmp_path: Path) -> None:
