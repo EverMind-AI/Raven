@@ -1644,7 +1644,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 #permPop .prow .sub { font-size: 11.5px; line-height: 1.45; color: var(--muted); }
 #permPop .prow[aria-checked="true"] .nm { font-weight: 600; }
 #permPop .prow[aria-checked="true"] .chrome-perm-badge {
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warm) 45%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--focus-warm) 45%, transparent);
 }
 #permPop .prow .tick { flex: none; width: 15px; height: 15px; margin-top: 1px; stroke-width: 2; color: var(--gold); }
 #permPop .prow .chrome-tick-slot { flex: none; width: 15px; }
@@ -4506,7 +4506,7 @@ details[open] summary { margin-bottom: 8px; }
 .hub-head-tab:hover { color: var(--text); }
 .hub-head-tab[aria-selected="true"] { color: var(--text); cursor: default; }
 .hub-head-tab[aria-selected="true"]::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--text);
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--focus-warm);
 }
 .hub-head-tab:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; border-radius: 4px; }
 .hub-head-sub { margin: -4px 0 16px; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
@@ -4574,8 +4574,8 @@ details[open] summary { margin-bottom: 8px; }
 .pstep.done { color: var(--muted); }
 .pstep.done .ic { color: var(--moss); border-color: color-mix(in oklab, var(--moss) 45%, transparent); }
 .pstep.cur { color: var(--text); }
-.pstep.cur .ic { border-color: var(--gold); }
-.pstep.cur .ic::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--gold);
+.pstep.cur .ic { border-color: var(--focus-warm); }
+.pstep.cur .ic::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--focus-warm);
   animation: pmbr 1.2s ease-in-out infinite; }
 .pstep.fail { color: var(--clay); }
 .pstep.fail .ic { color: var(--clay); border-color: color-mix(in oklab, var(--clay) 45%, transparent); }
@@ -5621,7 +5621,7 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
 .select-opt:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
 .select-opt[data-active="true"] {
   background: color-mix(in srgb, var(--focus-warm) 8%, var(--paper));
-  box-shadow: inset 0 0 0 2px var(--focus-warm);
+  outline: 2px solid var(--focus-warm); outline-offset: -2px;
 }
 .select-opt[aria-selected="true"] { background: var(--raised); font-weight: 600; }
 .select-opt-tick { flex: none; display: inline-flex; width: 13px; }
@@ -7992,7 +7992,8 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 }
 .pbnode:hover { border-color: var(--faint); transform: translateY(-1px); }
 .pbnode[data-picked] {
-  border-color: var(--text); box-shadow: 0 0 0 1.5px var(--text), var(--elev-up); transform: translateY(-1px);
+  outline: 2px solid var(--focus-warm); outline-offset: -2px;
+  box-shadow: var(--elev-up); transform: translateY(-1px);
 }
 .pbnode[data-picked] .l1 { font-weight: 700; }
 @media (prefers-reduced-motion: reduce) {

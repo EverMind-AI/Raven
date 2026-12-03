@@ -53,7 +53,7 @@
   transition: width .15s ease, opacity .15s ease, background-color .15s ease;
 }
 .transcript-navmark:hover > i, .transcript-navmark:focus-visible > i { width: 16px; opacity: 1; background: var(--muted); }
-.transcript-navmark[aria-current="true"] > i { width: 16px; opacity: 1; background: var(--text); }
+.transcript-navmark[aria-current="true"] > i { width: 16px; opacity: 1; background: var(--focus-warm); }
 /* The card hangs left of the strip, centred on the mark it is about (`top` is
    the mark's centre, measured by the component). */
 .transcript-navtip {

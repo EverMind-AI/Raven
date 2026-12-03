@@ -935,7 +935,7 @@
 
 /* The piece the file beside it is open at. */
 .knowledge-chunk.knowledge-cur {
-  border-color: var(--warm);
+  border-color: var(--focus-warm);
 }
 
 .knowledge-chunksheet {
