@@ -1203,11 +1203,14 @@ class WebFetchTool(Tool):
         # Off the loop and bounded: the judge resolves, and a slow resolver
         # holds the whole process -- HTTP, RPC, WebSocket frames and every
         # other session's turn with it -- while a dead one holds this call.
-        is_valid, error_msg = await validate_url_target_async(url)
+        is_valid, error_msg, retryable = await validate_url_target_async(url)
         if not is_valid:
             # The same rule as the handlers below: most of these reasons name the
             # hostname, and a reader whose every target is refused is one cause.
-            return json.dumps({"error": "URL validation failed", "detail": error_msg, "url": url}, ensure_ascii=False)
+            envelope = {"error": "URL validation failed", "detail": error_msg, "url": url}
+            if retryable:
+                envelope["retryable"] = True
+            return json.dumps(envelope, ensure_ascii=False)
         direct = None
         direct_error = ""
         try:

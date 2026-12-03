@@ -239,6 +239,8 @@ async def test_a_research_fetch_refuses_a_resolver_that_never_answers(monkeypatc
     payload = json.loads(raw)
     assert payload["error"] == "URL validation failed"
     assert "Resolver timed out" in payload["detail"]
+    assert payload["retryable"] is True, "a missed deadline is transient, not a policy verdict"
+    assert is_hard_tool_failure(raw) is False
 
 
 @pytest.mark.asyncio

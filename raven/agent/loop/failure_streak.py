@@ -29,6 +29,24 @@ _TRANSIENT_FAILURE_MARKERS = (
 _EMPTY_SUCCESS_MARKERS = ("no matches found", "no files found")
 
 
+def _envelope_payload(text: str) -> dict | None:
+    """The parsed JSON object at the top of ``text``, or ``None`` if this is not one."""
+    if not text.lstrip().startswith("{"):
+        return None
+    try:
+        # No non-dict case to guard: JSON has one shape that opens with a brace, so a
+        # payload that both starts with "{" and parses is an object.
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _payload_error(payload: dict) -> str | None:
+    """The top-level ``error`` of an envelope payload, or ``None`` when it carries none."""
+    error = payload.get("error")
+    return error.strip() if isinstance(error, str) and error.strip() else None
+
+
 def _envelope_error(text: str) -> str | None:
     """The top-level ``error`` of a JSON envelope, or ``None`` if this is not one.
 
@@ -37,16 +55,8 @@ def _envelope_error(text: str) -> str | None:
     across two different tests is what let the first of them start counting envelopes
     while the second still read them as undifferentiated text.
     """
-    if not text.lstrip().startswith("{"):
-        return None
-    try:
-        # No non-dict case to guard: JSON has one shape that opens with a brace, so a
-        # payload that both starts with "{" and parses is an object.
-        payload = json.loads(text)
-    except (TypeError, ValueError):
-        return None
-    error = payload.get("error")
-    return error.strip() if isinstance(error, str) and error.strip() else None
+    payload = _envelope_payload(text)
+    return _payload_error(payload) if payload is not None else None
 
 
 def failure_class(model_text: str) -> str:
@@ -127,9 +137,13 @@ def is_hard_tool_failure(result: object) -> bool:
     # That made this predicate, the only tool-failure circuit breaker in the loop, blind
     # to the entire reader path. Worse than not firing: a failed fetch read as a success
     # and reset the streak ``web_search`` had already accumulated. Transient markers are
-    # tested above, so a 429 or a timeout inside the envelope still reads as retryable.
-    if _envelope_error(s) is not None:
-        return True
+    # tested above, so a 429 or a timeout inside the envelope still reads as retryable;
+    # a producer that knows its failure clears on a retry can also mark the envelope
+    # ``retryable``. Only an explicit ``true`` counts, so an unmarked envelope keeps the
+    # deterministic verdict and this stays a narrowing, never a blanket relaxation.
+    payload = _envelope_payload(s)
+    if payload is not None and _payload_error(payload) is not None:
+        return payload.get("retryable") is not True
     m = re.search(r"Exit code:\s*(-?\d+)", s)
     if m:
         return m.group(1) != "0"

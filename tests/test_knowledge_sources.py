@@ -26,7 +26,7 @@ def _reader(monkeypatch, handler) -> dict[str, list[httpx.Request]]:
     monkeypatch.setattr(_sources.httpx, "AsyncClient", factory)
 
     async def _open(_url: str):
-        return True, ""
+        return True, "", False
 
     monkeypatch.setattr(_sources, "validate_url_target_async", _open)
     return seen
@@ -100,7 +100,7 @@ async def test_a_refused_url_never_reaches_the_network(monkeypatch) -> None:
     browser and answers with the body of whatever the gateway can reach."""
 
     async def _refused(_url: str):
-        return False, "blocked host"
+        return False, "blocked host", False
 
     monkeypatch.setattr(_sources, "validate_url_target_async", _refused)
 

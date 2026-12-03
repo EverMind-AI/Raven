@@ -289,7 +289,7 @@ async def test_a_reader_key_set_after_a_refusal_reaches_the_next_call(workspace,
     monkeypatch.setattr("raven.home._current_config_path", cfg)
 
     async def _open(_url: str):
-        return True, ""
+        return True, "", False
 
     monkeypatch.setattr("raven.agent.tools.web.validate_url_target_async", _open)
     client = _RefusingThenServing()
@@ -327,7 +327,7 @@ async def test_a_reader_whose_key_is_cleared_in_the_file_reads_through_jina(
     monkeypatch.setattr("raven.home._current_config_path", cfg)
 
     async def _open(_url: str):
-        return True, ""
+        return True, "", False
 
     monkeypatch.setattr("raven.agent.tools.web.validate_url_target_async", _open)
     sent: list[tuple[str, dict]] = []

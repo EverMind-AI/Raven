@@ -112,7 +112,7 @@ async def fetch_page(url: str, *, api_key: str = "") -> FetchedPage:
     target = url.strip()
     # Off the loop and bounded: the judge resolves, and a slow resolver holds
     # the whole process -- this is the same judge the fetch tools run.
-    ok, why = await validate_url_target_async(target)
+    ok, why, _retryable = await validate_url_target_async(target)
     if not ok:
         raise SourceFetchError(why or f"refused to fetch {target}")
 

@@ -55,6 +55,10 @@ MAX_REDIRECTS = DEFAULT_MAX_REDIRECTS
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 
 
+class _ResolverTimeoutError(ValueError):
+    """The URL judge did not answer within the resolver deadline."""
+
+
 def _user_agent() -> str:
     """Who is downloading, in the ``name/version (contact)`` form hosts ask for.
 
@@ -265,7 +269,7 @@ class PptFetchTool(Tool):
     async def _fetch_one(
         self, project: str, url: str, filename: str | None, caption: str | None, *, ingest_after: bool
     ) -> str:
-        from raven.security.network import validate_url_target
+        from raven.security.network import judge_under_deadline, resolver_timeout_reason, validate_url_target
 
         try:
             deck = Project(workspace=self.workspace, slug=project)
@@ -275,14 +279,19 @@ class PptFetchTool(Tool):
         # `(ok, why)` and raises nothing, so catching an exception here let every
         # refused address through -- loopback and the cloud metadata endpoint
         # among them -- for as long as the call has been written this way.
-        # Off the loop: the callers gather one of these per URL, so a slow
-        # resolver would serialize the gather and hold the process with it.
-        allowed, refusal = await asyncio.to_thread(validate_url_target, url)
+        # Off the loop and bounded: the callers gather one of these per URL, so a
+        # slow resolver would serialize the gather, and a dead one would hold it.
+        verdict = await judge_under_deadline(validate_url_target, url)
+        if verdict is None:
+            return _return.failed(f"that URL cannot be fetched: {resolver_timeout_reason()}", retryable=True)
+        allowed, refusal = verdict
         if not allowed:
             return _return.failed(f"that URL cannot be fetched: {refusal}")
 
         try:
             payload = await self._download(url)
+        except _ResolverTimeoutError as exc:
+            return _return.failed(str(exc), retryable=True)
         except httpx.HTTPError as exc:
             return _return.failed(f"the download failed: {_why(exc)}", **_reach_hint(exc, self.proxy))
         except ValueError as exc:
@@ -411,7 +420,13 @@ class PptFetchTool(Tool):
         # plugin is first-party and ships from the same tree at the same version,
         # so it calls the helper directly and accepts the private coupling. The
         # coupling is this caller's choice; core does not promise the name lasts.
-        from raven.security.network import _pin_request, judge_resolved_url, judge_url_target
+        from raven.security.network import (
+            _pin_request,
+            judge_resolved_url,
+            judge_under_deadline,
+            judge_url_target,
+            resolver_timeout_reason,
+        )
 
         async with httpx.AsyncClient(
             proxy=self.proxy,
@@ -422,11 +437,15 @@ class PptFetchTool(Tool):
         ) as client:
             current = url
             for hop in range(MAX_REDIRECTS + 1):
-                # Off the loop: the judge resolves through the synchronous
-                # `socket.getaddrinfo`, which can hold for seconds on a slow
-                # resolver while one process serves every session's turn.
+                # Off the loop and bounded: the judge resolves through the
+                # synchronous `socket.getaddrinfo`, which can hold for seconds on
+                # a slow resolver -- or never return -- while one process serves
+                # every session's turn.
                 judge = judge_url_target if hop == 0 else judge_resolved_url
-                allowed, refusal, addresses = await asyncio.to_thread(judge, current)
+                verdict = await judge_under_deadline(judge, current)
+                if verdict is None:
+                    raise _ResolverTimeoutError(f"that URL cannot be fetched: {resolver_timeout_reason()}")
+                allowed, refusal, addresses = verdict
                 if not allowed:
                     raise ValueError(f"that URL cannot be fetched: {refusal}")
                 target, pinned = _pin_request(current, addresses)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -685,10 +687,11 @@ async def test_a_resolver_that_never_answers_refuses_the_target(monkeypatch) -> 
     _hung_resolver(monkeypatch)
     monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
 
-    ok, err = await net.validate_url_target_async("https://cdn.example.test/a.png")
+    ok, err, retryable = await net.validate_url_target_async("https://cdn.example.test/a.png")
 
     assert not ok
     assert "Resolver timed out" in err
+    assert retryable is True, "a missed deadline is transient, not a policy verdict"
 
 
 async def test_guarded_fetch_refuses_a_hop_its_resolver_never_answered(monkeypatch) -> None:
@@ -738,7 +741,7 @@ async def test_a_slow_answer_inside_the_deadline_still_wins(monkeypatch) -> None
     _slow_resolver(monkeypatch, "93.184.216.34", 0.1)
     monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 30.0)
 
-    assert await net.validate_url_target_async("https://cdn.example.test/a.png") == (True, "")
+    assert await net.validate_url_target_async("https://cdn.example.test/a.png") == (True, "", False)
 
 
 async def test_a_judge_under_the_deadline_returns_none_only_when_it_missed_it(monkeypatch) -> None:
@@ -753,6 +756,42 @@ async def test_a_judge_under_the_deadline_returns_none_only_when_it_missed_it(mo
     assert await net.judge_under_deadline(lambda: (False, "refused")) == (False, "refused")
     assert await net.judge_under_deadline(slow_answer) is None
     assert net.resolver_timeout_reason() == "Resolver timed out after 0.05 s"
+
+
+async def test_the_resolver_waits_on_its_own_bounded_pool(monkeypatch) -> None:
+    """A hung lookup must not spend a worker the rest of the process shares.
+
+    ``getaddrinfo`` never returns on a dead resolver, so every timed-out judge
+    leaves its worker held. On the loop's default executor that starves every
+    other ``asyncio.to_thread`` caller; the judge's own bounded pool keeps the
+    damage inside URL judging.
+    """
+    seen: list[str] = []
+
+    def judge() -> tuple[bool, str]:
+        seen.append(threading.current_thread().name)
+        return True, ""
+
+    assert await net.judge_under_deadline(judge) == (True, "")
+    assert seen and seen[0].startswith("url-judge"), f"the judge ran on {seen[0]!r}"
+
+
+async def test_a_timed_out_fetch_is_retryable_not_a_hard_failure(monkeypatch) -> None:
+    """A resolver that missed the deadline is transient, and the envelope says
+    so: the loop's stuck-loop streak must not count it as a deterministic
+    failure whose retry would recur unchanged."""
+    _hung_resolver(monkeypatch)
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
+
+    from raven.agent.loop.failure_streak import is_hard_tool_failure
+    from raven.agent.tools.web import WebFetchTool
+
+    raw = await WebFetchTool().execute("https://cdn.example.test/a.png")
+    payload = json.loads(raw)
+
+    assert payload["error"] == "URL validation failed"
+    assert payload["retryable"] is True
+    assert is_hard_tool_failure(raw) is False
 
 
 # ---------------------------------------------------------------------------

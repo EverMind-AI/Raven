@@ -30,7 +30,7 @@ def transport(monkeypatch):
     )
 
     async def _open(_url: str):
-        return True, ""
+        return True, "", False
 
     monkeypatch.setattr(web, "validate_url_target_async", _open)
     monkeypatch.setattr(network, "judge_url_target", lambda url: (True, "", ()))

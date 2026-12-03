@@ -500,7 +500,7 @@ def _open_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     gate has its own suite (``test_security_web_ssrf``)."""
 
     async def _open(_url: str):
-        return True, ""
+        return True, "", False
 
     monkeypatch.setattr(web_mod, "validate_url_target_async", _open)
 

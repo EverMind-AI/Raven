@@ -1943,11 +1943,18 @@ class WebFetchTool(Tool):
         # The deadline refuses rather than allows: a resolver that never answers
         # is not a reason to fetch unchecked.
         verdict = await judge_under_deadline(_judge_fetch_target, url)
-        is_valid, error_msg = (False, resolver_timeout_reason()) if verdict is None else verdict
+        if verdict is None:
+            is_valid, error_msg, retryable = False, resolver_timeout_reason(), True
+        else:
+            is_valid, error_msg = verdict
+            retryable = False
         if not is_valid:
             # The same rule as the handlers below: most of these reasons name the
             # hostname, and a reader whose every target is refused is one cause.
-            return json.dumps({"error": "URL validation failed", "detail": error_msg, "url": url}, ensure_ascii=False)
+            envelope = {"error": "URL validation failed", "detail": error_msg, "url": url}
+            if retryable:
+                envelope["retryable"] = True
+            return json.dumps(envelope, ensure_ascii=False)
 
         # "no explicit proxy" is not "direct": with trust_env on, httpx
         # still honours HTTP(S)_PROXY from the environment.
