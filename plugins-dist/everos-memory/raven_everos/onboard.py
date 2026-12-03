@@ -1367,7 +1367,7 @@ def _restart_here(root: Any, target: str) -> bool:
     _UI.console.print(_UI.t("  [dim]Starting the service at {target}...[/dim]", target=target))
     try:
         asyncio.run(ensure_everos_server(target))
-    except RuntimeError as exc:
+    except Exception as exc:
         _UI.console.print(
             _UI.t("  [red]x Could not start it at {target}: {exc}[/red]", target=target, exc=exc),
             highlight=False,
@@ -1737,7 +1737,7 @@ def _step4_memory(
             asyncio.run(ensure_everos_server(base_url))
             _UI.console.print(_UI.t("  [green]✓ EverOS service is running.[/green]"))
             break
-        except RuntimeError as exc:
+        except Exception as exc:
             _UI.console.print(_UI.t("  [red]✗ EverOS service failed to start: {exc}[/red]", exc=exc))
             action = questionary.select(
                 _UI.t("What to do?"),
