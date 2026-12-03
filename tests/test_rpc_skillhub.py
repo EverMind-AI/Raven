@@ -1004,6 +1004,31 @@ def _shape(method: str, payload: dict):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["Triage Skill", "triage-skill", "uuid-triage"])
+async def test_install_refuses_a_blocked_skill_the_id_does_not_name(workspace, monkeypatch, entry):
+    """The hub id is not the name the blocklist is keyed by.
+
+    The install screen compared only the id it was handed, so a blocked
+    catalogue entry could still be downloaded under an id that folds to a
+    different spelling. The detail metadata is screened before the download.
+    """
+    seen: dict = {}
+    _stub_hub(
+        monkeypatch,
+        detail={**DETAIL, "id": "uuid-triage", "skill_id": "acme/pack/triage-skill", "name": "Triage Skill"},
+        zip_bytes=_zip({"TriageSkill/SKILL.md": "# demo"}),
+        seen=seen,
+    )
+    catalog = SimpleNamespace(blocklist=frozenset({entry}))
+
+    with pytest.raises(ConfigValidationError, match="operator blocklist"):
+        await skillhub.skillhub_install({"id": "triage"}, agent_loop_factory=lambda: _loop_with(catalog))
+
+    assert "urls" not in seen, "a blocked skill must not be downloaded"
+    assert not (workspace / "TriageSkill").exists()
+
+
+@pytest.mark.asyncio
 async def test_the_four_methods_match_their_declared_models(workspace, monkeypatch):
     _stub_hub(monkeypatch, zip_bytes=_zip({"demo-skill/SKILL.md": "# demo"}))
 

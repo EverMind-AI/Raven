@@ -61,16 +61,32 @@ async def skillhub_detail(params: dict) -> dict:
 
 
 async def skillhub_install(params: dict, *, agent_loop_factory=None, if_absent: bool = False) -> dict:
-    """``if_absent`` is the plugin transaction's flag: see :func:`raven.skill_hub.hub.install`.
+    """Install one hub skill, screened against the operator blocklist.
 
-    The operator blocklist is not screened on this path. It takes a hub id
-    rather than the skill name the blocklist is keyed by, and the engine it
-    calls also serves the plugin transaction, whose own policy is a separate
-    question. The ``skills.manage`` install action, which the panel calls
-    with the name the list shows, does screen it.
+    The id is a hub identifier rather than the name the blocklist is keyed by,
+    so the detail metadata is fetched first and every identifier it carries
+    (name, skill_id, id) is screened; an entry spelled ``Triage Skill`` also
+    refuses the id whose install would unpack ``TriageSkill``. ``if_absent`` is
+    the plugin transaction's flag: see :func:`raven.skill_hub.hub.install`.
     """
+    from raven.rpc.methods.skills import _blocklist
+    from raven.skill_hub.policy import is_blocked
+
     p = _parse(SkillhubInstallParams, params)
     with _translated():
+        detail = await hub.detail(p.id)
+        name = str(detail.get("name") or p.id)
+        if is_blocked(
+            _blocklist(agent_loop_factory),
+            p.id,
+            name,
+            detail.get("slug"),
+            detail.get("skill_id"),
+            detail.get("id"),
+        ):
+            raise ConfigValidationError(
+                f"skill {name!r} is on the operator blocklist (skillForge.blocklist) and cannot be installed."
+            )
         return await hub.install(p.id, agent_loop_factory=agent_loop_factory, if_absent=if_absent)
 
 
