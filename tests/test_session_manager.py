@@ -699,24 +699,67 @@ def test_a_rewrite_writes_the_rows_with_the_endings_the_append_wrote(tmp_path: P
 
     monkeypatch.setattr(manager_mod, "atomic_replace", _record)
 
+    # Both saves stamp the same wall clock: isoformat() drops the fractional
+    # part when the microsecond is zero, so two moments can differ by seven
+    # bytes and break the length comparison below for a reason unrelated to
+    # line endings.
+    fixed_at = datetime(2026, 6, 10, 10, 0, 0)
+    stamp = fixed_at.isoformat()
+
     manager = SessionManager(tmp_path)
     session = manager.get_or_create(key)
-    session.add_message("user", "q1")
-    session.add_message("assistant", "a1")
+    session.add_message("user", "q1", timestamp=stamp)
+    session.add_message("assistant", "a1", timestamp=stamp)
+    session.updated_at = fixed_at
     manager.save(session)
     path = manager.session_path(key)
     appended = path.read_bytes()
     assert b"\r" not in appended, "the append path wrote the platform's newline"
 
     assert session.undo_last_turn() == 2
-    session.add_message("user", "q2")
-    session.add_message("assistant", "a2")
+    session.add_message("user", "q2", timestamp=stamp)
+    session.add_message("assistant", "a2", timestamp=stamp)
+    session.updated_at = fixed_at
     manager.save(session)
 
-    assert asked.get("newline") == "", "the rewrite did not ask for its rows byte for byte"
+    assert asked.get("newline") in ("", "\n"), "the rewrite did not ask for its rows without newline translation"
     written = path.read_bytes()
     assert b"\r" not in written, "the rewrite translated the newline to the platform's"
     assert len(written) == len(appended), "the rewrite wrote rows of the same length a different number of bytes"
+
+
+def test_the_rewrite_newline_reaches_the_file_layer(tmp_path: Path, monkeypatch) -> None:
+    """The no-translation newline has to survive every layer, not just the top.
+
+    On POSIX text mode translates nothing, so the rows on disk are the same
+    whether the rewrite asked for no translation or was handed the platform
+    default. On Windows that default turns every LF the rewrite writes into
+    CRLF. Record the value at the layer that opens the file: anything but a
+    no-translation value is the Windows bug, whichever platform runs the test.
+    """
+    opened: list[object] = []
+    real_fdopen = os.fdopen
+
+    def _record(fd, mode="r", *args, **kwargs):
+        if "w" in mode:
+            opened.append(kwargs.get("newline", "missing"))
+        return real_fdopen(fd, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", _record)
+
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:20260610_100000_newlinechain")
+    session.add_message("user", "q1")
+    manager.save(session)
+
+    opened.clear()
+    session.clear()
+    manager.save(session)
+
+    assert opened, "the rewrite never opened a file for writing"
+    assert all(value in ("", "\n") for value in opened), (
+        f"the rewrite's newline was dropped before the file layer: {opened!r}"
+    )
 
 
 def _a_saved_turn(tmp_path: Path, key: str) -> tuple[SessionManager, Session, Path]:
