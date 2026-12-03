@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import sqlite3
+import threading
 
 import pytest
 from loguru import logger
@@ -1427,3 +1428,100 @@ def test_board_stamp_reads_the_database_seq_or_the_legacy_mtime(tmp_path):
     save_board(tmp_path, board)
 
     assert store.board_stamp(tmp_path) == ("db", 1)
+
+
+def _first_writers(session_dir, board, *, previous=None):
+    """Two writers that start together, as two hosts opening a board for the first time."""
+    barrier = threading.Barrier(2)
+    results, errors = [], []
+
+    def write():
+        try:
+            barrier.wait()
+            results.append(save_board(session_dir, board, previous=previous))
+        except BaseException as exc:  # noqa: BLE001 - the test reports what escaped
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results, errors
+
+
+def test_two_first_writers_share_one_schema(tmp_path):
+    board = _two_groups()
+
+    results, errors = _first_writers(tmp_path, board)
+
+    assert errors == []
+    assert sorted(result.change_seq for result in results) == [1, 2]
+    assert board_to_dict(load_board(tmp_path), revisions=True) == board_to_dict(board, revisions=True)
+
+
+def test_two_first_writers_import_one_legacy_board(tmp_path):
+    board = _two_groups()
+    _write_legacy(tmp_path, board)
+
+    results, errors = _first_writers(tmp_path, board, previous=board)
+
+    assert errors == []
+    assert sorted(result.change_seq for result in results) == [1, 2]
+    assert board_to_dict(load_board(tmp_path), revisions=True) == board_to_dict(board, revisions=True)
+
+
+def test_a_read_during_the_legacy_import_answers_the_legacy_board(tmp_path, monkeypatch):
+    board = _two_groups()
+    _write_legacy(tmp_path, board)
+    inside, release = threading.Event(), threading.Event()
+    real_insert = store._insert_board
+
+    def held(connection, held_board):
+        inside.set()
+        assert release.wait(10)
+        return real_insert(connection, held_board)
+
+    monkeypatch.setattr(store, "_insert_board", held)
+    errors = []
+
+    def write():
+        try:
+            save_board(tmp_path, board, previous=board)
+        except BaseException as exc:  # noqa: BLE001 - the test reports what escaped
+            errors.append(exc)
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    assert inside.wait(10)
+    during, seq = load_board_with_seq(tmp_path)
+    release.set()
+    writer.join()
+
+    assert errors == []
+    assert seq == 0
+    assert board_to_dict(during, revisions=True) == board_to_dict(board, revisions=True)
+    stored, stored_seq = load_board_with_seq(tmp_path)
+    assert board_to_dict(stored, revisions=True) == board_to_dict(board, revisions=True)
+    assert stored_seq == 1
+
+
+def test_a_legacy_board_that_cannot_be_read_refuses_the_first_write(tmp_path, monkeypatch):
+    board = _two_groups()
+    _write_legacy(tmp_path, board)
+    legacy = tmp_path / LEGACY_BOARD_FILENAME
+    real_read = store.files.read_text
+
+    def denied(path):
+        if path == legacy:
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_read(path)
+
+    monkeypatch.setattr(store.files, "read_text", denied)
+    with pytest.raises(OSError, match="could not be read"):
+        save_board(tmp_path, board)
+    assert legacy.is_file(), "the legacy board is left where it is"
+
+    monkeypatch.setattr(store.files, "read_text", real_read)
+    save_board(tmp_path, board)
+    assert board_to_dict(load_board(tmp_path), revisions=True) == board_to_dict(board, revisions=True)
