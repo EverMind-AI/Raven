@@ -267,6 +267,25 @@ def test_the_slot_cap_is_read_from_the_host_config(monkeypatch: pytest.MonkeyPat
     assert AcpConnectionPool._slot_cap() == 64
 
 
+def test_a_null_slot_cap_is_unbounded_rather_than_a_rejected_section(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``null`` is a value, not a bad edit: an ``int`` field rejects the whole section.
+
+    A rejected section keeps the last valid answer, so the operator would get
+    the default cap of 64 while the documentation says the cap is off.
+    """
+    from raven.config import live as live_mod
+
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"subagents": {"runtime": {"maxSlotsPerAgent": None}}}), encoding="utf-8")
+    monkeypatch.setattr(live_mod, "default_live", lambda: live_mod.LiveConfig(config))
+
+    runtime = live_mod.subagent_runtime(live_mod.default_live())
+    assert runtime.max_slots_per_agent is None
+    assert AcpConnectionPool._slot_cap() is None
+
+
 def test_a_busy_client_property_reads_requests_both_ways() -> None:
     from raven.acp_client.client import AcpClient
 
