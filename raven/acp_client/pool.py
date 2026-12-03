@@ -1305,9 +1305,9 @@ class AcpConnectionPool:
         A session id alone does not identify a holder when the name has more
         than one pooled connection: an agent numbers its sessions per process,
         so two workspaces can both hold ``stub-session-1``. ``session_key`` is
-        the raven session that opened the id, and wins over the id alone. With
-        no unique holder the delete is refused rather than sent to the first
-        match -- a delete is a cancel, and the wrong process is another
+        the raven session that opened the id, and wins over the id alone. When
+        it names no live holder the delete is refused rather than sent to the
+        first match -- a delete is a cancel, and the wrong process is another
         workspace's turn.
         """
         live = [conn for conn in self.connections(name) if conn.alive and (conn.loop is None or conn.loop is loop)]
@@ -1319,14 +1319,13 @@ class AcpConnectionPool:
             ]
             if len(owned) == 1:
                 return owned[0]
-            if owned or any(session_id in getattr(connection.router, "owners", {}) for connection in live):
-                logger.warning(
-                    "acp agent {!r}: session {!r} is held by another session or by more than one "
-                    "connection; not sending session/delete",
-                    name,
-                    session_id,
-                )
-                return None
+            logger.warning(
+                "acp agent {!r}: session {!r} is not held for {!r} by a live connection; not sending session/delete",
+                name,
+                session_id,
+                session_key,
+            )
+            return None
         holders = [connection for connection in live if session_id in connection.router.seen]
         if len(holders) == 1:
             return holders[0]

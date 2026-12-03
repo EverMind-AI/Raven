@@ -464,6 +464,32 @@ async def test_a_session_delete_with_no_unique_holder_is_not_guessed(monkeypatch
     assert first.calls == [] and second.calls == []
 
 
+async def test_a_session_delete_with_a_hint_never_falls_back_to_a_single_connection(monkeypatch) -> None:
+    """The one live connection may be another workspace's; the hint must own the id or nothing is sent."""
+    pool = AcpConnectionPool()
+    loop = asyncio.get_running_loop()
+
+    class _Client:
+        def __init__(self) -> None:
+            self.name = "client"
+            self.calls: list[str] = []
+
+        async def request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> Any:
+            self.calls.append(method)
+            return {}
+
+    client = _Client()
+    router = pool_mod._SessionRouter("agent")
+    router.seen.add("stub-session-1")
+    pool._connections["agent"] = {
+        ("b", "cwd-a"): SimpleNamespace(loop=loop, alive=True, client=client, router=router, initialize={})
+    }
+    monkeypatch.setattr(pool_mod, "handshake_of", lambda initialize: SimpleNamespace(can_delete=True))
+
+    assert await pool.delete_session("agent", "stub-session-1", session_key="workspace-b") is False
+    assert client.calls == []
+
+
 async def test_a_drop_starts_every_close_before_waiting_for_one() -> None:
     """One slow close must not keep the others' from being started."""
     pool = AcpConnectionPool()
