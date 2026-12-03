@@ -218,6 +218,69 @@ class TestParseResult:
 
 
 class TestServiceCache:
+    def test_primary_input_assembly_runs_off_the_event_loop(
+        self,
+        store,
+        routine_store,
+        session_manager,
+        config,
+        clock,
+        monkeypatch,
+    ) -> None:
+        import threading
+
+        _seed_episodes(store, [(clock() - timedelta(days=2), "ep one")])
+        _seed_inbound(
+            session_manager,
+            "cli",
+            "default",
+            [(clock() - timedelta(hours=2), "I prefer terse output")],
+        )
+        svc = DailyAnalysisService(
+            memory_store=store,
+            routine_store=routine_store,
+            session_manager=session_manager,
+            provider=_provider_with_result({}),
+            config=config,
+            model="m",
+            now_fn=clock,
+        )
+        loop_thread = threading.get_ident()
+        seen: dict[str, list[int]] = {
+            "episodes": [],
+            "routines": [],
+            "inbound": [],
+        }
+
+        def track(name: str, method):
+            def wrapper(*args, **kwargs):
+                seen[name].append(threading.get_ident())
+                return method(*args, **kwargs)
+
+            return wrapper
+
+        monkeypatch.setattr(
+            svc,
+            "_assemble_episodes",
+            track("episodes", svc._assemble_episodes),
+        )
+        monkeypatch.setattr(
+            svc,
+            "_assemble_routines",
+            track("routines", svc._assemble_routines),
+        )
+        monkeypatch.setattr(
+            svc,
+            "_assemble_inbound",
+            track("inbound", svc._assemble_inbound),
+        )
+
+        result = _run(svc.get(clock()))
+
+        assert result is not None
+        assert all(seen.values())
+        assert all(thread != loop_thread for threads in seen.values() for thread in threads), seen
+
     def test_caches_within_cooldown(
         self,
         store,
