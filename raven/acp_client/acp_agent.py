@@ -30,6 +30,7 @@ import hashlib
 import os
 import time
 import weakref
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -1246,12 +1247,45 @@ def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any, *
     return str(fallback)
 
 
+# Lanes already announced, so a conversation of many turns says it once. Bounded
+# because a long-lived host serves conversations it will never see again.
+_ANNOUNCED_LANES: OrderedDict[str, None] = OrderedDict()
+_ANNOUNCED_LANES_KEPT = 256
+
+
+def _announce_lane_once(session_cwd: str) -> bool:
+    """Whether this lane's move is still to be announced; records it if so."""
+    if session_cwd in _ANNOUNCED_LANES:
+        _ANNOUNCED_LANES.move_to_end(session_cwd)
+        return False
+    _ANNOUNCED_LANES[session_cwd] = None
+    while len(_ANNOUNCED_LANES) > _ANNOUNCED_LANES_KEPT:
+        _ANNOUNCED_LANES.popitem(last=False)
+    return True
+
+
 def _workspace_note(workspace: str | Path, session_cwd: str, launched: Any) -> str | None:
+    """One line, once per lane, and no host path in it.
+
+    Once per lane, not once per turn: the lane is a property of the dispatch,
+    so a conversation's second turn said the same thing again, and a reader
+    who saw it once needs no reminder that the turn is still in the same
+    directory.
+
+    No path either. The reply is read by whoever the channel is talking to --
+    a group chat, a person who is not the operator -- and ``session_cwd`` is
+    inside the host's data root, whose absolute path names the operator's home
+    and account. ``tmp/subagents`` is where the files are, relative to a data
+    directory the reader already knows by name.
+    """
     if launched is not None or session_cwd == str(workspace):
         return None
+    if not _announce_lane_once(session_cwd):
+        return None
+    logger.debug("acp: session for {} runs in {} instead", workspace, session_cwd)
     return (
-        f"Worked in {session_cwd} instead of {workspace}, which contains raven's data directory; "
-        "the files it wrote are there"
+        "Worked in a scratch directory under raven's data directory (tmp/subagents) instead of the "
+        "workspace it was given, which contains that data directory; the files it wrote are there"
     )
 
 

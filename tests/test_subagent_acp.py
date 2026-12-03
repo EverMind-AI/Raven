@@ -8918,9 +8918,48 @@ async def test_a_workspace_that_contains_the_data_root_opens_the_session_in_the_
     if is_raven:
         assert (fallback / "generated.py").read_text(encoding="utf-8") == "result = 42\n"
         assert not (home / "generated.py").exists()
-        assert f"Worked in {fallback} instead of {home}" in reply
+        assert "scratch directory under raven's data directory" in reply
+        # The reply is read by whoever the channel talks to, so the host's own
+        # data root -- the operator's home and account -- is not spelled out.
+        assert str(data_root) not in reply
+        assert str(home) not in reply
     else:
         assert reply == "pong"
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_is_announced_once_for_a_lane_of_many_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lane is a property of the dispatch, so a conversation's second turn
+    said the same thing again -- and the path in it is one a channel's reader
+    should not be handed."""
+    from raven.acp_client.acp_agent import _ANNOUNCED_LANES
+    from raven.acp_client.pool import AcpConnectionPool
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    monkeypatch.setattr("raven.acp_client.capabilities.default_snapshot_path", lambda: tmp_path / "caps.json")
+    _ANNOUNCED_LANES.clear()
+
+    real_acquire = AcpConnectionPool.acquire
+
+    async def spy_acquire(self: Any, *args: Any, **kwargs: Any) -> Any:
+        connection = await real_acquire(self, *args, **kwargs)
+        connection.initialize["agentInfo"]["name"] = "raven"
+        return connection
+
+    monkeypatch.setattr(AcpConnectionPool, "acquire", spy_acquire)
+
+    backend = build_third_party_backend(stub_config("a"))
+    first = await backend.run("ping", task_id="t1", workspace=home, executor=None)
+    second = await backend.run("ping", task_id="t1", workspace=home, executor=None)
+
+    assert "scratch directory" in first
+    assert "scratch directory" not in second
+    assert str(data_root) not in first + second
 
 
 @pytest.mark.asyncio
