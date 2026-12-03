@@ -718,6 +718,48 @@ class TestStanceLogProducer:
         second_body = _run(producer.compute_body(clock()))
         assert "from attention" in second_body
 
+    def test_sidecar_read_merge_write_runs_off_the_event_loop(
+        self,
+        store,
+        config,
+        clock,
+        monkeypatch,
+    ) -> None:
+        import threading
+
+        from raven.proactive_engine.sentinel.attention_producers import (
+            stance_log as stance_log_module,
+        )
+
+        store.stance_log_path.parent.mkdir(parents=True, exist_ok=True)
+        store.stance_log_path.write_text('{"entries": []}', encoding="utf-8")
+
+        class _Result:
+            stance_entries = []
+
+        class _Analysis:
+            async def get(self, now):
+                return _Result()
+
+        producer = StanceLogProducer(
+            analysis=_Analysis(),
+            memory_store=store,
+            config=config,
+        )
+        loop_thread = threading.get_ident()
+        seen: list[int] = []
+        original = stance_log_module._load_entries
+
+        def tracked(path):
+            seen.append(threading.get_ident())
+            return original(path)
+
+        monkeypatch.setattr(stance_log_module, "_load_entries", tracked)
+        _run(producer.compute_body(clock()))
+
+        assert seen
+        assert all(thread != loop_thread for thread in seen), seen
+
 
 class TestPredicted3DProducer:
     def test_renders_by_day(
