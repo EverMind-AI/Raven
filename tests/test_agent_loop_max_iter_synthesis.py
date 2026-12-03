@@ -349,9 +349,36 @@ async def test_synthesis_falls_back_to_static_on_exception():
     assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
 
 
+@pytest.fixture(autouse=True)
+def _models_declare_the_full_ladder(monkeypatch):
+    """The synthesis step-down asks the model which rungs it declares.
+
+    A stub model has no table row, so the real answer is "none"; the tests that
+    exercise a step-down declare the ladder here, and the one that pins "no
+    lower rung declared" overrides this fixture.
+    """
+    from raven.providers import effort_levels
+
+    monkeypatch.setattr(
+        effort_levels,
+        "levels_for",
+        lambda model, declared=(), *, provider=None, refresh=False: (
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+        ),
+    )
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("effort", ["medium", "high", "xhigh", "max"])
-async def test_synthesis_downgrades_high_reasoning_effort_when_reply_room_is_tight(effort):
+@pytest.mark.parametrize(
+    ("effort", "expected"),
+    [("medium", "low"), ("high", "low"), ("xhigh", "high"), ("max", "high")],
+)
+async def test_synthesis_steps_one_rung_down_when_reply_room_is_tight(effort, expected):
     provider = _RecordingProvider(response=LLMResponse(content="concise wrap-up", finish_reason="stop"))
     synth = _bind_synth(provider, reply_room=4096)
 
@@ -360,33 +387,66 @@ async def test_synthesis_downgrades_high_reasoning_effort_when_reply_room_is_tig
     assert result == "concise wrap-up"
     assert len(provider.calls) == 1
     assert provider.calls[0]["max_tokens"] == 4096
-    assert provider.calls[0]["reasoning_effort"] == "low"
+    assert provider.calls[0]["reasoning_effort"] == expected
 
 
 @pytest.mark.asyncio
-async def test_synthesis_retries_once_without_reasoning_effort_after_empty_length_truncation():
+@pytest.mark.parametrize(("room", "expected"), [(8_191, "low"), (8_192, "low"), (8_193, "high")])
+async def test_synthesis_tight_room_boundary_is_pinned(room, expected):
+    provider = _RecordingProvider(response=LLMResponse(content="wrapped up", finish_reason="stop"))
+    synth = _bind_synth(provider, reply_room=room)
+
+    await synth([], "m", None, reasoning_effort="high")
+
+    assert provider.calls[0]["max_tokens"] == room
+    assert provider.calls[0]["reasoning_effort"] == expected
+
+
+@pytest.mark.asyncio
+async def test_synthesis_steps_down_one_rung_on_empty_length():
     provider = _RecordingProvider(
         responses=[
             LLMResponse(content="", finish_reason="length", reasoning_content="burnt budget"),
             LLMResponse(content="recovered summary", finish_reason="stop"),
         ]
     )
-    synth = _bind_synth(provider, reply_room=4096)
+    synth = _bind_synth(provider, reply_room=12000)
 
-    result = await synth(
-        [],
-        "m",
-        None,
-        reasoning_effort="high",
-        fallback="The host requested an early reply, but the summary could not be generated.",
-    )
+    result = await synth([], "m", None, reasoning_effort="high")
 
     assert result == "recovered summary"
+    assert [call["reasoning_effort"] for call in provider.calls] == ["high", "low"]
     assert len(provider.calls) == 2
+    assert provider.calls[0]["max_tokens"] == 12000
+    assert provider.calls[1]["max_tokens"] == 12000
+
+
+@pytest.mark.asyncio
+async def test_synthesis_never_steps_up_from_low():
+    """``low`` is the floor: Empty-Response Recovery says there is nothing below
+    it, and its None is the provider default (above both rungs), not "off"."""
+    provider = _RecordingProvider(
+        response=LLMResponse(content="", finish_reason="length", reasoning_content="burnt budget"),
+    )
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort="low")
+
+    assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+    assert len(provider.calls) == 1
     assert provider.calls[0]["reasoning_effort"] == "low"
-    assert provider.calls[0]["max_tokens"] == 4096
-    assert provider.calls[1]["reasoning_effort"] is None
-    assert provider.calls[1]["max_tokens"] == 4096
+
+
+@pytest.mark.asyncio
+async def test_synthesis_keeps_an_unstated_effort():
+    provider = _RecordingProvider(response=LLMResponse(content="", finish_reason="length"))
+    synth = _bind_synth(provider, reply_room=12000)
+
+    result = await synth([], "m", None)
+
+    assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] is None
 
 
 @pytest.mark.asyncio
@@ -403,7 +463,49 @@ async def test_synthesis_keeps_reasoning_effort_when_reply_room_exceeds_8192():
 
 
 @pytest.mark.asyncio
-async def test_synthesis_stream_retries_once_without_reasoning_effort_after_empty_length():
+async def test_synthesis_does_not_retry_a_context_window_cut():
+    """A context-window cut is reported as ``length`` too; stepping the effort
+    down cannot make the prompt fit, so it must not be re-asked."""
+    provider = _RecordingProvider(
+        response=LLMResponse(
+            content="",
+            finish_reason="length",
+            truncated=True,
+            truncation_reason="context_window",
+        )
+    )
+    synth = _bind_synth(provider, reply_room=12000)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_stays_when_the_model_declares_no_lower_rung(monkeypatch):
+    """A model that does not declare ``low`` is not sent it; the wrap-up stays
+    at the rung it was asked for even when the room is tight."""
+    from raven.providers import effort_levels
+
+    monkeypatch.setattr(
+        effort_levels,
+        "levels_for",
+        lambda model, declared=(), *, provider=None, refresh=False: ("medium", "high"),
+    )
+    provider = _RecordingProvider(response=LLMResponse(content="", finish_reason="length"))
+    synth = _bind_synth(provider, reply_room=4096)
+
+    result = await synth([], "m", None, reasoning_effort="high")
+
+    assert result == _MAX_ITER_STATIC_FALLBACK.format(n=40)
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_stream_steps_down_and_does_not_replay_reasoning():
     stream_calls: list[dict] = []
     responses = [
         LLMResponse(content="", finish_reason="length", reasoning_content="burnt budget"),
@@ -412,47 +514,61 @@ async def test_synthesis_stream_retries_once_without_reasoning_effort_after_empt
 
     async def fake_stream(**kwargs):
         stream_calls.append(kwargs)
+        on_reasoning = kwargs.get("on_reasoning_delta")
+        if on_reasoning is not None:
+            await on_reasoning("thinking")
         return responses.pop(0)
 
     fake_self = SimpleNamespace(
         provider=_RecordingProvider(),
         max_iterations=40,
         _strip_think=AgentLoop._strip_think,
-        _reply_room=lambda messages, tools, model: 4096,
+        _reply_room=lambda messages, tools, model: 12000,
         _llm_call_stream=fake_stream,
     )
     synth = AgentLoop._synthesize_final_on_exhaustion.__get__(fake_self)
     deltas: list[str] = []
+    reasoning: list[str] = []
 
     async def on_delta(chunk: str) -> None:
         deltas.append(chunk)
 
-    result = await synth([], "m", None, on_token_delta=on_delta, reasoning_effort="high")
+    async def on_reasoning(chunk: str) -> None:
+        reasoning.append(chunk)
+
+    result = await synth(
+        [],
+        "m",
+        None,
+        on_token_delta=on_delta,
+        on_reasoning_delta=on_reasoning,
+        reasoning_effort="high",
+    )
 
     assert result == "streamed recovery"
-    assert len(stream_calls) == 2
-    assert stream_calls[0]["reasoning_effort"] == "low"
-    assert stream_calls[1]["reasoning_effort"] is None
+    assert [call["reasoning_effort"] for call in stream_calls] == ["high", "low"]
+    assert stream_calls[0]["on_reasoning_delta"] is on_reasoning
+    assert stream_calls[1]["on_reasoning_delta"] is None
+    assert reasoning == ["thinking"]
     assert deltas == []
 
 
 @pytest.mark.asyncio
-async def test_synthesis_policy_retries_once_without_reasoning_effort_after_empty_length():
+async def test_synthesis_policy_steps_down_on_empty_length():
     provider = _RecordingProvider(
         responses=[
             LLMResponse(content="", finish_reason="length"),
             LLMResponse(content="policy summary", finish_reason="stop"),
         ]
     )
-    synth = _bind_synth(provider, reply_room=4096)
+    synth = _bind_synth(provider, reply_room=12000)
     policy = TurnSynthesisPolicy(guidance="Keep it brief.")
 
     result = await synth([], "m", None, reasoning_effort="high", synthesis_policy=policy)
 
     assert result == "policy summary"
+    assert [call["reasoning_effort"] for call in provider.calls] == ["high", "low"]
     assert len(provider.calls) == 2
-    assert provider.calls[0]["reasoning_effort"] == "low"
-    assert provider.calls[1]["reasoning_effort"] is None
 
 
 # --------------------------------------------------------------------------- #
