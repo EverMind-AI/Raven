@@ -189,10 +189,13 @@ async def test_against_litellms_own_wrapper_only_a_missing_terminal_reason_is_a_
     monkeypatch: pytest.MonkeyPatch, provider: str, model: str, chunks: list[Any], synthesized: bool
 ) -> None:
     """Driven through the library's real wrapper: a finished reply, openai or gemini
-    with its marker, is not marked; a stream that ends without a terminal reason is,
-    for both providers. The names `received_finish_reason` and
-    `intermittent_finish_reason` are what the provider reads, so a rename in LiteLLM
-    fails here rather than silently restoring the bug."""
+    with its marker, is not marked; a stream that ends without a terminal reason
+    raises LiteLLM's own MidStreamFallbackError, for both providers. The names
+    `received_finish_reason` and `intermittent_finish_reason` are what the provider
+    reads, so a rename in LiteLLM fails here rather than silently restoring the
+    bug."""
+    from litellm.exceptions import MidStreamFallbackError
+
     wrapper = _real_wrapper(provider, model, chunks)
     assert hasattr(wrapper, "received_finish_reason") and hasattr(wrapper, "intermittent_finish_reason")
 
@@ -201,9 +204,18 @@ async def test_against_litellms_own_wrapper_only_a_missing_terminal_reason_is_a_
 
     monkeypatch.setattr("raven.providers.litellm_provider.acompletion", fake_acompletion)
     provider_obj = LiteLLMProvider(api_key="k", default_model=model)
-    deltas = [d async for d in provider_obj.chat_stream(messages=[{"role": "user", "content": "hi"}])]
 
+    if synthesized:
+        deltas: list[Any] = []
+        with pytest.raises(MidStreamFallbackError, match="finish_reason"):
+            async for delta in provider_obj.chat_stream(messages=[{"role": "user", "content": "hi"}]):
+                deltas.append(delta)
+        assert [d.content for d in deltas] == ["hi"]
+        assert all(d.finish_reason is None for d in deltas)
+        return
+
+    deltas = [d async for d in provider_obj.chat_stream(messages=[{"role": "user", "content": "hi"}])]
     finals = [d for d in deltas if d.finish_reason]
     assert finals, deltas
     assert finals[-1].finish_reason == "stop"
-    assert finals[-1].finish_synthesized is synthesized
+    assert finals[-1].finish_synthesized is False
