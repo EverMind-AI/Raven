@@ -118,6 +118,13 @@ class OpenAIResponsesProvider(LLMProvider):
             if max_tokens is not None:
                 body["max_output_tokens"] = max(1, max_tokens)
         if reasoning_effort:
+            # An install-wide minimal effort can reach a model whose session picker starts at low.
+            if (
+                reasoning_effort == "minimal"
+                and self._provider_name in {"minimax", "minimax_cn_api"}
+                and body["model"] == "MiniMax-M4"
+            ):
+                reasoning_effort = "low"
             body["reasoning"] = {"effort": reasoning_effort}
         # Request fields merge lowest to highest priority:
         #   1. adapter defaults written above (model, input, stream, temperature, ...);

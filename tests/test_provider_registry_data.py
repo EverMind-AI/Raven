@@ -39,6 +39,18 @@ def test_a_reseller_reads_the_vendors_row_without_carrying_a_copy() -> None:
     assert direct.capabilities == gateway.capabilities
 
 
+@pytest.mark.parametrize(("provider", "prefix"), [("minimax", "minimax"), ("minimax_cn_api", "minimax-cn-api")])
+def test_minimax_m4_is_an_optional_direct_model(provider, prefix) -> None:
+    from raven.providers import effort_levels, rates
+    from raven.providers.common_models import common_models_for
+
+    model = f"{prefix}/MiniMax-M4"
+    assert common_models_for(provider)[:2] == [f"{prefix}/MiniMax-M3", model]
+    assert effort_levels.levels_for(model, provider=provider) == ("low", "medium", "high", "xhigh", "max")
+    assert rates.resolve_context_window(model, allow_fetch=False) == 1_000_000
+    assert rates.declared_max_output_tokens(model, allow_fetch=False) == 262_144
+
+
 def test_a_curated_row_lends_tags_to_a_model_its_provider_never_listed() -> None:
     """A Copilot seat publishes no catalogue; the model it serves is still known.
 

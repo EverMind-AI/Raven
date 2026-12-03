@@ -84,6 +84,11 @@ maps the words to its own request (Anthropic's adaptive effort and thinking
 budgets, the `reasoning_effort` field of OpenAI-style APIs), and a model with no
 thinking to move ignores them. Left unset, the provider's own default applies.
 
+With a MiniMax Global or CN API key, select `MiniMax-M4` in the model picker.
+The session accepts `low`, `medium`, `high`, `xhigh`, and `max`. Thinking
+is always on. With no effort set, the model uses `max`. An install-wide
+`minimal` setting uses `low` on this model.
+
 Two places set it:
 
 - **For every session**: in the WebUI, open Settings, then *Parameters* on

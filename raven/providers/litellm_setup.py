@@ -106,6 +106,18 @@ _DEEPSEEK_FLASH_ROW = {
 RAVEN_MODEL_ROWS: dict[str, dict] = {
     "deepseek/deepseek-flash": _DEEPSEEK_FLASH_ROW,
     "deepseek-flash": _DEEPSEEK_FLASH_ROW,
+    "minimax/MiniMax-M4": {
+        "litellm_provider": "minimax",
+        "mode": "chat",
+        "max_input_tokens": 1_000_000,
+        "max_output_tokens": 262_144,
+        "max_tokens": 262_144,
+        "supports_function_calling": True,
+        "supports_vision": True,
+        "supports_reasoning": True,
+        "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"],
+        "source": "https://platform.minimax.io/docs/api-reference/responses-create",
+    },
 }
 
 
