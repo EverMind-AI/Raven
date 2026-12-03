@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { resetTranslator, setTranslator } from '../../i18n/t'
+import catalogue from '../../../../i18n/messages.json'
+import { resetTranslator, setCode, setTranslator } from '../../i18n/t'
 import { RpcError } from '../../rpc/transport'
 import * as confirm from '../../state/confirm'
 import { resetSources, setSources } from '../../state/sources'
@@ -128,6 +129,83 @@ describe('the export wizard', () => {
     act(() => { fireEvent.click(all) })
     expect(store.get().selected).toEqual(['t1', 't2'])
     expect(primary().disabled).toBe(false)
+  })
+
+  it('says on a row how its turn ended when something other than the model did', async () => {
+    turns = [
+      { ...turn(1), stopped_by: 'wall_clock' },
+      { ...turn(2), failure: 'rate_limit' },
+      turn(3),
+      { ...turn(4), stopped_by: 'a_code_this_page_has_no_word_for' },
+      { ...turn(5), stopped_by: 'constructor' },
+    ]
+    await show()
+    const rows = [...document.querySelectorAll('.export-list .export-turn')]
+    expect(rows.map((row) => row.querySelector('.export-ended')?.textContent ?? null)).toEqual([
+      'gui.export.stopped.wall_clock',
+      'gui.export.turn_failed:{"code":"rate_limit"}',
+      null,
+      'a_code_this_page_has_no_word_for',
+      'constructor',
+    ])
+    const boxes = [...document.querySelectorAll<HTMLInputElement>('.export-turn input')]
+    expect(boxes.map((box) => box.disabled)).toEqual([false, false, false, false, false])
+  })
+
+  it('names a failed turn by its code in the catalogue\'s own words, in both languages', async () => {
+    /* The case above asserts on keys. This one reads the real catalogue, because a key
+       that names an entry with another placeholder, or that the catalogue holds twice,
+       passes that one and shows a placeholder here. English stop sentences are asserted
+       as words rather than read back from the catalogue, so a sentence that names the
+       wrong limit, or whose two languages were swapped, is caught. The three newest
+       Chinese sentences are spelled here too, as escapes to keep the source ASCII, so a
+       zh entry reverted to English is caught; the older ones are read from the catalogue
+       the way t() fills them. */
+    turns = [
+      { ...turn(1), failure: 'rate_limit' },
+      { ...turn(2), stopped_by: 'wall_clock' },
+      { ...turn(3), stopped_by: 'iteration_cap' },
+      { ...turn(4), stopped_by: 'stalled_tool' },
+      { ...turn(5), stopped_by: 'report_now' },
+      { ...turn(6), stopped_by: 'action_blocked' },
+      turn(7),
+    ]
+    resetTranslator()
+    const tags = (): Array<string | null> =>
+      [...document.querySelectorAll('.export-list .export-turn')].map((row) => row.querySelector('.export-ended')?.textContent ?? null)
+    await show()
+    expect(tags()).toEqual([
+      'Failed: rate_limit',
+      'Stopped by its time limit',
+      'Stopped at its iteration limit',
+      'Stopped on a repeating tool call',
+      'Cut short for a report',
+      'Stopped by a blocked action',
+      null,
+    ])
+    cleanup()
+    store._resetForTests()
+    setCode('zh')
+    try {
+      await show()
+      const zh = (key: string): string => String((catalogue.ui as Record<string, { zh?: string }>)[key]?.zh).replace('{code}', 'rate_limit')
+      expect(tags()).toEqual([
+        zh('gui.export.turn_failed'),
+        zh('gui.export.stopped.wall_clock'),
+        zh('gui.export.stopped.iteration_cap'),
+        '\u56e0\u91cd\u590d\u8c03\u7528\u540c\u4e00\u5de5\u5177\u800c\u505c\u6b62',
+        '\u88ab\u8981\u6c42\u63d0\u524d\u6536\u5c3e',
+        '\u56e0\u64cd\u4f5c\u88ab\u62d2\u800c\u505c\u6b62',
+        null,
+      ])
+      /* The expectation above is read from the catalogue, so a failed-turn template that lost
+         its placeholder would still match: the page and the expectation would say the same
+         words without the code. The code is therefore required here by name. */
+      for (const tag of tags()) expect(tag === null || !/\{\w+\}/.test(tag)).toBe(true)
+      expect(tags()[0]).toContain('rate_limit')
+    } finally {
+      setCode('en')
+    }
   })
 
   it('suggests a name, warns that nothing is redacted, and exports under the typed name', async () => {
@@ -284,9 +362,23 @@ describe('the export wizard', () => {
   it('marks the turns the gateway refused on the picker', async () => {
     await show()
     act(() => {
-      store.set({ invalid: { t1: 'not_in_session' }, error: { kind: 'changed' } })
+      store.set({ invalid: { t1: 'not_in_session', t2: 'constructor' }, error: { kind: 'changed' } })
     })
-    expect($('.export-turn[data-bad] .export-why')!.textContent).toBe('gui.export.why_not_in_session')
+    expect([...document.querySelectorAll('.export-turn[data-bad] .export-why')].map((why) => why.textContent)).toEqual([
+      'gui.export.why_not_in_session',
+      'constructor',
+    ])
     expect($('[role="alert"]')!.textContent).toBe('gui.export.selection_changed')
+  })
+
+  it('names a refused turn the conversation no longer has by a reason it has no word for, as the gateway sent it', async () => {
+    refusal = new RpcError(-32602, 'refused', { reason: 'invalid_selection', invalid: [{ trace_id: 't2', why: 'constructor' }] })
+    nextTurns = [turn(1), turn(3, true)]
+    await show()
+    press('.export-primary')
+    press('.export-primary')
+    await settle()
+    expect(store.get().page).toBe('turns')
+    expect($('.export-turn[data-bad] .export-why')!.textContent).toBe('constructor')
   })
 })

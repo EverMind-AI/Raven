@@ -23,7 +23,7 @@ describe('the detail vocabulary', () => {
     /* The backend's own tables: the per-kind blocks plus the common tail
        (raven/trajectory/details.py). */
     const expected = [
-      'content', 'media', 'origin', 'capabilities', 'turn', 'messages', 'system', 'prompt', 'model', 'tools', 'request',
+      'content', 'media', 'origin', 'capabilities', 'end', 'turn', 'messages', 'system', 'prompt', 'model', 'tools', 'request',
       'thinking', 'reasoning', 'thinkingBlocks', 'toolCalls', 'finish', 'usage', 'response', 'tool', 'params', 'schema', 'result',
       'skill', 'skills', 'stats', 'query', 'decision', 'task', 'candidates', 'agent', 'settings', 'hits', 'injected',
       'used', 'position', 'operation', 'qa', 'summary', 'plugin', 'contribution', 'transcript', 'frames', 'replay', 'attributes',

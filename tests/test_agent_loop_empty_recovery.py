@@ -1136,6 +1136,49 @@ async def test_context_window_cut_shrinks_prompt_without_doubling_max_tokens(wor
 
 
 @pytest.mark.asyncio
+async def test_a_cut_reply_names_its_cut_once_recovery_is_spent(workspace, monkeypatch):
+    """``failure`` is the word a program branches on where ``error`` is the sentence a reader is shown."""
+    monkeypatch.setattr(rates, "resolve_max_output_tokens", lambda *_a, **_k: 32_768)
+    _served(monkeypatch, [_reply("", finish="length")] * 4)
+    agent = _litellm_agent(workspace, max_tokens=4096)
+
+    _final, _used, _messages, outcome = await agent._run_agent_loop(_seed())
+
+    assert outcome.status == "error"
+    assert outcome.failure == "truncated"
+
+
+@pytest.mark.asyncio
+async def test_a_window_cut_that_cannot_be_shrunk_names_the_cut(workspace, monkeypatch):
+    from raven.contracts.harness import ShrinkResult
+
+    class CutAtTheWindow:
+        default_model = _MODEL
+        generation = None
+
+        async def chat_with_retry(self, *, messages, tools=None, model=None, max_tokens=None, **_kwargs):
+            return LLMResponse(
+                content=None,
+                finish_reason="length",
+                truncated=True,
+                truncation_reason="context_window",
+                max_tokens=4096,
+            )
+
+    agent = _make_agent(workspace, CutAtTheWindow())
+
+    async def nothing_to_shrink(messages, *, pressure, state, model):
+        return ShrinkResult(messages=messages, changed=False)
+
+    monkeypatch.setattr(agent.harness.memory, "shrink", nothing_to_shrink)
+
+    _final, _used, _messages, outcome = await agent._run_agent_loop(_seed())
+
+    assert outcome.status == "error"
+    assert outcome.failure == "truncated"
+
+
+@pytest.mark.asyncio
 async def test_a_window_cut_that_thought_shrinks_the_prompt_instead_of_refeeding_the_thought(workspace, monkeypatch):
     """Re-feeding the thought, or asking again at a lower effort, sends the same full window back."""
     from raven.agent.loop.recovery import CONTEXT_WINDOW_CONTINUATION
@@ -2041,6 +2084,7 @@ async def test_an_unstreamed_resend_that_fails_shows_the_reader_none_of_its_erro
     _final, _used, _messages, outcome = await agent._run_agent_loop(_seed(), on_token_delta=sink.delta)
 
     assert outcome.status == "error" and outcome.error
+    assert outcome.failure == "auth"
     assert sink.text == []
 
 
@@ -2334,6 +2378,7 @@ async def test_a_refusal_falls_back_only_once(workspace, monkeypatch):
     assert _models(calls) == [_MODEL, "fb1"]
     assert outcome.status == "error"
     assert outcome.error == REFUSAL_FAILURE + " The model's explanation: still no"
+    assert outcome.failure == "refusal"
 
 
 @pytest.mark.asyncio
@@ -2784,6 +2829,7 @@ async def test_a_continuation_cut_before_any_new_text_delivers_what_streamed_wit
     assert slept == [] and sink.notices == [], "nothing waited, so nothing was announced"
     assert final == "The answer is 42." + note
     assert outcome.status == "interrupted" and outcome.error is None and outcome.no_output is False
+    assert outcome.stopped_by is None and outcome.failure is None, "the stream was cut; no budget stopped it"
     assert "".join(sink.text) == final
     assert (messages[-1]["role"], messages[-1]["content"]) == ("assistant", final)
 
@@ -2846,6 +2892,34 @@ async def test_a_cut_answer_the_last_iteration_left_no_room_for_is_marked_as_a_b
 
     assert out is not None and out[0] == "The answer is 4\n\n" + PARTIAL_STREAM_NOTE
     assert agent.sessions.get_or_create("s1").metadata.get("budget_stop_turn_at") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cut_answer_the_last_iteration_left_no_room_for_is_named_as_a_budget_stop(workspace, monkeypatch):
+    """The other half of that distinction, on the outcome: the same cut answer, ended because the
+    turn's budget left no room for its continuation, is named for the budget -- where one the stream
+    cut on its own leaves ``stopped_by`` None."""
+    _served(monkeypatch, [_DyingStream("The answer is 4"), _finished_stream("Wrap-up: here.")])
+    agent = _litellm_agent(workspace, max_iterations=1)
+
+    _final, _used, _messages, outcome = await agent._run_agent_loop(_seed(), on_token_delta=_Sink().delta)
+
+    assert outcome.status == "interrupted"
+    assert outcome.stopped_by == "iteration_cap"
+
+
+@pytest.mark.asyncio
+async def test_a_cut_answer_whose_continuations_ran_out_is_not_named_as_a_budget_stop_either(workspace, monkeypatch):
+    """The other way a turn ends on a cut answer: every continuation was cut too. Interrupted as a
+    spent budget leaves it, and named by nothing, because no budget of the turn's was spent."""
+    _served(monkeypatch, [_DyingStream(text) for text in ("The ", "answer ", "is ", "42.")])
+    _recorded_sleeps(monkeypatch)
+    agent = _litellm_agent(workspace)
+
+    _final, _used, _messages, outcome = await agent._run_agent_loop(_seed(), on_token_delta=_Sink().delta)
+
+    assert outcome.status == "interrupted"
+    assert outcome.stopped_by is None and outcome.failure is None
 
 
 class _ContinuationErrors(LLMProvider):
@@ -5971,6 +6045,38 @@ async def test_with_recovery_off_a_turn_that_delivered_files_and_said_nothing_is
     assert len(calls) == 2, "nothing asked the model again: the delivery was the answer"
     assistants = [m for m in agent.sessions.get_or_create("s1").messages if m["role"] == "assistant"]
     assert [bool(m.get("replied_via_tool")) for m in assistants] == [True]
+
+
+class _KeepsTheEnd(AgentHook):
+    """Keeps the turn's end record: ``after_send`` is handed the turn's own metadata dict."""
+
+    def __init__(self) -> None:
+        self.turn_end: dict = {}
+
+    @property
+    def name(self) -> str:
+        return "KeepsTheEnd"
+
+    async def after_send(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        self.turn_end = dict(ctx.metadata.get("turn_end") or {})
+        return HookDecision()
+
+
+@pytest.mark.asyncio
+async def test_with_recovery_off_a_turn_a_tool_answered_for_is_not_recorded_as_a_failure(workspace, monkeypatch):
+    """The empty reply after a delivery is not a failure: the record leaves the turn ``completed``
+    with nothing named, where an empty reply nothing answered for is an error."""
+    _served(monkeypatch, [_tool_reply("deliver_files", "{}"), _reply("")])
+    keeps = _KeepsTheEnd()
+    agent = _litellm_agent(workspace, limits=RecoveryLimits(enabled=False), hooks=[keeps])
+    agent.tools.register(_DeliversAFile())
+
+    out = await agent._process_message(_turn("send me the report"), session_key="s1")
+
+    assert out is None
+    assert (keeps.turn_end["status"], keeps.turn_end["failure"]) == ("completed", None)
 
 
 @pytest.mark.asyncio

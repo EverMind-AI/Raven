@@ -383,7 +383,12 @@ def _meta_of(info: _conv._SpanInfo) -> dict[str, Any]:
         meta.update((name, _scalar(attrs[key])) for name, key in _SUBAGENT_RUN_META if attrs.get(key) is not None)
         return meta
     elif info.name == "session.turn":
-        keys = (("tool_count", "turn.tool_count"), ("skill_count", "turn.skill_count"))
+        keys = (
+            ("tool_count", "turn.tool_count"),
+            ("skill_count", "turn.skill_count"),
+            ("stopped_by", "turn.stopped_by"),
+            ("failure", "turn.failure"),
+        )
     return {name: _scalar(attrs[key]) for name, key in keys if key in attrs}
 
 

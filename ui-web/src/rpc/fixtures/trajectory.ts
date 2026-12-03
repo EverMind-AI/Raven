@@ -18,9 +18,11 @@
  * gateway fills in; the page's own words come from the catalogue through t().
  *
  * The turn picker and the export answer from the same demo: three turns, the
- * last still running, and an export that is done the moment it is asked for.
- * There is no gateway behind the offline page, so its download link leads
- * nowhere; the wizard's own states are what the demo shows.
+ * first stopped by its time limit, the second failed on the model call that
+ * was to read its runs' reports, the last still running, and an export that
+ * is done the moment it is asked for. There is no gateway behind the offline
+ * page, so its download link leads nowhere; the wizard's own states are what
+ * the demo shows.
  */
 
 import type { FixtureEnv, Fixtures } from '../fixtureTransport'
@@ -32,6 +34,7 @@ import type {
   TrajectoryEntry,
   TrajectoryExportStatusResult,
   TrajectoryIndexState,
+  TrajectoryTurn,
   TrajectoryTurnsResult,
 } from '../generated'
 
@@ -449,6 +452,7 @@ export function createTrajectory(env: FixtureEnv): TrajectoryFixture {
           start: iso(base + turn.offset * SEC),
           input_preview: turn.input,
           in_progress: index === TURNS.length - 1,
+          ...turn.ended,
         })),
       }),
       'trajectory.export': () => ({ job_id: 'exj-demo' }),
@@ -467,8 +471,10 @@ export function createTrajectory(env: FixtureEnv): TrajectoryFixture {
   }
 }
 
-const TURNS = [
-  { trace: 'trace-demo-1', offset: 0, input: 'Plan a weekend in Kyoto for two.' },
-  { trace: 'trace-demo-2', offset: 120, input: 'Swap the second day for a day trip to Nara.' },
+type DemoTurn = { trace: string; offset: number; input: string; ended?: Pick<TrajectoryTurn, 'failure' | 'stopped_by'> }
+
+const TURNS: DemoTurn[] = [
+  { trace: 'trace-demo-1', offset: 0, input: 'Plan a weekend in Kyoto for two.', ended: { stopped_by: 'wall_clock' } },
+  { trace: 'trace-demo-2', offset: 120, input: 'Swap the second day for a day trip to Nara.', ended: { failure: 'rate_limit' } },
   { trace: 'trace-demo-3', offset: 300, input: 'Book the ryokan you suggested.' },
 ]

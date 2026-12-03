@@ -1443,6 +1443,23 @@ def test_set_dispatch_link_replaces_or_removes_the_automatic_pair(trace_dir):
     )
 
 
+def test_turn_end_writes_what_the_turn_had_and_leaves_out_what_it_did_not(trace_dir):
+    from raven.observability import semconv
+
+    with trace.span("session.turn", root=True) as stopped, trace.span("session.turn", root=True) as failed:
+        semconv.turn_end(stopped, stopped_by="wall_clock", failure=None)
+        semconv.turn_end(failed, stopped_by=None, failure="rate_limit")
+    with trace.span("session.turn", root=True) as finished:
+        semconv.turn_end(finished, stopped_by=None, failure=None)
+
+    written = {sp["spanId"]: sp["attributes"] for sp in _spans_written(trace_dir)}
+    assert written[stopped.span_id]["turn.stopped_by"] == "wall_clock"
+    assert "turn.failure" not in written[stopped.span_id]
+    assert written[failed.span_id]["turn.failure"] == "rate_limit"
+    assert "turn.stopped_by" not in written[failed.span_id]
+    assert not {"turn.stopped_by", "turn.failure"} & written[finished.span_id].keys()
+
+
 @pytest.mark.parametrize("stated", [None, ("trace-d", "span-d")], ids=["no-link", "linked"])
 def test_a_turn_opened_inside_a_span_carries_only_the_link_its_request_states(trace_dir, stated):
     """The span a turn happens to be opened under is not where it came from."""

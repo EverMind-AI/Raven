@@ -18,7 +18,9 @@ from __future__ import annotations
 import pytest
 
 from raven.agent.loop import AgentLoop
+from raven.agent.loop.bundles import HostWiring
 from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
+from raven.contracts.loop_hooks import AgentHook, HookDecision
 from raven.contracts.tool import Continuation, Tool, ToolOutput, ToolResult
 from raven.spine.message import ChatType, Source
 from raven.spine.turn import Origin, TurnRequest
@@ -230,3 +232,31 @@ async def test_a_forwarded_refusal_keeps_the_turn_decision_it_carried(tmp_path, 
     assert "no alternative method will be attempted" in result
     # The second response is still on the shelf: the model was never asked again.
     assert len(provider.responses) == 1
+
+
+class _Watches(AgentHook):
+    """Keeps the turn's end record: ``after_send`` is handed the turn's own metadata dict."""
+
+    def __init__(self) -> None:
+        self.turn_end: dict = {}
+
+    @property
+    def name(self) -> str:
+        return "Watches"
+
+    async def after_send(self, ctx) -> HookDecision:
+        self.turn_end = dict(ctx.metadata.get("turn_end") or {})
+        return HookDecision()
+
+
+async def test_a_turn_a_refusal_ended_says_what_ended_it(tmp_path) -> None:
+    """The runtime ended this turn, not the model, and nothing else says so: ``status`` reads
+    ``completed`` and the reply reads as an ordinary answer."""
+    watches = _Watches()
+    agent = AgentLoop(provider=_Provider(), workspace=tmp_path, model="fake/model", host=HostWiring(hooks=[watches]))
+    agent.tools.register(_Refuser(Continuation.ABORT_TURN))
+
+    await _run(agent)
+
+    assert watches.turn_end["status"] == "completed"
+    assert watches.turn_end["stopped_by"] == "action_blocked"

@@ -115,6 +115,30 @@ async def test_turns_reports_the_running_turn_as_in_progress(tmp_path, monkeypat
     assert [t["in_progress"] for t in turns] == [False, True]
 
 
+async def test_turn_rows_say_how_a_turn_ended_only_when_something_did(tmp_path, monkeypatch):
+    """The wire properties are optional strings, so a row never carries one as ``null``: a turn
+    that finished on its own, or is still running, says nothing about how it ended, and a row
+    that does say it carries exactly the one key that applies."""
+    stopped = _turn("trace-a", 1)
+    stopped["attributes"]["turn.stopped_by"] = "wall_clock"
+    failed = _turn("trace-b", 3)
+    failed["attributes"]["turn.failure"] = "rate_limit"
+    _write(tmp_path, stopped, failed, _turn("trace-c", 5), _turn("trace-d", 9, checkpoint=True))
+    monkeypatch.setattr(rpc_export, "_answering", lambda _key: True)
+
+    rows = (await _call(_dispatcher(), "trajectory.turns", {"session_key": SESSION}))["result"]["turns"]
+
+    plain = {"trace_id", "number", "start", "input_preview", "in_progress"}
+    assert [
+        (set(row), row["trace_id"], row.get("stopped_by"), row.get("failure"), row["in_progress"]) for row in rows
+    ] == [
+        (plain | {"stopped_by"}, "trace-a", "wall_clock", None, False),
+        (plain | {"failure"}, "trace-b", None, "rate_limit", False),
+        (plain, "trace-c", None, None, False),
+        (plain, "trace-d", None, None, True),
+    ]
+
+
 async def test_an_unknown_session_has_no_turns_and_no_title():
     result = (await _call(_dispatcher(), "trajectory.turns", {"session_key": "tui:none"}))["result"]
     assert result == {"title": "", "turns": []}

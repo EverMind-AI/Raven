@@ -125,7 +125,7 @@ async def chat_with_retry(self, ...): ...
 
 | name | kind | 必填 | 可选属性 |
 |---|---|---|---|
-| `session.turn` | `session` | — | `turn.input_preview`、`turn.output_preview`、`turn.in_progress`、`turn.capabilities.{tools,plugins,skills}` |
+| `session.turn` | `session` | — | `turn.input_preview`、`turn.output_preview`、`turn.in_progress`、`turn.capabilities.{tools,plugins,skills}`、`turn.stopped_by`（在模型自行结束之前终止本轮的原因：`iteration_cap` / `wall_clock` / `stalled_tool` / `report_now` / `action_blocked`）、`turn.failure`（出错的一轮失败在哪：模型调用的错误类别，或恢复无法补救、或被关闭而未去补救的回复类型） |
 | `llm.call` | `model` | `llm.provider`、`llm.model` | `llm.provider_class`、`llm.finish_reason`、`llm.call_id`、`llm.invocation_source`、`llm.usage.{input,output,total,cache_read,cache_write}_tokens`、`llm.usage.cost_total`、`llm.request_{bytes,images,image_bytes}`、`llm.http_status`、`llm.served_by`、`llm.response_id`；产物 `llm.input`（`audit.artifact.v2`：消息引用与工具，另含 `request` = 消息加工具的负载大小与图片数量，而非服务商最终请求体，以及 `generation` = 本次调用向模型提出的要求；见下文）、`llm.output`（另含 `call` = 传输记录） |
 | `tool.call` | `tool` | `tool.name` | `tool.call_id`、`tool.duration_ms`、`tool.error`；产物 `tool.input`（参数）、`tool.output`（结果） |
 | `subagent.run` / `subagent.call` | `subagent` | — | `subagent.id`、`subagent.label`、`subagent.task`、`subagent.session_id`、`subagent.parent_trace_id`、`subagent.parent_span_id`、`subagent.trace_id`、`subagent.status`、`subagent.agent`、`subagent.instance`、`subagent.handle`、`subagent.dispatch`（`spawn` / `dag`）、`subagent.in_progress`（打开时 checkpoint，同 `turn.in_progress`）、`subagent.outcome`（spawn 的运行：`completed` / `failed` / `aborted` / `cancelled` / `handed_off`；DAG 节点的一次执行：`completed` / `failed` / `exception` / `continued` / `cancelled`），以及 DAG 节点的一次执行才有的 `subagent.dag_run_id`、`subagent.node_id`、`subagent.attempt` |

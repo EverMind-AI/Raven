@@ -157,6 +157,22 @@ def test_main_line_turns_leave_out_dispatched_and_foreign_turns(state):
     assert all(t.main_line and not t.in_progress for t in turns)
 
 
+def test_each_turn_carries_how_it_ended_when_its_closing_record_says(state):
+    stopped = _turn("trace-a", minute=1)
+    stopped["attributes"]["turn.stopped_by"] = "wall_clock"
+    failed = _turn("trace-b", minute=3)
+    failed["attributes"]["turn.failure"] = "rate_limit"
+    _write(state, stopped, _turn("trace-c", minute=5), failed)
+
+    turns = sel.session_turns(SESSION, answering=False)
+
+    assert [(t.trace_id, t.stopped_by, t.failure) for t in turns] == [
+        ("trace-a", "wall_clock", None),
+        ("trace-b", None, "rate_limit"),
+        ("trace-c", None, None),
+    ]
+
+
 def test_a_checkpoint_after_the_final_record_does_not_reopen_the_turn(state):
     _write(state, _turn("trace-a", minute=1, end_minute=4), _turn("trace-a", minute=1, checkpoint=True))
     [turn] = sel.session_turns(SESSION, answering=True)

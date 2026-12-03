@@ -331,9 +331,32 @@ class LoopOutcome:
     counted over the step a reader draws it in: its call and the continuations
     of a cut answer, or the wrap-up alone. A client that drew it takes back
     exactly this, and nothing it drew before. Empty when the reply showed nothing.
+
+    ``stopped_by`` is what ended the turn before the model finished on its own,
+    when a limit, the host or the runtime did it: ``iteration_cap``,
+    ``wall_clock`` or ``stalled_tool`` (each with ``status`` ``interrupted``),
+    ``report_now`` (the host asked for a final reply and got a synthesized one)
+    or ``action_blocked`` (a tool's refusal ended the turn on its continuation
+    question) -- the last two with ``status`` ``completed``. None otherwise,
+    including a turn that is ``interrupted`` because a cut answer's stream died
+    and what streamed was delivered as it stood. The same value is written to
+    the ``turn_end`` record a hook reads.
+
+    ``failure`` is set only with ``status`` ``error``: the name of what the turn
+    failed on. A model call the loop gave up on is named by its category
+    (``ErrorClassification.category``: ``first_byte_timeout``, ``rate_limit``,
+    ``server``, ...); a reply Empty-Response Recovery could not mend -- or was
+    switched off and so never tried to, the caller then failing the turn --
+    by its ``ReplyKind`` in lower case (``empty``, ``thinking_only``,
+    ``truncated``, ...). A turn that a budget or the host's report request
+    then ends is not named either: ``stopped_by`` says what ended it.
+    ``error`` stays the sentence a reader is shown; this is the word a
+    program branches on.
     """
 
     status: str = "completed"  # "completed" | "interrupted" | "error"
+    stopped_by: str | None = None
+    failure: str | None = None
     error: str | None = None
     error_full: str | None = None
     no_output: bool = False

@@ -3051,6 +3051,14 @@ export interface TrajectoryTurn {
    * The latest turn, still running; it cannot be selected.
    */
   in_progress: boolean;
+  /**
+   * What ended the turn before the model finished on its own: iteration_cap, wall_clock, stalled_tool, report_now or action_blocked. Absent when nothing did, while the turn is still running, and when it left the loop by an exception.
+   */
+  stopped_by?: string;
+  /**
+   * What an error turn failed on: a model call's error category, or the kind of reply recovery could not mend or was switched off for. Absent when the turn did not fail, and when it left the loop by an exception.
+   */
+  failure?: string;
 }
 export interface BugReportProblem {
   description: string;

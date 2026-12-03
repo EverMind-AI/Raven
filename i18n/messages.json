@@ -12653,6 +12653,10 @@
       "en": "Capabilities",
       "zh": "能力"
     },
+    "gui.trajectory.block.end": {
+      "en": "How the turn ended",
+      "zh": "本轮如何结束"
+    },
     "gui.trajectory.block.turn": {
       "en": "Turn",
       "zh": "轮次"
@@ -13636,6 +13640,30 @@
     "gui.export.why_not_in_session": {
       "en": "No longer in this session",
       "zh": "已不在该会话中"
+    },
+    "gui.export.turn_failed": {
+      "en": "Failed: {code}",
+      "zh": "出错：{code}"
+    },
+    "gui.export.stopped.iteration_cap": {
+      "en": "Stopped at its iteration limit",
+      "zh": "达到迭代次数上限"
+    },
+    "gui.export.stopped.wall_clock": {
+      "en": "Stopped by its time limit",
+      "zh": "被时间上限截断"
+    },
+    "gui.export.stopped.stalled_tool": {
+      "en": "Stopped on a repeating tool call",
+      "zh": "因重复调用同一工具而停止"
+    },
+    "gui.export.stopped.report_now": {
+      "en": "Cut short for a report",
+      "zh": "被要求提前收尾"
+    },
+    "gui.export.stopped.action_blocked": {
+      "en": "Stopped by a blocked action",
+      "zh": "因操作被拒而停止"
     },
     "gui.export.selection_changed": {
       "en": "Some turns changed. Check the selection and try again.",

@@ -16,6 +16,7 @@ const BLOCK_TITLES: Record<string, string> = {
   media: 'gui.trajectory.block.media',
   origin: 'gui.trajectory.block.origin',
   capabilities: 'gui.trajectory.block.capabilities',
+  end: 'gui.trajectory.block.end',
   turn: 'gui.trajectory.block.turn',
   messages: 'gui.trajectory.block.messages',
   system: 'gui.trajectory.block.system',

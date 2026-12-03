@@ -1413,6 +1413,38 @@ or disrupt failure reporting. The turn path and runner reuse the same scrubbed a
 _Avoid_: conflating AnswerlessTurnError with `TurnFailed`, the lifecycle event the Spine worker
 emits for any exception a runner lets out, this one included.
 
+**Turn End Record** (`agent/loop/turn_path.py`, `agent/loop/_shared.py:LoopOutcome`):
+Why a Turn ended the way it did, in names a program can branch on: `status`
+(`completed` / `interrupted` / `error`), `stopped_by` and `failure`. `stopped_by` is what
+ended the turn before the model finished on its own, when a limit, the host or the runtime
+did it: `iteration_cap`, `wall_clock` or `stalled_tool` (each `interrupted`), `report_now`
+(the host asked for a final reply and got a synthesized one) or `action_blocked` (a tool's
+refusal ended the turn on its continuation question) -- the last two `completed`. An
+`interrupted` turn with no `stopped_by` is one whose cut answer's stream died and whose
+partial was delivered as it stood. `failure` is set only with `error`: the name of what the
+turn failed on -- a model call the loop gave up on, by its category
+(`ErrorClassification.category`: `first_byte_timeout`, `rate_limit`, `server`, ...), or a
+reply Empty-Response Recovery could not mend, or was switched off and so never tried to
+mend, by its `ReplyKind` in lower case (`empty`, `thinking_only`, `truncated`, ...). With
+recovery off the loop takes an empty reply at its word, the caller fails the turn on it, and
+the record still says `error`. A budget or the host's report request that ends the turn
+instead is what gets recorded, by `stopped_by` alone. The same values reach the `LoopOutcome`
+its caller reads, the `turn_end` record a terminal hook reads, and -- written once, from the
+turn's last attempt -- the `session.turn` span (`turn.stopped_by`, `turn.failure`), so the
+Trajectory Entry of that turn carries them in its `meta` and a Main-line Turn's
+`trajectory.turns` row carries each one when the turn had it, which is what the export page's
+picker says on the row. The span carries the loop's own account. A turn whose loop was
+cancelled before it returned, or raised, has none of it: the path it leaves by files the
+`turn_ended` marker that alone says how it ended. A turn the loop failed goes the same way
+and carries both -- the marker keeps the failure in text, the record in names -- unless a
+terminal hook salvaged an answer: that turn is delivered with `failure` still named and no
+marker, so the export page says `Failed` beside the reply the hook wrote. A turn cancelled
+after its loop returned, as its reply was sent, keeps what the loop recorded and files no
+marker.
+_Avoid_: reading it as the Stop Reason, which is what Raven reports over ACP for a turn, or
+as the `turn_ended` marker, which is filed only when the turn raises before its reply is
+saved, and says how it ended in text rather than in names.
+
 **OriginPools**:
 Per-origin concurrency gates: a `USER` pool, a `system` pool for proactive origins
 (`PROACTIVE_ORIGINS`: `SENTINEL`, `CRON`, `HEARTBEAT`, `SUBAGENT`), and a `direct` pool for Direct
@@ -3379,6 +3411,9 @@ A `subagent.run` entry's `meta` names the run: `label` and `task_id`, and `agent
 `instance`, `handle`, `dispatch`, `outcome`, `dag_run_id`, `node_id` and `attempt` each only
 when recorded with a value; these keys feed the trajectory view's agent rows alongside
 the Sub-agent Scope fields -- the waterfall's one row per agent, keyed by scope.
+Every entry of a turn's own span (`user.input`, `turn.marker`, `turn.end`; the marker
+stands in when the span has no input record) carries the Turn End Record's
+`stopped_by` and `failure` in its `meta`, each only when the turn had one.
 _Avoid_: calling a Conversation Record an entry — that is the CLI's text
 projection, without identity, structured status or timing.
 

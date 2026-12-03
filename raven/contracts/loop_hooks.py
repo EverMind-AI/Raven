@@ -355,12 +355,12 @@ class AgentHook(ABC):
         ``context_window_tokens``. ``response`` is ``None``.
 
         ``turn_end`` is written for every turn and holds scalars only. It
-        carries ``status``, ``attempt`` (the loop runs more than once per turn
-        when a product budgets a dead-end rerun), ``iterations`` (that
-        attempt's), ``wall_clock_budget_s``, ``turn_elapsed_s`` (the turn's,
-        across attempts) and ``stopped_by``, which is the one ``status`` cannot
-        answer: the iteration cap, a stalled tool and a spent clock all land on
-        ``interrupted``. The write site in ``turn_path`` states the rest.
+        carries ``status``, ``attempt`` (the loop runs more than once per turn when a product
+        budgets a dead-end rerun), ``iterations`` (that attempt's), ``wall_clock_budget_s``,
+        ``turn_elapsed_s`` (the turn's, across attempts), ``stopped_by`` (what ``status`` cannot
+        answer: the cap, a stalled tool or a spent clock on ``interrupted``; with ``completed``,
+        the host's report request or a tool's refusal) and ``failure`` (set only with ``error``),
+        the ``LoopOutcome``'s own values. ``turn_path`` states the rest.
         """
         return HookDecision()
 
@@ -377,9 +377,9 @@ class AgentHook(ABC):
             and updates user behaviors (no short-circuit, no mod).
 
         Context fields populated: ``session_key``, ``outbound_content``,
-        ``session_history``. A silent turn fires it too, with
-        ``outbound_content`` None: nothing was said, and text a hook
-        composes there goes out as the reply.
+        ``session_history`` and ``metadata``, the turn's own dict, which holds
+        its ``turn_end`` record. A silent turn fires it too, with ``outbound_content``
+        None: nothing was said, and text a hook composes there goes out as the reply.
         Returning ``HookDecision(modified_content=...)`` rewrites the
         outbound text — ``CompositeHook`` chains modifications so a
         downstream hook sees the upstream one's output.

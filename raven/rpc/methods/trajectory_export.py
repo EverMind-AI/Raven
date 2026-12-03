@@ -60,13 +60,20 @@ def _invalid_selection(exc: selection.SelectionError) -> InvalidParamsError:
 
 
 def _turn_row(turn: selection.TurnSummary) -> dict[str, Any]:
-    return {
+    row: dict[str, Any] = {
         "trace_id": turn.trace_id,
         "number": turn.number,
         "start": turn.start,
         "input_preview": turn.input_preview,
         "in_progress": turn.in_progress,
     }
+    # Neither key goes out as null: both are optional strings on the wire, so a turn with
+    # nothing to say about how it ended carries neither.
+    if turn.stopped_by is not None:
+        row["stopped_by"] = turn.stopped_by
+    if turn.failure is not None:
+        row["failure"] = turn.failure
+    return row
 
 
 async def trajectory_turns(params: dict, *, agent_loop_factory: Any = None) -> dict:

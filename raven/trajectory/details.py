@@ -214,6 +214,7 @@ _REGISTRY: dict[str, tuple[BlockSpec, ...]] = {
             "turn.tools,turn.tool_count,turn.plugin.backend,turn.plugin.tools,turn.skills,turn.skill_count",
             required=False,
         ),
+        _attrs("end", KEY_VALUES, "turn.stopped_by,turn.failure", required=False),
     ),
     "turn.marker": (BlockSpec("turn", KEY_VALUES, True, "derived:turn"),),
     "llm.input": (
