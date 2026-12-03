@@ -149,7 +149,10 @@ class PdfParser(ParserBase):
                 elements.extend(await self._describe(document, unread, filename))
 
         if not elements:
-            note(f"nothing could be read out of {filename!r}: it has no text layer and no page could be described.")
+            note(
+                f"nothing could be read out of {filename!r}: it has no text layer and no page could be described.",
+                final=True,
+            )
         return sections_from(elements, filename)
 
     def _read_pages(self, document: Any, body: float, by_model: Any) -> "tuple[list[Element], list[int]]":
@@ -237,7 +240,12 @@ class PdfParser(ParserBase):
             )
             from raven.knowledge.parser.deepdoc import _pipeline
 
-            if not _pipeline.readable():
+            if self._ocr is False:
+                note(
+                    "the deepdoc text recognizer is turned off for this parse, so pages with no text layer "
+                    "were not read here."
+                )
+            elif not _pipeline.readable():
                 note(
                     "the deepdoc text recognizer is not installed, so pages with no text layer were not read here; "
                     "run `raven resources` to install it."

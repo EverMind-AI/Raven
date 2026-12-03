@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from raven.knowledge._notes import collecting
 from raven.knowledge.parser import LayoutType
 from raven.knowledge.parser._pdfdoc import Block, Line
 from raven.knowledge.parser.deepdoc import _pipeline
@@ -427,6 +428,26 @@ class TestTableText:
         monkeypatch.setattr(_pipeline, "available", lambda *_names: False)
 
         assert _pipeline._table_text(image(), [region("table", 0, 0, 100, 100)], []) == {}
+
+    def test_without_the_structure_model_the_row_says_tables_are_prose(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The third reader the layout model turned on, and the only one that
+        was still missing without a word."""
+        monkeypatch.setattr(_pipeline, "available", lambda *_names: False)
+
+        with collecting() as notes:
+            _pipeline._table_text(image(), [region("table", 0, 0, 100, 100)], [])
+
+        assert any("table structure model is not installed" in n and "raven resources" in n for n in notes)
+
+    def test_a_page_with_no_table_region_does_not_name_the_structure_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(_pipeline, "available", lambda *_names: False)
+
+        with collecting() as notes:
+            _pipeline._table_text(image(), [region("text", 0, 0, 100, 100)], [])
+
+        assert notes == []
 
     def test_a_structure_model_that_fails_leaves_the_tables_as_prose(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """One table failing is not the page failing: prose is worse than a

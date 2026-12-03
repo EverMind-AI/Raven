@@ -60,6 +60,20 @@ class TestAvailable:
         assert _onnx.available("det")
         assert not _onnx.available("det", "rec")
 
+    def test_a_zero_byte_model_is_not_installed(self, weights: Path) -> None:
+        """What an interrupted `raven resources` leaves behind. Counting it as
+        installed turns the reader off without the note that explains why."""
+        (weights / "layout.onnx").write_bytes(b"")
+
+        assert not _onnx.available("layout")
+
+    def test_a_small_but_complete_file_counts(self, weights: Path) -> None:
+        """The check is for bytes, not for the published size: a fixture or a
+        future small model must not be refused."""
+        (weights / "layout.onnx").write_bytes(b"x")
+
+        assert _onnx.available("layout")
+
     def test_asking_for_nothing_asks_for_all_four(self, weights: Path) -> None:
         for name in ("det", "rec", "layout", "tsr"):
             assert not _onnx.available()

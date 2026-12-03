@@ -39,6 +39,7 @@ from typing import Any
 import numpy as np
 from loguru import logger
 
+from raven.knowledge._notes import note
 from raven.knowledge.parser import BBox, LayoutType
 from raven.knowledge.parser._layout import Element
 from raven.knowledge.parser.deepdoc._layout_recognizer import LayoutRecognizer
@@ -254,7 +255,13 @@ def _table_text(image: np.ndarray, found: "list[dict]", boxes: "list[dict]") -> 
     a paper those are most of the tables.
     """
     wanted = [(index, region) for index, region in enumerate(found) if str(region.get("type") or "") == "table"]
-    if not wanted or not available("tsr"):
+    if not wanted:
+        return {}
+    if not available("tsr"):
+        note(
+            "the deepdoc table structure model is not installed, so tables were read as prose; "
+            "run `raven resources` to install it."
+        )
         return {}
 
     crops, spans = [], []
