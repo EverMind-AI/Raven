@@ -1,0 +1,187 @@
+"""Full-text search over the stored conversation transcripts.
+
+The rail's search used to match a session's title and its last-message preview
+only, because that is all `session.list` hands a page. This module reads the
+transcripts themselves, so a term can be found in any stored user or assistant
+message.
+
+The scan is what a resume reads: metadata and `turn_meta` records are not
+messages, every other dict carrying a role is one wire message, and a hit's
+``message_index`` is that message's position in the list `session.resume`
+returns. A file's parsed rows are cached under ``(st_mtime_ns, st_size)`` so a
+picker polling `session.search` does not re-read an unchanged transcript; a
+transcript is append-only, so an append moves both fields and the next query
+re-parses it.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+_MAX_CACHE_FILES = 256
+_SNIPPET_BEFORE = 24
+_SNIPPET_AFTER = 64
+_CUT = "..."
+
+
+@dataclass(frozen=True)
+class Hit:
+    session_id: str
+    message_index: int
+    role: str
+    at: str | None
+    text: str
+
+
+# One searchable row: wire message index, role, timestamp, flattened text.
+Entry = tuple[int, str, str | None, str]
+
+
+def _flatten(content: object) -> str:
+    if isinstance(content, list):
+        content = " ".join(
+            str(block.get("text", ""))
+            for block in content
+            if isinstance(block, dict) and block.get("type") in (None, "text")
+        )
+    return " ".join(str(content or "").split())
+
+
+def _stamp(value: object) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
+def _searchable(role: str, row: dict) -> bool:
+    if role == "user":
+        return row.get("origin") is None and row.get("delegated") is None
+    if role == "assistant":
+        return (
+            row.get("turn_ended") is None
+            and row.get("notice") is None
+            and row.get("silent") is not True
+        )
+    return False
+
+
+def _parse_file(path: Path) -> tuple[Entry, ...]:
+    rows: list[Entry] = []
+    index = 0
+    try:
+        with path.open(encoding="utf-8-sig") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(row, dict) or row.get("_type"):
+                    continue
+                role = row.get("role")
+                if not isinstance(role, str):
+                    continue
+                current = index
+                index += 1
+                if not _searchable(role, row):
+                    continue
+                text = _flatten(row.get("content"))
+                if text:
+                    rows.append((current, role, _stamp(row.get("timestamp")), text))
+    except OSError:
+        return ()
+    return tuple(rows)
+
+
+# path -> (mtime_ns, size, parsed rows). See the module docstring for why the
+# stat pair is the whole invalidation criterion.
+_cache: OrderedDict[str, tuple[int, int, tuple[Entry, ...]]] = OrderedDict()
+_lock = threading.Lock()
+
+
+def _entries_for(path: Path) -> tuple[Entry, ...]:
+    try:
+        stat = path.stat()
+    except OSError:
+        return ()
+    key = str(path)
+    with _lock:
+        cached = _cache.get(key)
+        if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+            _cache.move_to_end(key)
+            return cached[2]
+        # Stamped before the read: a write that lands during it leaves the stamp
+        # behind the file, so the next query parses again rather than serving it.
+        rows = _parse_file(path)
+        _cache[key] = (stat.st_mtime_ns, stat.st_size, rows)
+        _cache.move_to_end(key)
+        while len(_cache) > _MAX_CACHE_FILES:
+            _cache.popitem(last=False)
+        return rows
+
+
+def _snippet(text: str, needle: str) -> str:
+    at = text.lower().find(needle)
+    if at < 0:
+        return text[: _SNIPPET_BEFORE + _SNIPPET_AFTER]
+    start = max(0, at - _SNIPPET_BEFORE)
+    end = min(len(text), at + len(needle) + _SNIPPET_AFTER)
+    return (
+        (_CUT if start > 0 else "")
+        + text[start:end]
+        + (_CUT if end < len(text) else "")
+    )
+
+
+def search_sessions(
+    entries: Sequence[Mapping[str, object]],
+    query: str,
+    *,
+    per_session: int = 5,
+    total: int = 20,
+) -> tuple[list[Hit], bool]:
+    """Matches of ``query`` in the transcripts named by ``entries``.
+
+    ``entries`` are `SessionManager.list_sessions` rows, already in the order
+    the caller wants them searched (the newest conversation first). A hit's
+    ``text`` is a snippet around the first match in that message. At most
+    ``per_session`` hits come from one conversation and ``total`` from the
+    call; ``truncated`` says the total cap stopped the scan.
+    """
+    needle = query.strip().lower()
+    hits: list[Hit] = []
+    if not needle or per_session < 1 or total < 1:
+        return hits, False
+    for entry in entries:
+        session_id = entry.get("key")
+        raw_path = entry.get("path")
+        if not isinstance(session_id, str) or not isinstance(raw_path, str):
+            continue
+        found = 0
+        for index, role, at, text in reversed(_entries_for(Path(raw_path))):
+            if needle not in text.lower():
+                continue
+            hits.append(Hit(session_id, index, role, at, _snippet(text, needle)))
+            found += 1
+            if len(hits) >= total:
+                return hits, True
+            if found >= per_session:
+                break
+    return hits, False
+
+
+def _reset_cache_for_tests() -> None:
+    with _lock:
+        _cache.clear()
+
+
+__all__ = ["Entry", "Hit", "search_sessions"]

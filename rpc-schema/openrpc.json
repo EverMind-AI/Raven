@@ -66,6 +66,65 @@
       "errors": []
     },
     {
+      "name": "session.search",
+      "summary": "Search stored messages of the listed sessions for text.",
+      "params": [
+        {
+          "name": "query",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "description": "Text to find in stored user and assistant messages; matched case-insensitively."
+          }
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "Max hits to return; default 20."
+          }
+        },
+        {
+          "name": "per_session",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "description": "Max hits from one session; default 5."
+          }
+        }
+      ],
+      "result": {
+        "name": "SessionSearchResult",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "hits",
+            "scanned",
+            "truncated"
+          ],
+          "properties": {
+            "hits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/SessionSearchHit"
+              }
+            },
+            "scanned": {
+              "type": "integer",
+              "description": "How many sessions were searched."
+            },
+            "truncated": {
+              "type": "boolean",
+              "description": "True when the hit cap stopped the scan before every session was read."
+            }
+          }
+        }
+      },
+      "errors": []
+    },
+    {
       "name": "session.get",
       "summary": "Get a single session by session_key.",
       "params": [
@@ -14715,6 +14774,37 @@
                 "description": "The file name the package was imported from."
               }
             }
+          }
+        }
+      },
+      "SessionSearchHit": {
+        "type": "object",
+        "description": "One stored message a session.search query matched.",
+        "additionalProperties": false,
+        "required": [
+          "session_id",
+          "message_index",
+          "role",
+          "text"
+        ],
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "message_index": {
+            "type": "integer",
+            "description": "0-based index into the messages session.resume returns."
+          },
+          "role": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "description": "Stored timestamp of the message, when it carries one."
+          },
+          "text": {
+            "type": "string",
+            "description": "Snippet around the first match in that message."
           }
         }
       },
