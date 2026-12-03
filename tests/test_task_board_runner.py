@@ -35,7 +35,7 @@ from raven.agent.task_board.runner import (
     should_run,
 )
 from raven.agent.task_board.service import TaskBoardService
-from raven.agent.task_board.store import BOARD_FILENAME, load_board, save_board
+from raven.agent.task_board.store import BOARD_DB_FILENAME, load_board, save_board
 from raven.agent.tools.message import MessageTool
 from raven.agent.tools.registry import ToolRegistry
 from raven.agent.tools.tool_search import ToolCallTool, ToolSearchController
@@ -256,6 +256,23 @@ async def test_an_accepted_update_is_written_and_announced(tmp_path):
         "tasks.board_updating",
     ]
     assert [e["payload"]["updating"] for e in heard if e["type"] == "tasks.board_updating"] == [True, False]
+
+
+async def test_an_accepted_update_announces_only_the_touched_group(tmp_path):
+    service = _service(tmp_path)
+    heard = []
+
+    async def sink(conversation, event):
+        heard.append(event)
+
+    service.set_sink(sink)
+    await _run(service, Scripted(GOOD))
+    payload = next(e["payload"] for e in heard if e["type"] == "tasks.board_updated")
+    assert payload["change_seq"] == 1
+    assert [g["title"] for g in payload["upserted_groups"]] == ["Fix bug A"]
+    assert payload["removed_groups"] == []
+    assert "board" not in payload
+    assert "unassigned" not in payload
 
 
 async def test_a_failed_update_still_lowers_the_flag(tmp_path):
@@ -1419,7 +1436,7 @@ async def test_nothing_dispatched_and_an_empty_update_writes_nothing(tmp_path):
     board = await _run(service, Scripted(_update([])), dispatches=[])
 
     assert board is not None and board.groups == []
-    assert not (service.session_dir(KEY) / BOARD_FILENAME).exists()
+    assert not (service.session_dir(KEY) / BOARD_DB_FILENAME).exists()
     assert [e["payload"]["updating"] for e in heard if e["type"] == "tasks.board_updating"] == [True, False]
     assert not any(e["type"] == "tasks.board_updated" for e in heard)
     assert service.updating(KEY) is False
@@ -1483,9 +1500,9 @@ async def test_reader_actions_do_not_wait_for_a_running_update(tmp_path):
     run = asyncio.create_task(_run(service, call))
     await asyncio.sleep(0.01)
 
-    board = await asyncio.wait_for(service.set_status(KEY, "g_old", "completed"), timeout=1)
+    delta = await asyncio.wait_for(service.set_status(KEY, "g_old", "completed"), timeout=1)
 
-    assert board.groups[0].status == "completed"
+    assert [(g["id"], g["status"]) for g in delta["upserted_groups"]] == [("g_old", "completed")]
     gate.set()
     await run
     stored = load_board(service.session_dir(KEY))

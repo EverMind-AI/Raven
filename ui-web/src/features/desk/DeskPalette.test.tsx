@@ -297,7 +297,7 @@ describe('the tasks tab of a conversation with a board', () => {
     steps: [{ id: 's_a', turn_at: '2026-10-29T10:02:13', turn_id: 't1', title: 'Found it', summary: 'Empty token.', questions: ['Which fix?'], tasks: [] }],
   }
   const holding = (groups: TaskGroup[], updating = false): void => {
-    sources.tasks!.board = async () => ({ board: { version: 1, groups, unassigned: [] }, lineage: {}, updating })
+    sources.tasks!.board = async () => ({ board: { version: 1, groups, unassigned: [] }, change_seq: 1, lineage: {}, updating })
   }
   const tasksTab = async (): Promise<void> => {
     render(<DeskPalette />)
@@ -355,7 +355,7 @@ describe('the tasks tab of a conversation with a board', () => {
     await tasksTab()
     expect([...document.querySelectorAll<HTMLElement>('.tkgroup')].map((b) => b.dataset.group)).toEqual(['g_a'])
 
-    await act(async () => { tasksStore.reset() })
+    await act(async () => { tasksStore.reset('s1') })
     await act(async () => {})
 
     expect(emptyOf()).toBeNull()

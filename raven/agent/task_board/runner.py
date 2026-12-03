@@ -804,7 +804,7 @@ async def park_dispatches(
                     session_key,
                     len(parked.unassigned) - len(board.unassigned),
                 )
-                await service.write(session_key, parked)
+                await service.write(session_key, parked, previous=board)
             return parked
         except Exception:
             logger.opt(exception=True).warning("Task board for {} could not be written", session_key)
@@ -1009,7 +1009,7 @@ async def _run_post_turn(
                                         _faults(exc),
                                     )
                         if board_to_dict(updated) != board_to_dict(board):
-                            await service.write(session_key, updated)
+                            await service.write(session_key, updated, previous=board)
                         if salvaged:
                             logger.warning(
                                 "Task board update for {} was never accepted; its last attempt is written without"
@@ -1024,7 +1024,7 @@ async def _run_post_turn(
                         session_key,
                         len(parked.unassigned) - len(board.unassigned),
                     )
-                    await service.write(session_key, parked)
+                    await service.write(session_key, parked, previous=board)
                 else:
                     logger.warning("Task board update for {} never landed; nothing new to park", session_key)
             except Exception:

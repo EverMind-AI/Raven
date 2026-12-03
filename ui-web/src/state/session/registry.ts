@@ -224,14 +224,14 @@ export async function refreshList(): Promise<void> {
 
 /* ---- the switch -------------------------------------------------------- */
 
-function resetView(rt: SessionRuntime): void {
+function resetView(rt: SessionRuntime, nextKey?: string | null): void {
   turn.dispatch({ type: 'idle' }); queueClear()
   stopStream()
   /* The turn state belongs to the conversation, so one that kept a turn while
      it was away keeps it: the wipe is for a conversation arrived at fresh,
      which is every conversation that reads itself back off disk. */
   if (!rt.events) resetTurnState(rt)
-  wsReset()
+  wsReset(nextKey)
   setWs(false)
   /* The empty state ends when the reader leaves it, not when its replacement
      finishes arriving: holding it across the round trip left the wordmark and
@@ -356,7 +356,7 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
      behind would outlive the sheet it was pointing at. */
   if (row && (row.status === 'done' || row.status === 'ask')) row.status = null
   markNewCurrent()
-  resetView(rt)
+  resetView(rt, s.id)
   /* A conversation that waited with an idle turn keeps its queue across the
      switch, exactly as a kept turn's `resume` hands its own back; the disk
      reload below is the transcript's, not the queue's. */

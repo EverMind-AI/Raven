@@ -21,17 +21,27 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from raven.agent.task_board import files
 from raven.agent.task_board.board import (
     Board,
+    TaskGroup,
     UpdateRejectedError,
     board_to_dict,
     drop_turns,
-    ignore_question,
-    set_group_status,
 )
 from raven.agent.task_board.lineage import board_lineage
 from raven.agent.task_board.notes import Note, add_move_on, add_note, load_notes, note_line, save_notes
-from raven.agent.task_board.store import load_board, remove_embeddings, reset_board, save_board
+from raven.agent.task_board.store import (
+    LEGACY_BOARD_FILENAME,
+    WriteResult,
+    ignore_question,
+    load_board,
+    load_group,
+    remove_embeddings,
+    reset_board,
+    save_board,
+    set_group_status,
+)
 
 if TYPE_CHECKING:
     from raven.session.manager import SessionManager
@@ -43,6 +53,15 @@ Sink = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 def _wall_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _reader_delta(session_key: str, result: WriteResult, group: TaskGroup | None) -> dict[str, Any]:
+    return {
+        "session_key": session_key,
+        "change_seq": result.change_seq,
+        "upserted_groups": board_to_dict(Board([group], []))["groups"] if group is not None else [],
+        "removed_groups": list(result.removed),
+    }
 
 
 class TaskBoardService:
@@ -89,16 +108,26 @@ class TaskBoardService:
     def lineage(self, session_key: str, board: Board) -> dict[str, str]:
         return board_lineage(self.session_dir(session_key), board)
 
-    async def write(self, session_key: str, board: Board) -> None:
-        save_board(self.session_dir(session_key), board)
+    async def write(self, session_key: str, board: Board, *, previous: Board | None = None) -> dict[str, Any]:
+        result = save_board(self.session_dir(session_key), board, previous=previous)
+        upserted = set(result.upserted)
+        payload: dict[str, Any] = {
+            "session_key": session_key,
+            "change_seq": result.change_seq,
+            "upserted_groups": board_to_dict(Board([g for g in board.groups if g.id in upserted], []))["groups"],
+            "removed_groups": list(result.removed),
+        }
+        if result.unassigned_changed:
+            payload["unassigned"] = board_to_dict(Board([], board.unassigned))["unassigned"]
+        payload["lineage"] = self.lineage(session_key, board)
+        await self._announce_board(payload)
+        return payload
+
+    async def _announce_board(self, payload: dict[str, Any]) -> None:
         sink = self._sink
         if sink is None:
             return
-        payload = {
-            "session_key": session_key,
-            "board": board_to_dict(board),
-            "lineage": self.lineage(session_key, board),
-        }
+        session_key = payload["session_key"]
         try:
             await sink(session_key, {"type": "tasks.board_updated", "payload": payload})
         except Exception:
@@ -146,7 +175,10 @@ class TaskBoardService:
             session_dir = self.session_dir(session_key)
             save_notes(session_dir, [])
             remove_embeddings(session_dir)
-            await self.write(session_key, Board([], []))
+            await self.write(session_key, Board([], []), previous=self.load(session_key))
+            legacy = session_dir / LEGACY_BOARD_FILENAME
+            if legacy.is_file():
+                files.remove(legacy)
 
     def on_session_deleted(self, session_key: str, removed: bool, *, session_dir: Path | None = None) -> None:
         """The session store's delete observer: the board and its notes go with the
@@ -177,34 +209,39 @@ class TaskBoardService:
             board = self.load(session_key)
             kept = drop_turns(board, removed)
             if board_to_dict(kept, revisions=True) != board_to_dict(board, revisions=True):
-                await self.write(session_key, kept)
+                await self.write(session_key, kept, previous=board)
         return kept
 
-    async def ignore_question(self, session_key: str, group_id: str, step_id: str, question: str) -> Board:
+    async def ignore_question(self, session_key: str, group_id: str, step_id: str, question: str) -> dict[str, Any]:
         """The reader sets one question aside; nothing is written when the step no longer lists it."""
         async with self.lock(session_key):
-            board = self.load(session_key)
-            after = ignore_question(board, group_id, step_id, question, now_ms=self.now_ms())
-            if after is not board:
-                await self.write(session_key, after)
-                title = next(g.title for g in after.groups if g.id == group_id)
-                add_note(self.session_dir(session_key), title, question)
-        return after
+            session_dir = self.session_dir(session_key)
+            result = ignore_question(session_dir, group_id, step_id, question, now_ms=self.now_ms())
+            group = load_group(session_dir, group_id) if result.upserted else None
+            payload = _reader_delta(session_key, result, group)
+            if result.upserted:
+                await self._announce_board(payload)
+                if group is not None:
+                    add_note(session_dir, group.title, question)
+            return payload
 
-    async def set_status(self, session_key: str, group_id: str, status: str) -> Board:
+    async def set_status(self, session_key: str, group_id: str, status: str) -> dict[str, Any]:
         """The reader's two actions: mark a group completed, or reopen it."""
         if status not in READER_STATUSES:
             raise UpdateRejectedError(f"a group can only be marked completed or reopened, not {status!r}")
         async with self.lock(session_key):
-            before = self.load(session_key)
-            board = set_group_status(before, group_id, status, now_ms=self.now_ms())
-            await self.write(session_key, board)
+            session_dir = self.session_dir(session_key)
+            before = load_group(session_dir, group_id)
+            result = set_group_status(session_dir, group_id, status, now_ms=self.now_ms())
+            group = load_group(session_dir, group_id)
+            payload = _reader_delta(session_key, result, group)
+            if result.upserted:
+                await self._announce_board(payload)
             # Ignore on a group that named no question puts it down from waiting:
             # the same set-aside as one question's, for the whole of what it asked.
-            was = next(g for g in before.groups if g.id == group_id)
-            if was.status == "needs_you" and status == "idle":
-                add_note(self.session_dir(session_key), was.title)
-        return board
+            if before is not None and before.status == "needs_you" and status == "idle":
+                add_note(session_dir, before.title)
+            return payload
 
     async def move_on(self, session_key: str, group_id: str) -> None:
         """The reader's next message moves this group on; ``KeyError`` for a group the board lacks."""

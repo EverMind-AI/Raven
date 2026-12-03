@@ -41,10 +41,10 @@ export interface TasksState {
      is the parent turn's `run_subagent_dag` call, not a step of the node's
      own); the steps between transitions reach the panel on the beat. */
   nodeVersions: Record<string, number>
-  /* The host's Task Board for the conversation on screen, read whole and
-     replaced whole -- a board is small, and the post-turn update rewrites it in
-     one go. `lineage` maps each run that continued a placed run (a replan's
-     successor, a later stint round) to the run it continues. */
+  /* The host's Task Board for the conversation on screen, read whole on open
+     and kept current by the delta every write sends. `lineage` maps each run
+     that continued a placed run (a replan's successor, a later stint round) to
+     the run it continues. */
   board: TaskBoard | null
   lineage: Record<string, string>
   boardLoaded: boolean
@@ -69,7 +69,19 @@ const initial: TasksState = {
 
 const store = makeStore<TasksState>(initial)
 
-export const { get, set, subscribe, _resetForTests } = store
+const { get, set, subscribe, _resetForTests: resetValue } = store
+export { get, set, subscribe }
+
+/* The test seam puts the store value back, and the board's change_seq counters,
+   reset generation and leaving conversation with it: they live outside the
+   value, and one case's would otherwise follow the next case in. */
+export function _resetForTests(): void {
+  resetValue()
+  appliedSeq = 0
+  maxSeenSeq = 0
+  resetGeneration += 1
+  leavingKey = null
+}
 
 const patch = (p: Partial<TasksState>): void => { store.set({ ...store.get(), ...p }) }
 
@@ -77,16 +89,23 @@ export const source = (): TasksSource | null => sources.tasks ?? null
 
 /* A different conversation is a different set of tasks. Carrying them across
    would attribute one conversation's background work to another. */
-export function reset(): void {
+export function reset(nextKey?: string | null): void {
+  /* The switch is about to leave this conversation, and the pointer keeps
+     naming it until the switch's resume answers. Until then the panel's reads
+     and events are still addressed to it -- unless the switch reopens this same
+     conversation (a turn-over race), which leaves nothing behind. */
+  leavingKey = nextKey != null && nextKey === sessionCurrent() ? null : sessionCurrent()
   rechecked.clear()
   checking.clear()
   boardFailed = false
+  /* change_seq is the conversation's own; the one just left says nothing about
+     the one arrived at. */
+  appliedSeq = 0
+  maxSeenSeq = 0
   /* A board read still out was asked for the conversation being left, and the
      switch resets this store before it moves the pointer: by the session guard
-     alone, that answer would still be taken for this one's. Raised before the
-     store says it was reset: a subscriber that reads the board back on hearing
-     it asks above the floor, not under it. */
-  boardShown = ++boardAsked
+     alone, that answer would still be taken for this one's. */
+  resetGeneration += 1
   /* The stamps go with the rows they were about. Left behind they would only
      waste room -- the tick is monotonic, so an entry from the conversation
      just left can never out-rank a read taken in the one arrived at. */
@@ -115,13 +134,30 @@ export function clearFocus(): void {
 
 /* ── the task board ─────────────────────────────────────────────────────── */
 
-/* Every board read is numbered as it is asked for, and the board on screen keeps
-   the number it came with; the event every write sends is numbered as it lands.
-   A read that answers below the board on screen describes the board before it,
-   and is dropped: a board is replaced whole, so unlike the rows there is nothing
-   to merge. */
-let boardAsked = 0
-let boardShown = 0
+/* The board on screen is the state at `appliedSeq`; `maxSeenSeq` is the newest
+   change_seq seen from either a whole read or a delta. A delta applies only when
+   it is the very next state after the board; a gap asks for a whole read
+   instead, and a read beaten by a newer change_seq describes the board before it
+   and is dropped. */
+let appliedSeq = 0
+let maxSeenSeq = 0
+/* Moves on every reset. A read captures it when it asks and may not adopt once
+   it has moved: the switch resets before it moves the pointer, so the session
+   guard alone would still let the leaving conversation's answer through. */
+let resetGeneration = 0
+/* The conversation `reset()` switches away from, until the pointer names
+   another one. A reset is a switch, so the panel's reads and events still
+   addressed to this key before the pointer moves must leave the store alone. */
+let leavingKey: string | null = null
+
+/* True while `key` is the conversation a reset is leaving. The mark goes as
+   soon as the pointer has moved: the switch has landed. */
+function leavingBoard(key: string): boolean {
+  if (leavingKey === null) return false
+  if (sessionCurrent() !== leavingKey) { leavingKey = null; return false }
+  return key === leavingKey
+}
+
 /* Every tasks.board_updating event moves this; a board read remembers it when it
    asks and adopts the answer only if no event landed in between, so a stale
    answer cannot overwrite a newer event. */
@@ -130,41 +166,102 @@ let updateEpoch = 0
    since the panel's own effect runs once per load. */
 let boardFailed = false
 
-function showBoard(n: number, board: TaskBoard | null, lineage: Record<string, string> | undefined): void {
-  boardShown = n
+function showBoard(board: TaskBoard | null, lineage: Record<string, string> | undefined): void {
   boardFailed = false
   patch({ board, lineage: lineage || {}, boardLoaded: true })
 }
 
 /* Asked for one conversation, answered into whichever is open now: the same
-   guard `refresh` keeps, for the same reason. False when the read failed. */
+   guard `refresh` keeps, for the same reason. False when the read failed, when
+   it outlived a reset, or when a newer state was already seen. */
 export async function refreshBoard(): Promise<boolean> {
   const src = source()
   const key = sessionCurrent()
-  const n = ++boardAsked
-  if (!src?.board || !key) { showBoard(n, null, {}); return true }
+  if (!src?.board || !key) { showBoard(null, {}); return true }
   const epoch = updateEpoch
+  const generation = resetGeneration
   let got: TasksBoardResult
   try {
     got = await src.board(key)
   } catch {
-    if (key === sessionCurrent() && n > boardShown) boardFailed = true
+    if (key === sessionCurrent()) boardFailed = true
     return false
   }
-  if (key === sessionCurrent() && n > boardShown) {
-    showBoard(n, got.board, got.lineage)
-    if (epoch === updateEpoch) patch({ boardUpdating: got.updating ?? false })
-  }
+  /* A reset moved on while the read was out: it was asked for the state being
+     left, and must not seed the one arrived at. */
+  if (generation !== resetGeneration) return false
+  /* Or it was asked in the window after the reset, before the pointer moved:
+     still the leaving conversation's answer. */
+  if (leavingBoard(key)) return false
+  if (key !== sessionCurrent()) return true
+  /* A write landed while the read was out: the answer describes the board before
+     it, and the write's own state stands. */
+  if (got.change_seq < maxSeenSeq) return false
+  showBoard(got.board, got.lineage)
+  appliedSeq = got.change_seq
+  maxSeenSeq = got.change_seq
+  if (epoch === updateEpoch) patch({ boardUpdating: got.updating ?? false })
   return true
 }
 
+/* One write's delta: apply it when it is the state right after the board on
+   screen, and otherwise make sure a whole read is on its way. The delta for a
+   click and the RPC answer the click also gets carry the same change_seq, so the
+   one that lands second is ignored. */
+export function applyDelta(p: TasksBoardUpdatedPayload): void {
+  if (p.session_key !== sessionCurrent() || leavingBoard(p.session_key)) return
+  if (p.change_seq > maxSeenSeq) maxSeenSeq = p.change_seq
+  if (p.change_seq <= appliedSeq) return
+  const board = store.get().board
+  if (!board || p.change_seq !== appliedSeq + 1) { void refreshBoard(); return }
+  const removed = new Set(p.removed_groups)
+  const upserted = new Map<string, TaskGroup>()
+  for (const g of p.upserted_groups) if (!removed.has(g.id)) upserted.set(g.id, g)
+  const groups = board.groups.filter((g) => !removed.has(g.id)).map((g) => upserted.get(g.id) ?? g)
+  for (const [id, g] of upserted) if (!groups.some((x) => x.id === id)) groups.push(g)
+  const next: TaskBoard = { ...board, groups }
+  if (p.unassigned !== undefined) next.unassigned = p.unassigned
+  const nextState: Partial<TasksState> = { board: next }
+  if (p.lineage !== undefined) nextState.lineage = p.lineage
+  appliedSeq = p.change_seq
+  patch(nextState)
+}
+
 export function onBoardUpdated(p: TasksBoardUpdatedPayload): void {
-  if (p.session_key !== sessionCurrent()) return
-  showBoard(++boardAsked, p.board, p.lineage)
+  applyDelta(p)
+}
+
+/* The reader's own action, drawn before its write answers: the question leaves
+   its step and, on a needs_you group whose latest step now asks nothing, the
+   group goes idle. The write's delta replaces the group whole; a refused write
+   re-reads the board. `appliedSeq` is left alone -- this is a guess about the
+   next state, not one the server has confirmed. */
+export function applyIgnoreLocally(groupId: string, stepId: string, question: string, nowMs: number): void {
+  patchGroup(groupId, (g) => {
+    const step = g.steps.find((s) => s.id === stepId)
+    if (!step || !step.questions.includes(question)) return g
+    const at = step.questions.indexOf(question)
+    const steps = g.steps.map((s) => (s.id === stepId
+      ? { ...s, questions: [...s.questions.slice(0, at), ...s.questions.slice(at + 1)] }
+      : s))
+    const waits = (steps[steps.length - 1]?.questions.length ?? 0) > 0
+    return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status, updated_at: nowMs }
+  })
+}
+
+/** The card's own status button, drawn before its write answers. */
+export function applyStatusLocally(groupId: string, status: 'completed' | 'idle', nowMs: number): void {
+  patchGroup(groupId, (g) => ({ ...g, status, updated_at: nowMs }))
+}
+
+function patchGroup(groupId: string, fn: (g: TaskGroup) => TaskGroup): void {
+  const board = store.get().board
+  if (!board) return
+  patch({ board: { ...board, groups: board.groups.map((g) => (g.id === groupId ? fn(g) : g)) } })
 }
 
 export function onBoardUpdating(p: TasksBoardUpdatingPayload): void {
-  if (p.session_key !== sessionCurrent()) return
+  if (p.session_key !== sessionCurrent() || leavingBoard(p.session_key)) return
   updateEpoch += 1
   patch({ boardUpdating: p.updating })
 }

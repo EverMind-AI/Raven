@@ -174,16 +174,18 @@ export function restore(next: string, wasPicked: unknown): void {
    conversation hands its reset in through here instead, and the page's wiring
    is what hands it (src/app/install.ts) -- the arrangement state/page.ts's
    show slots already have. */
-const alsoReset = new Map<string, () => void>()
+const alsoReset = new Map<string, (nextKey?: string | null) => void>()
 
 /** Registers state a session switch clears, for a domain this layer may not
  *  import. Keyed by that domain, so a module evaluated twice in a test
- *  registers one reset rather than two. */
-export function onReset(domain: string, fn: () => void): void {
+ *  registers one reset rather than two. `nextKey` is the conversation being
+ *  opened, absent for a draft: a domain that marks the conversation being left
+ *  can tell a same-conversation reopen from a real switch with it. */
+export function onReset(domain: string, fn: (nextKey?: string | null) => void): void {
   alsoReset.set(domain, fn)
 }
 
-export function reset(): void {
+export function reset(nextKey?: string | null): void {
   tab = 'diff'
   picked = false
   /* A different session is a different workspace state: the island clears the
@@ -196,7 +198,7 @@ export function reset(): void {
      same reason, and because `dag.node` is addressed by session: left set, the
      pane would ask the newly opened conversation for a run it never made. */
   resetSubagents()
-  for (const fn of alsoReset.values()) fn()
+  for (const fn of alsoReset.values()) fn(nextKey)
 }
 
 export const stale = (mine: number): boolean => mine !== epoch

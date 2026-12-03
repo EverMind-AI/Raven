@@ -454,16 +454,23 @@ All four are declared in `rpc-schema/openrpc.json`, mirrored in `raven/rpc/model
 generated into `ui-web/src/rpc/generated` (`npm run gen`); `tests/test_rpc_schema_match.py`,
 `tests/test_rpc_contract_shapes.py` and the page's `scripts/gates/` hold them equal.
 
-1. `tasks.board(session_key)` -> `{board: TaskBoard, lineage: {<run_id>: <run_id>}}`: the
-   file as stored (or an empty board), and each descendant run (3, "Descendant runs") mapped
-   to the placed run it descends from, computed on the server from `graph.json`'s `replan`
-   and the session's stint records.
-2. `tasks.set_group_status(session_key, group_id, status)` -> `{board, lineage}`: the
-   reader's two actions, `completed` and `idle` (reopen, and Ignore on a group that needs the
-   user). Takes the write lock only.
+The board is stored in `<session_dir>/task_board.sqlite` (WAL), and a legacy
+`task_board.json` is imported lazily on the first write (readers still answer from it until
+then); the storage and delta-ordering rules are
+`docs/specs/2026-12-03-task-board-sqlite-storage-design.md`.
+
+1. `tasks.board(session_key)` -> `{board: TaskBoard, change_seq: int, lineage: {<run_id>: <run_id>}}`:
+   the whole board as stored (or an empty board), `change_seq` naming the state the answer
+   describes, and each descendant run (3, "Descendant runs") mapped to the placed run it
+   descends from, computed on the server from `graph.json`'s `replan` and the session's
+   stint records.
+2. `tasks.set_group_status(session_key, group_id, status)` -> the delta
+   `{change_seq, upserted_groups, removed_groups}`: the reader's two actions, `completed`
+   and `idle` (reopen, and Ignore on a group that needs the user), written in one
+   transaction and announced as `tasks.board_updated` too. Takes the write lock only.
    `invalid_params` for an unknown group, for another status, and on a runtime that keeps
    no board.
-3. `tasks.ignore_question(session_key, group_id, step_id, question)` -> `{board, lineage}`:
+3. `tasks.ignore_question(session_key, group_id, step_id, question)` -> the same delta:
    the reader sets one question aside; the question leaves its step, and a group that waits
    on the user goes `idle` once its latest step asks nothing more. Takes the write lock only;
    `invalid_params` for an unknown group or step and on a runtime that keeps no board; a
@@ -482,8 +489,10 @@ generated into `ui-web/src/rpc/generated` (`npm run gen`); `tests/test_rpc_schem
    notes it before the turn the message opens is submitted, taking the write lock only. It is
    ignored for a message merged into a running turn or sent to an instance, and a group the
    board does not hold, or a runtime that keeps none, costs the note, never the message.
-5. Event `tasks.board_updated` `{session_key, board}`: after every accepted write, from
-   either writer. Sent through the emitter the delivery sink already uses
+5. Event `tasks.board_updated` `{session_key, change_seq, upserted_groups, removed_groups,
+   unassigned?, lineage?}`: one write's delta, after every accepted write, from either
+   writer; a reader action omits `lineage`, which it cannot change. Sent through the emitter
+   the delivery sink already uses
    (`build_rpc_stack` in `raven/rpc/bootstrap.py`); the TUI binding (`raven/cli/tui_commands.py`)
    sets no sink, so it drops it.
 
