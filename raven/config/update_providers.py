@@ -590,9 +590,10 @@ def list_providers(*, config_path: Path | None = None) -> list[dict[str, Any]]:
                              or api_base set for local)
     - ``has_key``            whether an empty key field may be submitted and
                              have the save keep the key already stored: the
-                             flat ``api_key`` is set and the section has no
+                             flat ``api_key`` or a non-empty ``api_key_list``
+                             entry is set, and the section has no
                              ``endpoints`` -- the exact thing
-                             `model.save_key`'s kept-key merge reads. The
+                             `model.save_key`'s kept-key lookup reads. The
                              picker asks it before refusing an empty key
                              field: an address can be corrected without
                              retyping a key that is already saved. Endpoint
@@ -676,15 +677,16 @@ def list_providers(*, config_path: Path | None = None) -> list[dict[str, Any]]:
 
         # Whether the picker may send an empty key field and have the save keep
         # a key that is already stored. That is exactly what `model.save_key`'s
-        # kept-key merge reads -- `_stored_flat_key`, the flat `api_key` of a
-        # section with no endpoints -- so this answers the same question and
-        # must not answer it differently. A section with endpoints keeps its
-        # keys there, which the merge does not reach, so `true` here would let
-        # the picker through only for the handler to refuse the submission on
-        # `field=api_key`; the endpoint keys are reported by the
-        # "(N endpoints)" column instead. Reported before this rule as the
-        # reader's precedence instead (`azure_openai` with one endpoint key
-        # said `true` while its address-only save failed).
+        # kept-key lookup reads -- `_stored_key`: a non-empty `api_key_list`
+        # entry, then the flat `api_key`, on a section with no endpoints -- so
+        # this answers the same question and must not answer it differently. A
+        # section with endpoints keeps its keys there, which the lookup does
+        # not reach, so `true` here would let the picker through only for the
+        # handler to refuse the submission on `field=api_key`; the endpoint
+        # keys are reported by the "(N endpoints)" column instead. Reported
+        # before this rule as the reader's precedence instead (`azure_openai`
+        # with one endpoint key said `true` while its address-only save
+        # failed).
         has_key = has_any_key and not endpoints
 
         out.append(

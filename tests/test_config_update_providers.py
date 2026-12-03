@@ -543,7 +543,7 @@ def test_list_reports_endpoints_only_provider_key_state_consistently(cfg_path: P
 
     ``has_key`` is the narrower promise and stays false here: it is what lets
     the picker submit an empty key field, and the save keeps a key only from the
-    flat field -- `_stored_flat_key` answers ``""`` for a section whose keys
+    sources `_stored_key` reads -- it answers ``""`` for a section whose keys
     live on ``endpoints``. Reporting the reader's precedence instead said
     ``true`` for exactly the shape the handler then refuses on
     ``field=api_key``, so the picker let through a submission that could not

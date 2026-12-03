@@ -623,15 +623,21 @@ def _everos_follows(slug: str, agent_loop_factory: "AgentLoopFactory | None") ->
     everos_follows_provider(slug, agent_loop_factory)
 
 
-def _stored_flat_key(slug: str) -> str:
-    """The flat ``api_key`` a provider's section already holds, or ``""``.
+def _stored_key(slug: str) -> str:
+    """A key the provider's section already holds, or ``""``.
 
     Read unredacted only to answer whether the section still has a usable key;
     the value is never written back -- the point is to leave the stored field
     alone, not to copy it -- and never leaves this handler.
 
+    Reads the two sources ``list_providers.has_key`` counts, in the reader's
+    order: a non-empty ``api_key_list`` entry, then the flat ``api_key``. The
+    two answers are one contract -- ``has_key`` lets the picker send an empty
+    key field only where this lookup will find a key to keep -- so a Gemini
+    section holding its key on the list must answer here too, not just there.
+
     A section that carries an ``endpoints`` list is answered ``""``: its keys
-    live there, the flat field is not the one requests use, and merging a
+    live there, neither flat field is the one requests use, and merging a
     stale one would report a gap closed that is still open.
 
     A config file that will not parse raises ``ConfigValidationError`` rather
@@ -648,6 +654,11 @@ def _stored_flat_key(slug: str) -> str:
         return ""
     if section.get("endpoints"):
         return ""
+    key_list = section.get("api_key_list")
+    if isinstance(key_list, (list, tuple)):
+        for entry in key_list:
+            if isinstance(entry, str) and entry:
+                return entry
     key = section.get("api_key")
     return key if isinstance(key, str) else ""
 
@@ -681,7 +692,7 @@ async def model_save_key(params: dict, *, agent_loop_factory: "AgentLoopFactory 
     # empty key sent for any other reason is still the refusal below.
     kept_key = ""
     if not parsed.api_key and parsed.api_base and kind != SHAPE_LOCAL:
-        kept_key = await asyncio.to_thread(_stored_flat_key, parsed.slug)
+        kept_key = await asyncio.to_thread(_stored_key, parsed.slug)
     # Whether the submission is complete is `providers.auth`'s answer, the same
     # one every other gate uses -- including which requirement a spec default
     # already covers (custom's shipped address). An address rule of this

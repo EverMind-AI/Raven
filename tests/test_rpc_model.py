@@ -841,14 +841,14 @@ async def test_save_key_address_only_without_a_stored_key_still_rejected(fake_ho
     assert excinfo.value.data["field"] == "api_key"
 
 
-def test_stored_flat_key_answers_nothing_for_a_section_that_keeps_keys_on_endpoints(fake_home: Path) -> None:
+def test_stored_key_answers_nothing_for_a_section_that_keeps_keys_on_endpoints(fake_home: Path) -> None:
     """The flat field is not what such a section sends, so it is not a key to keep.
 
     Reading the residue here would let `save_key` report a gap closed on a key
     the request never carries -- and the same residue is what the picker's
     `has_key` refuses to count (`list_providers`).
     """
-    from raven.rpc.methods.model import _stored_flat_key
+    from raven.rpc.methods.model import _stored_key
 
     _write_config(
         fake_home,
@@ -862,14 +862,14 @@ def test_stored_flat_key_answers_nothing_for_a_section_that_keeps_keys_on_endpoi
         },
     )
 
-    assert _stored_flat_key("openrouter") == ""
+    assert _stored_key("openrouter") == ""
 
 
 async def test_an_endpoint_keyed_section_answers_no_key_to_both_questions(fake_home: Path) -> None:
     """`model.options` and the kept-key lookup must answer the same question.
 
     `has_key` is what lets the picker send an address with an empty key field,
-    and the save keeps a key only from the flat field: `_stored_flat_key`
+    and the save keeps a key only from the sources `_stored_key` reads: it
     answers `""` for a section whose keys live on `endpoints`. Reading the
     reader's precedence in `model.options` instead said `has_key: true` here,
     so the picker invited a submission the handler then refused on
@@ -903,7 +903,34 @@ async def test_an_endpoint_keyed_section_answers_no_key_to_both_questions(fake_h
     assert excinfo.value.data["field"] == "api_key"
 
 
-def test_stored_flat_key_answers_nothing_when_the_section_cannot_be_read(
+async def test_an_api_key_list_section_answers_its_key_to_both_questions(fake_home: Path) -> None:
+    """Gemini's list is a stored key to `has_key`, so the kept-key lookup must
+    read it too: one answer, not two.
+
+    `model.options` counted a non-empty `api_key_list` entry in `has_key`, and
+    the picker therefore invited an address-only submission; the lookup behind
+    `save_key` read only the flat field and refused it on `field=api_key`.
+    Both now read the same two sources -- a non-empty list entry, then the flat
+    key -- with `endpoints` still the one shape neither keeps. Empty entries
+    are skipped, the same way `has_key` counts them.
+    """
+    from raven.rpc.methods.model import _stored_key
+
+    _write_config(fake_home, {"providers": {"gemini": {"apiKeyList": ["", "g-key-1", "g-key-2"]}}})
+
+    entry = _entry(await model_options({}), "gemini")
+    assert entry["has_key"] is True
+    assert _stored_key("gemini") == "g-key-1"
+
+    result = await model_save_key({"slug": "gemini", "api_base": "https://gemini.example/v1"})
+
+    assert result["provider"]["authenticated"] is True
+    section = json.loads((fake_home / ".raven" / "config.json").read_text())["providers"]["gemini"]
+    assert section["apiKeyList"] == ["", "g-key-1", "g-key-2"]
+    assert section["apiBase"] == "https://gemini.example/v1"
+
+
+def test_stored_key_answers_nothing_when_the_section_cannot_be_read(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A section that will not load leaves no key to keep, and the refusal below
@@ -916,7 +943,7 @@ def test_stored_flat_key_answers_nothing_when_the_section_cannot_be_read(
 
     monkeypatch.setattr(model_module, "get_provider_config", _raise)
 
-    assert model_module._stored_flat_key("openrouter") == ""
+    assert model_module._stored_key("openrouter") == ""
 
 
 async def test_save_key_reports_a_corrupt_config_as_a_config_validation_error(fake_home: Path) -> None:
