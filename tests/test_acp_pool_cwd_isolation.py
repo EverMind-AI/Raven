@@ -6,11 +6,20 @@ import asyncio
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from loguru import logger
 
-from raven.acp_client.pool import AcpConnectionPool, _cwd_key, launch_key
+from raven.acp_client.pool import (
+    AcpConnectionPool,
+    AcpPoolFullError,
+    _Connection,
+    _cwd_key,
+    _SessionElicitors,
+    _SessionRouter,
+    launch_key,
+)
 from raven.utils.commands import command_quote
 from tests.test_acp_client_resume import _Pipe
 
@@ -406,6 +415,67 @@ async def test_the_slot_cap_keeps_an_idle_workspace_that_holds_resident_work(
         assert conn_a.alive, "a slot holding resident work must not be closed to make room"
         assert len(pool.connections("resident-cap-agent")) == 1
     finally:
+        await pool.close_all()
+
+
+async def test_the_slot_cap_rechecks_a_turn_that_started_during_a_slow_resident_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn that starts while resident work is being asked for still owns the slot."""
+
+    class _SlowResidentClient:
+        name = "slow-resident"
+        alive = True
+        busy = False
+        prompting = False
+
+        def __init__(self) -> None:
+            self.asked = asyncio.Event()
+            self.answer = asyncio.Event()
+
+        async def request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> Any:
+            assert method == "_raven/residentWork"
+            self.asked.set()
+            await self.answer.wait()
+            return {"resident": False}
+
+        async def close(self) -> None:
+            self.alive = False
+
+    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(lambda: 1))
+    pool = AcpConnectionPool()
+    loop = asyncio.get_running_loop()
+    client = _SlowResidentClient()
+    connection = _Connection(
+        client,  # type: ignore[arg-type]
+        _SessionRouter("cap-agent"),
+        _SessionElicitors("cap-agent"),
+        initialize={
+            "agentCapabilities": {
+                "loadSession": True,
+                "_meta": {"raven.residentWork": True},
+            }
+        },
+    )
+    pool._connections["cap-agent"] = {("{}", "/workspace", "loop"): connection}
+
+    evicting = asyncio.create_task(pool._evict_for_launch("cap-agent", loop, 1))
+    try:
+        await asyncio.wait_for(client.asked.wait(), timeout=1)
+
+        lock = connection.session_lock("s1")
+        async with lock:
+            client.answer.set()
+            with pytest.raises(AcpPoolFullError):
+                await evicting
+
+        assert connection.alive, "the slot cap closed a turn that started while resident work was asked for"
+        assert pool.connections("cap-agent") == [connection]
+    finally:
+        client.answer.set()
+        if not evicting.done():
+            evicting.cancel()
+            await asyncio.gather(evicting, return_exceptions=True)
         await pool.close_all()
 
 
