@@ -190,19 +190,27 @@ rows; the store does.
 
 ### 7.3 Migration
 
-- A writer (`save_board` or a targeted verb) that finds no SQLite file and a legacy
-  `task_board.json` imports it in one transaction and sets `schema_version=1`; the import
-  leaves `change_seq` at 0, because it is not a write any client saw -- the first real write
-  bumps it to 1. The JSON file is left untouched as the pre-migration snapshot.
-- A reader that finds no SQLite file reads the JSON, as today. Readers never import.
-- An unreadable JSON is handled as today: set aside under `.unreadable-<ms>`, start empty.
+- A writer (`save_board` or a targeted verb) that finds no schema creates it and, when a
+  legacy `task_board.json` is there, imports it -- all in one `BEGIN IMMEDIATE`
+  transaction. The import leaves `change_seq` at 0, because it is not a write any client
+  saw; the first real write bumps it to 1. The JSON file is left untouched as the
+  pre-migration snapshot. A reader that races the import sees no schema and falls back to
+  the JSON, so it never adopts an empty board at seq 0.
+- A reader with no SQLite schema reads the JSON, as today. Readers never import.
+- A JSON file that does not parse is set aside under `.unreadable-<ms>` and the import
+  starts from an empty board, as today. A JSON file that cannot be opened at all is left
+  where it is and the first write is refused: importing an empty board over it would
+  shadow it for every later read, so the next write retries instead.
 - `load_board` prefers SQLite when both exist.
 
 ### 7.4 Concurrency and durability
 
 - One writer per session remains the service's `asyncio.Lock`. SQLite adds cross-process
   safety for the CLI (fork, delete) and the undo fallback: `BEGIN IMMEDIATE` plus
-  `busy_timeout`.
+  `busy_timeout`. Schema creation and the legacy import share one transaction, so two
+  first writers serialize instead of colliding on a table or on `grp.id`; the WAL switch
+  itself is retried briefly, since it can report SQLITE_BUSY before the busy timeout
+  applies.
 - WAL readers (the page's scan, a reload with no agent loop) see a consistent snapshot
   without blocking the writer.
 - Targeted writes stay on the event loop (measured budget above). Whole-board reads
@@ -381,7 +389,9 @@ Deterministic tests (CI):
   reader verb vs pure function equivalence over randomized boards; `save_board(previous)`
   touches only dirty groups (a canary row in an untouched group keeps its value);
   `change_seq` monotonic; a read never creates the database; reset removes db/wal/shm;
-  copy equals source.
+  copy equals source; two first writers share one schema and import one legacy board; a
+  read during the import answers the legacy board; an unreadable legacy file refuses the
+  first write and is imported on the retry.
 - `tests/test_task_board_overview.py`: a write moves the stamp although the database file's
   mtime does not; a legacy JSON-only session still appears; the header scan equals the
   whole-board read's cards.

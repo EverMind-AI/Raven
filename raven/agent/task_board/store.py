@@ -3,11 +3,14 @@
 The board is rows, so a write touches only the groups it changed, and a reader in
 another process sees a consistent snapshot without blocking that write. A legacy
 ``task_board.json`` is imported on the first write and kept on disk as the
-pre-migration snapshot; a reader with no database reads that JSON instead. A JSON
-file that does not parse reads as an empty board rather than taking the conversation
-down with it, and is set aside first, under a name of its own: the next write would
-otherwise replace the only copy of it. One that cannot be opened at all may have
-nothing wrong with it, and is left where it is.
+pre-migration snapshot; a reader with no database reads that JSON instead. The
+schema and that import commit in one transaction, so a reader sees either the JSON
+or the complete board, never a half-made one, and two first writers wait for each
+other instead of colliding. A JSON file that does not parse reads as an empty board
+rather than taking the conversation down with it, and is set aside first, under a
+name of its own: the next write would otherwise replace the only copy of it. One
+that cannot be opened at all may have nothing wrong with it, so it is left where it
+is and the first write is refused rather than shadowing it with an empty board.
 
 Windows refuses to remove a file another handle holds open, so removing the database
 and its sidecars goes through the files helper's retry; the database itself does not
@@ -43,41 +46,44 @@ LEGACY_BOARD_FILENAME = "task_board.json"
 EMBEDDINGS_FILENAME = "task_board_embeddings.sqlite"
 SCHEMA_VERSION = "1"
 
-_SCHEMA = """
-BEGIN IMMEDIATE;
-CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-CREATE TABLE grp (
+# One statement at a time, so the schema can be created inside the transaction
+# that imports a legacy board; executescript would commit halfway through.
+_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    "CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
+    """CREATE TABLE grp (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL,
   status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-);
-CREATE TABLE step (
+)""",
+    """CREATE TABLE step (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
   group_id TEXT NOT NULL, turn_at TEXT NOT NULL, turn_id TEXT,
   title TEXT NOT NULL, summary TEXT NOT NULL, ord INTEGER NOT NULL
-);
-CREATE TABLE q (
+)""",
+    """CREATE TABLE q (
   step_id TEXT NOT NULL, ord INTEGER NOT NULL, text TEXT NOT NULL,
   PRIMARY KEY (step_id, ord)
-);
-CREATE TABLE link (
+)""",
+    """CREATE TABLE link (
   step_id TEXT NOT NULL, ord INTEGER NOT NULL, kind TEXT NOT NULL,
   id TEXT NOT NULL, summary TEXT NOT NULL, PRIMARY KEY (step_id, ord)
-);
-CREATE TABLE rev (
+)""",
+    """CREATE TABLE rev (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT NOT NULL,
   turn_at TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL,
   questions TEXT NOT NULL
-);
-CREATE TABLE unassigned (
+)""",
+    """CREATE TABLE unassigned (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, handle TEXT NOT NULL UNIQUE,
   summary TEXT NOT NULL, turn_at TEXT NOT NULL, turn_id TEXT
-);
-CREATE INDEX grp_status ON grp (status, updated_at DESC);
-CREATE INDEX step_group ON step (group_id, ord);
-CREATE INDEX link_step ON link (step_id, ord);
-CREATE INDEX rev_group ON rev (group_id, turn_at);
-COMMIT;
-"""
+)""",
+    "CREATE INDEX grp_status ON grp (status, updated_at DESC)",
+    "CREATE INDEX step_group ON step (group_id, ord)",
+    "CREATE INDEX link_step ON link (step_id, ord)",
+    "CREATE INDEX rev_group ON rev (group_id, turn_at)",
+)
+
+_OPEN_ATTEMPTS = 5
+_OPEN_PAUSE_S = 0.02
 
 
 @dataclass(frozen=True)
@@ -314,21 +320,58 @@ def _connect_ro(path: Path) -> sqlite3.Connection:
 def _open_writer(session_dir: Path) -> sqlite3.Connection:
     directory = Path(session_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(directory / BOARD_DB_FILENAME, timeout=5.0, isolation_level=None)
-    connection.row_factory = sqlite3.Row
+    for attempt in range(_OPEN_ATTEMPTS):
+        connection = sqlite3.connect(directory / BOARD_DB_FILENAME, timeout=5.0, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        try:
+            _prepare_writer(connection, directory)
+            return connection
+        except sqlite3.OperationalError as exc:
+            connection.close()
+            # Two first openers race the WAL switch; the loser waits out the
+            # winner's transaction and starts again.
+            if ("locked" not in str(exc).lower() and "busy" not in str(exc).lower()) or attempt == _OPEN_ATTEMPTS - 1:
+                raise
+            time.sleep(_OPEN_PAUSE_S)
+        except BaseException:
+            connection.close()
+            raise
+    raise AssertionError("unreachable")
+
+
+def _prepare_writer(connection: sqlite3.Connection, directory: Path) -> None:
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA synchronous=NORMAL")
+    connection.execute("PRAGMA busy_timeout=5000")
+    if _ready(connection, directory):
+        return
+    # The schema and the legacy import commit together: a reader during them
+    # sees no database (and reads the JSON), never an empty one at seq 0, and a
+    # second opener waits here rather than failing on a table that already exists.
+    connection.execute("BEGIN IMMEDIATE")
     try:
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA synchronous=NORMAL")
-        connection.execute("PRAGMA busy_timeout=5000")
         if not _has_schema(connection):
-            connection.executescript(_SCHEMA)
+            for statement in _SCHEMA_STATEMENTS:
+                connection.execute(statement)
             _set_meta(connection, "schema_version", SCHEMA_VERSION)
             _set_meta(connection, "change_seq", "0")
         _import_legacy_once(connection, directory)
+        connection.commit()
     except BaseException:
-        connection.close()
+        connection.rollback()
         raise
-    return connection
+
+
+def _ready(connection: sqlite3.Connection, directory: Path) -> bool:
+    """Whether the database is already complete: no schema or import to add."""
+    if not _has_schema(connection):
+        return False
+    legacy = Path(directory) / LEGACY_BOARD_FILENAME
+    if not legacy.is_file():
+        return True
+    if connection.execute("SELECT 1 FROM meta WHERE k = 'imported'").fetchone() is not None:
+        return True
+    return connection.execute("SELECT 1 FROM grp LIMIT 1").fetchone() is not None
 
 
 def _has_schema(connection: sqlite3.Connection) -> bool:
@@ -339,6 +382,11 @@ def _has_schema(connection: sqlite3.Connection) -> bool:
 
 
 def _import_legacy_once(connection: sqlite3.Connection, session_dir: Path) -> None:
+    """Import the legacy board inside the caller's write transaction, or refuse.
+
+    A file that cannot be opened is left where it is and the write is refused:
+    importing an empty board over it would shadow it for every later read.
+    """
     legacy = Path(session_dir) / LEGACY_BOARD_FILENAME
     if not legacy.is_file():
         return
@@ -346,15 +394,13 @@ def _import_legacy_once(connection: sqlite3.Connection, session_dir: Path) -> No
         return
     if connection.execute("SELECT 1 FROM grp LIMIT 1").fetchone() is not None:
         return
-    board = _load_legacy(session_dir)
-    connection.execute("BEGIN IMMEDIATE")
-    try:
-        _insert_board(connection, board)
-        _set_meta(connection, "imported", "1")
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
+    board = _read_legacy(session_dir)
+    if board is None:
+        if legacy.is_file():
+            raise OSError(f"legacy task board {legacy} could not be read; the board is left untouched")
+        return
+    _insert_board(connection, board)
+    _set_meta(connection, "imported", "1")
 
 
 def _write_all(connection: sqlite3.Connection, board: Board) -> None:
@@ -671,7 +717,13 @@ def _board_scan(board: Board) -> ScanBoard | None:
     return ScanBoard(tuple(groups), tuple(sorted(dag_runs)))
 
 
-def _load_legacy(session_dir: Path) -> Board:
+def _read_legacy(session_dir: Path) -> Board | None:
+    """The legacy board, or ``None`` when its file is missing or could not be opened.
+
+    A file that does not parse is set aside and answers an empty board; one that
+    cannot be opened at all may have nothing wrong with it, and is left for the
+    caller to decide, so the two do not answer the same.
+    """
     path = Path(session_dir) / LEGACY_BOARD_FILENAME
     try:
         data = json.loads(files.read_text(path))
@@ -679,10 +731,10 @@ def _load_legacy(session_dir: Path) -> Board:
             raise ValueError("not a JSON object")
         return board_from_dict(data)
     except FileNotFoundError:
-        return Board([], [])
+        return None
     except OSError as exc:
-        logger.warning("Task board {} could not be read; starting from an empty board: {}", path, exc)
-        return Board([], [])
+        logger.warning("Task board {} could not be read: {}", path, exc)
+        return None
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         aside = path.with_name(f"{path.name}.unreadable-{int(time.time() * 1000)}")
         try:
@@ -694,6 +746,10 @@ def _load_legacy(session_dir: Path) -> Board:
                 "Task board {} is unreadable ({}); set aside as {}, starting from an empty board", path, exc, aside.name
             )
         return Board([], [])
+
+
+def _load_legacy(session_dir: Path) -> Board:
+    return _read_legacy(session_dir) or Board([], [])
 
 
 def _clear_vectors(path: Path) -> None:
