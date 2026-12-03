@@ -481,12 +481,13 @@ _Avoid_: "pop" and "panel" for this.
 **More group**:
 The rail's last row (`#navMoreBtn`, `src/chrome/MoreFly.tsx`) and the popover it
 opens (`#chrome-navfly`): what the strip does not show waits behind one row
-rather than taking a row of the column of its own. The row is an action rather
-than a destination -- the **Imported Session**'s file dialog today -- so the
-group marks nothing: there is no page behind it to light. `src/state/navfly.ts`
-holds whether it stands open. The popover shuts on a pointer outside it and on
-Escape (the **Escape order**), and the imported domain shuts it when the package
-is through.
+rather than taking a row of the column of its own. It holds the knowledge page's
+row and the **Imported Session**'s file dialog. Knowledge is a destination, so
+the page table lights this group's door while that page stands and the row
+inside the popover marks itself; the import is an action and marks nothing.
+`src/state/navfly.ts` holds whether it stands open. The popover shuts on a
+pointer outside it and on Escape (the **Escape order**), the knowledge row shuts
+it on the choice, and the imported domain shuts it when the package is through.
 _Avoid_: "fold" or "expander" for this -- it is a popover, not a fold.
 
 **Kind**:

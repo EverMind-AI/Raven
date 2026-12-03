@@ -26,6 +26,7 @@ const src = (rel) => readFileSync(new URL(`../../src/${rel}`, import.meta.url), 
 const pages = src('state/pages.ts')
 const rail = src('features/rail/store.ts')
 const strip = src('chrome/Rail.tsx')
+const flyout = src('chrome/MoreFly.tsx')
 
 /** The buttons the one table declares, the draft row's included. */
 function declared() {
@@ -41,8 +42,9 @@ describe('the rail nav registry', () => {
   it('declares every button once, in the page table', () => {
     const buttons = declared()
     /* The five the page has: the draft row, the one row both connection
-       pages light (state/hub.ts), skills & tools, knowledge, and the task board. */
-    expect([...buttons].sort()).toEqual(['agentsBtn', 'boardsBtn', 'knowledgeBtn', 'newBtn', 'skillsToolsBtn'])
+       pages light (state/hub.ts), skills & tools, the task board, and the More
+       group's door, which the knowledge page lights. */
+    expect([...buttons].sort()).toEqual(['agentsBtn', 'boardsBtn', 'navMoreBtn', 'newBtn', 'skillsToolsBtn'])
   })
 
   it('has the mark walk that table rather than a list of its own', () => {
@@ -53,10 +55,16 @@ describe('the rail nav registry', () => {
     expect(rail.match(/\['newBtn'[^\]]*\]/g)).toBe(null)
   })
 
-  it('renders a nav row for every button but the draft', () => {
-    const rows = [...strip.matchAll(/^\s+button: '(\w+)',$/gm)].map((m) => m[1])
+  it('renders a row for every button but the draft, in the strip or the flyout', () => {
+    /* The strip declares its page rows in NAV_ROWS; the More group draws its
+       own rows, and a page can light the door there instead of a row of the
+       column (the knowledge page names navMoreBtn). */
+    const rows = new Set([
+      ...[...strip.matchAll(/^\s+button: '(\w+)',$/gm)].map((m) => m[1]),
+      ...[...flyout.matchAll(/^\s+id="(\w+)"$/gm)].map((m) => m[1]),
+    ])
     const own = [...declared()].filter((button) => button !== 'newBtn')
-    expect(rows.sort()).toEqual(own.sort())
+    for (const button of own) expect(rows.has(button), button).toBe(true)
     /* The draft row is the strip's own markup, because it opens no page: it
        starts a conversation. */
     expect(strip).toContain('id="newBtn"')

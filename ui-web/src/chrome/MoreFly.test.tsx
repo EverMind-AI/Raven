@@ -3,16 +3,18 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as imported from '../features/imported/store'
+import * as knowledge from '../features/knowledge/store'
 import * as navfly from '../state/navfly'
 import { MoreFly } from './MoreFly'
 
 /* The More group of the rail: the row that opens it, and the panel it opens.
  *
- * What the group holds is the import row, and what the import domain does with
- * a picked file is that domain's own case. What is here is the group's own
- * behaviour: how it opens, how it is shut, and what it does while a package is
- * on its way -- the row that names the file is inside the panel, so the panel
- * has to stay open for as long as the name is there.
+ * What the group holds is the knowledge row and the import row, and what each
+ * of those does with the click is that domain's own case. What is here is the
+ * group's own behaviour: how it opens, how it is shut by a destination, and
+ * what it does while a package is on its way -- the row that names the file is
+ * inside the panel, so the panel has to stay open for as long as the name is
+ * there.
  */
 
 beforeEach(() => {
@@ -29,12 +31,27 @@ const more = (): HTMLButtonElement => document.getElementById('navMoreBtn') as H
 const panel = (): HTMLElement => document.getElementById('chrome-navfly') as HTMLElement
 
 describe('the More group', () => {
-  it('is shut when the page is served, with the import row inside the panel', () => {
+  it('is shut when the page is served, with the knowledge and import rows inside the panel', () => {
     render(<MoreFly />)
 
     expect(panel().getAttribute('data-open')).toBe('false')
     expect(more().getAttribute('aria-expanded')).toBe('false')
+    expect(panel().querySelector('#knowledgeBtn')?.textContent).toBe('Knowledge')
     expect(panel().querySelector('#importedBtn')?.textContent).toBe('Import session')
+  })
+
+  it('opens Knowledge from its row there, and shuts on the choice', () => {
+    const open = vi.spyOn(knowledge, 'open').mockImplementation(() => {})
+    render(<MoreFly />)
+    act(() => more().click())
+
+    act(() => {
+      ;(document.getElementById('knowledgeBtn') as HTMLButtonElement).click()
+    })
+
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(navfly.isOpen()).toBe(false)
+    open.mockRestore()
   })
 
   it('opens from its own row and shuts when that row is pressed again', () => {

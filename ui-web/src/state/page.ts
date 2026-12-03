@@ -38,7 +38,9 @@ export function onNavButton(page: PageId, pick: () => string): void {
 }
 
 /** The pages, and the button each lights up -- what markNew asks of the page
- *  registry. The More rows are not in here: the nav flyout marks its own.
+ *  registry. The More group's door is a rail button like any other, so the
+ *  knowledge page names it here; the row inside its popover marks itself
+ *  (chrome/MoreFly.tsx).
  *
  *  Which button comes from the table (state/pages.ts); which of two comes from
  *  whoever registered the answer above. */

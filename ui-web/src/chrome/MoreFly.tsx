@@ -1,38 +1,45 @@
 /* The More group of the rail: the row that opens it, and the popover it opens.
  *
  * The strip keeps its length. What is behind the group is not a place the
- * reader goes to every day -- it is an action, once in a while -- so it waits
- * behind one row instead of taking a row of the column of its own.
+ * reader goes to every day -- knowledge, and an action once in a while -- so it
+ * waits behind one row instead of taking a row of the column of its own.
  *
  * The popover opens beside the column rather than under the row: the group is
- * not part of the list the strip is, and a second list under one row reads as
- * a fold rather than as a group with a door.
+ * not part of the list the strip is, and a second list under one row reads as a
+ * fold rather than as a group with a door.
  *
- * The row inside the popover is a .navi row, the same shape as the strip's own:
- * same glyph slot, same label, same lift. One row shape for the whole column.
+ * Every row inside the popover is a .navi row, the same shape as the strip's
+ * own: same glyph slot, same label, same lift. One row shape for the whole
+ * column.
  *
- * Importing a conversation is not a page the reader goes to, so it is an
- * action rather than a destination, and the group marks nothing: there is no
- * page behind it to light.
+ * Knowledge is a destination, so its row is marked while its page stands
+ * (state/pages.ts lights this group's door) and choosing it shuts the popover
+ * and folds the rail under the fold, the way a strip row does. Importing a
+ * conversation is an action rather than a destination, so its row marks nothing
+ * and leaves the popover standing.
  *
  * While a package is on its way the row names the file, and the group stands
  * open for as long as it does -- that name is the only place the reader can
- * see it, and the group cannot be folded away from under it.
+ * see it, and the popover cannot be folded away from under it.
  */
 
 import { FileImportIcon, Layers01Icon } from '@hugeicons/core-free-icons'
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
-import { Icon } from '../components/Icon'
+import { CubeGlyph, Icon } from '../components/Icon'
 import * as imported from '../features/imported/store'
+import { open as openKnowledge } from '../features/knowledge/store'
 import { t } from '../i18n/t'
 import * as lang from '../state/lang'
 import * as navfly from '../state/navfly'
+import * as page from '../state/page'
+import * as rail from '../state/rail'
 
 import type { JSX } from 'react'
 
 export function MoreFly(): JSX.Element {
   const s = useSyncExternalStore(navfly.subscribe, navfly.get)
+  const at = useSyncExternalStore(page.subscribe, page.get)
   useSyncExternalStore(lang.subscribe, lang.get)
   const { busy } = useSyncExternalStore(imported.subscribe, imported.get)
   /* A package on its way keeps the group open whatever the reader did with
@@ -59,6 +66,13 @@ export function MoreFly(): JSX.Element {
     if (busy !== null) return
     navfly.toggle()
   }
+  /* A destination leaves: the popover shuts on the choice and, under the fold,
+     the rail folds with it, the way a strip row's pick does. */
+  const goKnowledge = (): void => {
+    openKnowledge()
+    navfly.close()
+    if (!rail.stands()) rail.set(false)
+  }
   return (
     <span className="chrome-navfly-anch">
       <button
@@ -81,6 +95,15 @@ export function MoreFly(): JSX.Element {
         role="dialog"
         aria-label={t('gui.nav.more')}
       >
+        <button
+          className="navi"
+          id="knowledgeBtn"
+          aria-current={at === 'knowledgePage' ? 'true' : undefined}
+          onClick={goKnowledge}
+        >
+          <CubeGlyph />
+          <span>{t('gui.nav.knowledge')}</span>
+        </button>
         <button
           className="navi"
           id="importedBtn"

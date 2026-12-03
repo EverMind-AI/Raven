@@ -40,9 +40,8 @@
 import { KanbanIcon, LayoutAlignLeftIcon, PlusSignIcon, Search01Icon, Settings02Icon, Wrench01Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useSyncExternalStore } from 'react'
 
-import { AgentsGlyph, CubeGlyph, Icon } from '../components/Icon'
+import { AgentsGlyph, Icon } from '../components/Icon'
 import { RavenMark } from '../components/RavenMark'
-import { open as openKnowledge } from '../features/knowledge/store'
 import { open as openSettings } from '../features/settings/store'
 import { open as openSkillsTools } from '../features/skillsTools/store'
 import * as boards from '../features/tasks/boards'
@@ -102,10 +101,12 @@ function RailTop(): JSX.Element {
 
    Three destinations, not six. Schedules and memory are set up once and then
    left alone, so they are sections of the settings dialog, which the foot
-   opens; a playbook is not a place a reader goes at all. What is left are the
-   three you go TO: what Raven connects to, agents and channels, one row that
-   goes back to whichever of the two the reader was last on; knowledge; and
-   the task board, whose row carries how many Task Groups wait on the owner. */
+   opens; a playbook is not a place a reader goes at all. What is left in the
+   strip are the three you go TO: what Raven connects to, agents and channels,
+   one row that goes back to whichever of the two the reader was last on;
+   skills and tools; and the task board, whose row carries how many Task Groups
+   wait on the owner. Knowledge is a destination too, but one a reader goes to
+   less often: its row waits behind the More group (chrome/MoreFly.tsx). */
 const NAV_ROWS: ReadonlyArray<{
   readonly button: NavButton
   readonly key: string
@@ -124,12 +125,6 @@ const NAV_ROWS: ReadonlyArray<{
     key: 'gui.nav.skills_tools',
     open: () => void openSkillsTools(),
     icon: <Icon icon={Wrench01Icon} />,
-  },
-  {
-    button: 'knowledgeBtn',
-    key: 'gui.nav.knowledge',
-    open: () => openKnowledge(),
-    icon: <CubeGlyph />,
   },
   {
     button: 'boardsBtn',

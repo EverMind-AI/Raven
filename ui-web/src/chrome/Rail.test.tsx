@@ -123,10 +123,10 @@ describe('the rail', () => {
     const pick = vi.spyOn(imported, 'pick').mockImplementation(() => {})
     render()
     const nav = document.querySelector('nav.rail-nav') as HTMLElement
-    /* The group's row is the strip's last, and the import row is inside the
-       panel that row opens rather than in the strip itself. */
+    /* The group's row is the strip's last, and the knowledge and import rows
+       are inside the panel that row opens rather than in the strip itself. */
     expect(Array.from(nav.children).map((b) => b.id || b.className)).toEqual([
-      'newBtn', 'agentsBtn', 'skillsToolsBtn', 'knowledgeBtn', 'boardsBtn', 'chrome-navfly-anch',
+      'newBtn', 'agentsBtn', 'skillsToolsBtn', 'boardsBtn', 'chrome-navfly-anch',
     ])
     const button = el('importedBtn') as HTMLButtonElement
     const idle = button.textContent
@@ -217,6 +217,7 @@ describe('the rail on a window under the fold', () => {
   afterEach(() => {
     window.matchMedia = real
     railState.set(true)
+    page.show(null)
   })
 
   /* The rail lies over the page there (styles/page.css), so a press that goes
@@ -234,6 +235,22 @@ describe('the rail on a window under the fold', () => {
     await click('meBtn')
     expect(opened.list).toEqual(['hub', 'settings'])
     expect(railState.get()).toBe(false)
+  })
+
+  /* The More panel is anchored to the rail rather than part of its row list,
+     so its page row is not covered by the fold above: choosing Knowledge is a
+     destination, and leaves the way a strip row does -- popover shut, rail
+     folded. */
+  it('folds when a destination in the More panel is chosen', async () => {
+    render()
+    railState.set(true)
+    await click('navMoreBtn')
+    expect(el('chrome-navfly').dataset.open).toBe('true')
+    await click('knowledgeBtn')
+    expect(page.get()).toBe('knowledgePage')
+    expect(el('chrome-navfly').dataset.open).toBe('false')
+    expect(railState.get()).toBe(false)
+    expect(el('railShow').hidden).toBe(false)
   })
 
   /* The session rows are the rail island's, rendered into #list by a root of
@@ -361,12 +378,13 @@ describe('the task board button', () => {
     resetSources()
   })
 
-  it('sits after Knowledge and before the More group', () => {
+  it('sits after Skills & Tools and before the More group', () => {
     render()
     const ids = Array.from(rail().querySelectorAll('nav button')).map((b) => b.id)
-    expect(ids.indexOf('boardsBtn')).toBe(ids.indexOf('knowledgeBtn') + 1)
+    expect(ids.indexOf('boardsBtn')).toBe(ids.indexOf('skillsToolsBtn') + 1)
     expect(ids.indexOf('navMoreBtn')).toBe(ids.indexOf('boardsBtn') + 1)
-    expect(ids.indexOf('importedBtn')).toBe(ids.indexOf('navMoreBtn') + 1)
+    expect(ids.indexOf('knowledgeBtn')).toBe(ids.indexOf('navMoreBtn') + 1)
+    expect(ids.indexOf('importedBtn')).toBe(ids.indexOf('knowledgeBtn') + 1)
   })
 
   it('asks for the count once the rail mounts, before the page is ever opened', async () => {
