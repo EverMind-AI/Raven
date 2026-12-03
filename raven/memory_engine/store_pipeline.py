@@ -46,6 +46,22 @@ _LEFTOVER_COLLECT_S: float = 1.0
 BACKOFF_S: tuple[float, ...] = (2.0, 5.0, 15.0, 30.0)
 
 
+class _RecordBudgetExhaustedError(Exception):
+    """The record's shared wall-clock budget was already spent by its start.
+
+    A class of its own so the handler can tell a deadline *this* module owns
+    from one a backend raised for its own per-call limit. Both arrive as
+    ``TimeoutError`` otherwise, and the second -- a third-party backend's own
+    timeout, with a traceback worth reading -- was reported as the first with
+    that traceback dropped.
+    """
+
+
+def _budget_reason() -> str:
+    """The one wording for "the record's own 360s was spent"."""
+    return f"backend.store exceeded the {RECORD_TIMEOUT_S:g}s record budget"
+
+
 class _Record(NamedTuple):
     """One queued turn plus the trace context it was enqueued under.
 
@@ -254,11 +270,16 @@ class StorePipeline:
                 for attempt, delay in enumerate((*BACKOFF_S, None)):
                     landed = False
                     reason = "the backend reported the write did not land"
+                    # ``asyncio.timeout`` surfaces our own deadline as the same
+                    # TimeoutError a backend raises for its own per-call limit,
+                    # so the handler asks the timer which clock fired rather
+                    # than trusting the exception type.
+                    budget: asyncio.Timeout | None = None
                     try:
                         remaining = record_deadline - asyncio.get_running_loop().time()
                         if remaining <= 0:
-                            raise TimeoutError
-                        async with asyncio.timeout(remaining):
+                            raise _RecordBudgetExhaustedError
+                        async with asyncio.timeout(remaining) as budget:
                             # The slot covers the request only. Holding it across
                             # a backoff would let one wedged session starve every
                             # other one out of the global budget.
@@ -268,7 +289,7 @@ class StorePipeline:
                                     try:
                                         remaining = record_deadline - asyncio.get_running_loop().time()
                                         if remaining <= 0:
-                                            raise TimeoutError
+                                            raise _RecordBudgetExhaustedError
                                         landed = await self._store_once(
                                             session_key,
                                             record.messages,
@@ -278,8 +299,28 @@ class StorePipeline:
                                         )
                                     finally:
                                         self._in_flight.discard(session_key)
+                    except _RecordBudgetExhaustedError:
+                        reason = _budget_reason()
                     except TimeoutError:
-                        reason = f"backend.store exceeded the {RECORD_TIMEOUT_S:g}s record budget"
+                        if budget is not None and budget.expired():
+                            # The record's own deadline, not the backend's: the
+                            # call was still outstanding when the 360s ran out.
+                            reason = _budget_reason()
+                        else:
+                            # The backend gave up on its own per-call limit.
+                            # That is a failure of its own with its own
+                            # traceback, and calling it the record budget hid
+                            # both.
+                            reason = (
+                                "the backend timed out on its own call limit before the "
+                                f"{RECORD_TIMEOUT_S:g}s record budget was spent"
+                            )
+                            logger.exception(
+                                "backend.store raised TimeoutError on its own limit for session "
+                                "{}; turn data preserved in session log, plugin-side indexing will "
+                                "be retried",
+                                session_key,
+                            )
                     except Exception as e:  # noqa: BLE001 - the turn must survive a failed index
                         reason = str(e)
                         logger.exception(

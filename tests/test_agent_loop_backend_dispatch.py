@@ -389,6 +389,84 @@ class TestTheTurnNeverWaitsOnIndexing:
         assert b.timeouts == sorted(b.timeouts, reverse=True)
         assert b.timeouts[-1] < b.timeouts[0]
 
+    async def test_a_backends_own_timeout_is_not_reported_as_the_record_budget(self, monkeypatch) -> None:
+        """A backend's own TimeoutError is its failure, not this loop's clock.
+
+        ``except TimeoutError`` sat above ``except Exception``, so a backend
+        that gave up on its own per-call limit was reported to the user as the
+        record's 360s budget and its traceback was never logged: the reader was
+        told the host's deadline ran out when the backend's did, and the only
+        evidence of what actually failed was dropped.
+        """
+        from raven.memory_engine import store_pipeline
+
+        monkeypatch.setattr(store_pipeline, "BACKOFF_S", (0.01,))
+
+        class _OwnTimeout:
+            async def store(self, session_id, messages, **kw):
+                raise TimeoutError("everos: read timed out after 30s")
+
+        class _Recorder:
+            def __init__(self) -> None:
+                self.exceptions: list[str] = []
+                self.warnings: list[str] = []
+
+            def exception(self, msg: str, *args: Any) -> None:
+                self.exceptions.append(msg.format(*args))
+
+            def warning(self, msg: str, *args: Any) -> None:
+                self.warnings.append(msg.format(*args))
+
+        log = _Recorder()
+        monkeypatch.setattr(store_pipeline, "logger", log)
+        reasons: list[str] = []
+        pipe = store_pipeline.StorePipeline(lambda: _OwnTimeout(), on_ok=lambda: None, on_failure=reasons.append)
+        pipe.enqueue("s", [{"role": "user", "content": "x"}])
+        await pipe._workers["s"]
+
+        assert len(reasons) == 1, "one record is one health signal"
+        reason = reasons[0]
+        assert "own call limit" in reason
+        assert "exceeded the 360s record budget" not in reason, "the host's budget was not spent"
+        # ``logger.exception`` is what carries the traceback; the branch that
+        # claimed the budget never reached it.
+        assert [m for m in log.exceptions if "raised TimeoutError on its own limit" in m]
+
+    async def test_the_records_own_deadline_is_still_reported_as_the_budget(self, monkeypatch) -> None:
+        """The other half of the split, so the fix cannot pass by simply
+        relabelling every timeout: when *our* deadline cancels the call, the
+        record budget is the true account and no backend traceback exists."""
+        import asyncio
+
+        from raven.memory_engine import store_pipeline
+
+        monkeypatch.setattr(store_pipeline, "RECORD_TIMEOUT_S", 0.15)
+        monkeypatch.setattr(store_pipeline, "BACKOFF_S", (0.01,))
+
+        class _Stalls:
+            async def store(self, session_id, messages, **kw):
+                await asyncio.sleep(10)
+
+        class _Recorder:
+            def __init__(self) -> None:
+                self.exceptions: list[str] = []
+
+            def exception(self, msg: str, *args: Any) -> None:
+                self.exceptions.append(msg.format(*args))
+
+            def warning(self, msg: str, *args: Any) -> None:
+                pass
+
+        log = _Recorder()
+        monkeypatch.setattr(store_pipeline, "logger", log)
+        reasons: list[str] = []
+        pipe = store_pipeline.StorePipeline(lambda: _Stalls(), on_ok=lambda: None, on_failure=reasons.append)
+        pipe.enqueue("s", [{"role": "user", "content": "x"}])
+        await asyncio.wait_for(pipe._workers["s"], timeout=5.0)
+
+        assert reasons == ["backend.store exceeded the 0.15s record budget"]
+        assert log.exceptions == []
+
     async def test_a_backend_that_reports_nothing_is_not_retried(self, tmp_path: Path) -> None:
         """Only an explicit ``False`` means the write failed. A backend that
         returns ``None`` never claimed failure, so retrying it would invent one."""
