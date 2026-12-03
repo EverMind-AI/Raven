@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import functools
+import re
 from asyncio import constants, runners
 from typing import Any, Coroutine, TypeVar
 
@@ -42,8 +43,30 @@ _FINAL_SWEEP_S = 2.0
 _EXECUTOR_JOIN_S = 2.0
 
 _DESTROYED_PENDING = "Task was destroyed but it is pending!"
-_PROACTOR_CONN_LOST = "_ProactorBasePipeTransport._call_connection_lost"
+_PROACTOR_CONN_LOST_QUALNAME = "_ProactorBasePipeTransport._call_connection_lost"
+_CALLBACK_QUALNAME_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_.]*)\(")
 _WINERROR_CONNRESET = 10054
+
+
+def _callback_qualname(context: dict[str, Any]) -> str | None:
+    """The qualified name of the callback an asyncio error context came from.
+
+    A live ``Handle`` carries the callback object itself, so its ``__qualname__``
+    is authoritative; the rendered message and the handle's ``repr`` are the
+    fallbacks for a context that carries neither.
+    """
+    handle = context.get("handle")
+    callback = getattr(handle, "_callback", None)
+    qualname = getattr(callback, "__qualname__", None)
+    if isinstance(qualname, str):
+        return qualname
+    for source in (context.get("message"), None if handle is None else repr(handle)):
+        if not isinstance(source, str):
+            continue
+        match = _CALLBACK_QUALNAME_RE.search(source)
+        if match is not None:
+            return match.group(1)
+    return None
 
 
 def is_benign_proactor_reset(context: dict[str, Any]) -> bool:
@@ -52,36 +75,21 @@ def is_benign_proactor_reset(context: dict[str, Any]) -> bool:
     On Windows, CPython's ``ProactorEventLoop`` calls ``self._sock.shutdown(SHUT_RDWR)``
     inside ``_ProactorBasePipeTransport._call_connection_lost`` after a peer has
     already reset the connection, raising ``ConnectionResetError(WinError 10054)``.
-    Match strictly on both exception type/code and callback marker so genuine
-    ``ConnectionResetError`` exceptions from application tasks/callbacks are never
-    swallowed.
+    Match strictly on the exception type and code, and on the qualified name of
+    the callback that raised it, so genuine ``ConnectionResetError`` exceptions
+    from application tasks and callbacks are never swallowed.
     """
     exc = context.get("exception")
     if not isinstance(exc, ConnectionResetError):
         return False
-    if (
-        getattr(exc, "winerror", None) != _WINERROR_CONNRESET
-        and getattr(exc, "errno", None) != errno.ECONNRESET
-    ):
+    if getattr(exc, "winerror", None) != _WINERROR_CONNRESET and getattr(exc, "errno", None) != errno.ECONNRESET:
         return False
-    message = context.get("message")
-    if isinstance(message, str) and _PROACTOR_CONN_LOST in message:
-        return True
-    handle = context.get("handle")
-    return handle is not None and _PROACTOR_CONN_LOST in repr(handle)
+    return _callback_qualname(context) == _PROACTOR_CONN_LOST_QUALNAME
 
 
-def _runtime_exception_handler(
-    loop: asyncio.AbstractEventLoop,
-    context: dict[str, Any],
-    *,
-    previous: Any = None,
-) -> None:
+def _runtime_exception_handler(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
     if is_benign_proactor_reset(context):
         logger.debug("asyncio: ignoring benign Proactor connection reset: {}", context.get("message", ""))
-        return
-    if previous is not None:
-        previous(loop, context)
         return
     loop.default_exception_handler(context)
 
@@ -102,8 +110,10 @@ def run(
     runner = asyncio.Runner()
     try:
         loop = runner.get_loop()
-        previous = loop.get_exception_handler()
-        loop.set_exception_handler(functools.partial(_runtime_exception_handler, previous=previous))
+        # The runner's loop is created with no exception handler of its own, so
+        # there is nothing to chain to: whatever this filter does not claim goes
+        # to the stdlib default handler.
+        loop.set_exception_handler(_runtime_exception_handler)
         return runner.run(coro)
     finally:
         _close_bounded(runner, sweep_timeout, executor_timeout)
