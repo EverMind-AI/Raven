@@ -62,7 +62,7 @@ from raven.acp_client.client import is_draining
 from raven.acp_client.elicitor import Elicitor
 from raven.acp_client.leftovers import process_identity
 from raven.acp_client.permissions import PERMISSION_METHOD
-from raven.acp_client.pool import get_pool, set_session_state_empty, set_session_state_forget
+from raven.acp_client.pool import get_pool, set_session_forget, set_session_state_empty, set_session_state_forget
 from raven.acp_client.protocol import (
     REPORT_NOW_PROMPT_KEY,
     REPORTED_EARLY_KEY,
@@ -1175,6 +1175,24 @@ def _forget_session(client: Any, session_id: str | None) -> None:
             _SESSION_STATE.pop(identity, None)
 
 
+_LIVE_BACKENDS: weakref.WeakSet[Any] = weakref.WeakSet()
+"""Every backend this process still holds, so a session's cost baseline can be
+dropped from wherever it was recorded.
+
+The baselines live on the backend (``_session_spend``), and the pool -- which is
+what learns that an instance was forgotten -- holds no backend. Weak, because a
+backend nobody dispatches through any more takes its table with it; registering
+one must not be what keeps it alive.
+"""
+
+
+def _drop_spend_of_slot(backend: Any, identity: tuple[str, ...]) -> None:
+    """Drop every cost baseline ``backend`` holds for one pool slot."""
+    spend = backend._session_spend
+    for key in [key for key in spend if key[0] == identity]:
+        spend.pop(key, None)
+
+
 def forget_session_state(identity: tuple[str, ...]) -> None:
     """Drop what this host recorded for a pool slot no connection can resume.
 
@@ -1182,8 +1200,36 @@ def forget_session_state(identity: tuple[str, ...]) -> None:
     process it owned is gone with it, and a later loop holds its own slot and
     its own session numbers. Kept separate from ``_forget_session`` because it
     drops the slot itself, not one session in it.
+
+    The cost baselines go with the records: they are keyed by the same slot, and
+    every backend this process still holds has one entry per session the slot
+    ever reported. A gone loop's baseline can never be read again -- the cost of
+    a turn is booked against the connection that took it -- so holding it only
+    grows the table for the life of the process.
     """
     _SESSION_STATE.pop(identity, None)
+    for backend in list(_LIVE_BACKENDS):
+        _drop_spend_of_slot(backend, identity)
+
+
+def forget_session_on(client: Any, session_id: str) -> None:
+    """Drop the records of one session whose instance was forgotten.
+
+    Registered with the pool, which reaches it through ``delete_session``: the
+    registry row is gone by then, so no route can resume the session and no turn
+    will read what was recorded for it. Both the mode/model record and the cost
+    baseline are keyed by the pool slot, so they are dropped for exactly this
+    session in exactly this slot -- another workspace's ``s1`` is untouched.
+    """
+    _forget_session(client, session_id)
+    identity = getattr(client, "session_identity", None)
+    if identity is None:
+        # An unpooled client's baseline is keyed by the session id alone, shared
+        # with every other unpooled client this backend served: dropping it
+        # would move another caller's next turn onto the wrong baseline.
+        return
+    for backend in list(_LIVE_BACKENDS):
+        backend._session_spend.pop((identity, session_id), None)
 
 
 def _session_state_empty(identity: tuple[str, ...]) -> bool:
@@ -1194,6 +1240,7 @@ def _session_state_empty(identity: tuple[str, ...]) -> bool:
 # function-local import), so it takes this function instead.
 set_session_state_forget(forget_session_state)
 set_session_state_empty(_session_state_empty)
+set_session_forget(forget_session_on)
 
 
 def _fallback_scope(agent: str, session_key: str, handle: str) -> str:
@@ -1950,6 +1997,9 @@ class AcpAgentBackend:
         # process, so two workspaces' connections can both report ``s1`` and a
         # baseline shared between them would book the wrong delta.
         self._session_spend: dict[tuple[tuple[str, ...] | None, str], float] = {}
+        # So the pool can drop a baseline for a session it learns was forgotten,
+        # without the pool importing this module back.
+        _LIVE_BACKENDS.add(self)
         self._registry = registry or get_registry()
         # Which pool this backend's turns are served from. Almost always the
         # process-wide one, and held unresolved until it is used so that

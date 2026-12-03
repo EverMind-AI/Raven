@@ -6950,14 +6950,20 @@ async def test_instance_forget_deletes_the_agents_session(tmp_path: Path, monkey
     """
     from raven.rpc.methods import instances as instances_rpc
 
-    registry = InstanceRegistry(path=tmp_path / "instances.json")
-    await registry.commit("s", "forgetter", "work", "stub-session-1", kind="acp")
-    monkeypatch.setattr(instances_rpc, "get_registry", lambda: registry)
-
     cfg = stub_config("forgetter")
     connection = await get_pool().acquire(
         name="forgetter", command=cfg.command, env=dict(cfg.env), ready_timeout_s=15.0
     )
+    # A delete is routed by the raven session that opened the id, so the agent
+    # has to be holding the session the row names: a row for an id no live
+    # connection was ever given is refused rather than guessed at.
+    opened = await connection.client.request("session/new", {"cwd": str(tmp_path), "mcpServers": []}, timeout=15.0)
+    connection.router.reserve(opened["sessionId"], "s")
+
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s", "forgetter", "work", opened["sessionId"], kind="acp")
+    monkeypatch.setattr(instances_rpc, "get_registry", lambda: registry)
+
     result = await instances_rpc.instances_forget({"session_key": "s", "agent": "forgetter", "handle": "work"})
     assert result == {"removed": True}
     assert "session/delete for stub-session-1" in connection.client.stderr_tail()
@@ -6985,12 +6991,15 @@ async def test_forget_skips_session_delete_when_the_agent_does_not_advertise_it(
     """
     from raven.rpc.methods import instances as instances_rpc
 
-    registry = InstanceRegistry(path=tmp_path / "instances.json")
-    await registry.commit("s", "gated", "work", "stub-session-1", kind="acp")
-    monkeypatch.setattr(instances_rpc, "get_registry", lambda: registry)
-
     cfg = stub_config("gated", mode="no_session_delete")
     connection = await get_pool().acquire(name="gated", command=cfg.command, env=dict(cfg.env), ready_timeout_s=15.0)
+    opened = await connection.client.request("session/new", {"cwd": str(tmp_path), "mcpServers": []}, timeout=15.0)
+    connection.router.reserve(opened["sessionId"], "s")
+
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s", "gated", "work", opened["sessionId"], kind="acp")
+    monkeypatch.setattr(instances_rpc, "get_registry", lambda: registry)
+
     with _loguru_capture() as captured:
         result = await instances_rpc.instances_forget({"session_key": "s", "agent": "gated", "handle": "work"})
     assert result == {"removed": True}
@@ -7009,16 +7018,90 @@ async def test_forget_logs_when_an_advertised_session_delete_fails(
     """
     from raven.rpc.methods import instances as instances_rpc
 
-    registry = InstanceRegistry(path=tmp_path / "instances.json")
-    await registry.commit("s", "failing", "work", "stub-session-1", kind="acp")
-    monkeypatch.setattr(instances_rpc, "get_registry", lambda: registry)
-
     cfg = stub_config("failing", mode="delete_fails")
     connection = await get_pool().acquire(name="failing", command=cfg.command, env=dict(cfg.env), ready_timeout_s=15.0)
+    opened = await connection.client.request("session/new", {"cwd": str(tmp_path), "mcpServers": []}, timeout=15.0)
+    connection.router.reserve(opened["sessionId"], "s")
+
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s", "failing", "work", opened["sessionId"], kind="acp")
+    monkeypatch.setattr(instances_rpc, "get_registry", lambda: registry)
+
     with _loguru_capture(level="WARNING") as captured:
         result = await instances_rpc.instances_forget({"session_key": "s", "agent": "failing", "handle": "work"})
     assert result == {"removed": True}
     assert any("session/delete" in message and "failed" in message for message in captured)
+
+
+async def test_forgetting_instances_releases_the_slot_bookkeeping_they_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forgetting every instance of a workspace must leave its slot empty.
+
+    ``instances_forget`` is the production path, and it only dropped the
+    registry row and asked the agent to delete the session. What the host itself
+    had recorded for that session -- its mode/model record and its cost baseline
+    -- stayed, and the slot's record is exactly what ``close_idle`` checks before
+    dropping a slot from ``_loop_slots``: the records outlive an idle close on
+    purpose, so a relaunched process can reload them. A forgotten session can
+    never be resumed, so that record only ever grew, one entry per forgotten
+    instance, and the closed slot was held for the life of the process.
+
+    Five workspaces with two sessions each, forgotten through the RPC: the
+    tables the reviewer measured must all be back to zero, and the slots the
+    idle close retires must be gone from ``_loop_slots`` too.
+    """
+    from raven.rpc.methods import instances as instances_rpc
+
+    pool = get_pool()
+    cfg = stub_config("forgetful")
+    # No turn is served here: the backend exists to hold what a turn records,
+    # keyed by the pool slot it was served on, exactly as it would in a run.
+    backend = AcpAgentBackend(name="forgetful", command=cfg.command, cwd=str(tmp_path))
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    monkeypatch.setattr(instances_rpc, "get_registry", lambda: registry)
+
+    connections: list[tuple[str, Any]] = []
+    for index in range(5):
+        workspace = tmp_path / f"ws_{index}"
+        workspace.mkdir()
+        session_key = f"s{index}"
+        connection = await pool.acquire(
+            name="forgetful",
+            command=cfg.command,
+            env=dict(cfg.env),
+            cwd=str(workspace),
+            ready_timeout_s=15.0,
+        )
+        connections.append((session_key, connection))
+        for slot in range(2):
+            opened = await connection.client.request(
+                "session/new", {"cwd": str(workspace), "mcpServers": []}, timeout=15.0
+            )
+            session_id = opened["sessionId"]
+            # The session belongs to this raven session: that is what routes a
+            # delete between connections whose agents number their ids alike.
+            connection.router.reserve(session_id, session_key)
+            await registry.commit(session_key, "forgetful", f"work-{slot}", session_id, kind="acp")
+            _session_state(connection.client, session_id)
+            backend._session_spend[(connection.client.session_identity, session_id)] = 1.5
+
+    assert len(pool.connections("forgetful")) == 5
+    assert len(_SESSION_STATE) == 5
+    assert len(backend._session_spend) == 10
+
+    for session_key, _connection in connections:
+        for slot in range(2):
+            forgotten = await instances_rpc.instances_forget(
+                {"session_key": session_key, "agent": "forgetful", "handle": f"work-{slot}"}
+            )
+            assert forgotten == {"removed": True}
+
+    assert _SESSION_STATE == {}
+    assert backend._session_spend == {}
+
+    assert len(await pool.close_idle(0)) == 5
+    assert pool._loop_slots == {}, "a slot whose sessions are all forgotten must not outlive them"
 
 
 async def test_a_retracted_request_cancels_the_handler_still_answering_it() -> None:
