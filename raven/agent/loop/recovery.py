@@ -352,8 +352,11 @@ def has_thinking(response: LLMResponse) -> bool:
 
 
 def looped(response: LLMResponse) -> bool:
-    """True when the stream stopped this reply because its thought was repeating itself."""
-    return response.finish_reason == REASONING_LOOP
+    """True when the stream stopped this reply because its thought was repeating itself.
+
+    Usage bookkeeping also hands in response-shaped objects that carry no finish reason.
+    """
+    return getattr(response, "finish_reason", None) == REASONING_LOOP
 
 
 def has_thinking_to_refeed(response: LLMResponse) -> bool:

@@ -1128,3 +1128,14 @@ async def test_a_registry_swap_does_not_bill_one_call_to_both_registries(tmp_pat
 
     assert old_tracker.total.calls == 1, "the serving generation's tracker billed the call"
     assert new_tracker.total.calls == 0, "the candidate's tracker billed nothing"
+
+
+def test_a_snapshot_of_a_response_with_no_usage_and_no_finish_reason_counts_zero() -> None:
+    """Only a reply the loop detector stopped books unknown counts; a bare object is not one."""
+    from types import SimpleNamespace
+
+    from raven.agent.loop.main import AgentLoop
+
+    snap = AgentLoop._build_usage_snapshot(SimpleNamespace(usage=None), "model", "session")
+
+    assert (snap.input_tokens, snap.output_tokens) == (0, 0)
