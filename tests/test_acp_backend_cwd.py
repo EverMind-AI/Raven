@@ -400,16 +400,25 @@ def test_the_fallback_segment_is_one_bounded_directory_name(tmp_path, monkeypatc
     assert len(fallback.name.rsplit("-", 1)[1]) == 16
 
 
-def _lane(root: Path, name: str, *, age_seconds: float, owner: int | None = None) -> Path:
+def _lane(
+    root: Path,
+    name: str,
+    *,
+    age_seconds: float,
+    owner: int | None = None,
+    identity: dict[str, Any] | None = None,
+) -> Path:
     lane = root / name
     lane.mkdir(parents=True)
     (lane / "shadow").mkdir()
     (lane / "shadow" / "HEAD").write_text("ref: refs/heads/lane\n", encoding="utf-8")
-    if owner is not None:
+    if identity is not None:
+        (lane / ".owner").write_text(json.dumps(identity) + "\n", encoding="utf-8")
+    elif owner is not None:
         (lane / ".owner").write_text(f"{owner}\n", encoding="utf-8")
     stamp = time.time() - age_seconds
     os.utime(lane, (stamp, stamp))
-    if owner is not None:
+    if identity is not None or owner is not None:
         os.utime(lane / ".owner", (stamp, stamp))
     return lane
 
@@ -538,6 +547,139 @@ def test_a_lane_its_host_is_still_using_is_never_reclaimed(tmp_path):
     assert active.exists(), "the host named by the lane is alive, so the lane is in use"
     assert (active / "shadow" / "HEAD").exists()
     assert sorted(dropped) == [f"raven-code-{i:03d}" for i in range(40)]
+
+
+def test_a_pid_another_process_was_given_does_not_pin_a_dead_lane(tmp_path):
+    """A lane records who wrote it, not just the number.
+
+    The pid is alive -- it belongs to some unrelated process now -- so the pid
+    probe says the lane is in use and it would be kept for as long as that
+    process lives. The start time recorded with the lane is not the one the
+    number carries, which is what makes it a reuse rather than an owner.
+    """
+    from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
+    from raven.acp_client.leftovers import process_identity
+
+    root = tmp_path / "subagents"
+    root.mkdir()
+    mine = process_identity(os.getpid())
+    assert mine is not None, "this test needs a system that can name a process"
+    reused = _lane(
+        root,
+        "raven-code-reused",
+        age_seconds=_LANE_QUIET_SECONDS + 600,
+        identity={**mine, "start": int(mine["start"]) - 1},
+    )
+
+    dropped = _prune_lanes(root, current=root / "raven-code-current")
+
+    assert dropped == ["raven-code-reused"]
+    assert not reused.exists()
+
+
+def test_a_lane_written_in_another_pid_namespace_is_never_reclaimed(tmp_path):
+    """Pids are only comparable inside one PID namespace.
+
+    A second instance sharing the data root may run in a container: its owner
+    pid names nothing here, and the pid probe would report it gone. Six hours
+    of quiet then deleted a lane a running turn was using. The record says the
+    namespaces differ, so the answer is "cannot compare" and the lane stays.
+    """
+    from raven.acp_client.acp_agent import _LANE_UNOWNED_SECONDS, _prune_lanes
+    from raven.acp_client.leftovers import process_identity
+
+    root = tmp_path / "subagents"
+    root.mkdir()
+    mine = process_identity(os.getpid())
+    assert mine is not None, "this test needs a system that can name a process"
+    foreign = _lane(
+        root,
+        "raven-code-foreign",
+        age_seconds=_LANE_UNOWNED_SECONDS + 30 * 24 * 3600,
+        identity={**mine, "pid": 999_999, "pid_ns": "pid:[4026539999]"},
+    )
+
+    dropped = _prune_lanes(root, current=root / "raven-code-current")
+
+    assert dropped == []
+    assert (foreign / "shadow" / "HEAD").exists()
+
+
+def test_a_lane_from_a_previous_boot_is_reclaimed(tmp_path):
+    """A record whose boot is not this one names a process that cannot exist here,
+    whatever number it carries."""
+    from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
+    from raven.acp_client.leftovers import process_identity
+
+    root = tmp_path / "subagents"
+    root.mkdir()
+    mine = process_identity(os.getpid())
+    assert mine is not None, "this test needs a system that can name a process"
+    gone = _lane(
+        root,
+        "raven-code-last-boot",
+        age_seconds=_LANE_QUIET_SECONDS + 600,
+        identity={**mine, "pid": 999_999, "boot_id": "00000000-0000-0000-0000-000000000000"},
+    )
+
+    dropped = _prune_lanes(root, current=root / "raven-code-current")
+
+    assert dropped == ["raven-code-last-boot"]
+    assert not gone.exists()
+
+
+def test_a_lane_whose_owners_identity_cannot_be_read_is_not_reclaimed(tmp_path, monkeypatch):
+    """What cannot be read is not evidence that the lane is free."""
+    from raven.acp_client import acp_agent
+    from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _prune_lanes
+    from raven.acp_client.leftovers import process_identity
+
+    root = tmp_path / "subagents"
+    root.mkdir()
+    mine = process_identity(os.getpid())
+    assert mine is not None, "this test needs a system that can name a process"
+    unanswered = _lane(
+        root,
+        "raven-code-unreadable",
+        age_seconds=_LANE_QUIET_SECONDS + 600,
+        identity={**mine, "pid": os.getpid()},
+    )
+
+    real = acp_agent.process_identity
+    calls: list[int] = []
+
+    def only_the_first_answers(pid: int):
+        calls.append(pid)
+        return real(pid) if len(calls) == 1 else None
+
+    monkeypatch.setattr(acp_agent, "process_identity", only_the_first_answers)
+
+    assert _prune_lanes(root, current=root / "raven-code-current") == []
+    assert unanswered.exists()
+
+
+def test_a_dispatch_records_who_wrote_the_lane(tmp_path, monkeypatch):
+    """The owner record carries the start time and PID namespace, not a bare pid:
+    a later host needs them to tell an owner from a reuse."""
+    from raven.acp_client.leftovers import process_identity
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    lane = _settle(home, handle="task-a")
+    owner = json.loads((lane / ".owner").read_text(encoding="utf-8"))
+    mine = process_identity(os.getpid())
+
+    assert owner["pid"] == os.getpid()
+    if mine is not None:
+        assert (owner["start"], owner["boot_id"], owner["pid_ns"]) == (
+            mine["start"],
+            mine["boot_id"],
+            mine["pid_ns"],
+        )
 
 
 def test_a_lane_of_a_host_that_is_gone_is_reclaimed_after_the_quiet_window(tmp_path):

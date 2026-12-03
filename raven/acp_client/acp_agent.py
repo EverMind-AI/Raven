@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import shutil
 import time
@@ -57,6 +58,7 @@ from raven.acp_client.capabilities import (
     steer_offered,
 )
 from raven.acp_client.elicitor import Elicitor
+from raven.acp_client.leftovers import process_identity
 from raven.acp_client.permissions import PERMISSION_METHOD
 from raven.acp_client.pool import get_pool, set_session_state_forget
 from raven.acp_client.protocol import (
@@ -100,6 +102,7 @@ from raven.ops import remote_path
 from raven.providers.usage import reported_cost, token_count
 from raven.spine.message import Media
 from raven.utils.paths import safe_path_segment
+from raven.utils.pid import pid_alive
 
 if TYPE_CHECKING:
     from raven.contracts.llm_provider import LLMProvider
@@ -1184,11 +1187,13 @@ def _fallback_scope(agent: str, session_key: str, handle: str) -> str:
     return f"{name}-{hashlib.sha256(identity).hexdigest()[:16]}"
 
 
-# The pid of the host process that last dispatched into a lane, written beside
-# the lane itself. A live pid is the only proof this code can have that a turn
-# may still be running: a turn can run for hours and write nothing for long
+# The host process that last dispatched into a lane, written beside the lane
+# itself. A live process is the only proof this code can have that a turn may
+# still be running: a turn can run for hours and write nothing for long
 # stretches, and a directory's mtime does not move when a file below it does, so
-# neither a quiet window nor a parent's stamp can stand in for it.
+# neither a quiet window nor a parent's stamp can stand in for it. A pid alone
+# is not that proof -- the number names a process only inside one boot and one
+# PID namespace -- so the record carries the start time and namespace too.
 _LANE_OWNER = ".owner"
 # A lane quiet for less than this is held back even when its owner is gone: a
 # conversation resumed by a process that has since exited may still come back
@@ -1198,60 +1203,80 @@ _LANE_QUIET_SECONDS = 6 * 3600
 # copied in. Nothing can say whether its process is running, so only a week of
 # silence makes it a candidate.
 _LANE_UNOWNED_SECONDS = 7 * 24 * 3600
+# What a lane's owner record carries beyond the pid, where the system names it.
+# Absent from an older build's record, and from a system that cannot read them.
+_OWNER_IDENTITY_FIELDS = ("start", "boot_id", "pid_ns")
 
 
-def _lane_owner(lane: Path) -> int | None:
-    """The pid recorded as using ``lane``, if it recorded one."""
+def _lane_owner(lane: Path) -> dict[str, Any] | None:
+    """The process recorded as using ``lane``, if it recorded one.
+
+    Two spellings are read: the object this version writes, and the bare pid an
+    earlier one did. A bare pid is an identity only inside one boot and one PID
+    namespace; without the fields below to compare, the pid probe stands in for
+    them, as it did before they were recorded.
+    """
     try:
         text = (lane / _LANE_OWNER).read_text(encoding="utf-8").strip()
     except OSError:
         return None
+    if text.startswith("{"):
+        try:
+            record = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(record, dict):
+            return None
+        pid = record.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            return None
+        return record
     try:
         pid = int(text)
     except ValueError:
         return None
-    return pid if pid > 0 else None
+    return {"pid": pid} if pid > 0 else None
 
 
-def _pid_alive(pid: int) -> bool:
-    """Whether the process ``pid`` still exists.
-
-    ``os.kill(pid, 0)`` is the POSIX probe. Windows has no signal 0 -- the same
-    call would terminate the process there -- so it asks the process handle.
-    """
-    if os.name == "nt":
-        return _windows_pid_alive(pid)
+def _write_lane_owner(lane: Path) -> None:
+    """Record this process as the lane's user: its pid, start time and PID namespace."""
+    record = process_identity(os.getpid()) or {"pid": os.getpid()}
+    record["written"] = int(time.time())
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+        (lane / _LANE_OWNER).write_text(json.dumps(record) + "\n", encoding="utf-8")
     except OSError:
-        return True
-    return True
+        logger.debug("acp: could not mark lane {} in use", lane, exc_info=True)
 
 
-def _windows_pid_alive(pid: int) -> bool:
-    import ctypes
-    from ctypes import wintypes
+def _owner_state(owner: Mapping[str, Any], mine: Mapping[str, Any] | None) -> str:
+    """Whether the process ``owner`` names is ``"alive"``, ``"dead"``, or ``"unknown"``.
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = ctypes.c_void_p
-    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
-    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return ctypes.get_last_error() == 5  # access denied: the process exists
-    try:
-        code = wintypes.DWORD()
-        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-            return True
-        return code.value == 259  # STILL_ACTIVE
-    finally:
-        kernel32.CloseHandle(handle)
+    A pid reused by an unrelated process is dead: the start time recorded when
+    the lane was written is not the one the number carries now. A record from
+    another boot is dead too -- its process cannot exist on this one.
+
+    ``"unknown"`` is the answer whenever the two identities cannot be compared:
+    another PID namespace, an earlier record that carries no identity, a start
+    time this system will not read. Pids mean nothing across namespaces, and a
+    live owner mistaken for a gone one loses a running turn's working
+    directory, so what cannot be compared is a hold, never a guess.
+    """
+    pid = int(owner["pid"])
+    recorded = {field: owner.get(field) for field in _OWNER_IDENTITY_FIELDS}
+    if not all(recorded.values()):
+        return "alive" if pid_alive(pid) else "dead"
+    if mine is None:
+        return "unknown"
+    if recorded["boot_id"] != mine["boot_id"]:
+        return "dead"
+    if recorded["pid_ns"] != mine["pid_ns"]:
+        return "unknown"
+    if not pid_alive(pid):
+        return "dead"
+    current = process_identity(pid)
+    if current is None:
+        return "unknown"
+    return "alive" if current["start"] == recorded["start"] else "dead"
 
 
 def _last_used(lane: Path) -> float:
@@ -1280,21 +1305,30 @@ def _prune_lanes(root: Path, *, current: Path) -> list[str]:
     The rest go once they have also been quiet for ``_LANE_QUIET_SECONDS``
     (``_LANE_UNOWNED_SECONDS`` for a lane that never recorded an owner): a lane
     resumed by a process that has since exited must not lose its files the
-    moment that process does. A lane that cannot be read or removed is left for
+    moment that process does. A lane whose owner cannot be compared with this
+    process -- another PID namespace, an identity this system will not read --
+    is held back as if it were alive: what cannot be compared is not evidence
+    that the lane is free. A lane that cannot be read or removed is left for
     the next dispatch, and nothing here raises into the turn.
     """
     try:
-        lanes = [entry for entry in root.iterdir() if entry.is_dir() and entry != current]
+        lanes = [
+            entry for entry in root.iterdir() if entry.is_dir() and entry != current and not entry.name.startswith(".")
+        ]
     except OSError:
         return []
 
+    mine = process_identity(os.getpid())
     now = time.time()
     dropped: list[str] = []
     for lane in lanes:
         owner = _lane_owner(lane)
-        if owner is not None and _pid_alive(owner):
-            continue
-        quiet = _LANE_QUIET_SECONDS if owner is not None else _LANE_UNOWNED_SECONDS
+        if owner is not None:
+            if _owner_state(owner, mine) != "dead":
+                continue
+            quiet = _LANE_QUIET_SECONDS
+        else:
+            quiet = _LANE_UNOWNED_SECONDS
         if now - _last_used(lane) < quiet:
             continue
         shutil.rmtree(lane, ignore_errors=True)
@@ -1492,10 +1526,7 @@ def _reachable_session_cwd(
         # are no longer there.
         _ANNOUNCED_LANES.pop(lane, None)
         _mark_lane_reset(lane)
-    try:
-        (fallback / _LANE_OWNER).write_text(f"{os.getpid()}\n", encoding="utf-8")
-    except OSError:
-        logger.debug("acp: could not mark lane {} in use", fallback, exc_info=True)
+    _write_lane_owner(fallback)
     if reclaimed := _prune_lanes(fallback.parent, current=fallback):
         logger.debug("acp: reclaimed {} finished lane(s) under tmp/subagents", len(reclaimed))
     return str(fallback)

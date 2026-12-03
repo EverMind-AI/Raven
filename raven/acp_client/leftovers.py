@@ -403,6 +403,27 @@ def _host() -> dict[str, Any] | None:
     return {"version": _VERSION, "boot_id": boot_id, "pid_ns": pid_ns, "host_pid": os.getpid(), "host_start": start}
 
 
+def process_identity(pid: int) -> dict[str, Any] | None:
+    """``pid`` as the boot, PID namespace and start time that name it, or None when unreadable.
+
+    The triple a host record already carries (``_host``), asked of any pid: a
+    pid alone is only an identity inside one boot and one PID namespace, and
+    the number is reused once its process is gone. ``None`` is "cannot
+    compare", never "gone" -- a caller deciding whether to reclaim something a
+    process may still be using must read it that way.
+    """
+    try:
+        start = _start_time(pid)
+    except OSError:
+        return None
+    if start is None:
+        return None
+    boot_id, pid_ns = _boot_id(), _pid_namespace()
+    if boot_id is None or pid_ns is None:
+        return None
+    return {"pid": pid, "start": start, "boot_id": boot_id, "pid_ns": pid_ns}
+
+
 def _stem(host_pid: int, host_start: int) -> str:
     return f"{host_pid}-{host_start}"
 
