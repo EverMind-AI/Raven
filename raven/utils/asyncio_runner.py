@@ -82,6 +82,8 @@ def is_benign_proactor_reset(context: dict[str, Any]) -> bool:
     exc = context.get("exception")
     if not isinstance(exc, ConnectionResetError):
         return False
+    # The callback qualname is the discriminator; this clause is a backstop for
+    # hand-built exceptions whose code does not match.
     if getattr(exc, "winerror", None) != _WINERROR_CONNRESET and getattr(exc, "errno", None) != errno.ECONNRESET:
         return False
     return _callback_qualname(context) == _PROACTOR_CONN_LOST_QUALNAME
@@ -110,9 +112,11 @@ def run(
     runner = asyncio.Runner()
     try:
         loop = runner.get_loop()
-        # The runner's loop is created with no exception handler of its own, so
-        # there is nothing to chain to: whatever this filter does not claim goes
-        # to the stdlib default handler.
+        # Under the default policy the runner's loop is created with no
+        # exception handler of its own, so there is nothing to chain to:
+        # whatever this filter does not claim goes to the stdlib default
+        # handler. A third-party policy that returns a loop carrying a handler
+        # would have that handler silently replaced here.
         loop.set_exception_handler(_runtime_exception_handler)
         return runner.run(coro)
     finally:

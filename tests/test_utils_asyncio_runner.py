@@ -400,10 +400,12 @@ def test_a_reset_shaped_os_error_is_reported_and_never_downgraded() -> None:
 
 
 def test_a_reset_with_another_error_code_is_reported_and_never_downgraded() -> None:
-    """Only WinError 10054 / ``ECONNRESET`` is the benign teardown reset.
+    """A synthetic reset with another error code is reported, not downgraded.
 
-    Windows raises other connection errors, and they are not the noise this
-    filter exists for.
+    The code check is a backstop: CPython does not raise
+    ``ConnectionResetError`` with an ``errno`` other than ``ECONNRESET``, so
+    this manually built shape only pins that the backstop never widens the
+    downgrade.
     """
     import errno
 
