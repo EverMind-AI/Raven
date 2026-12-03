@@ -106,10 +106,11 @@ SessionSink = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
 class AcpPoolFullError(RuntimeError):
-    """An agent is at its per-agent slot cap and every slot is serving a turn.
+    """An agent is at its per-agent slot cap and no slot can be closed for a newcomer.
 
-    The pool never ends an in-flight turn to make room, so a launch that would
-    exceed the cap fails instead. See ``SubagentRuntimeConfig.max_slots_per_agent``.
+    The pool never ends an in-flight turn and never drops resident work to make
+    room, so a launch that would exceed the cap fails instead. See
+    ``SubagentRuntimeConfig.max_slots_per_agent``.
     """
 
 
@@ -918,11 +919,13 @@ class AcpConnectionPool:
         grows one process for every workspace and binding it has ever served,
         because a slot's records -- and an agent that cannot reload a session --
         keep an idle connection around. The least recently used slot with no
-        turn in flight is closed, even when its agent cannot reopen what the
-        session held: at the cap, the oldest workspace is the one to lose its
-        process. A worked-on turn is never ended for a newcomer, so when every
-        slot is in use the launch fails with :class:`AcpPoolFullError` instead
-        of growing past the cap.
+        turn in flight and no resident work is closed, even when its agent
+        cannot reopen what the session held: at the cap, the oldest workspace is
+        the one to lose its process. A worked-on turn is never ended for a
+        newcomer, and a slot that reports an armed wake or a running plugin
+        service is not closed either, so when no slot of this loop can be
+        closed the launch fails with :class:`AcpPoolFullError` instead of
+        growing past the cap.
         """
         cap = self._slot_cap()
         if cap is None:
@@ -945,14 +948,15 @@ class AcpConnectionPool:
                 connection.holds_a_session()
                 or getattr(connection.client, "prompting", False)
                 or getattr(connection.client, "busy", True)
+                or await self._holds_resident_work(connection)
             ):
                 continue
             victims.append((slot, connection))
         if len(victims) < overflow:
             raise AcpPoolFullError(
                 f"acp agent {name!r}: {len(live)} pooled processes, at its cap of {cap}, and none of "
-                f"this loop's is idle; refusing to start another rather than ending a turn "
-                "(subagents.runtime.maxSlotsPerAgent)"
+                f"this loop's is idle with no resident work; refusing to start another rather than "
+                "ending a turn or losing work nobody is asking for (subagents.runtime.maxSlotsPerAgent)"
             )
         for slot, connection in victims:
             with self._registry_lock:

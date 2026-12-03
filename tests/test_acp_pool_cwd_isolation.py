@@ -368,6 +368,47 @@ async def test_the_slot_cap_refuses_instead_of_ending_a_busy_workspace_turn(
         await pool.close_all()
 
 
+async def test_the_slot_cap_keeps_an_idle_workspace_that_holds_resident_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An armed wake or a running plugin service is work nobody is asking for yet.
+
+    ``close_idle`` already refuses to close it; the cap must not end it either,
+    so a newcomer is refused while the only evictable slot holds resident work.
+    """
+    from raven.acp_client.pool import AcpConnectionPool, AcpPoolFullError
+
+    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(lambda: 1))
+    workspace_a = tmp_path / "resident_cap_a"
+    workspace_b = tmp_path / "resident_cap_b"
+    workspace_a.mkdir()
+    workspace_b.mkdir()
+
+    pool = AcpConnectionPool()
+    command = _command()
+    env = {
+        "ACP_STUB_MODE": "resident",
+        "ACP_STUB_WAKE_S": "60",
+        "ACP_STUB_WAKE_MARK": str(tmp_path / "wake-fired"),
+    }
+    try:
+        conn_a = await pool.acquire(name="resident-cap-agent", command=command, cwd=str(workspace_a), env=env)
+        opened = await conn_a.client.request("session/new", {"cwd": str(workspace_a), "mcpServers": []})
+        await conn_a.client.request(
+            "session/prompt",
+            {"sessionId": opened["sessionId"], "prompt": [{"type": "text", "text": "arm the wake"}]},
+        )
+        assert not conn_a.holds_a_session(), "the turn ended, so only resident work protects this slot"
+
+        with pytest.raises(AcpPoolFullError, match="no resident work"):
+            await pool.acquire(name="resident-cap-agent", command=command, cwd=str(workspace_b), env=env)
+
+        assert conn_a.alive, "a slot holding resident work must not be closed to make room"
+        assert len(pool.connections("resident-cap-agent")) == 1
+    finally:
+        await pool.close_all()
+
+
 def test_cwd_key_keeps_a_parent_segment_instead_of_folding_it(tmp_path: Path) -> None:
     """`<root>/link/../x` and `<root>/x` can name different physical directories.
 
