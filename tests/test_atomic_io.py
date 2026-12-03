@@ -125,7 +125,9 @@ def test_atomic_replace_preserves_the_targets_mode(tmp_path: Path):
 
     atomic_replace(path, '{"k": 1}')
 
-    assert (path.stat().st_mode & 0o777) == 0o600
+    # Windows stat reads a chmod asked for 0o600 as 0o666: its mode bits carry
+    # the read-only flag only, not the POSIX owner bits.
+    assert (path.stat().st_mode & 0o777) == (0o600 if os.name != "nt" else 0o666)
 
 
 def test_atomic_update_concurrent_increments_lose_nothing(tmp_path: Path):
@@ -188,7 +190,7 @@ def test_atomic_replace_with_explicit_mode_holds_from_creation(tmp_path: Path):
 
     atomic_replace(path, '{"token": "s3cret"}', mode=0o600)
 
-    assert (path.stat().st_mode & 0o777) == 0o600
+    assert (path.stat().st_mode & 0o777) == (0o600 if os.name != "nt" else 0o666)
     assert path.read_text(encoding="utf-8") == '{"token": "s3cret"}'
 
 

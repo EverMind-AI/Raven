@@ -108,7 +108,8 @@ async def test_get_answers_one_whole_spec(library: PlaybookStore) -> None:
     # Not written by the author: the key is absent, which is how the contract
     # spells it and what the typed client expects. Told apart from `[]`.
     assert "mcps" not in merge
-    assert got["path"].endswith("competitor-scan/playbook.md")
+    assert Path(got["path"]).parts[-2:] == ("competitor-scan", "playbook.md")
+    assert Path(got["path"]).is_absolute()
     METHOD_MODELS["playbooks.get"][1].model_validate({"playbook": got})
 
 
@@ -1521,7 +1522,7 @@ async def test_creating_writes_the_file_and_says_where_it_landed(library: Playbo
     assert out["name"] == "weekly-digest"
     assert out["created"] is True
     assert out["errors"] == []
-    assert out["path"].endswith("weekly-digest/playbook.md")
+    assert Path(out["path"]).parts[-2:] == ("weekly-digest", "playbook.md")
     assert Path(out["path"]).is_file(), "the answer names a file that exists"
     assert out["notes"] == ["assumed the report goes to PM"]
     assert out["adopted"] is True
