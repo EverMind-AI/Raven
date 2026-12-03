@@ -21,7 +21,7 @@ import { plainTitle } from '../../features/rail/title'
 import { leaveDeletedSession } from '../../features/rail/wire'
 import { loadPermMode } from '../../features/settings/source'
 import { killStatus, status as transcriptStatus, stopStream } from '../../features/transcript/mount'
-import { renderHistory } from '../../features/transcript/source'
+import { renderHistory, revealHistoryMessage } from '../../features/transcript/source'
 import { wsOnHistory } from '../../features/workspace/record'
 import { wsSetRoot } from '../../features/workspace/source'
 import { loadDeliveries } from '../../features/workspace/store'
@@ -41,6 +41,7 @@ import { reset as wsReset, setOpen as setWs } from '../ws'
 import { noteRow, pitch, readOnly, unpitch } from './conversation'
 import { applyUsage } from './ctxReport'
 import { dropAll as dropHeldHosts } from './hosts'
+import * as jump from './jump'
 import { park, resume as resumeInPlace } from './residency'
 import { refreshDag, resume as resumeConversation } from './resume'
 import { open as sessionOpen, replace as sessionReplace, rows as sessionRows, sess } from './rows'
@@ -434,6 +435,21 @@ export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
       .filter((id): id is string => !!id)
     if (r.messages && r.messages.length) {
       renderHistory(r.messages)
+      /* A search hit asked for a stored message: the history read that just
+         ran recorded which row drew it. Consumed here, so a later reconnect
+         replay does not scroll the reader away from where they are. */
+      const target = jump.take(s.id)
+      if (target !== null) {
+        /* The scan counted messages as the file stood; a dangling tool call
+           repaired on load inserts a row and can shift the index. The stored
+           timestamp names the message the hit actually matched. */
+        const byStamp = target.at
+          ? r.messages.findIndex(
+              (m) => m && m.role === target.role && String(m.timestamp ?? '') === target.at,
+            )
+          : -1
+        revealHistoryMessage(byStamp >= 0 ? byStamp : target.index)
+      }
       /* Rebuild what the panel can from the replay. Stored messages keep the
          tool name and its result but not the call arguments, so this recovers
          the changed paths and counts the rest -- see wsOnHistory. */

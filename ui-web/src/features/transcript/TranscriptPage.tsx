@@ -990,7 +990,7 @@ const StepView = memo(function StepView({ lane, seg }: { lane: Lane; seg: StepDa
   const wkinHidden = seg.calls.length === 0 ? true : seg.calls.length === 1 ? false : !seg.wkOpen
   if (stepBlank(seg)) return null
   return (
-    <div className="step in" data-seen={seg.seen ? '1' : undefined}>
+    <div className="step in" data-seen={seg.seen ? '1' : undefined} data-step={seg.id}>
       <div ref={thinkRef}
         className={'think tog' + (seg.thinkLive ? ' live' : '') + (seg.thinkOpen ? ' open' : '')}
         hidden={!seg.thinkShown} tabIndex={0} onClick={flipThink} onKeyDown={onKeyToggle(flipThink)}>
@@ -1777,7 +1777,7 @@ const FoldView = memo(function FoldView({ lane, seg }: { lane: Lane; seg: FoldDa
   const headRef = useRef<HTMLButtonElement | null>(null)
   const flip = (): void => pinRow(headRef.current, () => store.toggleFold(lane, seg))
   return (
-    <div className={'tfold' + (seg.open ? ' open' : '')}>
+    <div className={'tfold' + (seg.open ? ' open' : '')} data-fold={seg.id}>
       <button ref={headRef} className="tfh" aria-label={t('gui.fold.aria')}
         aria-expanded={String(seg.open) as 'true' | 'false'} onClick={flip}>
         {/* The turn's verdict, not an inventory of the fold: the row is what
