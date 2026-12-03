@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import pytest
 
@@ -201,14 +201,22 @@ class _RecordingProvider:
         return self._response
 
 
-def _bind_synth(provider, max_iterations: int = 40, reply_room: int | None = None):
+def _bind_synth(
+    provider,
+    max_iterations: int = 40,
+    reply_room: int | None = None,
+    providers: dict | None = None,
+):
     fake_self = SimpleNamespace(
         provider=provider,
         max_iterations=max_iterations,
         _strip_think=AgentLoop._strip_think,
         # Room for the whole ceiling: the wrap-up goes out unsized, as it did.
         _reply_room=lambda messages, tools, model: reply_room,
+        # The live file the turn reads its provider overlays out of.
+        _live_config={"providers": providers or {}},
     )
+    fake_self._model_effort_levels = MethodType(AgentLoop._model_effort_levels, fake_self)
     return AgentLoop._synthesize_final_on_exhaustion.__get__(fake_self)
 
 
@@ -445,15 +453,16 @@ def test_the_synthesis_step_down_only_ever_moves_below_the_current_rung():
     from raven.contracts.llm_provider import REASONING_EFFORT_LADDER
 
     provider = SimpleNamespace()
+    levels = REASONING_EFFORT_LADDER
     for current in (*REASONING_EFFORT_LADDER, None, "", "bogus"):
-        rung = _step_down_synthesis_effort(provider, "m", current)
+        rung = _step_down_synthesis_effort(provider, "m", current, levels)
         if rung is None:
             continue
         assert current is not None
         assert REASONING_EFFORT_LADDER.index(rung) > REASONING_EFFORT_LADDER.index(current.strip().lower())
 
-    assert _step_down_synthesis_effort(provider, "m", "low") is None
-    assert _step_down_synthesis_effort(provider, "m", None) is None
+    assert _step_down_synthesis_effort(provider, "m", "low", levels) is None
+    assert _step_down_synthesis_effort(provider, "m", None, levels) is None
 
 
 @pytest.mark.asyncio
@@ -524,6 +533,43 @@ async def test_synthesis_stays_when_the_model_declares_no_lower_rung(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_synthesis_steps_down_for_a_model_only_the_config_declares(monkeypatch):
+    """A model LiteLLM's table does not carry still declares its rungs.
+
+    The turn's own overlay is the user's statement about that model, and it
+    answers before the table. Without it the wrap-up never steps down for a
+    custom or gateway model, and the fix is inert exactly where those models
+    live.
+    """
+    from raven.providers import effort_levels
+
+    def levels_for(model, declared=(), *, provider=None, refresh=False):
+        # The table does not carry this model; only the overlay speaks for it.
+        if not declared:
+            return ()
+        known = set(declared)
+        return tuple(name for name in ("minimal", "low", "medium", "high", "xhigh", "max") if name in known)
+
+    monkeypatch.setattr(effort_levels, "levels_for", levels_for)
+    provider = _RecordingProvider(response=LLMResponse(content="concise wrap-up", finish_reason="stop"))
+    provider.provider_name = "openrouter"
+    synth = _bind_synth(
+        provider,
+        reply_room=4096,
+        providers={
+            "openrouter": {
+                "modelOverlay": {"acme/house-reasoner": {"reasoningEfforts": ["low", "high"]}},
+            }
+        },
+    )
+
+    result = await synth([], "acme/house-reasoner", None, reasoning_effort="high")
+
+    assert result == "concise wrap-up"
+    assert provider.calls[0]["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
 async def test_synthesis_stream_steps_down_and_does_not_replay_reasoning():
     stream_calls: list[dict] = []
     responses = [
@@ -544,7 +590,9 @@ async def test_synthesis_stream_steps_down_and_does_not_replay_reasoning():
         _strip_think=AgentLoop._strip_think,
         _reply_room=lambda messages, tools, model: 12000,
         _llm_call_stream=fake_stream,
+        _live_config={"providers": {}},
     )
+    fake_self._model_effort_levels = MethodType(AgentLoop._model_effort_levels, fake_self)
     synth = AgentLoop._synthesize_final_on_exhaustion.__get__(fake_self)
     deltas: list[str] = []
     reasoning: list[str] = []

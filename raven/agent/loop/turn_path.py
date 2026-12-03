@@ -942,7 +942,12 @@ def _reasoning_wire_keys(provider: Any, model: str | None) -> Any:
     return shape
 
 
-def _step_down_synthesis_effort(provider: Any, model: str | None, current: str | None) -> str | None:
+def _step_down_synthesis_effort(
+    provider: Any,
+    model: str | None,
+    current: str | None,
+    levels: tuple[str, ...] | None,
+) -> str | None:
     """The next rung below ``current`` that this model declares, or None to stay.
 
     The wrap-up borrows Empty-Response Recovery's owner (``next_step_down``)
@@ -953,15 +958,17 @@ def _step_down_synthesis_effort(provider: Any, model: str | None, current: str |
     from being paid for again. A model that does not declare the rung is not
     sent it: an unreadable table fails open, as it does on every other
     fallback hop.
+
+    ``levels`` is what the model declares -- the turn's own overlay included
+    (``_model_effort_levels``), so a model LiteLLM's table does not carry
+    still declares the rungs it takes. None is the table being unreadable,
+    which fails open.
     """
     if not (isinstance(current, str) and current.strip()):
         return None
     rung = next_step_down(current, _reasoning_wire_keys(provider, model))
     if rung is None:
         return None
-    from raven.providers import effort_levels
-
-    levels = effort_levels.levels_for(model or "", provider=getattr(provider, "provider_name", "") or "")
     if levels is not None and rung not in levels:
         return None
     return rung
@@ -1347,13 +1354,17 @@ class TurnPathMixin:
                 effort_kwargs["max_tokens"] = min(
                     reply_room or synthesis_policy.max_tokens, synthesis_policy.max_tokens
                 )
+        # What this model declares, the turn's own overlay included: a model
+        # LiteLLM's table does not carry still declares the rungs it takes, and
+        # a rung it does not declare is never sent to it.
+        levels = self._model_effort_levels(model or "", getattr(self.provider, "provider_name", "") or "")
         # The tight room is the ceiling this call carries: a product's own cap
         # on the wrap-up can make it tight, and the room beside the transcript
         # is only what the turn would have allowed. The effort it starts from
         # is the one the call will send -- a product's, when it named one.
         room = effort_kwargs.get("max_tokens")
         if room is not None and room <= _TIGHT_SYNTHESIS_ROOM_TOKENS:
-            tighter = _step_down_synthesis_effort(self.provider, model, effort_kwargs["reasoning_effort"])
+            tighter = _step_down_synthesis_effort(self.provider, model, effort_kwargs["reasoning_effort"], levels)
             if tighter is not None:
                 effort_kwargs["reasoning_effort"] = tighter
 
@@ -1388,7 +1399,7 @@ class TurnPathMixin:
             # A context-window cut is not the output ceiling: less thinking
             # cannot make the prompt fit, so that re-ask only bills it again.
             if not text and response.finish_reason == "length" and response.truncation_reason != "context_window":
-                rung = _step_down_synthesis_effort(self.provider, model, effort_kwargs.get("reasoning_effort"))
+                rung = _step_down_synthesis_effort(self.provider, model, effort_kwargs.get("reasoning_effort"), levels)
                 if rung is not None:
                     logger.warning(
                         "Early-exit synthesis hit length with no visible text (reasoning_effort={}); stepping down to {}",
