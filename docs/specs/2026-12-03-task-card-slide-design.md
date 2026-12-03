@@ -1,6 +1,6 @@
 # Task cards slide to their new places -- design
 
-Status: proposed (2026-12-03); awaiting owner approval. Small change: no server,
+Status: approved by the owner 2026-12-03; implemented. Small change: no server,
 RPC or board-ordering change. Front-end only.
 
 ## 1. Why
@@ -81,9 +81,11 @@ Rejected:
 - `Element.animate` is feature-detected; an environment without it (the
   happy-dom tests, unless they install a stub) jumps.
 
-`offsetTop` is measured against `.tkboard`, so that selector gains
-`position: relative`. The rule changes no box in the layout; it only makes the
-offsets stable and keeps the animation-time `z-index` scoped to the column.
+`offsetTop` is measured in `.tkboard`'s frame, so that selector gains
+`position: relative`. The rule changes no box in the layout; it puts every item's
+offset in one measurement frame. It does not create a stacking context by
+itself: the animation-time `z-index` is painted in the desk palette's existing
+stacking context, and `.desk-body`'s clipping keeps it inside the palette.
 
 ## 5. Where the code goes
 

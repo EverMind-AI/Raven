@@ -853,6 +853,7 @@ describe('cards moving when the board is replaced', () => {
       await store.refreshBoard()
     })
 
+    expect(groupButtons().map((b) => b.dataset.group)).toEqual(['a'])
     expect(slides).toEqual([])
   })
 
