@@ -112,6 +112,15 @@ SessionSink = Callable[[str, dict[str, Any]], Awaitable[None]]
 LAUNCH_PARAMS = ("command", "cwd", "env", "binding", "machine")
 
 
+def _names_parent(path: str) -> bool:
+    """Whether ``path`` spells a ``..`` segment, read with either platform's separator.
+
+    A backslash is a legal filename character on POSIX, so treating one as a
+    separator here only ever over-opens a slot. That is the safe direction.
+    """
+    return ".." in path.replace("\\", "/").split("/")
+
+
 def _cwd_key(cwd: str | None, *, machine: str | None = None) -> str:
     """Canonical slot key for ``cwd``.
 
@@ -119,13 +128,21 @@ def _cwd_key(cwd: str | None, *, machine: str | None = None) -> str:
     an absolute, separator- and case-normalized path (``os.path.normcase`` is an
     identity on POSIX, so case variants stay apart on a case-insensitive macOS
     volume) so ``"."``, ``str(Path.cwd())``, ``C:/repo`` and ``c:\\repo\\``
-    share a slot. Remote POSIX paths collapse repeated inner separators, ``.``,
-    ``..`` and trailing slashes while preserving case. A leading ``//`` is kept
-    on both sides, as ``posixpath.normpath`` and ``os.path.abspath`` keep it,
-    so ``//tmp/x`` and ``/tmp/x`` take two slots even where they name one
+    share a slot. Remote POSIX paths collapse repeated inner separators, ``.``
+    and trailing slashes while preserving case. A leading ``//`` is kept on
+    both sides, as ``posixpath.normpath`` and ``os.path.abspath`` keep it, so
+    ``//tmp/x`` and ``/tmp/x`` take two slots even where they name one
     directory. A remote path is read as POSIX text, so a Windows node's
     ``C:\\repo`` and ``C:/repo`` also take two slots. Both over-open, which is
     the safe direction.
+
+    A path that spells ``..`` is kept as written, not collapsed lexically: with
+    ``/tmp/link`` a symlink to another directory, ``/tmp/link/../x`` and
+    ``/tmp/x`` can name different physical directories, and folding them
+    together would put two workspaces in one slot -- the dangerous direction
+    (two processes' turns would evict each other). A relative path is anchored
+    to the process cwd and left otherwise unnormalized, so the same directory
+    reached through two spellings takes two slots, which is only over-opening.
 
     ``cwd`` must be text or a path whose ``os.fspath`` is text: a ``bytes``
     path raises ``TypeError`` instead of becoming a key that matches no
@@ -135,13 +152,10 @@ def _cwd_key(cwd: str | None, *, machine: str | None = None) -> str:
     key: a machine change is a launch-config change that retires the process,
     not a separate slot.
 
-    The normalization is lexical, deliberately not ``os.path.realpath``: a path
-    such as ``/tmp/link/../x`` collapses onto ``/tmp/x`` even when ``link`` is a
-    symlink and the two name different physical directories, so that pair shares
-    one slot. Resolving links would need a local filesystem lookup that a remote
-    path does not afford; resolving only local paths would make one logical
-    workspace key differently on the two sides. The opposite spelling -- a
-    symlink and its target -- only opens a second process, which is the safe
+    The normalization is lexical, deliberately not ``os.path.realpath``: a
+    remote machine has no local path to resolve, and resolving only local
+    paths would make one logical workspace key differently on the two sides.
+    A symlink and its target still take two slots, which is the safe
     direction.
     """
     if cwd is None:
@@ -152,7 +166,12 @@ def _cwd_key(cwd: str | None, *, machine: str | None = None) -> str:
     if not raw.strip():
         return ""
     if machine:
+        if _names_parent(raw):
+            return raw.rstrip("/") or "/"
         return posixpath.normpath(raw)
+    if _names_parent(raw):
+        anchored = raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw)
+        return os.path.normcase(anchored)
     return os.path.normcase(os.path.abspath(raw))
 
 
