@@ -27,6 +27,8 @@ Three architectural invariants worth re-stating:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import math
 import re
@@ -159,7 +161,81 @@ def _format_exc(exc: BaseException) -> str:
 
 _DEFAULT_HTTP_TIMEOUT_S: float = 60.0
 _MEMORIZE_TIMEOUT_S: float = 360.0
+# The server's own cap on one add (``MemorizeAddRequest.messages``,
+# ``max_length=500``): a request over it is refused with a 422 and nothing in
+# it is stored, so a larger payload has to be split here.
 _MAX_ADD_MESSAGES: int = 500
+
+# What everos folds into a message id besides the session and the timestamp
+# (``everos.memory.extract.ingest.id_gen``). Two rows that agree on all five
+# in one millisecond are the same message to the server, told apart only by a
+# count of how many identical ones came before them *in the same request*.
+_ID_FIELDS: tuple[str, ...] = ("sender_id", "role", "content", "tool_call_id", "tool_calls")
+
+
+def _identity_digest(message: dict[str, Any]) -> str:
+    """The part of an everos ``message_id`` that is not session or timestamp.
+
+    ``id_gen.message_ids`` builds ``m_<session>_<timestamp_ms>_<8 hex>`` from
+    a SHA-256 over these five fields. Reproduced here, not imported: this is
+    the server's rule, mirrored only far enough to see which rows it would
+    treat as one message. A field the wire shape gains later makes this
+    mirror say "different" where the server says "same" -- which leaves the
+    payload exactly as it is today, never worse.
+    """
+    basis = [message.get(field) for field in _ID_FIELDS]
+    raw = json.dumps(basis, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+
+
+def _disambiguate_repeats(payload_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give a row that repeats verbatim in one millisecond a later millisecond.
+
+    everos tells two copies of one message apart by how many identical ones
+    came before them in the same request, and that count restarts at zero in
+    every request the split makes. So two copies of a row that straddle a
+    batch boundary are handed the same id by their two requests, and
+    ``merge_dedupe_sort`` keeps the first and silently drops the rest: 501
+    identical rows measured 501 ids sent whole and 500 sent 500 + 1. The cap
+    that forces the split is the server's, so staying inside one request is not
+    always possible; the timestamp is the only field left that can be made
+    distinct without inventing content.
+
+    Every identity gets strictly increasing milliseconds, so each id in the
+    payload is unique on its own and no boundary can collide. The assignment is
+    derived from the payload alone, so a retry of the same slice disambiguates
+    the same way and its resends still carry the ids that landed. Timestamps
+    are untouched unless the payload holds a repeat: a row is moved only when
+    it is already byte-identical to an earlier one at the same millisecond, and
+    order between two copies of one message carries no information. The price
+    is that a moved copy can land after a *different* row it used to precede
+    -- a millisecond later, once per repeat -- and one row silently missing is
+    the worse of the two.
+    """
+    last: dict[str, int] = {}
+    out: list[dict[str, Any]] = []
+    for message in payload_messages:
+        timestamp = int(message["timestamp"])
+        identity = _identity_digest(message)
+        previous = last.get(identity)
+        assigned = timestamp if previous is None or timestamp > previous else previous + 1
+        last[identity] = assigned
+        out.append(message if assigned == timestamp else {**message, "timestamp": assigned})
+    return out
+
+
+def _add_batches(payload_messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The payload cut into requests the server will accept.
+
+    A payload that fits in one add is handed back as it is: within one request
+    the server's own repeat count keeps its ids apart, so nothing needs
+    touching. Only a payload that has to be split is disambiguated first.
+    """
+    if len(payload_messages) <= _MAX_ADD_MESSAGES:
+        return [payload_messages]
+    distinct = _disambiguate_repeats(payload_messages)
+    return [distinct[start : start + _MAX_ADD_MESSAGES] for start in range(0, len(distinct), _MAX_ADD_MESSAGES)]
+
 
 # Per-operation budgets. One flat 60s covered both reads and writes, which made
 # every turn hostage to a service that answers slowly or not at all. These are
@@ -464,10 +540,10 @@ class _HttpEverosAdapter:
         if payload_messages:
             url = f"{self._base_url}/api/v2/memory/add"
             headers = self._headers()
-            for start in range(0, len(payload_messages), _MAX_ADD_MESSAGES):
+            for batch in _add_batches(payload_messages):
                 body: dict[str, Any] = {
                     "session_id": session_id,
-                    "messages": payload_messages[start : start + _MAX_ADD_MESSAGES],
+                    "messages": batch,
                 }
                 if app_id is not None:
                     body["app_id"] = app_id
@@ -1495,9 +1571,9 @@ class EverosBackend:
             is_final = bool(metadata["is_final"])
         else:
             # ``attempt`` is the caller's own retry count for this exact
-            # record (0 on the first try). Only the first attempt advances
-            # the turn counter and decides is_final; a retry reuses that
-            # decision instead of asking the counter to advance again --
+            # record (0 on the first try). Only the first attempt
+            # advances the turn counter and decides is_final; a retry reuses
+            # that decision instead of asking the counter to advance again --
             # otherwise a record stuck retrying could cross the flush
             # boundary (or land on it) on an attempt a fresh turn never
             # would have reached, drifting the flush cadence and handing a

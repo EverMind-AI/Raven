@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,12 +25,46 @@ from raven_everos.backend import (
 # Mock-transport helpers
 # ---------------------------------------------------------------------------
 
+# ``everos.memory.extract.ingest.id_gen`` builds ``m_<session>_<ts_ms>_<digest>``
+# from these fields, and adds a repeat count only for the second and later copy
+# of one id *inside a single request*. That per-request count is the whole
+# reason a batch boundary matters: it starts at zero again in the next request,
+# so two copies of one row that straddle the boundary are handed the same id.
+_ID_FIELDS = ("sender_id", "role", "content", "tool_call_id", "tool_calls")
+
+
+def _digest(message: dict[str, Any], repeat: int) -> str:
+    basis = [message.get(field) for field in _ID_FIELDS]
+    if repeat:
+        basis.append(repeat)
+    raw = json.dumps(basis, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+
+
+def _everos_ids(session_id: str, messages: list[dict[str, Any]]) -> list[str]:
+    """The ids one add request would produce, by the server's own rule."""
+    seen: Counter[str] = Counter()
+    ids: list[str] = []
+    for message in messages:
+        first = f"m_{session_id}_{int(message['timestamp'])}_{_digest(message, 0)}"
+        ids.append(
+            first if not seen[first] else f"m_{session_id}_{int(message['timestamp'])}_{_digest(message, seen[first])}"
+        )
+        seen[first] += 1
+    return ids
+
 
 class _MockEverOS:
     """Records requests + emits canned responses for tests."""
 
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
+        # What the server would hold afterwards: every accepted row, keyed by
+        # the message id it derives. An id it already holds is not stored
+        # twice, which is what ``merge_dedupe_sort`` does with the resend of a
+        # row that landed -- and what silently swallows a row whose id a
+        # different request already claimed.
+        self.stored: dict[str, dict[str, dict[str, Any]]] = {}
         self.search_response: dict = {
             "request_id": "test-req",
             "data": {
@@ -63,6 +99,15 @@ class _MockEverOS:
         if path.endswith("/memory/add"):
             if self.add_statuses:
                 status = self.add_statuses.pop(0)
+            if status == 200:
+                body = json.loads(request.content.decode())
+                kept = self.stored.setdefault(body["session_id"], {})
+                for message_id, message in zip(
+                    _everos_ids(body["session_id"], body["messages"]),
+                    body["messages"],
+                    strict=True,
+                ):
+                    kept.setdefault(message_id, message)
             return httpx.Response(status, json=self.add_response)
         if path == "/health":
             payload: dict = {"status": "ok"}
@@ -452,6 +497,87 @@ class TestHttpAdapterMemorize:
         assert [r.url.path for r in mock.requests] == ["/api/v2/memory/add", "/api/v2/memory/add"]
         sent = [json.loads(r.content.decode())["messages"] for r in mock.requests]
         assert sent == [msgs[:500], msgs[500:1000]]
+
+
+class TestRepeatsAcrossABatchBoundary:
+    """The split is the server's cap, so it cannot be avoided; the ids it makes
+    must not collide. everos tells two copies of a row in one millisecond apart
+    by a repeat count kept *per request*, so the copies of a row that land in
+    different requests all get that request's first id and ``merge_dedupe_sort``
+    keeps one. Measured on a real server: 501 identical rows sent whole came to
+    501 ids, sent as 500 + 1 to 500."""
+
+    @staticmethod
+    def _identical(count: int, timestamp: int = 1_766_000_000_000) -> list[dict[str, Any]]:
+        return [
+            {"sender_id": "alice", "role": "user", "timestamp": timestamp, "content": "same words"}
+            for _ in range(count)
+        ]
+
+    async def test_501_identical_rows_are_all_stored(self, mock, http_client) -> None:
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        msgs = self._identical(501)
+
+        await adapter.memorize("session-dup", msgs, is_final=True)
+
+        adds = [json.loads(r.content.decode()) for r in mock.requests if r.url.path.endswith("/memory/add")]
+        assert [len(a["messages"]) for a in adds] == [500, 1]
+        # Every row handed over is still handed over -- nothing is dropped or
+        # duplicated by the disambiguation -- and the server ends up holding
+        # all 501 of them.
+        sent = [m for a in adds for m in a["messages"]]
+        assert len(sent) == 501
+        assert all(m["content"] == "same words" for m in sent)
+        assert len(mock.stored["session-dup"]) == 501
+
+    async def test_a_repeat_split_across_the_boundary_is_told_apart(self, mock, http_client) -> None:
+        """Two copies of one row 400 rows apart still share a millisecond, and
+        only one id would come back from the two requests that carry them."""
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        dup = {"sender_id": "alice", "role": "user", "timestamp": 1_766_000_000_000, "content": "twice"}
+        msgs = [
+            {"sender_id": "alice", "role": "user", "timestamp": 1_766_000_000_000 + i, "content": f"m{i}"}
+            for i in range(400)
+        ]
+        msgs += [dup]
+        msgs += [
+            {"sender_id": "alice", "role": "user", "timestamp": 1_766_000_001_000 + i, "content": f"n{i}"}
+            for i in range(200)
+        ]
+        msgs += [dict(dup)]
+
+        await adapter.memorize("session-dup", msgs, is_final=True)
+
+        assert len(msgs) == 602
+        assert len(mock.stored["session-dup"]) == 602
+
+    async def test_a_payload_with_no_repeat_is_sent_untouched(self, mock, http_client) -> None:
+        """Nothing to disambiguate means nothing to change: the rows go out
+        exactly as the caller built them, down to the millisecond."""
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        msgs = [
+            {"sender_id": "alice", "role": "user", "timestamp": 1_766_000_000_000, "content": f"m{i}"}
+            for i in range(651)
+        ]
+
+        await adapter.memorize("session-plain", msgs, is_final=True)
+
+        adds = [json.loads(r.content.decode()) for r in mock.requests if r.url.path.endswith("/memory/add")]
+        assert [m for a in adds for m in a["messages"]] == msgs
+        assert len(mock.stored["session-plain"]) == 651
+
+    def test_the_disambiguation_is_derived_from_the_payload(self) -> None:
+        """A retry resends the same slice, and the ids it makes have to match
+        the ones that already landed -- so the assignment may not read a clock,
+        a counter or anything else that moves between calls."""
+        from raven_everos.backend import _add_batches
+
+        msgs = self._identical(501)
+
+        first = _add_batches(list(msgs))
+        again = _add_batches(list(msgs))
+
+        assert first == again
 
 
 class TestHttpAdapterLifecycle:
