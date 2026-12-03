@@ -119,6 +119,40 @@ def test_policy_dismissal_shared_across_processes(tmp_state_dir: Path):
     assert "dismissed" in r.reason
 
 
+def test_policy_reload_holds_the_state_lock_while_hydrating(tmp_state_dir: Path, monkeypatch):
+    """A reader on another thread must not observe a half-hydrated generation.
+
+    The assembler reads policy state from a worker thread; the hydration of
+    a reloaded blob is one critical section, and readers take the same lock.
+    """
+    import threading
+
+    policy = NudgePolicy(_policy_cfg(), store=JsonStateStore(tmp_state_dir / "policy.json"))
+    entered = threading.Event()
+    release = threading.Event()
+    original = policy._hydrate_from_blob
+
+    def blocking_hydrate(blob):
+        original(blob)
+        entered.set()
+        assert release.wait(timeout=5)
+
+    monkeypatch.setattr(policy, "_hydrate_from_blob", blocking_hydrate)
+    reloader = threading.Thread(target=policy._reload_from_store)
+    reloader.start()
+    try:
+        assert entered.wait(timeout=5)
+        reader = threading.Thread(target=policy.activity_snapshot)
+        reader.start()
+        reader.join(timeout=0.2)
+        assert reader.is_alive(), "reader observed state while the reload was still hydrating"
+    finally:
+        release.set()
+        reloader.join(timeout=5)
+    reader.join(timeout=5)
+    assert not reader.is_alive()
+
+
 # ---------------------------------------------------------------------------
 # NudgeInjector cross-process
 

@@ -9,9 +9,10 @@ Design:
   processes, e.g. TUI + gateway together). Without a store, state is
   process-local and resets on restart.
 - Deterministic via injectable ``now_fn`` — tests freeze time.
-- Thread-safety: the policy is designed for a single asyncio event loop. No
-  explicit locks; callers must not share a NudgePolicy instance across
-  threads.
+- Thread-safety: the mutable state is shared by the event loop (check /
+  record) and the assembler worker that reads fire history off the loop.
+  Every read or write of that state holds one per-instance ``RLock``; see
+  ``_state_locked`` and ``activity_snapshot``.
 - ``check(...)`` returns a verdict only — does NOT mutate state. Executors
   must call ``record_fired(...)`` after successful dispatch so the same
   decision can't be replayed under a tighter window.
@@ -19,16 +20,34 @@ Design:
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import threading
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Concatenate, Literal, ParamSpec, TypeVar
 
 from raven.config.raven import NudgePolicyConfig
 from raven.proactive_engine.sentinel.feedback.persistence import JsonStateStore
 from raven.proactive_engine.sentinel.trigger_policy.prefs import PersonalizedOverrides
 from raven.proactive_engine.sentinel.types import Action, Priority
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _state_locked(
+    method: Callable[Concatenate["NudgePolicy", _P], _R],
+) -> Callable[Concatenate["NudgePolicy", _P], _R]:
+    """Serialize a NudgePolicy method against its mutable in-memory state."""
+
+    @functools.wraps(method)
+    def wrapper(self: "NudgePolicy", *args: Any, **kwargs: Any) -> Any:
+        with self._state_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 def _hours_covered(window: tuple[int, int]) -> int:
@@ -152,6 +171,7 @@ class NudgePolicy:
         self._now_fn = now_fn or datetime.now
         self._overrides_fn = overrides_fn
         self._store = store
+        self._state_lock = threading.RLock()
 
         # Ring buffers of fire timestamps — used for hour/day quotas.
         self._fired_at: deque[datetime] = deque(maxlen=10_000)
@@ -201,6 +221,7 @@ class NudgePolicy:
     # ------------------------------------------------------------------
     # Main decision point
 
+    @_state_locked
     def check(
         self,
         action: Action,
@@ -382,6 +403,7 @@ class NudgePolicy:
     # ------------------------------------------------------------------
     # State mutators (called AFTER successful dispatch)
 
+    @_state_locked
     def record_fired(
         self,
         action: Action,
@@ -440,6 +462,7 @@ class NudgePolicy:
             if canonical != topic_tag:
                 self._topic_fired_at.setdefault(canonical, deque(maxlen=128)).append(now)
 
+    @_state_locked
     def record_dismissed(self, session_key: str) -> None:
         """User dismissed a nudge on this session; suppress future nudges for cooldown_on_dismiss_seconds."""
         if self._store is None:
@@ -466,6 +489,7 @@ class NudgePolicy:
             mult *= self._weekend_quota_multiplier
         return max(1, int(self.config.max_nudges_per_hour * mult))
 
+    @_state_locked
     def set_user_override_dnd(self, windows: list) -> None:
         """Replace runtime user-override DND set (from attention.md
         ``## User overrides``). Called by AttentionUpdater after each
@@ -481,6 +505,7 @@ class NudgePolicy:
             len(self._user_override_dnd),
         )
 
+    @_state_locked
     def apply_adaptive_tuning(
         self,
         acceptance_rate: float | None,
@@ -599,6 +624,7 @@ class NudgePolicy:
     # ------------------------------------------------------------------
     # Introspection for callers (e.g., PlannerContext assembly)
 
+    @_state_locked
     def snapshot_state(self) -> dict:
         """Return current usage for Planner's nudge_policy_state field."""
         if self._store is not None:
@@ -712,6 +738,7 @@ class NudgePolicy:
         tags = {topic_tag, canonical}
         return sum(1 for tag in tags for t in (self._topic_fired_at.get(tag) or ()) if t >= threshold)
 
+    @_state_locked
     def recent_topic_tags(self, since: datetime) -> list[str]:
         """Distinct non-anonymous topic tags with at least one fire at or
         after ``since``. Public accessor so callers (DailyPlanProducer,
@@ -725,6 +752,7 @@ class NudgePolicy:
                 out.add(tag)
         return sorted(out)
 
+    @_state_locked
     def topic_fired_today(self, tag: str, now: datetime) -> bool:
         """True if ``tag`` has fired on ``now``'s calendar date. Public
         accessor over the private per-topic fire ledger."""
@@ -790,12 +818,35 @@ class NudgePolicy:
     # Persistence serialization (paired with JsonStateStore)
 
     def _reload_from_store(self) -> None:
-        """Hydrate in-memory state from the store (no lock — readers tolerate
-        a stale-but-complete snapshot thanks to atomic rename writes)."""
+        """Hydrate in-memory state from the store.
+
+        The disk read stays outside the lock so a reload on the assembler
+        worker never makes the event loop wait on it; only the in-memory
+        swap is serialized. Each call hydrates one complete blob under the
+        lock, so concurrent reloaders land on one generation or the other,
+        never a mix of the two.
+        """
         if self._store is None:
             return
         blob = (self._store.load() or {}).get(self._STATE_KEY) or {}
-        self._hydrate_from_blob(blob)
+        with self._state_lock:
+            self._hydrate_from_blob(blob)
+
+    def activity_snapshot(
+        self,
+    ) -> tuple[list[datetime], dict[str, list[datetime]], dict[str, datetime]]:
+        """Coherent copy of the fire / topic / dismissal history.
+
+        Worker threads read policy state through this method rather than
+        the private collections: the copy is taken under the state lock, so
+        it never mixes two reload generations.
+        """
+        with self._state_lock:
+            return (
+                list(self._fired_at),
+                {tag: list(dq) for tag, dq in self._topic_fired_at.items()},
+                dict(self._dismissed_at),
+            )
 
     def _hydrate_from_blob(self, blob: dict[str, Any]) -> None:
         fired = blob.get("fired_at") or []
