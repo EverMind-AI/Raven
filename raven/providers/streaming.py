@@ -55,7 +55,9 @@ if TYPE_CHECKING:
 #: that closes a stream after one only says the stream is over.
 DECLINED_FINISH_REASONS = frozenset({"refusal", "content_filter"})
 
-#: The finish of an answer handed back from a stream that died; ``unknown`` is what a clean close without one reads.
+#: The finish of an answer handed back from a stream that ended early -- a dropped
+#: connection, or the clean close litellm 1.112 raises ``MidStreamFallbackError``
+#: for. A whole body that names no finish reads ``unknown``.
 STREAM_CUT = "stream_cut"
 
 #: How much of an answered media type is echoed back into the failure sentence.
@@ -211,11 +213,13 @@ async def _hand_back(produced: _Produced, cause: str) -> LLMResponse | None:
     ask the model to go on from there (``hand_back``) is better served by it than by
     the failure. Only an answer counts: thought alone, a sentinel, or words beside a
     tool call still in the making stay the failure they were. The upstream sent no
-    finish, and the reply says it was cut rather than ``unknown``: that is also what a
-    stream that closed cleanly without a terminal chunk reads, and such a stream is a
-    whole answer. A refusal the upstream had already sent is its whole verdict, so the
-    reply keeps that finish instead: the words are its explanation, not an answer to go
-    on with.
+    finish, and the reply says it was cut rather than ``unknown``: a stream that
+    closed cleanly without a terminal chunk arrives here too, because litellm 1.112
+    raises ``MidStreamFallbackError`` for that close once a chunk has gone through
+    its OpenAI branch, and the words already shown are a cut to continue rather than
+    a whole answer. A refusal the upstream had already sent is its whole verdict, so
+    the reply keeps that finish instead: the words are its explanation, not an answer
+    to go on with.
 
     An opening still held back, because it could have been a sentinel, is shown
     first, exactly as the end of a stream shows one: the continuation that follows
@@ -621,7 +625,9 @@ async def stream_llm_call(
             # ladder owns it and the log says what happened. The exception is the
             # stream a document answered, which is deterministic and is not
             # retried. Content that did arrive is delivered as it is, with the
-            # finish reason left unknown.
+            # finish reason left unknown on a route whose wrapper ends the stream
+            # this way; the OpenAI chat branch raises instead once it has processed
+            # a chunk (litellm 1.112), so those words come back as a cut.
             if finish_made_up and not content_buf and not tool_call_slots and not had_error:
                 elapsed = time.monotonic() - attempt_t0
                 reasoning_chars = sum(len(part) for part in reasoning_buf)

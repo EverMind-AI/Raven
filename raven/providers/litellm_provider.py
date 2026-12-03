@@ -759,11 +759,15 @@ class LiteLLMProvider(LiteLLMShape):
                         delta = ChatDelta(content=None, usage=usage)
                 if delta is not None:
                     # LiteLLM's stream wrapper answers an upstream that closed the
-                    # connection without a terminal chunk by making up a final
-                    # chunk with finish_reason "stop", and keeps the reason it
-                    # actually received (None, then) beside it. A consumer cannot
-                    # tell that fabricated stop from a real one otherwise, and a
-                    # reply cut mid-thought must not read as a finished one.
+                    # connection without a terminal chunk in one of two ways: it
+                    # makes up a final chunk with finish_reason "stop", keeping the
+                    # reason it actually received (None, then) beside it, or -- once
+                    # a chunk has gone through its OpenAI chat branch and no finish
+                    # was ever seen -- it raises ``MidStreamFallbackError`` (1.112),
+                    # which the accumulator hands back as a cut. This branch reads
+                    # the fabricated stop: a consumer cannot tell it from a real one
+                    # otherwise, and a reply cut mid-thought must not read as a
+                    # finished one.
                     # Except a refusal: the upstream did send it, but at a point where
                     # the wrapper has recorded no finish yet, which is the very state
                     # that marks a stop as made up.
