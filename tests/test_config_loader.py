@@ -261,6 +261,26 @@ def test_read_raw_or_raise_names_a_held_file_for_what_it_is(tmp_path: Path, monk
     assert "could not be read" in str(excinfo.value)
 
 
+def test_read_raw_or_raise_treats_a_vanished_file_as_absent(tmp_path: Path, monkeypatch) -> None:
+    """A config that disappears between the check and the read is absent, not broken.
+
+    A writer can remove the file the check just saw, and there is nothing
+    left to lose: the read answers ``{}`` the way it does for a file that was
+    never there, rather than raising for a path that no longer exists.
+    """
+    from raven.config.loader import read_raw_or_raise
+
+    p = tmp_path / "c.json"
+    p.write_text('{"a": 1}', encoding="utf-8")
+
+    def vanished_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        raise FileNotFoundError(self)
+
+    monkeypatch.setattr(Path, "read_text", vanished_read_text)
+
+    assert read_raw_or_raise(p) == {}
+
+
 def test_a_failed_load_of_another_path_leaves_the_default_cargo_stash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
