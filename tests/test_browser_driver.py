@@ -1455,3 +1455,95 @@ async def test_a_popup_settle_does_not_hold_the_openers_lock() -> None:
     popup.settle_hold.set()
     await asyncio.wait({clicked}, timeout=2)
     assert clicked.done()
+
+
+class _TornFrame:
+    """A frame whose page is already gone: reading it raises."""
+
+    @property
+    def page(self) -> Any:
+        raise RuntimeError("frame is gone")
+
+
+async def test_a_refusal_on_a_torn_down_frame_aborts_without_a_page() -> None:
+    """The refusal is still delivered when the frame cannot name its page.
+
+    The page is only where the refusal is recorded; the abort has to happen
+    either way, or a navigation to a blocked address hangs until it times out.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    route = _PoliceRoute("http://169.254.169.254/latest/meta-data/", page)
+    route.request.frame = _TornFrame()
+
+    await b._police(route)
+
+    assert route.aborted == "blockedbyclient"
+    assert "error" not in await b._state(page=page), "no page could be blamed for the refusal"
+
+
+async def test_a_settle_that_fails_reports_the_error_on_the_page() -> None:
+    """A load wait that throws is the act's error, not a silent success.
+
+    `_settled_state` is the readback every submitting act ends on; dropping its
+    exception would tell the caller the page is fine when the load never
+    finished.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+
+    async def boom(state: str, **kw: Any) -> None:
+        raise RuntimeError("load blew up")
+
+    page.wait_for_load_state = boom  # type: ignore[method-assign]
+
+    out = await b.press("Enter", owner="run:a")
+
+    assert "load blew up" in out["error"]
+    assert out["url"] == "https://a.test"
+
+
+async def test_typing_that_lands_on_a_popup_reads_the_popup() -> None:
+    """A submit that opens a popup ends on the popup, not the page it left.
+
+    `_landed` reports the owner's page after the settle; when adoption moved
+    it, the readback has to follow, or the caller is told the opener's state
+    for a page it never submitted on.
+    """
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _ActingPage("https://p.test", "P")
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+
+    out = await b.type_text("hi", submit=True, owner="run:a")
+
+    assert out["url"] == "https://p.test"
+    assert ("settled", "domcontentloaded") in popup.acts
+
+
+async def test_press_that_lands_on_a_popup_reads_the_popup() -> None:
+    """The same landing rule for a bare key press: the readback follows the
+    popup the owner was adopted to, not the page the press started on."""
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _ActingPage("https://p.test", "P")
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+
+    out = await b.press("Enter", owner="run:a")
+
+    assert out["url"] == "https://p.test"
+    assert ("settled", "domcontentloaded") in popup.acts
