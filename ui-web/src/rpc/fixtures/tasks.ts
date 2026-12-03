@@ -497,28 +497,39 @@ export function createTasks(env: FixtureEnv): TasksFixture {
         }
       },
       /* An unknown group answers the board unchanged rather than throwing: the
-         offline library answers every method for any params it is handed. */
+         offline library answers every method for any params it is handed. Every
+         write still returns a new board object, as a gateway's answer is: the
+         desk's card slide tells a replacement by identity. */
       'tasks.set_group_status': (p) => {
         const board = boards.get(p.session_key) ?? { version: 1, groups: [], unassigned: [] }
-        const group = board.groups.find((g) => g.id === p.group_id)
-        if (group) {
-          group.status = p.status
-          group.updated_at = env.now()
+        const next = {
+          ...board,
+          groups: board.groups.map((g) => (
+            g.id === p.group_id ? { ...g, status: p.status, updated_at: env.now() } : g
+          )),
         }
-        return { board, lineage: {} }
+        boards.set(p.session_key, next)
+        return { board: next, lineage: {} }
       },
       /* The board model's rule: the question leaves its step, and a group whose
          latest step then asks nothing goes idle. */
       'tasks.ignore_question': (p) => {
         const board = boards.get(p.session_key) ?? { version: 1, groups: [], unassigned: [] }
-        const group = board.groups.find((g) => g.id === p.group_id)
-        const step = group?.steps.find((s) => s.id === p.step_id)
-        if (group && step && step.questions.includes(p.question)) {
-          step.questions = step.questions.filter((q) => q !== p.question)
-          if (group.status === 'needs_you' && !group.steps[group.steps.length - 1]!.questions.length) group.status = 'idle'
-          group.updated_at = env.now()
+        const next = {
+          ...board,
+          groups: board.groups.map((g) => {
+            if (g.id !== p.group_id) return g
+            const step = g.steps.find((s) => s.id === p.step_id)
+            if (!step || !step.questions.includes(p.question)) return g
+            const steps = g.steps.map((s) => (
+              s.id === p.step_id ? { ...s, questions: s.questions.filter((q) => q !== p.question) } : s
+            ))
+            const waits = steps[steps.length - 1]!.questions.length > 0
+            return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status, updated_at: env.now() }
+          }),
         }
-        return { board, lineage: {} }
+        boards.set(p.session_key, next)
+        return { board: next, lineage: {} }
       },
       'tasks.list': (p) => {
         const all = bySession.get(p.session_key) || []

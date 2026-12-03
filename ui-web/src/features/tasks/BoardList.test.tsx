@@ -701,3 +701,178 @@ describe('the group cards', () => {
     expect(document.querySelector('.tkgcard')).toBeNull()
   })
 })
+
+describe('cards moving when the board is replaced', () => {
+  type Slide = {
+    el: HTMLElement
+    from: string
+    opts: KeyframeAnimationOptions
+    cancelled: boolean
+    finish(): void
+  }
+
+  let slides: Slide[] = []
+  const was = {
+    animate: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate'),
+    offsetTop: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop'),
+  }
+  const restore = (name: 'animate' | 'offsetTop'): void => {
+    const d = was[name]
+    if (d) Object.defineProperty(HTMLElement.prototype, name, d)
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name]
+  }
+  const card = (id: string): HTMLElement =>
+    groupButtons().find((b) => b.dataset.group === id)!.closest<HTMLElement>('.tkgcard')!
+  const update = async (groups: TaskGroup[]): Promise<void> => {
+    board = { ...board, groups }
+    await act(async () => { store.onBoardUpdated({ session_key: 's1', board, lineage: {} }) })
+  }
+
+  beforeEach(() => {
+    slides = []
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+      configurable: true,
+      value: function (this: HTMLElement, keyframes: { transform?: string }[], opts: KeyframeAnimationOptions): Animation {
+        const heard: Record<string, (() => void)[]> = {}
+        const slide: Slide = {
+          el: this,
+          from: keyframes[0]?.transform ?? '',
+          opts,
+          cancelled: false,
+          finish: () => { for (const fn of heard.finish ?? []) fn() },
+        }
+        slides.push(slide)
+        return {
+          addEventListener: (type: string, fn: () => void) => { (heard[type] ||= []).push(fn) },
+          /* The browser queues a cancel's event as a task; dispatch it as one,
+             so a settle that needs the event early cannot pass here. */
+          cancel: () => { slide.cancelled = true; queueMicrotask(() => { for (const fn of heard.cancel ?? []) fn() }) },
+        } as unknown as Animation
+      },
+    })
+    /* The column as a browser would lay it out: each moving item sits below the
+       ones before it, and an open card is taller than a folded one. */
+    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
+      configurable: true,
+      get(this: HTMLElement) {
+        const items = [...document.querySelectorAll<HTMLElement>('.tkboard [data-slide]')]
+        const at = items.indexOf(this)
+        return at < 0 ? 0 : items.slice(0, at).reduce((y, el) => y + (el.hasAttribute('data-open') ? 300 : 100), 0)
+      },
+    })
+  })
+
+  afterEach(() => {
+    restore('animate')
+    restore('offsetTop')
+    vi.unstubAllGlobals()
+  })
+
+  it('slides a reordered card from where it was to where it is, and lifts it while it rises', async () => {
+    board.groups = [group('a', NOW - 3e6, 'idle'), group('b', NOW - 1e6, 'idle')]
+    await draw()
+    expect(slides).toEqual([])
+
+    /* a was below b; an update makes a the newest, so it rises to the top. */
+    await update([{ ...board.groups[0]!, updated_at: NOW }, board.groups[1]!])
+
+    const rising = slides.find((s) => s.el === card('a'))!
+    expect(rising.from).toBe('translate(0px, 100px)')
+    expect(rising.opts).toMatchObject({ duration: 280, easing: 'ease' })
+    expect(card('a').style.zIndex).toBe('2')
+
+    const falling = slides.find((s) => s.el === card('b'))!
+    expect(falling.from).toBe('translate(0px, -100px)')
+    expect(card('b').style.zIndex).toBe('')
+
+    rising.finish()
+    expect(card('a').style.zIndex).toBe('')
+  })
+
+  it('cancels a move still in flight and starts the next from the layout', async () => {
+    board.groups = [group('a', NOW - 3e6, 'idle'), group('b', NOW - 2e6, 'idle'), group('c', NOW - 1e6, 'idle')]
+    await draw() /* order: c, b, a */
+
+    await update([{ ...board.groups[0]!, updated_at: NOW }, board.groups[1]!, board.groups[2]!]) /* a, c, b */
+    const first = slides.find((s) => s.el === card('a'))!
+    expect(first.from).toBe('translate(0px, 200px)')
+
+    await update([board.groups[0]!, { ...board.groups[1]!, updated_at: NOW + 1 }, board.groups[2]!]) /* b, a, c */
+    expect(first.cancelled).toBe(true)
+    const second = slides.filter((s) => s.el === card('a')).at(-1)!
+    expect(second).not.toBe(first)
+    expect(second.from).toBe('translate(0px, -100px)')
+    /* Turned back downward: the raise from the first move is already gone,
+       not waiting for the cancelled animation's queued event. */
+    expect(card('a').style.zIndex).toBe('')
+  })
+
+  it('does not animate under less motion, but still measures the move', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    board.groups = [group('a', NOW - 3e6, 'idle'), group('b', NOW - 1e6, 'idle')]
+    await draw()
+
+    await update([{ ...board.groups[0]!, updated_at: NOW }, board.groups[1]!])
+    expect(slides).toEqual([])
+    expect(groupButtons().map((b) => b.dataset.group)).toEqual(['a', 'b'])
+
+    /* The preference goes back to motion: the next move measures from where the
+       quiet update left the cards, not from before it. */
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    await update([board.groups[0]!, { ...board.groups[1]!, updated_at: NOW + 1 }])
+    const rising = slides.find((s) => s.el === card('b'))!
+    expect(rising.from).toBe('translate(0px, 100px)')
+  })
+
+  it('does not animate a local re-layout, only a board replacement', async () => {
+    board.groups = [group('a', NOW - 1e6, 'idle'), group('b', NOW - 2e6, 'idle')]
+    await draw()
+    expect(slides).toEqual([])
+
+    /* Opening a grows its card and pushes b down: a local commit, not an update. */
+    fireEvent.click(groupButtons().find((b) => b.dataset.group === 'a')!)
+    expect(card('a').dataset.open).toBe('true')
+    expect(slides).toEqual([])
+
+    /* The next board update keeps the same order: it must measure from where
+       the local commit left the cards, not from before the card grew. */
+    await update([board.groups[0]!, board.groups[1]!])
+    expect(slides).toEqual([])
+  })
+
+  it('does not carry a position across a conversation switch', async () => {
+    board.groups = [group('a', NOW - 3e6, 'idle'), group('b', NOW - 1e6, 'idle')]
+    await draw()
+
+    /* The next conversation's board, ready before the switch: the panel
+       re-reads on reset, so this is what that read finds. */
+    board = { version: 1, groups: [group('a', NOW - 1e6, 'idle')], unassigned: [] }
+    await act(async () => {
+      setCurrent('s2')
+      store.reset()
+      await store.refreshBoard()
+    })
+
+    expect(groupButtons().map((b) => b.dataset.group)).toEqual(['a'])
+    expect(slides).toEqual([])
+  })
+
+  it('slides the Completed fold and a group joining it', async () => {
+    board.groups = [group('p', NOW - 1e6, 'idle'), group('a', NOW - 2e6, 'idle'), group('z', NOW - 3e6, 'completed')]
+    await draw() /* open: p, a */
+    fireEvent.click(document.querySelector('.tkdonefold') as HTMLElement)
+    expect(slides).toEqual([])
+
+    /* a joins the open fold as its newest group. */
+    await update([
+      board.groups[0]!,
+      { ...board.groups[1]!, status: 'completed', updated_at: NOW },
+      board.groups[2]!,
+    ])
+
+    const fold = slides.find((s) => s.el === document.querySelector('.tkdonefold'))!
+    expect(fold.from).toBe('translate(0px, 100px)')
+    const moved = slides.find((s) => s.el === card('a'))!
+    expect(moved.from).toBe('translate(0px, -100px)')
+  })
+})
