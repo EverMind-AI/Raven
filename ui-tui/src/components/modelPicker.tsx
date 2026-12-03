@@ -715,13 +715,18 @@ export function ModelPicker({ gw, launcher, onCancel, onSelect, scope, sessionId
             const r = asRpcResult<{ disconnected?: boolean }>(raw)
 
             if (r?.disconnected) {
-              // Mark provider as unauthenticated in local state
+              // Mark provider as unauthenticated in local state. `has_key` goes
+              // with it: the reset clears the stored credential, so leaving it
+              // behind kept the key screen saying "the saved key stays when this
+              // is left empty" -- an empty field passed here and was refused by
+              // the server, the dead end `has_key` exists to prevent.
               setProviders(prev =>
                 prev.map(p =>
                   p.slug === provider.slug
                     ? {
                         ...p,
                         authenticated: false,
+                        has_key: false,
                         models: [],
                         total_models: 0,
                         warning: unconfiguredWarning(p)

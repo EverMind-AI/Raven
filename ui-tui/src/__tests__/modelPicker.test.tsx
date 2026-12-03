@@ -562,6 +562,52 @@ describe('ModelPicker', () => {
     h.unmount()
   })
 
+  it('stops offering to keep a key once the provider has been disconnected', async () => {
+    // The reset clears the stored credential, and no fresh `model.options`
+    // follows the disconnect to say so. A `has_key` left behind kept the key
+    // screen promising "the saved key stays when this is left empty", so an
+    // empty field passed the picker and the server refused it -- the dead end
+    // `has_key` exists to prevent.
+    const azure: ModelOptionProvider = {
+      ...custom,
+      authenticated: true,
+      has_key: true,
+      models: ['gpt-4o'],
+      name: 'Azure OpenAI',
+      slug: 'azure_openai',
+      total_models: 1
+    }
+    const h = mount([azure], method => (method === 'model.disconnect' ? { disconnected: true } : {}))
+    await delay(60)
+
+    await h.type('d')
+    await waitForFrame(h, 'This removes saved credentials')
+    await h.type(ENTER)
+    await delay(60)
+
+    expect(h.gw.request).toHaveBeenCalledWith('model.disconnect', expect.objectContaining({ slug: 'azure_openai' }))
+
+    // The row left the configured list, so it is reached through the add row.
+    await h.type(ENTER)
+    await h.type(ENTER)
+    await delay(60)
+
+    // `frame()` drops the odd character, so the key screen is asserted by what
+    // only it can put on screen: its own refusal of the empty field below.
+
+    expect(h.frame()).not.toContain('the saved key stays when this is left empty')
+
+    // Enter on the empty key advances to the address; Enter there submits, and
+    // the picker refuses it here instead of at the server.
+    await h.type(ENTER)
+    await h.type(ENTER)
+
+    expect(h.frame()).toContain('API key is required')
+    expect(h.gw.request).not.toHaveBeenCalledWith('model.save_key', expect.anything())
+
+    h.unmount()
+  })
+
   it('keeps the sign-in screen when the login command fails', async () => {
     const h = mount([anthropic, oauthProvider], undefined, { launch: { code: 1 } })
     await delay(60)
