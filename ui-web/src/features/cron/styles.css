@@ -39,8 +39,7 @@
   height: auto;
 }
 .cronsay:focus {
-  border-color: var(--warm);
-  box-shadow: var(--ctl-focus);
+  border-color: var(--focus-warm);
 }
 
 /* What it has done: one line per run, a dot for the verdict, the stamp and the

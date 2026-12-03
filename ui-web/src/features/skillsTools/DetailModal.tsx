@@ -374,12 +374,13 @@ function ToolModal({ id }: { id: string }): JSX.Element {
         {id === 'web_search' || id === 'web_fetch' ? (() => {
           const pick = WEB_VENDOR[id]!
           const vendor = webVendor(id, raw)
+          const vendorLabel = t(id === 'web_search' ? 'gui.skillsTools.tools.search_vendor' : 'gui.skillsTools.tools.fetch_vendor')
           const keyed = id === 'web_search' || !FETCH_KEYLESS.has(vendor)
           return (
             <>
               <div className="skillsTools-dfield">
                 <div className="skillsTools-dfield-label">
-                  <span>{t(id === 'web_search' ? 'gui.skillsTools.tools.search_vendor' : 'gui.skillsTools.tools.fetch_vendor')}</span>
+                  <span>{vendorLabel}</span>
                 </div>
                 <span className="skillsTools-mpill">
                   <Select
@@ -387,7 +388,7 @@ function ToolModal({ id }: { id: string }): JSX.Element {
                     value={vendor}
                     options={pick.vendors.map((v) => [v, WEB_VENDOR_LABEL[v] || v])}
                     onPick={(v) => void store.write(pick.path, v)}
-                    label={t('gui.skillsTools.tools.vendor')}
+                    label={vendorLabel}
                     host={document.body}
                   />
                 </span>

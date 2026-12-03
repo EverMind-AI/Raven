@@ -51,14 +51,19 @@ export function KeyRow({ label, keyName, legacy, url, raw }: {
   )
 }
 
-export function VendorSelect({ keyName, value, opts }: { keyName: string; value: string; opts: Array<[string, string]> }): JSX.Element {
+export function VendorSelect({ label, keyName, value, opts }: {
+  label: string
+  keyName: string
+  value: string
+  opts: Array<[string, string]>
+}): JSX.Element {
   return (
     <Select
       className="settings-vendor"
       value={value}
       options={opts}
       onPick={(v) => void store.write(keyName, v)}
-      label={t('gui.settings.tools.vendor')}
+      label={label}
       host={document.body}
     />
   )

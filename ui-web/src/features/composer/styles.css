@@ -40,7 +40,8 @@
   border: 1px solid var(--line-soft); background: var(--surface); transition: border-color .12s;
 }
 .cp-tpl-card .cp-tpl-cover.cp-tpl-empty { display: grid; place-items: center; color: var(--faint); font-size: 11px; padding: 6px; text-align: center; }
-.cp-tpl-card:hover .cp-tpl-cover, .cp-tpl-card:focus-visible .cp-tpl-cover { border-color: var(--text); }
+.cp-tpl-card:hover .cp-tpl-cover { border-color: var(--text); }
+.cp-tpl-card:focus-visible .cp-tpl-cover { border-color: var(--focus-warm); }
 /* Spanning both of the body's rows: alone in the body, the pages would sit in
    the `auto` row meant for the hint, and a percentage height of an auto row
    is nothing -- which left the strip at the size of its placeholder text. */
@@ -76,7 +77,7 @@
   height: 100%; max-width: 100%; justify-self: center;
 }
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-strip::-webkit-scrollbar { display: none; }
-.cp-tpl-sheet .cp-tpl-pages .cp-tpl-strip:focus-visible { border-color: var(--text); }
+.cp-tpl-sheet .cp-tpl-pages .cp-tpl-strip:focus-visible { border-color: var(--focus-warm); }
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-strip > img { flex: none; width: 100%; height: 100%; object-fit: contain; scroll-snap-align: start; user-select: none; }
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-strip > .cp-tpl-cover.cp-tpl-empty { position: static; width: 100%; height: 100%; border: 0; }
 /* The wait for a template's pages, in the shape of the page that is coming.
