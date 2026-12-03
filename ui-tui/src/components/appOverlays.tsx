@@ -263,6 +263,7 @@ export function FloatingOverlays({
           <Box flexDirection="column" width={Math.max(28, cols - 6)}>
             {completions.slice(start, start + viewportSize).map((item, i) => {
               const active = start + i === compIdx
+              const currentFg = theme.color.completionCurrentFg
 
               return (
                 <Box
@@ -271,14 +272,14 @@ export function FloatingOverlays({
                   key={`${start + i}:${item.text}:${item.display}:${item.meta ?? ''}`}
                   width="100%"
                 >
-                  <Text bold color={theme.color.label}>
+                  <Text bold color={active && currentFg ? currentFg : theme.color.label}>
                     {' '}
                     {item.display}
                   </Text>
                   {item.meta ? (
                     <Text
                       backgroundColor={active ? theme.color.completionMetaCurrentBg : theme.color.completionMetaBg}
-                      color={theme.color.muted}
+                      color={active && currentFg ? currentFg : theme.color.muted}
                     >
                       {' '}
                       {item.meta}
