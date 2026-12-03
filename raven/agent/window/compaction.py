@@ -25,6 +25,7 @@ before every call) are the only in-turn mechanisms.
 from __future__ import annotations
 
 from collections.abc import Callable
+import re
 
 from raven.contracts.llm_provider import REASONING_EFFORT_LADDER
 
@@ -70,7 +71,8 @@ SUMMARY_MAX_TOKENS = 32_000
 # the prompt is what the bound gives up to that. Being under costs the brief
 # nothing until the room falls near what a brief actually reaches for, which was
 # measured at 1466 tokens.
-_SUMMARY_ESTIMATE_SLACK = 0.05
+_SUMMARY_ESTIMATE_SLACK = 0.12
+_REPEAT_CHAR_RE = re.compile(r"(.)\1{63,}", re.S)
 
 # A handoff brief is mechanical: read the transcript, list what it says. The
 # floor of ``REASONING_EFFORT_LADDER`` rather than the turn's own
@@ -206,7 +208,10 @@ def render_transcript(messages: list[dict]) -> str:
         parts: list[str] = []
         content = m.get("content")
         if content:
-            text = str(content)
+            text = _REPEAT_CHAR_RE.sub(
+                lambda m: m.group(1) * 16 + f"...[repeated {len(m.group(0))} chars]",
+                str(content),
+            )
             if len(text) > _TRANSCRIPT_MSG_CAP:
                 text = text[:_TRANSCRIPT_MSG_CAP] + " …[truncated]"
             parts.append(text)

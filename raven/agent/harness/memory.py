@@ -282,6 +282,7 @@ class DefaultMemory:
             if verdict == "changed":
                 messages = summarized
                 state.last_context_used = 0
+                state.head_summary_failures = 0
                 changed = True
                 logger.warning(
                     "Context near window; summarized the transcript head before the next call ({}/{})",
@@ -350,6 +351,7 @@ class DefaultMemory:
             if verdict == "changed":
                 state.compress_retries += 1
                 state.last_context_used = 0
+                state.head_summary_failures = 0
                 logger.warning(
                     "Context overflow with nothing left to elide; summarized the transcript head, retrying ({}/{})",
                     state.compress_retries,

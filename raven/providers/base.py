@@ -319,7 +319,15 @@ class LLMProvider(_LLMProviderPaper):
 
             if isinstance(content, str) and not content:
                 clean = dict(msg)
-                clean["content"] = None if (msg.get("role") == "assistant" and msg.get("tool_calls")) else "(empty)"
+                if msg.get("role") == "assistant":
+                    if msg.get("tool_calls"):
+                        clean["content"] = None
+                    elif msg.get("reasoning_content") or msg.get("thinking_blocks"):
+                        clean["content"] = ""
+                    else:
+                        clean["content"] = " "
+                else:
+                    clean["content"] = "(empty)"
                 result.append(clean)
                 continue
 
@@ -337,8 +345,13 @@ class LLMProvider(_LLMProviderPaper):
                     clean = dict(msg)
                     if filtered:
                         clean["content"] = filtered
-                    elif msg.get("role") == "assistant" and msg.get("tool_calls"):
-                        clean["content"] = None
+                    elif msg.get("role") == "assistant":
+                        if msg.get("tool_calls"):
+                            clean["content"] = None
+                        elif msg.get("reasoning_content") or msg.get("thinking_blocks"):
+                            clean["content"] = ""
+                        else:
+                            clean["content"] = " "
                     else:
                         clean["content"] = "(empty)"
                     result.append(clean)

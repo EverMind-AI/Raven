@@ -355,19 +355,43 @@ async def summarize_head(
             limit,
         )
         return messages, "skipped"
-    try:
-        response = await provider.chat(
-            messages=request,
-            tools=None,
-            model=model,
-            max_tokens=budget,
-            reasoning_effort=compaction.SUMMARY_REASONING_EFFORT,
-        )
-    except Exception as exc:
-        logger.warning("Transcript head summary call raised: {}", exc)
-        return messages, "failed"
-    summary = (response.content or "").strip()
-    if response.finish_reason == "length":
+    # Keep thinking ON by default across two consecutive attempts; only fall back to
+    # disabling thinking (`reasoning_effort="none"` -> `enable_thinking=False`) when
+    # thinking-enabled summary retries still exhaust `budget` or return an empty brief.
+    efforts = (
+        compaction.SUMMARY_REASONING_EFFORT,
+        compaction.SUMMARY_REASONING_EFFORT,
+        "none",
+    )
+    response = None
+    summary = ""
+    for attempt_idx, eff in enumerate(efforts):
+        try:
+            response = await provider.chat(
+                messages=request,
+                tools=None,
+                model=model,
+                max_tokens=budget,
+                reasoning_effort=eff,
+            )
+        except Exception as exc:
+            logger.warning("Transcript head summary call raised (attempt {}): {}", attempt_idx + 1, exc)
+            return messages, "failed"
+        summary = (response.content or "").strip()
+        if response.finish_reason == "error":
+            break
+        if response.finish_reason != "length" and summary:
+            return compaction.build_compacted(messages, split, summary), "changed"
+        if attempt_idx + 1 < len(efforts):
+            logger.warning(
+                "Transcript head summary attempt {}/{} overflowed or returned empty (finish_reason={}); retrying{}",
+                attempt_idx + 1,
+                len(efforts),
+                response.finish_reason,
+                " with thinking disabled" if efforts[attempt_idx + 1] == "none" else " with thinking enabled",
+            )
+
+    if response is not None and response.finish_reason == "length":
         # A cut brief is worse than no brief: it is non-empty, so it would
         # be accepted below and replace the head it stops halfway through.
         logger.error(
@@ -379,18 +403,11 @@ async def summarize_head(
             len(transcript),
         )
         return messages, "failed"
-    if response.finish_reason == "error" or not summary:
-        # The reason decides the fix (transcript too long vs endpoint
-        # refusal vs empty completion), so record it -- and say what the
-        # turn does next, because the consequence is what a reader needs
-        # and it lands later, in a line about eliding that on its own looks
-        # like ordinary housekeeping.
-        logger.error(
-            "Transcript head summary failed ({} head message(s), {} chars): {}. "
-            "Compaction falls back to eliding older items, which drops them rather than summarizing them",
-            split - protect_end,
-            len(transcript),
-            str(response.content or "empty summary")[:300],
-        )
-        return messages, "failed"
-    return compaction.build_compacted(messages, split, summary), "changed"
+    logger.error(
+        "Transcript head summary failed ({} head message(s), {} chars): {}. "
+        "Compaction falls back to eliding older items, which drops them rather than summarizing them",
+        split - protect_end,
+        len(transcript),
+        str((response.content if response is not None else None) or "empty summary")[:300],
+    )
+    return messages, "failed"

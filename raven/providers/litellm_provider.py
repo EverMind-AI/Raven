@@ -626,11 +626,16 @@ class LiteLLMProvider(LLMProvider):
             # in an asyncio.wait_for wall-clock cap below.
             "timeout": httpx_timeout(self.generation) or self.generation.timeout,
         }
+        caller_max_tokens = max_tokens
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
 
         # Apply model-specific overrides (e.g. kimi-k2.5 temperature)
         self._apply_model_overrides(model, kwargs)
+        # Never let modelOverrides inflate a tighter explicit per-call budget on tool-less helper calls
+        # (e.g. compaction head summary, where prompt_tokens + 65536 exceeds 262k context limits).
+        if caller_max_tokens is not None and not tools and isinstance(kwargs.get("max_tokens"), int):
+            kwargs["max_tokens"] = min(caller_max_tokens, int(kwargs["max_tokens"]))
 
         # Pass api_key directly — more reliable than env vars alone
         if self.api_key:
@@ -648,7 +653,13 @@ class LiteLLMProvider(LLMProvider):
         if self.extra_body:
             _merge_extra_body(kwargs, self.extra_body)
 
-        if reasoning_effort:
+        if reasoning_effort == "none":
+            eb = dict(kwargs.get("extra_body") or {})
+            ctk = dict(eb.get("chat_template_kwargs") or {})
+            ctk["enable_thinking"] = False
+            eb["chat_template_kwargs"] = ctk
+            kwargs["extra_body"] = eb
+        elif reasoning_effort:
             kwargs["reasoning_effort"] = reasoning_effort
             kwargs["drop_params"] = True
             self._mirror_reasoning_for_gateway(kwargs, reasoning_effort)
@@ -755,7 +766,13 @@ class LiteLLMProvider(LLMProvider):
             kwargs["extra_headers"] = self.extra_headers
         if self.extra_body:
             _merge_extra_body(kwargs, self.extra_body)
-        if reasoning_effort:
+        if reasoning_effort == "none":
+            eb = dict(kwargs.get("extra_body") or {})
+            ctk = dict(eb.get("chat_template_kwargs") or {})
+            ctk["enable_thinking"] = False
+            eb["chat_template_kwargs"] = ctk
+            kwargs["extra_body"] = eb
+        elif reasoning_effort:
             kwargs["reasoning_effort"] = reasoning_effort
             kwargs["drop_params"] = True
             self._mirror_reasoning_for_gateway(kwargs, reasoning_effort)

@@ -1914,9 +1914,10 @@ class TurnPathMixin:
                         self._recovery_limits.thinking_prefill_max_retries,
                     )
                     # Re-feed the model its own reasoning (not stripped) so it
-                    # continues into the body. Marked synthetic → dropped before
-                    # persistence/extraction; the reasoning fields are stripped
-                    # from the wire request by the provider's key allowlist.
+                    # continues into the body. Replace any prior synthetic empty
+                    # assistant stub so failed prefills never stack in history.
+                    while messages and messages[-1].get("role") == "assistant" and messages[-1].get("_recovery_synthetic"):
+                        messages = messages[:-1]
                     messages = self.context.add_assistant_message(
                         messages,
                         response.content,
@@ -1932,10 +1933,11 @@ class TurnPathMixin:
                 if action is RecoveryAction.NUDGE:
                     post_tool_nudges += 1
                     logger.warning("empty-recovery: post-tool empty nudge")
-                    # The (empty) assistant must sit between the tool result and
-                    # the nudge — a bare tool→user sequence is a 400 on most APIs.
-                    messages = self.context.add_assistant_message(messages, "(empty)")
-                    messages[-1]["_recovery_synthetic"] = True
+                    while messages and messages[-1].get("role") == "assistant" and messages[-1].get("_recovery_synthetic"):
+                        messages = messages[:-1]
+                    if not messages or messages[-1].get("role") != "assistant":
+                        messages = self.context.add_assistant_message(messages, " ")
+                        messages[-1]["_recovery_synthetic"] = True
                     messages.append({"role": "user", "content": POST_TOOL_NUDGE, "_recovery_synthetic": True})
                     prev_had_tool_calls = False
                     continue
@@ -2000,8 +2002,11 @@ class TurnPathMixin:
                             # the same reason: a bare tool->user pair is a 400 on most
                             # APIs, and the prefill may have left an assistant last.
                             output_limit_told = True
-                            messages = self.context.add_assistant_message(messages, "(empty)")
-                            messages[-1]["_recovery_synthetic"] = True
+                            while messages and messages[-1].get("role") == "assistant" and messages[-1].get("_recovery_synthetic"):
+                                messages = messages[:-1]
+                            if not messages or messages[-1].get("role") != "assistant":
+                                messages = self.context.add_assistant_message(messages, " ")
+                                messages[-1]["_recovery_synthetic"] = True
                             messages.append(
                                 {"role": "user", "content": OUTPUT_LIMIT_NUDGE, "_recovery_synthetic": True}
                             )

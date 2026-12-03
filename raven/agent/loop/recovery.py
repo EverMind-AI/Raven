@@ -284,6 +284,8 @@ def classify_empty_response(
     loop's caller fails it on that; this function is only asked which repair to
     try, and for a turn nobody asked to repair the answer is none.
     """
+    if visible and visible.strip() == "(empty)":
+        visible = ""
     if visible or not limits.enabled:
         return RecoveryAction.COMPLETE
 

@@ -227,6 +227,9 @@ def prepare_image(data: bytes, mime: str) -> tuple[bytes, str, dict[str, Any]]:
 
     with Image.open(io.BytesIO(data)) as probe:
         original_size = (probe.width, probe.height)
+        if original_size[0] <= 0 or original_size[1] <= 0:
+            raise ValueError(f"invalid zero-dimension image: {original_size[0]}x{original_size[1]}")
+        probe.load()
 
     meta: dict[str, Any] = {
         "original_width": original_size[0],
