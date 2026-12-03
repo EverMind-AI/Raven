@@ -20,6 +20,7 @@ from raven.agent.window.parts import (
     CONVERSATION,
     FILES,
     MEMORY,
+    PARTS,
     SKILLS,
     SYSTEM,
     TOOL_CALLS,
@@ -28,6 +29,7 @@ from raven.agent.window.parts import (
     measure_parts,
 )
 from raven.context_engine.scratch import TURN_SCRATCH_TAG
+from raven.rpc.methods.session import _PART_KEYS
 from raven.utils.images import estimate_content_part_tokens
 from raven.utils.tokens import estimate_prompt_tokens
 from raven.utils.wire import TURN_SCRATCH_PARTS_KEY
@@ -235,6 +237,16 @@ def test_an_empty_prompt_has_no_parts() -> None:
         MEMORY: 0,
         SKILLS: 0,
     }
+
+
+def test_every_part_the_loop_measures_reaches_the_wire() -> None:
+    """The breakdown's reader keeps the parts it knows and drops the rest.
+
+    A part the loop measures but the reader does not name never reaches the
+    card: the number is measured, stored, and then thrown away on the way
+    out. Nothing else would notice, so the two sets are pinned here.
+    """
+    assert set(PARTS) == set(_PART_KEYS)
 
 
 # The always-on digest a pull-mode turn carries in its system prompt, and the
