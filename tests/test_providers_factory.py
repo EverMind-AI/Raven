@@ -381,6 +381,26 @@ def test_the_headline_names_every_missing_azure_requirement(tmp_path: Path) -> N
     assert "an address" in excinfo.value.summary
 
 
+def test_a_sign_in_gap_is_named_as_a_sign_in(monkeypatch, tmp_path: Path) -> None:
+    """A provider whose credential is a token file has nothing in its config
+    section to report, so the gap is a sign-in and not a missing key.
+
+    The category is what picks the repair, and the two are not the same step:
+    a sign-in is not made by setting an address.
+    """
+    from raven.config.loader import load_config
+    from raven.providers.auth import MissingCredentialsError
+
+    monkeypatch.setattr("raven.providers.chatgpt_token.stored_credentials", lambda: None)
+    cfg = _config_for(tmp_path, "openai_codex", "openai-codex/gpt-5.6-sol", {})
+
+    with pytest.raises(MissingCredentialsError) as excinfo:
+        _helpers.check_provider_credentials(load_config(cfg))
+
+    assert excinfo.value.summary_headline == "openai_codex needs a sign-in"
+    assert excinfo.value.category == "sign_in"
+
+
 # ---------------------------------------------------------------------------
 # make_provider — several endpoints under one section (S3)
 # ---------------------------------------------------------------------------
