@@ -238,18 +238,27 @@ async def test_tick_skip_no_side_effects(tmp_path):
 async def test_tick_assembles_context_off_the_event_loop(tmp_path):
     runner, _ = _build_runner(_decision("skip"), tmp_path=tmp_path)
     loop_thread = threading.get_ident()
-    seen_threads: list[int] = []
+    assemble_threads: list[int] = []
+    due_plan_threads: list[int] = []
     original_assemble = runner.assembler.assemble
+    original_due_plan_slots = runner._due_plan_slots
 
     def tracked_assemble():
-        seen_threads.append(threading.get_ident())
+        assemble_threads.append(threading.get_ident())
         return original_assemble()
 
+    def tracked_due_plan_slots(now):
+        due_plan_threads.append(threading.get_ident())
+        return original_due_plan_slots(now)
+
     runner.assembler.assemble = tracked_assemble
+    runner._due_plan_slots = tracked_due_plan_slots
     await runner.tick_once()
 
-    assert seen_threads
-    assert all(thread != loop_thread for thread in seen_threads), seen_threads
+    assert assemble_threads
+    assert all(thread != loop_thread for thread in assemble_threads), assemble_threads
+    assert due_plan_threads
+    assert all(thread != loop_thread for thread in due_plan_threads), due_plan_threads
 
 
 @pytest.mark.asyncio

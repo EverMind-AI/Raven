@@ -777,7 +777,7 @@ class SentinelRunner:
         # Parse the fire plan once and thread it through the fast path,
         # fallback, and skip-warning — one read + one self._now_fn() per tick.
         now = self._now_fn()
-        due_slots = self._due_plan_slots(now)
+        due_slots = await asyncio.to_thread(self._due_plan_slots, now)
         scheduled = self._fast_path_scheduled_fire(now, due_slots)
         if scheduled is not None:
             outcome = await self._route(scheduled)
