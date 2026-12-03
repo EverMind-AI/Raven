@@ -33,7 +33,7 @@ from raven.providers.first_byte import FirstByteTimeoutError, StreamIdleTimeoutE
 from raven.providers.relay import RelayFaultError
 from raven.providers.relay_wire import RelayedProviderError
 from raven.spine.message import ChatType, Source
-from raven.spine.turn import Origin, TurnRequest
+from raven.spine.turn import AnswerlessTurnError, Origin, TurnRequest
 from tests._notice_log import NoticeLog
 from tests._wiring import wire
 
@@ -1102,6 +1102,24 @@ class _RefusingStreamProvider(_StubProvider):
         yield  # pragma: no cover - never reached; makes this an async generator
 
 
+class _RefusingChatProvider(_StubProvider):
+    """A provider whose non-streaming call fails on the wire.
+
+    ``DefaultAction.decide`` takes ``chat_with_retry`` whenever the turn has
+    no delta sink; the provider's own ladder turns the raise into an error
+    response, so the turn ends as ``AnswerlessTurnError``.
+    """
+
+    def __init__(self, exc: BaseException) -> None:
+        super().__init__()
+        self._exc = exc
+        self.chat_calls = 0
+
+    async def chat(self, messages, **kwargs):
+        self.chat_calls += 1
+        raise self._exc
+
+
 async def _ignore(_event) -> None:
     return None
 
@@ -1168,6 +1186,29 @@ async def test_a_real_turn_keeps_stdio_servers_when_the_model_stream_fails(works
 async def test_an_upstream_model_error_keeps_the_executor_and_stdio_servers(workspace, monkeypatch, exc) -> None:
     loop, calls = await _turn_raising(workspace, monkeypatch, exc, upstream=True)
 
+    assert calls == {"close": 0, "reap": 0}
+    assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
+    assert loop.tools.has("mcp_sd_search")
+    assert await loop.tools.execute("mcp_sd_search", {}) == "ok"
+
+
+async def test_a_non_streaming_upstream_failure_keeps_stdio_servers(workspace, monkeypatch) -> None:
+    """The other dispatch: with no delta sink, ``DefaultAction.decide`` calls
+    ``provider.chat_with_retry`` directly. A raised upstream failure is turned
+    into an error response by the provider's own ladder and ends the turn as
+    ``AnswerlessTurnError``, a branch that already skips the executor cleanup,
+    so the stdio server stays connected and callable."""
+    provider = _RefusingChatProvider(ProviderHTTPError(401, "unauthorized"))
+    loop = _loop(workspace, provider=provider)
+    with patch(_PATCH, new=_fake_connect(["search"])):
+        await loop.apply_mcp_config({"sd": MCPServerConfig(command="echo", args=["hi"])})
+    calls = _spies(monkeypatch, loop)
+
+    request = TurnRequest(Origin.USER, Source("tui", "c1", "user", ChatType.DM), "hi")
+    with pytest.raises(AnswerlessTurnError):
+        await loop.run_turn(request, _ignore, _no_mid_turn_messages, stream=False)
+
+    assert provider.chat_calls == 1, "the turn must have gone out through the real non-streaming dispatch"
     assert calls == {"close": 0, "reap": 0}
     assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
     assert loop.tools.has("mcp_sd_search")
