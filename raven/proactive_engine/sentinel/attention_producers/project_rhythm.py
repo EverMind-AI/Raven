@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,9 @@ class ProjectRhythmProducer(AttentionProducer):
         self._top_limit = top_limit
 
     async def compute_body(self, now: datetime) -> str:
+        return await asyncio.to_thread(self._compute_body, now)
+
+    def _compute_body(self, now: datetime) -> str:
         history_file = self._store.history_file
         if not history_file.exists():
             return ""

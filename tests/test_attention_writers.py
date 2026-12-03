@@ -8,6 +8,7 @@ verify the splice + lock + compare-and-skip path.
 from __future__ import annotations
 
 import asyncio
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -433,6 +434,39 @@ class TestProjectRhythmProducer:
         assert "**raven** (5 ep)" in body
         assert "**side-x** (2 ep)" in body
         assert "hours" in body
+
+    async def test_episodes_read_leaves_event_loop_responsive(self, store, clock, monkeypatch) -> None:
+        path = store.history_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ts = clock() - timedelta(days=1)
+        path.write_text(
+            f"[{ts.strftime('%Y-%m-%d %H:%M')}] worked on api #project-raven\n",
+            encoding="utf-8",
+        )
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        original_read_text = Path.read_text
+
+        def slow_read_text(self, *args, **kwargs):
+            if self == path and not finished.is_set():
+                loop.call_soon_threadsafe(started.set)
+                release.wait(timeout=10)
+                finished.set()
+            return original_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", slow_read_text)
+        body = asyncio.create_task(ProjectRhythmProducer(store).compute_body(clock()))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=15)
+            await asyncio.sleep(0.01)
+            assert not finished.is_set()
+        finally:
+            release.set()
+            rendered = await body
+
+        assert "**raven** (1 ep)" in rendered
 
 
 # ===========================================================================
