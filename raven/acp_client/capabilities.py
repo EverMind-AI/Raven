@@ -1155,10 +1155,12 @@ def _mint_session_menus(
     unread = _read_session_menu_unread(result)
     modes = _read_session_modes(result)
     choices = () if unread else _read_session_model_choices(result)
-    if unread and not choices:
-        # A menu the agent flagged unread is a stub of what it skipped, not a
-        # measurement: minting a record from it writes model_menu_measured=False
-        # and leaves the row asking for a test the next probe can satisfy.
+    if unread:
+        # ``choices`` is empty above by construction: an unread menu is a stub of
+        # what the agent skipped reading, not a measurement, so it never mints a
+        # record -- and never asks the next probe to re-measure. Testing
+        # ``not choices`` here would imply a path where an unread menu carries
+        # choices, which the line above already excludes.
         return None
     if not modes and not choices:
         return None
