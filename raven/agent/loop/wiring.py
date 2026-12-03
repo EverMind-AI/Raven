@@ -1927,6 +1927,7 @@ class WiringMixin:
             from raven.agent.task_board.tool import TaskBoardTool
 
             self.task_board = TaskBoardService(self.sessions)
+            self.subagents.set_group_lookup(self._board_groups_for_run)
             self.tools.register(TaskBoardTool(self.task_board, loop=self))
         # The two close the array, in this order, so the roster spawn's
         # description ends with is the last thing the array says and the graph
@@ -1948,6 +1949,25 @@ class WiringMixin:
         self.tools.register(DagStatusTool(loop=self))
         self.tools.register(ResolveDagNodeTool(loop=self))
         self.tools.hide_from_schema("cancel_dag", "cancel_subagent", "dag_status", "resolve_dag_node")
+
+    def _board_groups_for_run(self, session_key: str, handle: str) -> list[tuple[str, str]]:
+        """The groups whose steps placed ``handle``, for the announce of its result.
+
+        A run may be placed on several groups, so every one is named. A replan's
+        successor and a stint round are never placed themselves; they belong to the
+        run they descend from, as the board's lineage maps them.
+        """
+        from raven.agent.task_board.board import owning_groups
+
+        board = self.task_board
+        if board is None:
+            return []
+        loaded = board.load(session_key)
+        kind, _, ident = handle.partition(":")
+        if kind == "dag":
+            ident = board.lineage(session_key, loaded).get(ident, ident)
+        ids = owning_groups(loaded, [f"{kind}:{ident}"], [])
+        return [(group.id, group.title) for group in loaded.groups if group.id in ids]
 
     def _bind_plugin_runtime(self) -> None:
         """Grant the late-bound handles to every plugin tool that declared.

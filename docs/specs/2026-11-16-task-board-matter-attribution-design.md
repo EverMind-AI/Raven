@@ -93,9 +93,10 @@ Rejected:
 
 Before the call, code lists the groups the turn may have moved -- its candidates:
 
-- **Owners.** The group that placed the run whose result opened the turn (`owning_groups` over
-  `TurnRequest.delegated`, read through lineage as today), or the group a Move on or an Answer
-  picked. A turn can have several.
+- **Owners.** Every group whose step placed the run whose result opened the turn
+  (`owning_groups` over `TurnRequest.delegated`, read through lineage as today), or the group a
+  Move on or an Answer picked. A turn can have several, and a run placed on several groups
+  makes all of them its owners.
 - **Named groups.** Every other group, open or completed, that the turn's own text names. The
   turn's text is its opening message when a user sent it -- the user's own words
   (`TurnRequest.text`), not the runtime-context block or the recalled-memory scratch the
@@ -120,8 +121,8 @@ generalisation (Decisions, 1).
 The scope paragraphs (`task_board_scope.md`, `task_board_scope_mid_turn.md`) are replaced by
 one paragraph, `task_board_matters.md` (en and zh), rendered when the turn has at least one
 candidate, and preceded, when the turn has owners, by one line from
-`task_board_matters_owners.md`: "This turn opened on {owners}: the group that placed the run
-whose result opened it, or the one the user picked on the board for its message." The two are
+`task_board_matters_owners.md`: "This turn opened on {owners}: each group whose step placed
+the run whose result opened it, or the group the user picked on the board for its message." The two are
 joined by a newline, so neither language needs spacing rules. Ids only, as today: a title is
 text an earlier call wrote.
 

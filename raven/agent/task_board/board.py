@@ -295,11 +295,18 @@ def _tasks(raw: Mapping[str, Any]) -> list[str]:
     return [h for h in tasks if isinstance(h, str)] if isinstance(tasks, list) else []
 
 
-def _check_placement(rules: _Rules, placed: Sequence[str], required: Sequence[str]) -> None:
-    for handle, times in Counter(placed).items():
-        if times > 1:
-            rules.refuse(f"placed more than once: {handle}")
-    for handle in dict.fromkeys(placed):
+def _check_placement(rules: _Rules, steps: Sequence[Mapping[str, Any]], required: Sequence[str]) -> None:
+    """Every required handle on at least one step; a run may advance several groups, so a
+    handle may be placed on more than one. Twice in one step is still a fault."""
+    placed: dict[str, int] = {}
+    for index, raw in enumerate(steps):
+        handles = _tasks(raw)
+        for handle, times in Counter(handles).items():
+            if times > 1:
+                rules.refuse(f"placed more than once: {handle}", f"steps[{index}]")
+        for handle in handles:
+            placed[handle] = placed.get(handle, 0) + 1
+    for handle in placed:
         if handle not in required:
             rules.refuse(f"not dispatched this turn: {handle}")
     missing = [handle for handle in required if handle not in placed]
@@ -321,8 +328,10 @@ def apply_update(
     """The board after one turn's update, or :class:`UpdateRejectedError` naming every rule it breaks.
 
     Every handle this turn dispatched, and every one an earlier failed update
-    left pending, has to be placed on exactly one step of this update. With
-    ``allow_long``, a :func:`salvage`'s, text past its limit is taken as written.
+    left pending, has to be placed on at least one step of this update; one run
+    may advance several groups, so its handle may be placed on more than one.
+    With ``allow_long``, a :func:`salvage`'s, text past its limit is taken as
+    written.
     """
     rules = _Rules(allow_long=allow_long)
     steps = _objects(rules, args.get("steps"), "steps", "each step must be an object")
@@ -338,7 +347,7 @@ def apply_update(
         if not steps and required:
             rules.refuse("steps may be empty only when nothing was dispatched")
         else:
-            _check_placement(rules, [h for raw in steps for h in _tasks(raw)], required)
+            _check_placement(rules, steps, required)
     if rules.problems:
         raise UpdateRejectedError(rules.problems)
 
