@@ -221,6 +221,61 @@ async def test_a_dead_loops_slot_is_forgotten_after_its_connection_went_first(tm
     assert identity not in acp_agent._SESSION_STATE, "a dead loop's records outlived its reaped connection"
 
 
+async def test_forgetting_the_last_session_prunes_state_spend_and_retired_slot_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty per-workspace records must not survive their last session and connection."""
+    pool = AcpConnectionPool()
+    backend = acp_agent.AcpAgentBackend(name="stub", command="stub")
+    loop = asyncio.get_running_loop()
+    token = "loop-prune-test"
+    identities: list[tuple[str, ...]] = []
+
+    class _Client:
+        name = "stub"
+        busy = False
+
+        def __init__(self, identity: tuple[str, ...]) -> None:
+            self.session_identity = identity
+            self.alive = True
+
+        async def close(self) -> None:
+            self.alive = False
+
+    monkeypatch.setattr(AcpConnectionPool, "_closable", staticmethod(lambda *args: True))
+    try:
+        for index in range(5):
+            ckey = f"/workspace/{index}"
+            identity = ("stub", "{}", ckey, token)
+            identities.append(identity)
+            client = _Client(identity)
+            connection = SimpleNamespace(
+                loop=loop,
+                alive=True,
+                client=client,
+                holds_a_session=lambda: False,
+                initialize={},
+            )
+            pool._connections.setdefault("stub", {})[("{}", ckey, token)] = connection
+            pool._loop_slots.setdefault(token, set()).add(("stub", "{}", ckey))
+            for session in range(2):
+                session_id = f"s{session}"
+                acp_agent._fresh_session_state(client, session_id)
+                backend._session_spend[(identity, session_id)] = float(session + 1)
+                backend._forget_session_and_spend(client, session_id)
+
+        assert not any(identity in acp_agent._SESSION_STATE for identity in identities)
+        assert backend._session_spend == {}
+
+        assert len(await pool.close_idle(0)) == 5
+        assert pool._loop_slots == {}, "a retired connection left an empty loop-slot record behind"
+    finally:
+        for identity in identities:
+            acp_agent._SESSION_STATE.pop(identity, None)
+        pool._loop_slots.clear()
+        await pool.close_all()
+
+
 async def test_a_live_loops_slot_survives_a_reap(tmp_path: Path) -> None:
     """The reap drops the slots of loops that have gone, and only those."""
     pool = AcpConnectionPool()

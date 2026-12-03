@@ -55,7 +55,7 @@ from raven.acp_client.capabilities import (
 )
 from raven.acp_client.elicitor import Elicitor
 from raven.acp_client.permissions import PERMISSION_METHOD
-from raven.acp_client.pool import get_pool, set_session_state_forget
+from raven.acp_client.pool import get_pool, set_session_state_empty, set_session_state_forget
 from raven.acp_client.protocol import (
     REPORT_NOW_PROMPT_KEY,
     REPORTED_EARLY_KEY,
@@ -1139,8 +1139,18 @@ def _forget_session(client: Any, session_id: str | None) -> None:
     A session an instance can still resume keeps its record: the clear on its
     next turn is what reads it.
     """
-    if session_id:
-        _records_of(client).pop(session_id, None)
+    if not session_id:
+        return
+    identity = getattr(client, "session_identity", None)
+    sessions = _SESSION_STATE.get(identity) if identity is not None else _UNPOOLED_STATE.get(client)
+    if sessions is None:
+        return
+    sessions.pop(session_id, None)
+    if not sessions:
+        if identity is None:
+            _UNPOOLED_STATE.pop(client, None)
+        else:
+            _SESSION_STATE.pop(identity, None)
 
 
 def forget_session_state(identity: tuple[str, ...]) -> None:
@@ -1154,9 +1164,14 @@ def forget_session_state(identity: tuple[str, ...]) -> None:
     _SESSION_STATE.pop(identity, None)
 
 
+def _session_state_empty(identity: tuple[str, ...]) -> bool:
+    return not _SESSION_STATE.get(identity)
+
+
 # The pool may not import this module back (the import-cycle budget counts a
 # function-local import), so it takes this function instead.
 set_session_state_forget(forget_session_state)
+set_session_state_empty(_session_state_empty)
 
 
 class AcpAgentBackend:
@@ -1250,6 +1265,11 @@ class AcpAgentBackend:
         self._event_sink: Any = None
         self._caps_listener: Any = None
         self._unprompted_announce: Any = None
+
+    def _forget_session_and_spend(self, client: Any, session_id: str | None) -> None:
+        _forget_session(client, session_id)
+        if session_id:
+            self._session_spend.pop(_spend_slot(client, session_id), None)
 
     @property
     def _follows_parent(self) -> bool:
@@ -2129,9 +2149,9 @@ class AcpAgentBackend:
                         # stateless agent would leak it.
                         if client.take_unsettled_cancel(session_id) and self.is_stateful:
                             await self._registry.unbind(skey, self.name, handle)
-                            _forget_session(client, session_id)
+                            self._forget_session_and_spend(client, session_id)
                         elif not self.is_stateful:
-                            _forget_session(client, session_id)
+                            self._forget_session_and_spend(client, session_id)
                         elif not resumed:
                             # A cancel that SETTLED leaves a live session holding the
                             # partial exchange, and the deferred commit below is
@@ -2156,7 +2176,7 @@ class AcpAgentBackend:
                         if not resumed:
                             # Nothing bound this session: a stateless agent never
                             # does, and a first turn binds only once it answers.
-                            _forget_session(client, session_id)
+                            self._forget_session_and_spend(client, session_id)
                         # The prompt ended with no answer of its own -- its
                         # deadline passed, or the connection went under it. What
                         # the agent said and ran until then is on the collector
@@ -2321,7 +2341,7 @@ class AcpAgentBackend:
                         await self._registry.commit(skey, self.name, handle, session_id, kind="acp")
                 finally:
                     if not bound:
-                        _forget_session(client, session_id)
+                        self._forget_session_and_spend(client, session_id)
                     await self._write_steps(span, collector, started)
 
                 reply = await self._finished(collector.reply, stop_reason=stop_reason, span=span, sink=on_delta)
@@ -2792,7 +2812,7 @@ class AcpAgentBackend:
                         exc.message,
                     )
                     await self._registry.unbind(skey, self.name, handle)
-                    _forget_session(client, known)
+                    self._forget_session_and_spend(client, known)
                     lost = exc.message
                 except AcpError:
                     # A transport-level failure is not evidence the session was
