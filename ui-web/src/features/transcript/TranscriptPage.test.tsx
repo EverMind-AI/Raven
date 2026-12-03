@@ -3702,10 +3702,27 @@ describe('transcript island, streaming', () => {
     expect($('.answer .prose')?.textContent).toBe('first paragraphsecond paragraph')
   })
 
-  it('promotes the streamed prose into the answer block when the turn lands', () => {
-    const rafQ: FrameRequestCallback[] = []
+  /* The frames the streaming step asks for, run by hand: its prose is only on
+     screen once its frame has fired. */
+  const flushFrames = (): void => { act(() => { rafQ.splice(0).forEach((cb) => cb(0)) }) }
+  const rafQ: FrameRequestCallback[] = []
+  beforeEach(() => {
+    rafQ.length = 0
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { rafQ.push(cb); return rafQ.length })
     vi.stubGlobal('cancelAnimationFrame', () => {})
+  })
+
+  /* The marker on the element only helps if the stylesheet reads it, and no
+     test on the attributes can see a sheet that stopped. happy-dom lays
+     nothing out, but it does cascade page.css onto the rendered element. */
+  function styled(): HTMLStyleElement {
+    const sheet = document.createElement('style')
+    sheet.textContent = readFileSync('src/styles/page.css', 'utf8') as string
+    document.head.append(sheet)
+    return sheet
+  }
+
+  it('promotes the streamed prose into the answer block when the turn lands', () => {
     let st!: ReturnType<typeof mount.step>
     act(() => {
       mount.ask('question')
@@ -3717,6 +3734,119 @@ describe('transcript island, streaming', () => {
     expect($('.answer .prose')?.textContent).toBe('the whole answer')
     expect($$('.step')).toHaveLength(0)
     expect($('.turn.ai > .ansfoot .turnmeta')?.textContent).toBeTruthy()
+  })
+
+  /* A turn that ends is not a turn that arrives: the prose was already on
+     screen under the step, and rebuilding the card around it replayed the
+     arrival animation over the reader's text. */
+  it('keeps the turn card in place when the streamed prose becomes the answer', () => {
+    let st!: ReturnType<typeof mount.step>
+    act(() => {
+      mount.ask('question')
+      st = mount.step()
+      st.sayDelta('the whole answer')
+    })
+    flushFrames()
+    const turn = $('.turn.ai')
+    const card = $('.turn.ai > .msg.ai')
+    expect(turn).not.toBeNull()
+    act(() => { mount.finishTurn(st, [st], '4s') })
+    expect($('.turn.ai')).toBe(turn)
+    expect($('.turn.ai > .msg.ai')).toBe(card)
+    expect($('.answer .prose')?.textContent).toBe('the whole answer')
+  })
+
+  it('lands a streamed answer without the arrival animation', () => {
+    let st!: ReturnType<typeof mount.step>
+    act(() => {
+      mount.ask('question')
+      st = mount.step()
+      st.sayDelta('the whole answer')
+    })
+    act(() => { mount.finishTurn(st, [st], '4s') })
+    expect($('.answer')?.getAttribute('data-promoted')).toBe('1')
+  })
+
+  it('still marks a reply replayed from history as an arrival', () => {
+    act(() => {
+      mount.history([
+        { role: 'user', text: 'question' },
+        { role: 'assistant', text: 'the whole answer' },
+      ])
+    })
+    expect($('.answer')?.getAttribute('data-promoted')).toBeNull()
+    expect($('.answer')?.classList.contains('in')).toBe(true)
+  })
+
+  it('folds the work it watched without replaying the arrival animation', () => {
+    let st!: ReturnType<typeof mount.step>
+    act(() => {
+      mount.ask('make me a poster')
+      st = mount.step()
+      st.setSay('dispatching it now')
+      st.tool('spawn', { task: 'draw the poster' }, null, 'call_7')
+      st.seal()
+    })
+    act(() => { mount.finishTurn(st, [st], '11s') })
+    expect($('.tfold')?.classList.contains('open')).toBe(true)
+    const steps = $$('.tfold .tfb .step')
+    expect(steps.length).toBeGreaterThan(0)
+    expect(steps.filter((s) => s.getAttribute('data-seen') === '1')).toHaveLength(steps.length)
+  })
+
+  it('still marks a step that streams in as an arrival', () => {
+    let st!: ReturnType<typeof mount.step>
+    act(() => {
+      mount.ask('question')
+      st = mount.step()
+      st.sayDelta('first words')
+    })
+    flushFrames()
+    expect($('.step')?.getAttribute('data-seen')).toBeNull()
+    expect($('.step')?.classList.contains('in')).toBe(true)
+  })
+
+  /* The other half of the landing fix: the marker only helps if page.css
+     reads it. These read the element the island rendered and the rule that
+     paints it, not a string match on the sheet. */
+  it('suppresses the arrival animation for the answer and rows the reader saw', () => {
+    let st!: ReturnType<typeof mount.step>
+    act(() => {
+      mount.ask('make me a poster')
+      st = mount.step()
+      st.setSay('dispatching it now')
+      st.tool('spawn', { task: 'draw the poster' }, null, 'call_7')
+      st.seal()
+    })
+    act(() => { mount.finishTurn(st, [st], '11s') })
+    const sheet = styled()
+    try {
+      const answer = $('.answer') as Element
+      const step = $('.tfold .tfb .step') as Element
+      expect([answer.getAttribute('data-promoted'), step.getAttribute('data-seen')]).toEqual(['1', '1'])
+      expect(getComputedStyle(answer).animation).toBe('none')
+      expect(getComputedStyle(step).animation).toBe('none')
+    } finally {
+      sheet.remove()
+    }
+  })
+
+  it('keeps the arrival animation for a step that is arriving now', () => {
+    let st!: ReturnType<typeof mount.step>
+    act(() => {
+      mount.ask('question')
+      st = mount.step()
+      st.sayDelta('first words')
+    })
+    flushFrames()
+    const sheet = styled()
+    try {
+      const step = $('.step') as Element
+      expect(step.getAttribute('data-seen')).toBeNull()
+      expect(getComputedStyle(step).animation).toMatch(/^up\b/)
+    } finally {
+      sheet.remove()
+    }
   })
 })
 

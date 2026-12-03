@@ -660,10 +660,13 @@ export function killStatus(lane: Lane): void {
   if (i >= 0) { lane.segs.splice(i, 1); bumpList(lane) }
 }
 
-export function answer(lane: Lane, text: string, when?: string | null, at?: number | null): AnswerData {
+export function answer(
+  lane: Lane, text: string, when?: string | null, at?: number | null, promoted = false,
+): AnswerData {
   const seg: AnswerData = {
     v: 0, id: nextId(), kind: 'answer', text,
     when: when != null ? when : stamp(Date.now()), shown: null,
+    ...(promoted ? { promoted: true } : {}),
   }
   if (at != null && at >= 0 && at <= lane.segs.length) lane.segs.splice(at, 0, seg)
   else lane.segs.push(seg)
@@ -1604,6 +1607,7 @@ function mergeRun(lane: Lane, group: StepData[]): void {
     wkOpen: pinned ? pinned.wkOpen : calls.some(callKeepsOpen),
     wkPinned: Boolean(pinned),
     merged: true,
+    seen: group.some((s) => s.seen),
   }
   replaceStep(lane, group[0] as StepData, holder)
   group.slice(1).forEach((s) => replaceStep(lane, s, null))
@@ -1621,6 +1625,9 @@ export function finishTurn(
 ): void {
   stopFlush(lane)
   if (st) st.seal()
+  /* Every step of this turn was on screen while it streamed; the landing
+     re-parents them into the fold, and a re-parent is a remount. */
+  for (const g of steps) g.seen = true
   /* The last step that said something, which is usually the open one -- but a
      step boundary opens on every episode, and a notice clears the open step
      outright, so a turn stopped in a later episode has its prose in an earlier
@@ -1647,7 +1654,7 @@ export function finishTurn(
       at += 1
       bump(lane, seg)
     }
-    answer(lane, text, stamp(Date.now()), at >= 0 ? at : null)
+    answer(lane, text, stamp(Date.now()), at >= 0 ? at : null, true)
   }
   foldRuns(lane, steps)
   /* After the answer is promoted, not before: promoting empties the last
