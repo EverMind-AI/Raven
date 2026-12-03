@@ -21,6 +21,18 @@ describe('rpcErrorMessage', () => {
     expect(rpcErrorMessage(new Error('boom'))).toBe('boom')
   })
 
+  it('prefers the sentence the server sent with the failure', () => {
+    // A typed RPC error carries the reason in data.detail. The code and the
+    // message say what kind of failure it was, not what went wrong.
+    const err = Object.assign(new Error('[rpc -32011] config_validation_error'), {
+      data: { detail: "skill 'canary' is on the operator blocklist (skillForge.blocklist) and cannot be installed." }
+    })
+
+    expect(rpcErrorMessage(err)).toBe(
+      "skill 'canary' is on the operator blocklist (skillForge.blocklist) and cannot be installed."
+    )
+  })
+
   it('falls back for unknown errors', () => {
     expect(rpcErrorMessage('broken')).toBe('broken')
     expect(rpcErrorMessage({ code: 500 })).toBe('request failed')
