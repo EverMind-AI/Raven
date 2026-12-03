@@ -25,10 +25,12 @@ and call with ``{}``; one cut before the element is left as text, since the mode
 not have written arguments at all. Only names
 among the tools the step offered become calls, and the arguments must be a JSON
 object; a reply holding anything else is left as it came. Blocks are read only outside
-the model's thinking - a paired ``<think>`` block, or the text before an orphan closing
-tag - since a thought can name the form without making a call, and the thinking is left
-in the reply for the loop's own strip. The server
-name is dropped: this loop's tools are not grouped by server. Like the reasoning split
+the model's thinking - a paired ``<think>`` block, a think the reply never closed, or the
+text before an orphan closing tag - since a thought can name the form without making a
+call, and the thinking is left in the reply for the loop's own strip. A fenced code
+block is an example of the form rather than the form itself, so a block inside one is
+read as words. The server name is dropped: this loop's tools are not grouped by server.
+Like the reasoning split
 (``raven.providers.reasoning``) this needs the whole text, so it runs once the reply is
 in hand; words of the block that already streamed to a reader stay shown, unless the
 loop held the draft, which then shows the words around the blocks.
@@ -47,8 +49,6 @@ from typing import Any
 import json_repair
 
 from raven.contracts.llm_provider import LLMResponse, RunMeta, ToolCallRequest
-from raven.providers.reasoning import THINK_TAG_RE as _THINK_TAG_RE
-from raven.providers.reasoning import think_blocks
 from raven.providers.tool_names import normalized_tool_name
 
 _BLOCK_RE = re.compile(
@@ -57,6 +57,11 @@ _BLOCK_RE = re.compile(
 _TOOL_RE = re.compile(r"<tool_name>\s*(?P<name>.*?)\s*</tool_name>", re.DOTALL)
 _ARGS_RE = re.compile(r"<arguments>(?P<args>.*?)</arguments>", re.DOTALL)
 _WRAPPER_RE = re.compile(r"</?toolbox>")
+_FENCE_RE = re.compile(r"^[ \t]{0,3}(?P<mark>`{3,}|~{3,})", re.MULTILINE)
+_NS = r"(?:[a-z][\w.-]{0,15}:)?"
+_THOUGHT_RE = re.compile(rf"<{_NS}(think|thinking|reasoning)>[\s\S]*?</{_NS}\1>", re.IGNORECASE)
+_OPEN_THOUGHT_RE = re.compile(rf"<{_NS}(?:think|thinking|reasoning)>", re.IGNORECASE)
+_CLOSE_THOUGHT_RE = re.compile(rf"</{_NS}(?:think|thinking|reasoning)>", re.IGNORECASE)
 _ALNUM = string.ascii_letters + string.digits
 
 
@@ -105,18 +110,91 @@ def _call(body: str, offered: set[str], *, terminated: bool) -> ToolCallRequest 
     )
 
 
+def _fenced_spans(text: str) -> list[tuple[int, int]]:
+    """The spans of *text* a fenced code block covers.
+
+    A fence opens at the start of a line with three or more backticks or
+    tildes and closes at the next line that opens with the same character at
+    least as many times. A fence that is never closed runs to the end of the
+    text, the way markdown reads it, and a marker of another character inside
+    a fence is part of what the fence holds.
+    """
+    spans: list[tuple[int, int]] = []
+    opened: tuple[int, int, str] | None = None
+    for mark in _FENCE_RE.finditer(text):
+        character = mark.group("mark")[0]
+        length = len(mark.group("mark"))
+        if opened is None:
+            opened = (mark.start(), length, character)
+        elif character == opened[2] and length >= opened[1]:
+            spans.append((opened[0], mark.end()))
+            opened = None
+    if opened is not None:
+        spans.append((opened[0], len(text)))
+    return spans
+
+
+def _span_containing(spans: list[tuple[int, int]], position: int) -> tuple[int, int] | None:
+    """The span of *spans* that holds *position*, or None when it holds none."""
+    for start, end in spans:
+        if start <= position < end:
+            return start, end
+    return None
+
+
+def _blocks_outside_fences(text: str) -> list[re.Match[str]]:
+    """The call blocks in *text* that no fenced code block covers.
+
+    A block whose text a fence covers is an example of the form, so the scan
+    resumes after the fence: a block the example swallowed is a block of the
+    text that follows it.
+    """
+    fenced = _fenced_spans(text)
+    blocks: list[re.Match[str]] = []
+    at = 0
+    while at < len(text):
+        hit = next(_BLOCK_RE.finditer(text, at), None)
+        if hit is None:
+            break
+        fence = _span_containing(fenced, hit.start())
+        if fence is None:
+            blocks.append(hit)
+            at = hit.end()
+        else:
+            at = fence[1]
+    return blocks
+
+
+def _without(text: str, spans: list[tuple[int, int]]) -> str:
+    """*text* with the given spans taken out of it."""
+    pieces: list[str] = []
+    at = 0
+    for start, end in spans:
+        pieces.append(text[at:start])
+        at = end
+    pieces.append(text[at:])
+    return "".join(pieces)
+
+
 def _spoken(content: str) -> list[tuple[bool, str]]:
     """``content`` in order as (spoken, text) runs: thinking is the runs that are not spoken."""
     runs: list[tuple[bool, str]] = []
-    first_tag = _THINK_TAG_RE.search(content)
-    if first_tag is not None and first_tag.group("close"):
-        runs.append((False, content[: first_tag.end()]))
-        content = content[first_tag.end() :]
+    close = _CLOSE_THOUGHT_RE.search(content)
+    if close is not None and not _OPEN_THOUGHT_RE.search(content, 0, close.start()):
+        runs.append((False, content[: close.end()]))
+        content = content[close.end() :]
     at = 0
-    for start, end, _inner_start, _inner_end in think_blocks(content)[0]:
-        runs += [(True, content[at:start]), (False, content[start:end])]
-        at = end
-    runs.append((True, content[at:]))
+    for hit in _THOUGHT_RE.finditer(content):
+        runs += [(True, content[at : hit.start()]), (False, hit.group(0))]
+        at = hit.end()
+    tail = content[at:]
+    opening = _OPEN_THOUGHT_RE.search(tail)
+    if opening is None:
+        runs.append((True, tail))
+    else:
+        # A think the reply never closed: what follows it is still the
+        # thought, so a call written in it is a call the model only thought of.
+        runs += [(True, tail[: opening.start()]), (False, tail[opening.start() :])]
     return runs
 
 
@@ -126,7 +204,8 @@ def recover_text_tool_calls(response: LLMResponse, tools: Iterable[dict[str, Any
     None unless the response carries no tool call of its own, did not fail, and every
     block in its reply names an offered tool with object arguments: a reply that is
     partly a call the loop cannot run is not guessed at. The reply keeps the words
-    outside the blocks.
+    outside the blocks, and with them an example of the form a fenced code block
+    holds and a thought the reply never closed.
     """
     content = response.content
     if response.has_tool_calls or response.finish_reason == "error" or not content or "<use_mcp_tool>" not in content:
@@ -136,16 +215,22 @@ def recover_text_tool_calls(response: LLMResponse, tools: Iterable[dict[str, Any
         return None
     runs = _spoken(content)
     calls: list[ToolCallRequest] = []
+    kept: list[str] = []
     for spoken, text in runs:
-        for hit in _BLOCK_RE.finditer(text) if spoken else ():
+        if not spoken:
+            kept.append(text)
+            continue
+        blocks = _blocks_outside_fences(text)
+        for hit in blocks:
             terminated = bool(hit.group("end")) or text[hit.end() :].startswith(("</toolbox>", "<use_mcp_tool>"))
             call = _call(hit.group("body"), offered, terminated=terminated)
             if call is None:
                 return None
             calls.append(call)
+        kept.append(_without(text, [hit.span() for hit in blocks]))
     if not calls:
         return None
-    rest = "".join(_WRAPPER_RE.sub("", _BLOCK_RE.sub("", text)) if spoken else text for spoken, text in runs).strip()
+    rest = "".join(_WRAPPER_RE.sub("", piece) if spoken else piece for (spoken, _), piece in zip(runs, kept)).strip()
     return replace(response, content=rest or None, tool_calls=calls, finish_reason="tool_calls")
 
 
