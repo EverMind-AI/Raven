@@ -36,7 +36,7 @@ def fresh_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
 def _expected_playwright_hint(command: str) -> str:
     """The hint the launch errors must close with, quoted independently of the driver."""
     if sys.platform == "win32":
-        exe = f'"{sys.executable}"' if " " in sys.executable else sys.executable
+        exe = f'"{sys.executable}"'
     else:
         exe = shlex.quote(sys.executable)
     return f"{exe} -m playwright {command}"
@@ -341,10 +341,11 @@ async def test_driver_raises_unavailable_when_the_extra_is_missing(monkeypatch: 
 
 def test_quote_interpreter_quotes_for_the_platform_it_runs_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
-    assert driver_module._quote_interpreter("C:\\tools\\python.exe") == "C:\\tools\\python.exe"
+    assert driver_module._quote_interpreter("C:\\tools\\python.exe") == '"C:\\tools\\python.exe"'
     assert driver_module._quote_interpreter("C:\\Program Files\\Python312\\python.exe") == (
         '"C:\\Program Files\\Python312\\python.exe"'
     )
+    assert driver_module._quote_interpreter("C:\\Users\\A&B\\python.exe") == '"C:\\Users\\A&B\\python.exe"'
 
     monkeypatch.setattr(sys, "platform", "linux")
     assert driver_module._quote_interpreter("/opt/py thon/bin/python") == "'/opt/py thon/bin/python'"

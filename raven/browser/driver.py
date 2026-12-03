@@ -43,10 +43,11 @@ from raven.browser.policy import NavigationRefusedError, check_navigation, navig
 # tool install (the engines carry it) and a source checkout -- whereas `uv sync`
 # exists only in the checkout, so the hint names the interpreter itself.
 # shlex.quote emits POSIX quoting that cmd/PowerShell take literally, so on
-# Windows the path gets double quotes, and only when a space demands them.
+# Windows the path is always double-quoted: a file name cannot contain '"',
+# and an unquoted metacharacter like '&' would become shell syntax.
 def _quote_interpreter(path: str) -> str:
     if sys.platform == "win32":
-        return f'"{path}"' if " " in path else path
+        return f'"{path}"'
     return shlex.quote(path)
 
 
