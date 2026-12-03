@@ -318,7 +318,7 @@ class SentinelRunner:
         ``tick_with_context``. Never raises — failures become skip outcomes.
         """
         try:
-            ctx = self.assembler.assemble()
+            ctx = await asyncio.to_thread(self.assembler.assemble)
         except Exception as exc:
             logger.exception("PlannerContextAssembler failed: {}", exc)
             return TickOutcome(
@@ -446,9 +446,8 @@ class SentinelRunner:
                     parse_user_overrides_dnd,
                 )
 
-                attention_file = self.attention_updater.memory_store.attention_file
-                if attention_file.exists():
-                    content = attention_file.read_text(encoding="utf-8")
+                content = await asyncio.to_thread(self._read_attention_text)
+                if content is not None:
                     self.policy.set_user_override_dnd(
                         parse_user_overrides_dnd(content),
                     )
@@ -469,6 +468,12 @@ class SentinelRunner:
                     type(exc).__name__,
                     exc,
                 )
+
+    def _read_attention_text(self) -> str | None:
+        attention_file = self.attention_updater.memory_store.attention_file
+        if not attention_file.exists():
+            return None
+        return attention_file.read_text(encoding="utf-8")
 
     _SENTINEL_INFINITE_IDLE_SECONDS = 10**9  # ~ 31 years; any idle gate clears
 
@@ -686,7 +691,9 @@ class SentinelRunner:
         if self._discover_trigger_store is None:
             return
         try:
-            triggers = self._discover_trigger_store.consume_all()
+            triggers = await asyncio.to_thread(
+                self._discover_trigger_store.consume_all,
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "DiscoverTriggerStore.consume_all raised: {}: {}",

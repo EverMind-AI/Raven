@@ -8,6 +8,7 @@ integration. Mocks Planner + executors — no real LLM.
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
@@ -234,6 +235,24 @@ async def test_tick_skip_no_side_effects(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_tick_assembles_context_off_the_event_loop(tmp_path):
+    runner, _ = _build_runner(_decision("skip"), tmp_path=tmp_path)
+    loop_thread = threading.get_ident()
+    seen_threads: list[int] = []
+    original_assemble = runner.assembler.assemble
+
+    def tracked_assemble():
+        seen_threads.append(threading.get_ident())
+        return original_assemble()
+
+    runner.assembler.assemble = tracked_assemble
+    await runner.tick_once()
+
+    assert seen_threads
+    assert all(thread != loop_thread for thread in seen_threads), seen_threads
+
+
+@pytest.mark.asyncio
 async def test_tick_nudge_dispatches_and_records(tmp_path):
     runner, ctx = _build_runner(_decision("nudge"), tmp_path=tmp_path)
     outcome = await runner.tick_once()
@@ -435,6 +454,59 @@ async def test_trigger_loop_stops_cleanly(tmp_path):
     assert runner._trigger_task is not None
     await runner.stop()
     assert runner._trigger_task is None
+
+
+@pytest.mark.asyncio
+async def test_trigger_store_read_runs_off_the_event_loop(tmp_path):
+    runner, _ = _build_runner(_decision("skip"), tmp_path=tmp_path)
+    loop_thread = threading.get_ident()
+    seen_threads: list[int] = []
+
+    class _TriggerStore:
+        def consume_all(self):
+            seen_threads.append(threading.get_ident())
+            return []
+
+    runner._discover_trigger_store = _TriggerStore()
+    await runner._maybe_consume_discover_triggers()
+
+    assert seen_threads
+    assert all(thread != loop_thread for thread in seen_threads), seen_threads
+
+
+@pytest.mark.asyncio
+async def test_user_override_attention_reread_runs_off_the_event_loop(
+    tmp_path,
+    monkeypatch,
+):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    runner, _ = _build_runner(_decision("skip"), tmp_path=tmp_path)
+    attention_file = tmp_path / "attention.md"
+    attention_file.write_text("## User overrides\n\n- quiet 23:00-07:00\n", encoding="utf-8")
+
+    async def update() -> dict[str, bool]:
+        return {}
+
+    runner.attention_updater = SimpleNamespace(
+        update=update,
+        memory_store=SimpleNamespace(attention_file=attention_file),
+    )
+    loop_thread = threading.get_ident()
+    seen_threads: list[int] = []
+    original_read_text = Path.read_text
+
+    def tracked_read_text(path, *args, **kwargs):
+        if path == attention_file:
+            seen_threads.append(threading.get_ident())
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", tracked_read_text)
+    await runner._refresh_memory_state()
+
+    assert seen_threads
+    assert all(thread != loop_thread for thread in seen_threads), seen_threads
 
 
 @pytest.mark.asyncio
