@@ -232,6 +232,7 @@ async def test_the_send_leaves_an_explicit_background_command_out_of_the_hold(tm
     repo = tmp_path / "repo"
     make_repo(repo)
     hook = CodeFlowHook(ledger=SessionLedger())
+
     async def stubbed_records(session_key=None, **_kwargs):
         return [] if session_key else [{"task_id": "bg-2", "session_key": None}]
 
