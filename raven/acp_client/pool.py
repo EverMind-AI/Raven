@@ -310,11 +310,15 @@ class _SessionRouter:
         self._reserved: set[str] = set()
         self._pending: dict[str, list[tuple[str, dict[str, Any]]]] = {}
         # Every session ever reserved or attached here, kept for the life of the
-        # connection: with one connection per binding under a name, this is how
-        # a `session/delete` finds the process that holds the session.
+        # connection: one connection per name, binding and cwd, so this is how a
+        # `session/delete` finds the process that holds the session.
         self.seen: set[str] = set()
+        # Which raven session opened each id here. Session ids are numbered per
+        # agent process, so two pooled connections of one name can both hold
+        # ``s1``; this is what tells their deletes apart (see `_holder_of`).
+        self.owners: dict[str, str] = {}
 
-    def reserve(self, session_id: str) -> None:
+    def reserve(self, session_id: str, session_key: str = "") -> None:
         """Reserve a session before its turn sink is attached.
 
         ACP agents may emit an update immediately after ``session/new``,
@@ -323,6 +327,8 @@ class _SessionRouter:
         """
         self._reserved.add(session_id)
         self.seen.add(session_id)
+        if session_key:
+            self.owners[session_id] = session_key
 
     def set_resident(self, sink: SessionSink | None) -> None:
         """The sink for updates that belong to no run of raven's own.
@@ -1195,23 +1201,67 @@ class AcpConnectionPool:
         with self._registry_lock:
             return [name for name, held in self._connections.items() if any(conn.alive for conn in held.values())]
 
-    def _holder_of(self, name: str, session_id: str, loop: asyncio.AbstractEventLoop) -> _Connection | None:
-        """The live connection of ``loop`` that has routed ``session_id``, else its only live one.
+    def _holder_of(
+        self, name: str, session_id: str, loop: asyncio.AbstractEventLoop, session_key: str = ""
+    ) -> _Connection | None:
+        """The live connection of ``loop`` that holds ``session_id``, else its only live one.
 
         A connection is answered on the loop that made it, so a connection of
         another loop is not a holder: sending its ``session/delete`` from here
         would wait on a future that loop's reader settles, and a router that
         records the session for a process this loop cannot read is not a
         route to that session either.
+
+        A session id alone does not identify a holder when the name has more
+        than one pooled connection: an agent numbers its sessions per process,
+        so two workspaces can both hold ``stub-session-1``. ``session_key`` is
+        the raven session that opened the id, and wins over the id alone. With
+        no unique holder the delete is refused rather than sent to the first
+        match -- a delete is a cancel, and the wrong process is another
+        workspace's turn.
         """
         live = [conn for conn in self.connections(name) if conn.alive and (conn.loop is None or conn.loop is loop)]
-        for connection in live:
-            if session_id in connection.router.seen:
-                return connection
+        if session_key:
+            owned = [
+                connection
+                for connection in live
+                if getattr(connection.router, "owners", {}).get(session_id) == session_key
+            ]
+            if len(owned) == 1:
+                return owned[0]
+            if owned or any(session_id in getattr(connection.router, "owners", {}) for connection in live):
+                logger.warning(
+                    "acp agent {!r}: session {!r} is held by another session or by more than one "
+                    "connection; not sending session/delete",
+                    name,
+                    session_id,
+                )
+                return None
+        holders = [connection for connection in live if session_id in connection.router.seen]
+        if len(holders) == 1:
+            return holders[0]
+        if len(holders) > 1:
+            logger.warning(
+                "acp agent {!r}: {!r} was seen by {} live connections and none names its session; "
+                "not guessing where session/delete belongs",
+                name,
+                session_id,
+                len(holders),
+            )
+            return None
         return live[0] if len(live) == 1 else None
 
-    async def delete_session(self, name: str, session_id: str, *, timeout: float = _DELETE_TIMEOUT_S) -> bool:
-        """Best-effort ``session/delete`` on this agent's live connection.
+    async def delete_session(
+        self, name: str, session_id: str, *, session_key: str = "", timeout: float = _DELETE_TIMEOUT_S
+    ) -> bool:
+        """Best-effort ``session/delete`` on the connection that holds ``session_id``.
+
+        ``session_key`` is the raven session whose instance is being forgotten.
+        It routes the delete when the name has pooled connections that each
+        hold a session with this id -- an agent's ids restart per process, so
+        the id alone can name another workspace's session. Without it the
+        delete is sent only when a single live connection can be the holder;
+        an ambiguous id is skipped rather than sent to the wrong process.
 
         For instance forget: dropping the registry record must also release the
         session on the agent, or the agent keeps it -- and any work in it -- for
@@ -1223,7 +1273,7 @@ class AcpConnectionPool:
         channel to deliver the delete on, and starting one just to delete a
         session would be worse than the leak.
         """
-        connection = self._holder_of(name, session_id, asyncio.get_running_loop())
+        connection = self._holder_of(name, session_id, asyncio.get_running_loop(), session_key)
         if connection is None:
             return False
         if not handshake_of(connection.initialize).can_delete:

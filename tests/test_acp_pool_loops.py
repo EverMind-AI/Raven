@@ -401,6 +401,69 @@ async def test_a_session_delete_with_only_another_loops_connection_is_skipped(mo
         foreign_loop.close()
 
 
+async def test_a_session_delete_routes_to_the_slot_that_opened_the_id(monkeypatch) -> None:
+    """Two pooled connections can both hold ``s1``; the delete follows the session that opened it."""
+    pool = AcpConnectionPool()
+    loop = asyncio.get_running_loop()
+
+    class _Client:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> Any:
+            self.calls.append((method, params))
+            return {}
+
+    client_a = _Client("a")
+    client_b = _Client("b")
+    router_a = pool_mod._SessionRouter("agent")
+    router_b = pool_mod._SessionRouter("agent")
+    router_a.reserve("stub-session-1", "workspace-a")
+    router_b.reserve("stub-session-1", "workspace-b")
+    pool._connections["agent"] = {
+        ("b", "cwd-a"): SimpleNamespace(loop=loop, alive=True, client=client_a, router=router_a, initialize={}),
+        ("b", "cwd-b"): SimpleNamespace(loop=loop, alive=True, client=client_b, router=router_b, initialize={}),
+    }
+    monkeypatch.setattr(pool_mod, "handshake_of", lambda initialize: SimpleNamespace(can_delete=True))
+
+    assert await pool.delete_session("agent", "stub-session-1", session_key="workspace-b") is True
+
+    assert client_a.calls == [], "the delete was sent to the other workspace's process"
+    assert client_b.calls == [("session/delete", {"sessionId": "stub-session-1"})]
+
+
+async def test_a_session_delete_with_no_unique_holder_is_not_guessed(monkeypatch) -> None:
+    """Without a session hint two connections hold the id; sending to either cancels the wrong turn."""
+    pool = AcpConnectionPool()
+    loop = asyncio.get_running_loop()
+
+    class _Client:
+        def __init__(self) -> None:
+            self.name = "client"
+            self.calls: list[str] = []
+
+        async def request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> Any:
+            self.calls.append(method)
+            return {}
+
+    first = _Client()
+    second = _Client()
+    router_a = pool_mod._SessionRouter("agent")
+    router_b = pool_mod._SessionRouter("agent")
+    router_a.reserve("s1")
+    router_b.reserve("s1")
+    pool._connections["agent"] = {
+        ("b", "cwd-a"): SimpleNamespace(loop=loop, alive=True, client=first, router=router_a, initialize={}),
+        ("b", "cwd-b"): SimpleNamespace(loop=loop, alive=True, client=second, router=router_b, initialize={}),
+    }
+    monkeypatch.setattr(pool_mod, "handshake_of", lambda initialize: SimpleNamespace(can_delete=True))
+
+    assert await pool.delete_session("agent", "s1") is False
+
+    assert first.calls == [] and second.calls == []
+
+
 async def test_a_drop_starts_every_close_before_waiting_for_one() -> None:
     """One slow close must not keep the others' from being started."""
     pool = AcpConnectionPool()

@@ -773,19 +773,23 @@ async def instances_forget(
                 manager.set_instance_mode(session_key, agent, paired, None)
                 manager.set_instance_model(session_key, agent, paired, None)
     if removed and row is not None and row.get("kind") == "acp" and row.get("agentId"):
-        await _delete_acp_session(agent, str(row["agentId"]))
+        await _delete_acp_session(agent, str(row["agentId"]), session_key)
     return {"removed": bool(removed)}
 
 
-async def _delete_acp_session(agent: str, session_id: str) -> None:
+async def _delete_acp_session(agent: str, session_id: str, session_key: str = "") -> None:
     """Tell the agent its session is gone. Best-effort, and never a launch.
+
+    ``session_key`` names the raven session whose row was forgotten: an agent
+    numbers its sessions per process, so two pooled workspaces can hold the
+    same id and the id alone cannot route the delete.
 
     Imported here rather than at module level, so the acp pool -- and the
     subprocess layer it drags in -- stays out of the rpc import graph.
     """
     from raven.acp_client.pool import get_pool
 
-    await get_pool().delete_session(agent, session_id)
+    await get_pool().delete_session(agent, session_id, session_key=session_key)
 
 
 async def instances_steer(

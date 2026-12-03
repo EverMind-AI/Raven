@@ -90,7 +90,7 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
     collector = _TurnCollector(dialect=dialect_for(run.initialize), limit=backend.max_output_chars, track_files=False)
     try:
         async with connection.session_lock(run.session_id):
-            connection.router.reserve(run.session_id)
+            connection.router.reserve(run.session_id, run.session_key)
             await connection.router.take_over(run.session_id, collector)
             try:
                 result = await client.await_response(
