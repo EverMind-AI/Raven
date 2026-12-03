@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import shutil
 import time
 import weakref
 from collections import OrderedDict
@@ -1165,15 +1166,72 @@ def _fallback_scope(agent: str, session_key: str, handle: str) -> str:
 
     The agent is spelled the way the registry spells it, so two spellings of
     one agent cannot land in two directories. The digest carries 64 bits, not
-    the 32 that eight hex characters did: lanes are never reclaimed, so the
-    count grows with the life of the installation, and at 100k lanes 32 bits
-    collided with probability 0.69 while 64 bits put the same count at 2.7e-10.
-    The name stays at most 57 characters (40 + 1 + 16), inside the bound above.
+    the 32 that eight hex characters did: the cap ``_prune_lanes`` keeps makes
+    the live set small, but the width should not depend on that -- raising it,
+    or a host whose lanes stay quiet for hours, must not put two conversations
+    in one directory, and 64 bits puts a million lanes at 2.7e-11 where 32 bits
+    put 100k at 0.69. The name stays at most 57 characters (40 + 1 + 16), inside
+    the bound above.
+
+    The lane outlives the dispatch: it is where the agent wrote, and a resumed
+    instance finds it again, so it is reclaimed by age and count rather than at
+    the end of the turn.
     """
     canonical = canonical_agent_name(agent) if agent else agent
     name = safe_path_segment(canonical.lower())[:40] or "agent"
     identity = f"{session_key}\x00{canonical}\x00{handle}".encode("utf-8")
     return f"{name}-{hashlib.sha256(identity).hexdigest()[:16]}"
+
+
+# How many lanes of one host survive. One lane is one dispatch: a bare spawn's
+# handle is the task id it was given, so nothing reuses an old lane, and each is
+# a real working directory -- the engine's per-turn checkpoint keeps a shadow
+# repository inside it -- rather than an empty one. The cap is a count, not a
+# byte budget, because a count is what the growth is: one directory per
+# dispatch. A time cap alone holds nothing down (a host dispatching once a
+# minute reaches ten thousand lanes inside a week), and a byte budget would need
+# every lane's shadow repository walked on every dispatch to answer.
+_LANES_KEPT = 32
+# A lane written this recently can belong to a dispatch that is still running.
+# Its mtime moves on every turn's checkpoint, so a quiet one is a finished one;
+# this is the guard for the case where many lanes were made after it.
+_LANE_QUIET_SECONDS = 6 * 3600
+
+
+def _prune_lanes(root: Path, *, current: Path, keep: int = _LANES_KEPT) -> list[str]:
+    """Reclaim every lane under ``root`` but the ``keep`` newest, never ``current``.
+
+    Best effort throughout: a lane that cannot be read or removed is left for
+    the next dispatch, and nothing here raises into the turn.
+
+    The order is by mtime, newest first, which is the order of last use -- the
+    lane of a conversation that is still going is the one being written. The
+    lane this dispatch is about to open is excluded by name even when the queue
+    would have put it last, and a lane quiet for less than
+    ``_LANE_QUIET_SECONDS`` is held back whatever its age in the queue, so a
+    sibling dispatch that started before this one cannot be deleted under it.
+    """
+    try:
+        lanes = [entry for entry in root.iterdir() if entry.is_dir() and entry != current]
+    except OSError:
+        return []
+
+    def last_used(lane: Path) -> float:
+        try:
+            return lane.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    lanes.sort(key=last_used, reverse=True)
+    now = time.time()
+    dropped: list[str] = []
+    for lane in lanes[keep:]:
+        if now - last_used(lane) < _LANE_QUIET_SECONDS:
+            continue
+        shutil.rmtree(lane, ignore_errors=True)
+        if not lane.exists():
+            dropped.append(lane.name)
+    return dropped
 
 
 def _gate_accepts(workspace: Path) -> bool | None:
@@ -1211,7 +1269,9 @@ def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any, *
     would commit the data directory into a shadow repository. A caller launched
     from ``$HOME`` names just such an ancestor. The check stays; when the
     workspace is one it refuses, the turn works in a directory under the data
-    root's scratch tree instead, which the same check accepts.
+    root's scratch tree instead, which the same check accepts. Those lanes are
+    capped and the finished ones reclaimed (``_prune_lanes``), so a host that
+    keeps dispatching does not accumulate one shadow repository per dispatch.
 
     Which workspaces those are is the gate's own answer, read from it
     (``_gate_accepts``) rather than restated here. Restating it moved a
@@ -1244,6 +1304,8 @@ def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any, *
     except OSError:
         # The handshake refuses the caller's directory with the reason.
         return str(workspace)
+    if (reclaimed := _prune_lanes(fallback.parent, current=fallback)):
+        logger.debug("acp: reclaimed {} finished lane(s) under tmp/subagents", len(reclaimed))
     return str(fallback)
 
 

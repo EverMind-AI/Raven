@@ -15,6 +15,8 @@ each other's files.
 
 import asyncio
 import json
+import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -292,6 +294,94 @@ def test_the_fallback_segment_is_one_bounded_directory_name(tmp_path, monkeypatc
     assert fallback.parent == data_root / "tmp" / "subagents"
     assert fallback.name.startswith("raven_code-")
     assert len(fallback.name) <= 64
-    # The lanes are never reclaimed, so the digest has to be wide enough that
-    # two of them do not collide: eight hex characters are 32 bits.
+    # The digest has to be wide enough that two live lanes do not collide:
+    # eight hex characters are 32 bits, and the width should not have to follow
+    # the retention cap.
     assert len(fallback.name.rsplit("-", 1)[1]) == 16
+
+
+def _lane(root: Path, name: str, *, age_seconds: float) -> Path:
+    lane = root / name
+    lane.mkdir(parents=True)
+    (lane / "shadow").mkdir()
+    (lane / "shadow" / "HEAD").write_text("ref: refs/heads/lane\n", encoding="utf-8")
+    stamp = time.time() - age_seconds
+    os.utime(lane, (stamp, stamp))
+    return lane
+
+
+def test_the_lanes_of_finished_dispatches_are_reclaimed(tmp_path, monkeypatch):
+    """A bare spawn's handle is a fresh task id, so every dispatch makes a lane,
+    and the engine keeps a shadow repository inside it. Left alone the tree
+    grows by one repository per dispatch for the life of the installation.
+
+    The cap is a count and the order is last use, so the lanes a conversation
+    may still resume are the ones kept.
+    """
+    from raven.acp_client.acp_agent import _LANES_KEPT
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    root = data_root / "tmp" / "subagents"
+    root.mkdir(parents=True)
+    stale = [_lane(root, f"raven-code-{i:016x}", age_seconds=7 * 24 * 3600 - i) for i in range(_LANES_KEPT + 8)]
+
+    fresh = _settle(home, handle="task-new")
+
+    assert sorted(p.name for p in root.iterdir()) == sorted(
+        [fresh.name] + [lane.name for lane in stale[-(_LANES_KEPT):]]
+    ), "the cap keeps the newest, the dispatch's own lane included"
+    assert not stale[0].exists()
+    assert all(lane.exists() for lane in stale[-4:])
+
+
+def test_a_lane_written_recently_is_not_reclaimed_under_a_running_dispatch(tmp_path, monkeypatch):
+    """Sibling dispatches run at once, and a turn can run for hours. A lane
+    touched inside the quiet window can be a working directory somebody is
+    still in, so it is held back even when the queue puts it past the cap."""
+    from raven.acp_client.acp_agent import _LANE_QUIET_SECONDS, _LANES_KEPT
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    root = data_root / "tmp" / "subagents"
+    root.mkdir(parents=True)
+    ancient = [_lane(root, f"raven-code-{i:016x}", age_seconds=9 * 24 * 3600) for i in range(8)]
+    # Older than the cap allows, but each written within the quiet window.
+    running = [
+        _lane(root, f"raven-code-run-{i:03d}", age_seconds=_LANE_QUIET_SECONDS - 3600 + i)
+        for i in range(_LANES_KEPT + 4)
+    ]
+    assert _LANE_QUIET_SECONDS - 3600 + len(running) < _LANE_QUIET_SECONDS
+
+    _settle(home, handle="task-new")
+
+    assert all(lane.exists() for lane in running), "a lane touched inside the quiet window is still in use"
+    assert all((lane / "shadow" / "HEAD").exists() for lane in running)
+    assert not any(lane.exists() for lane in ancient), "the finished ones beyond the cap are gone"
+    # 32 kept, the dispatch's own lane, and the four the quiet window held back.
+    assert len(list(root.iterdir())) == 32 + 1 + 4
+
+
+def test_the_dispatchs_own_lane_is_never_pruned(tmp_path, monkeypatch):
+    """Whatever the queue says, the lane this dispatch is about to open is not a
+    candidate: it is the one in use."""
+    from raven.acp_client.acp_agent import _prune_lanes
+
+    root = tmp_path / "subagents"
+    current = _lane(root, "raven-code-current", age_seconds=30 * 24 * 3600)
+    for i in range(3):
+        _lane(root, f"raven-code-{i}", age_seconds=30 * 24 * 3600)
+
+    dropped = _prune_lanes(root, current=current, keep=0)
+
+    assert current.exists()
+    assert sorted(dropped) == ["raven-code-0", "raven-code-1", "raven-code-2"]
+    assert [p.name for p in root.iterdir()] == ["raven-code-current"]
