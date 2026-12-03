@@ -1152,8 +1152,10 @@ async def session_search(
     stored user and assistant text. ``limit`` caps the total (default 20, max
     50) and ``per_session`` caps one conversation (default 5, max 10). A hit's
     ``message_index`` is the position in the message list ``session.resume``
-    returns, so a client can reveal the row it names. Archived sessions and
-    channels the rail does not list (subagent transcripts) are not searched.
+    returns, so a client can reveal the row it names. Archived sessions are not
+    searched. The channels the rail lists are: tui, cron, and imported; a
+    subagent transcript is a step inside a turn, not a conversation the rail
+    lists, so it is not searched.
     """
     raw_query = params.get("query")
     query = raw_query.strip() if isinstance(raw_query, str) else ""
@@ -1169,8 +1171,16 @@ async def session_search(
         for entry in mgr.list_sessions(channels=["tui", "cron"])
         if not bool((entry.get("metadata") or {}).get("archived"))
     ]
+    entries += [
+        {
+            "key": item.key,
+            "path": str(item.path / imported.SESSION_FILE),
+            "last_message_at": item.imported_at,
+        }
+        for item in await asyncio.to_thread(imported.list_sessions)
+    ]
     entries.sort(key=lambda entry: entry.get("last_message_at") or entry.get("updated_at") or "", reverse=True)
-    hits, truncated = await asyncio.to_thread(
+    hits, truncated, scanned = await asyncio.to_thread(
         search_sessions, entries, query, per_session=per_session, total=limit
     )
     return {
@@ -1184,7 +1194,7 @@ async def session_search(
             }
             for hit in hits
         ],
-        "scanned": len(entries),
+        "scanned": scanned,
         "truncated": truncated,
     }
 

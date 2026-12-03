@@ -439,17 +439,7 @@ export async function switchTo(s: SessRow, turnOver = false): Promise<void> {
          ran recorded which row drew it. Consumed here, so a later reconnect
          replay does not scroll the reader away from where they are. */
       const target = jump.take(s.id)
-      if (target !== null) {
-        /* The scan counted messages as the file stood; a dangling tool call
-           repaired on load inserts a row and can shift the index. The stored
-           timestamp names the message the hit actually matched. */
-        const byStamp = target.at
-          ? r.messages.findIndex(
-              (m) => m && m.role === target.role && String(m.timestamp ?? '') === target.at,
-            )
-          : -1
-        revealHistoryMessage(byStamp >= 0 ? byStamp : target.index)
-      }
+      if (target !== null) revealHistoryMessage(jump.indexOf(r.messages, target))
       /* Rebuild what the panel can from the replay. Stored messages keep the
          tool name and its result but not the call arguments, so this recovers
          the changed paths and counts the rest -- see wsOnHistory. */

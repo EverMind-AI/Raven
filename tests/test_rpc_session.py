@@ -4962,9 +4962,7 @@ async def test_session_search_finds_a_message_that_is_not_the_last(
     assert "needle" in resumed["messages"][0]["text"]
 
 
-async def test_session_search_searches_cron_and_skips_archived(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_session_search_searches_cron_and_skips_archived(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mgr = _search_workspace(tmp_path, monkeypatch)
     live = "tui:20261203_100000_live01"
     gone = "tui:20261203_090000_gone01"
@@ -4985,9 +4983,7 @@ async def test_session_search_searches_cron_and_skips_archived(
     assert gone not in ids
 
 
-async def test_session_search_skips_subagent_transcripts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_session_search_skips_subagent_transcripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mgr = _search_workspace(tmp_path, monkeypatch)
     s = mgr.get_or_create("subagent:20261203_100000_node01")
     s.add_message("user", "a hidden needle")
@@ -5020,10 +5016,32 @@ async def test_session_search_caps_each_conversation_and_the_total(
     assert both["truncated"] is True
 
 
-async def test_session_search_empty_query_returns_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_session_search_empty_query_returns_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _search_workspace(tmp_path, monkeypatch)
     for params in ({}, {"query": ""}, {"query": "   "}):
         result = await session_search(params)
         assert result == {"hits": [], "scanned": 0, "truncated": False}
+
+
+async def test_session_search_reads_imported_sessions_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rail lists imported sessions; their text has to answer like the rest."""
+    _search_workspace(tmp_path, monkeypatch)
+    from raven.trajectory import imported
+
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / imported.SESSION_FILE).write_text(
+        json.dumps({"_type": "metadata", "key": "imported:" + "a" * 32, "metadata": {}})
+        + "\n"
+        + json.dumps({"role": "user", "content": "an imported needle", "timestamp": "2026-12-03T09:00:00"})
+        + "\n",
+        encoding="utf-8",
+    )
+    item = imported.ImportedSession(
+        id="a" * 32, path=package, meta={"title": "package", "imported_at": "2026-12-03T09:30:00"}
+    )
+    monkeypatch.setattr(session_module.imported, "list_sessions", lambda: [item])
+
+    result = await session_search({"query": "imported needle"})
+    assert [(hit["session_id"], hit["message_index"]) for hit in result["hits"]] == [(item.key, 0)]
+    assert result["scanned"] == 1

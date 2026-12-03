@@ -41,7 +41,7 @@ def test_finds_a_match_in_an_earlier_message(tmp_path: Path) -> None:
             ]
         ),
     )
-    hits, truncated = search_sessions([_entry(path)], "alpha")
+    hits, truncated, _ = search_sessions([_entry(path)], "alpha")
     assert truncated is False
     assert len(hits) == 1
     hit = hits[0]
@@ -55,7 +55,7 @@ def test_finds_a_match_in_an_earlier_message(tmp_path: Path) -> None:
 def test_match_ignores_case(tmp_path: Path) -> None:
     path = tmp_path / "tui_test.jsonl"
     _write(path, _conversation([{"role": "user", "content": "the ALPHA plan"}]))
-    hits, _ = search_sessions([_entry(path)], "alpha")
+    hits, _, _ = search_sessions([_entry(path)], "alpha")
     assert len(hits) == 1
 
 
@@ -63,7 +63,7 @@ def test_regex_characters_match_themselves(tmp_path: Path) -> None:
     path = tmp_path / "tui_test.jsonl"
     _write(path, _conversation([{"role": "user", "content": "a (a) note with * stars and [0-9] literal"}]))
     for query in ("(a)", "*", "[0-9]"):
-        hits, _ = search_sessions([_entry(path)], query)
+        hits, _, _ = search_sessions([_entry(path)], query)
         assert len(hits) == 1, query
 
 
@@ -81,7 +81,7 @@ def test_message_index_counts_every_role_row(tmp_path: Path) -> None:
             ]
         ),
     )
-    hits, _ = search_sessions([_entry(path)], "beta")
+    hits, _, _ = search_sessions([_entry(path)], "beta")
     assert len(hits) == 1
     assert hits[0].message_index == 3
 
@@ -90,7 +90,7 @@ def test_per_session_cap_keeps_the_newest(tmp_path: Path) -> None:
     path = tmp_path / "tui_test.jsonl"
     rows = [{"role": "user", "content": f"needle {i}"} for i in range(8)]
     _write(path, _conversation(rows))
-    hits, truncated = search_sessions([_entry(path)], "needle", per_session=5, total=20)
+    hits, truncated, _ = search_sessions([_entry(path)], "needle", per_session=5, total=20)
     assert truncated is False
     assert [h.message_index for h in hits] == [7, 6, 5, 4, 3]
 
@@ -100,7 +100,7 @@ def test_total_cap_reports_truncated(tmp_path: Path) -> None:
     second = tmp_path / "tui_b.jsonl"
     _write(first, _conversation([{"role": "user", "content": f"needle {i}"} for i in range(3)]))
     _write(second, _conversation([{"role": "user", "content": f"needle {i}"} for i in range(3)]))
-    hits, truncated = search_sessions(
+    hits, truncated, _ = search_sessions(
         [_entry(first, "tui:a", "2026-12-03T11:00:00"), _entry(second, "tui:b", "2026-12-03T10:00:00")],
         "needle",
         per_session=5,
@@ -115,7 +115,7 @@ def test_snippet_windows_the_first_match(tmp_path: Path) -> None:
     path = tmp_path / "tui_test.jsonl"
     text = "x" * 40 + " needle " + "y" * 100
     _write(path, _conversation([{"role": "user", "content": text}]))
-    hits, _ = search_sessions([_entry(path)], "needle")
+    hits, _, _ = search_sessions([_entry(path)], "needle")
     assert len(hits) == 1
     snippet = hits[0].text
     assert "needle" in snippet
@@ -138,7 +138,7 @@ def test_skips_rows_the_transcript_does_not_speak(tmp_path: Path) -> None:
             ]
         ),
     )
-    hits, _ = search_sessions([_entry(path)], "needle")
+    hits, _, _ = search_sessions([_entry(path)], "needle")
     assert len(hits) == 1
     assert hits[0].message_index == 4
 
@@ -146,14 +146,12 @@ def test_skips_rows_the_transcript_does_not_speak(tmp_path: Path) -> None:
 def test_empty_query_finds_nothing(tmp_path: Path) -> None:
     path = tmp_path / "tui_test.jsonl"
     _write(path, _conversation([{"role": "user", "content": "anything"}]))
-    hits, truncated = search_sessions([_entry(path)], "   ")
+    hits, truncated, _ = search_sessions([_entry(path)], "   ")
     assert hits == []
     assert truncated is False
 
 
-def test_unchanged_file_is_not_parsed_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unchanged_file_is_not_parsed_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     search_module._reset_cache_for_tests()
     path = tmp_path / "tui_test.jsonl"
     _write(path, _conversation([{"role": "user", "content": "needle one"}]))
@@ -177,5 +175,42 @@ def test_an_appended_message_is_seen(tmp_path: Path) -> None:
     assert search_sessions([_entry(path)], "second")[0] == []
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"role": "assistant", "content": "the second thing"}) + "\n")
-    hits, _ = search_sessions([_entry(path)], "second")
+    hits, _, _ = search_sessions([_entry(path)], "second")
     assert [h.message_index for h in hits] == [1]
+
+
+def test_an_undecodable_transcript_is_left_out_not_raised(tmp_path: Path) -> None:
+    """A crash can cut a multi-byte character in half. The listing reader drops
+    such a transcript and a resume cannot open it, so the scan leaves it out --
+    and one torn file must not fail the call for every other session."""
+    good = tmp_path / "tui_good.jsonl"
+    torn = tmp_path / "tui_torn.jsonl"
+    _write(good, _conversation([{"role": "user", "content": "the good needle"}]))
+    torn.write_bytes(
+        json.dumps({"_type": "metadata", "key": "tui:torn", "metadata": {}}).encode()
+        + b"\n"
+        + json.dumps({"role": "user", "content": "a plain question"}).encode()
+        + b"\n"
+        + b"\xff\xfe"
+        + b"\n"
+        + json.dumps({"role": "assistant", "content": "the torn needle"}).encode()
+        + b"\n"
+    )
+
+    hits, _, _ = search_sessions([_entry(good, "tui:good", "2026-12-03T11:00:00"), _entry(torn, "tui:torn")], "needle")
+    assert [(h.session_id, h.message_index) for h in hits] == [("tui:good", 0)]
+
+
+def test_scanned_names_the_sessions_the_scan_read(tmp_path: Path) -> None:
+    first = tmp_path / "tui_a.jsonl"
+    second = tmp_path / "tui_b.jsonl"
+    _write(first, _conversation([{"role": "user", "content": f"needle {i}"} for i in range(3)]))
+    _write(second, _conversation([{"role": "user", "content": f"needle {i}"} for i in range(3)]))
+
+    _, truncated, scanned = search_sessions([_entry(first), _entry(second)], "needle", total=3)
+    assert truncated is True
+    assert scanned == 1
+
+    _, truncated, scanned = search_sessions([_entry(first), _entry(second)], "needle", total=4)
+    assert truncated is True
+    assert scanned == 2

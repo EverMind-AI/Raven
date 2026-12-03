@@ -3278,11 +3278,11 @@ export interface SessionSearchParams {
 export interface SessionSearchResult {
   hits: SessionSearchHit[];
   /**
-   * How many sessions were searched.
+   * How many sessions were read before the scan stopped.
    */
   scanned: number;
   /**
-   * True when the hit cap stopped the scan before every session was read.
+   * True when the hit cap ended the scan; more matches may exist.
    */
   truncated: boolean;
 }

@@ -64,11 +64,7 @@ def _searchable(role: str, row: dict) -> bool:
     if role == "user":
         return row.get("origin") is None and row.get("delegated") is None
     if role == "assistant":
-        return (
-            row.get("turn_ended") is None
-            and row.get("notice") is None
-            and row.get("silent") is not True
-        )
+        return row.get("turn_ended") is None and row.get("notice") is None and row.get("silent") is not True
     return False
 
 
@@ -76,6 +72,10 @@ def _parse_file(path: Path) -> tuple[Entry, ...]:
     rows: list[Entry] = []
     index = 0
     try:
+        # A crash can leave a partial trailing line, and if the cut lands inside
+        # a multi-byte character the file no longer decodes. The listing reader
+        # drops such a transcript, and a resume cannot open it either; the scan
+        # leaves it out rather than failing the call for every other session.
         with path.open(encoding="utf-8-sig") as fh:
             for line in fh:
                 line = line.strip()
@@ -97,7 +97,7 @@ def _parse_file(path: Path) -> tuple[Entry, ...]:
                 text = _flatten(row.get("content"))
                 if text:
                     rows.append((current, role, _stamp(row.get("timestamp")), text))
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return ()
     return tuple(rows)
 
@@ -135,11 +135,7 @@ def _snippet(text: str, needle: str) -> str:
         return text[: _SNIPPET_BEFORE + _SNIPPET_AFTER]
     start = max(0, at - _SNIPPET_BEFORE)
     end = min(len(text), at + len(needle) + _SNIPPET_AFTER)
-    return (
-        (_CUT if start > 0 else "")
-        + text[start:end]
-        + (_CUT if end < len(text) else "")
-    )
+    return (_CUT if start > 0 else "") + text[start:end] + (_CUT if end < len(text) else "")
 
 
 def search_sessions(
@@ -148,24 +144,28 @@ def search_sessions(
     *,
     per_session: int = 5,
     total: int = 20,
-) -> tuple[list[Hit], bool]:
+) -> tuple[list[Hit], bool, int]:
     """Matches of ``query`` in the transcripts named by ``entries``.
 
-    ``entries`` are `SessionManager.list_sessions` rows, already in the order
-    the caller wants them searched (the newest conversation first). A hit's
-    ``text`` is a snippet around the first match in that message. At most
-    ``per_session`` hits come from one conversation and ``total`` from the
-    call; ``truncated`` says the total cap stopped the scan.
+    ``entries`` are `SessionManager.list_sessions` rows (or the equivalent for
+    an Imported Session), already in the order the caller wants them searched
+    (the newest conversation first). A hit's ``text`` is a snippet around the
+    first match in that message. At most ``per_session`` hits come from one
+    conversation and ``total`` from the call; ``truncated`` says the total cap
+    ended the scan (there may or may not be more matches), and ``scanned`` is
+    how many sessions were read before it stopped.
     """
     needle = query.strip().lower()
     hits: list[Hit] = []
     if not needle or per_session < 1 or total < 1:
-        return hits, False
+        return hits, False, 0
+    scanned = 0
     for entry in entries:
         session_id = entry.get("key")
         raw_path = entry.get("path")
         if not isinstance(session_id, str) or not isinstance(raw_path, str):
             continue
+        scanned += 1
         found = 0
         for index, role, at, text in reversed(_entries_for(Path(raw_path))):
             if needle not in text.lower():
@@ -173,10 +173,10 @@ def search_sessions(
             hits.append(Hit(session_id, index, role, at, _snippet(text, needle)))
             found += 1
             if len(hits) >= total:
-                return hits, True
+                return hits, True, scanned
             if found >= per_session:
                 break
-    return hits, False
+    return hits, False, scanned
 
 
 def _reset_cache_for_tests() -> None:
