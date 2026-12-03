@@ -588,6 +588,12 @@ def list_providers(*, config_path: Path | None = None) -> list[dict[str, Any]]:
     - ``is_oauth`` / ``is_local`` / ``is_gateway``  registry flags
     - ``configured``         True iff key set (or token file present for OAuth,
                              or api_base set for local)
+    - ``has_key``            whether a key is stored for this provider, by the
+                             same precedence the reader uses (endpoints >
+                             api_key_list > flat). The picker asks it before
+                             refusing an empty key field: an address can be
+                             corrected without retyping a key that is already
+                             saved
     - ``api_key_redacted``   ``****set****`` / ``(empty)`` / ``(not needed for local)``
     - ``api_base``           current value (or ``None`` if untouched)
     """
@@ -657,6 +663,15 @@ def list_providers(*, config_path: Path | None = None) -> list[dict[str, Any]]:
         else:
             api_key_redacted = "(empty)"
 
+        # Whether the key this provider would send is already stored, by the
+        # reader's own precedence (endpoints > api_key_list > flat): a section
+        # with endpoints ignores the flat key, so a stale one there is not a
+        # key the picker may tell the user to keep.
+        if endpoints:
+            has_key = any(bool(ep.api_key) for ep in endpoints)
+        else:
+            has_key = bool(api_key or api_key_list)
+
         out.append(
             {
                 "name": fname,
@@ -665,6 +680,7 @@ def list_providers(*, config_path: Path | None = None) -> list[dict[str, Any]]:
                 "is_local": is_local,
                 "is_gateway": is_gateway,
                 "configured": configured,
+                "has_key": has_key,
                 "api_key_redacted": api_key_redacted,
                 "api_base": api_base,
             }

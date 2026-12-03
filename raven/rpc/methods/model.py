@@ -418,6 +418,11 @@ def _build_provider_entry(
         # put here" wants the model index, not a marketing front page.
         "docs": _docs_url(slug),
         "authenticated": authenticated,
+        # Whether the key the picker's field would replace is already there.
+        # The address screen is reachable for a provider that has a key and no
+        # address, and that user may no longer hold the key: an empty field
+        # keeps it rather than making the screen unusable.
+        "has_key": bool(info.get("has_key")),
         "is_current": slug == current_provider,
         "auth_type": kind,
         "key_env": (spec.env_key or None) if spec else None,
@@ -617,6 +622,27 @@ def _everos_follows(slug: str, agent_loop_factory: "AgentLoopFactory | None") ->
     everos_follows_provider(slug, agent_loop_factory)
 
 
+def _stored_flat_key(slug: str) -> str:
+    """The flat ``api_key`` a provider's section already holds, or ``""``.
+
+    Read unredacted only to answer whether the section still has a usable key;
+    the value is never written back -- the point is to leave the stored field
+    alone, not to copy it -- and never leaves this handler.
+
+    A section that carries an ``endpoints`` list is answered ``""``: its keys
+    live there, the flat field is not the one requests use, and merging a
+    stale one would report a gap closed that is still open.
+    """
+    try:
+        section = get_provider_config(slug, redact_secrets=False)
+    except (KeyError, RuntimeError):
+        return ""
+    if section.get("endpoints"):
+        return ""
+    key = section.get("api_key")
+    return key if isinstance(key, str) else ""
+
+
 async def model_save_key(params: dict, *, agent_loop_factory: "AgentLoopFactory | None" = None) -> dict:
     parsed = _parse(ModelSaveKeyParams, params)
 
@@ -638,11 +664,20 @@ async def model_save_key(params: dict, *, agent_loop_factory: "AgentLoopFactory 
             f"{label} is a local deployment and takes no api_key; send api_base instead",
             data={"slug": parsed.slug, "field": "api_key"},
         )
+    # An address submitted without a key keeps the key the section already
+    # holds: the picker's address screen sends what was typed in it, and the
+    # user whose only gap is the address -- Azure's, on a key they no longer
+    # hold -- could otherwise not close the gap the refusal's hint points at.
+    # Read only for a submission that carries an address and no key, so an
+    # empty key sent for any other reason is still the refusal below.
+    kept_key = ""
+    if not parsed.api_key and parsed.api_base and kind != SHAPE_LOCAL:
+        kept_key = await asyncio.to_thread(_stored_flat_key, parsed.slug)
     # Whether the submission is complete is `providers.auth`'s answer, the same
     # one every other gate uses -- including which requirement a spec default
     # already covers (custom's shipped address). An address rule of this
     # handler's own is how the picker refused a submission the gate runs.
-    submitted = {"api_key": parsed.api_key, "api_base": parsed.api_base}
+    submitted = {"api_key": parsed.api_key or kept_key, "api_base": parsed.api_base}
     status = credential_status(parsed.slug, submitted)
     if not status.ok:
         labels = ", ".join(req.label for req in status.missing)
@@ -652,15 +687,16 @@ async def model_save_key(params: dict, *, agent_loop_factory: "AgentLoopFactory 
             data={"slug": parsed.slug, "field": field},
         )
 
-    # A local server that declares it takes a token keeps what was sent; the
-    # rest are address-only and clear any stale key, said explicitly rather than
-    # by omission -- leaving the field alone kept whatever was there, so a
-    # section that once held a key would go on sending it to a local machine.
-    fields: dict[str, Any] = {
-        "api_key": parsed.api_key if kind != SHAPE_LOCAL or (accepts_optional_local_key and parsed.api_key) else ""
-    }
-    if accepts_optional_local_key and not parsed.api_key:
-        fields.pop("api_key")
+    # Only what was sent is written. The key field is the exception the local
+    # shape needs, said explicitly rather than by omission -- leaving the field
+    # alone kept whatever was there, so a section that once held a key would go
+    # on sending it to a local machine. A kept key is written by nothing here:
+    # the submission did not name it, so the stored value stands.
+    fields: dict[str, Any] = {}
+    if parsed.api_key:
+        fields["api_key"] = parsed.api_key
+    elif kind == SHAPE_LOCAL and not accepts_optional_local_key:
+        fields["api_key"] = ""
     if parsed.api_base:
         fields["api_base"] = parsed.api_base
 

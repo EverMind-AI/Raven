@@ -2505,6 +2505,12 @@ class ModelOptionProvider(_Strict):
     #: marketing front page does not answer it.
     docs: str | None = None
     authenticated: bool
+    #: Whether a key is already stored for this provider, so the picker can say
+    #: that an empty key field means "keep the saved one" instead of refusing
+    #: the submission. ``authenticated`` cannot answer it: a provider with a key
+    #: and no address is not authenticated, and that is exactly the section
+    #: whose only repair is the address.
+    has_key: bool = False
     is_current: bool
     auth_type: str
     key_env: str | None = None

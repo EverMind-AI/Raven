@@ -816,6 +816,46 @@ async def test_save_key_azure_key_only_still_rejected(fake_home: Path) -> None:
     assert excinfo.value.data["field"] == "api_base"
 
 
+async def test_save_key_address_only_keeps_the_key_already_saved(fake_home: Path) -> None:
+    """The address is the only repair an Azure section with a key has left.
+
+    The picker sends the address alone, and that user may no longer hold the
+    key: the submission has to close the section by keeping the stored key,
+    not by demanding it again -- which is what the refusal frame's own hint
+    ("Run /model to set the provider address") tells them to come here for.
+    """
+    _write_config(fake_home, {"providers": {"azure_openai": {"apiKey": "sk-azure-stored"}}})
+
+    result = await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+
+    assert result["provider"]["authenticated"] is True
+    section = json.loads((fake_home / ".raven" / "config.json").read_text())["providers"]["azure_openai"]
+    assert section["apiKey"] == "sk-azure-stored"
+    assert section["apiBase"] == "https://acme.openai.azure.com"
+
+
+async def test_save_key_address_only_without_a_stored_key_still_rejected(fake_home: Path) -> None:
+    """Nothing saved to keep: an address alone is still an incomplete section."""
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+    assert excinfo.value.data["field"] == "api_key"
+
+
+async def test_options_reports_a_key_it_has_stored_but_no_address(fake_home: Path) -> None:
+    """`has_key` is what lets the picker offer the address field alone.
+
+    `authenticated` cannot stand in for it: this section is not authenticated
+    -- the address it lacks is the reason -- yet the key it holds is one the
+    picker must not ask for again.
+    """
+    _write_config(fake_home, {"providers": {"azure_openai": {"apiKey": "sk-azure-stored"}}})
+
+    entry = _entry(await model_options({}), "azure_openai")
+
+    assert entry["authenticated"] is False
+    assert entry["has_key"] is True
+
+
 # ----------------------------------------------------------------------------
 # common-model shortlist (curated defaults shown in the picker)
 # ----------------------------------------------------------------------------

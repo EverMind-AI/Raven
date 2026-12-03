@@ -354,6 +354,12 @@ export interface ModelOptionProvider {
   api_base?: string
   auth_type?: string
   authenticated?: boolean
+  /* Whether a key is stored for this provider already, by the precedence the
+     reader uses (endpoints > api_key_list > flat). `authenticated` cannot
+     answer it: a provider holding a key but no address is not authenticated,
+     and that section's only repair is the address -- so an empty key field
+     must mean "keep the saved key" there rather than refuse the submission. */
+  has_key?: boolean
   default_api_base?: string
   /* The vendor's own model index, which is a different link from `homepage`.
      The web settings page draws it beside the model list; the TUI carries the

@@ -1309,6 +1309,10 @@ export interface ModelOptionProvider {
    */
   docs?: string;
   authenticated: boolean;
+  /**
+   * Whether a key is already stored for this provider, by the reader's precedence (endpoints > api_key_list > flat). The picker asks it before refusing an empty key field: an address can be corrected without retyping a key that is saved, and `authenticated` cannot answer it -- a provider with a key and no address is not authenticated, and that is the section whose only repair is the address.
+   */
+  has_key?: boolean;
   is_current: boolean;
   auth_type: string;
   key_env?: string;
