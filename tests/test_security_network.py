@@ -688,7 +688,7 @@ async def test_a_resolver_that_never_answers_refuses_the_target(monkeypatch) -> 
     ok, err = await net.validate_url_target_async("https://cdn.example.test/a.png")
 
     assert not ok
-    assert "Resolver did not answer" in err
+    assert "Resolver timed out" in err
 
 
 async def test_guarded_fetch_refuses_a_hop_its_resolver_never_answered(monkeypatch) -> None:
@@ -705,6 +705,31 @@ async def test_guarded_fetch_refuses_a_hop_its_resolver_never_answered(monkeypat
 
     assert out is None
     assert rec.requested == [], "a hop its resolver never judged is not fetched"
+
+
+async def test_a_redirect_hop_whose_resolver_never_answers_is_refused(monkeypatch) -> None:
+    """The deadline holds on a redirect hop too, where the judge resolves.
+
+    Hop 0 answers and is fetched; the redirect's target hangs in the
+    resolver, and the chain refuses rather than following it unchecked.
+    """
+    monkeypatch.setattr(net, "RESOLVER_TIMEOUT_SECONDS", 0.05)
+
+    def resolver(host, *_args, **_kwargs):
+        if "slow" in host:
+            time.sleep(0.5)
+        return [(0, 0, 0, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr("socket.getaddrinfo", resolver)
+
+    from raven.security.network import guarded_fetch
+
+    rec = _Recorder([(302, "https://slow.example.test/b.png")])
+
+    out = await guarded_fetch(rec, "https://cdn.example.test/a.png", what="test")
+
+    assert out is None
+    assert rec.requested == ["https://93.184.216.34/a.png"], "only the judged hop 0 is fetched"
 
 
 async def test_a_slow_answer_inside_the_deadline_still_wins(monkeypatch) -> None:
@@ -727,7 +752,7 @@ async def test_a_judge_under_the_deadline_returns_none_only_when_it_missed_it(mo
 
     assert await net.judge_under_deadline(lambda: (False, "refused")) == (False, "refused")
     assert await net.judge_under_deadline(slow_answer) is None
-    assert net.resolver_timeout_reason() == "Resolver did not answer within 0.05 s"
+    assert net.resolver_timeout_reason() == "Resolver timed out after 0.05 s"
 
 
 # ---------------------------------------------------------------------------

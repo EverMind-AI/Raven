@@ -238,7 +238,7 @@ async def test_a_research_fetch_refuses_a_resolver_that_never_answers(monkeypatc
     assert time.monotonic() - started < 0.25, "the refusal is bounded by the deadline, not the resolver"
     payload = json.loads(raw)
     assert payload["error"] == "URL validation failed"
-    assert "Resolver did not answer" in payload["detail"]
+    assert "Resolver timed out" in payload["detail"]
 
 
 @pytest.mark.asyncio

@@ -224,8 +224,13 @@ async def judge_under_deadline(judge: Callable[..., _T], *args: object) -> _T | 
 
 
 def resolver_timeout_reason() -> str:
-    """The refusal a target gets when its judge did not answer within the deadline."""
-    return f"Resolver did not answer within {RESOLVER_TIMEOUT_SECONDS:g} s"
+    """The refusal a target gets when its judge did not answer within the deadline.
+
+    Spelled with the transient marker on purpose: a resolver stall is
+    infrastructure, not a deterministic failure, so the loop's stuck-call
+    streak must not count it.
+    """
+    return f"Resolver timed out after {RESOLVER_TIMEOUT_SECONDS:g} s"
 
 
 async def validate_url_target_async(url: str) -> tuple[bool, str]:
