@@ -8873,6 +8873,7 @@ async def test_a_workspace_that_contains_the_data_root_opens_the_session_in_the_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_raven: bool
 ) -> None:
     """Only Raven sessions move off a workspace containing the data root."""
+    from raven.acp_client.acp_agent import _fallback_scope
     from raven.acp_client.client import AcpClient
     from raven.acp_client.pool import AcpConnectionPool
 
@@ -8911,7 +8912,7 @@ async def test_a_workspace_that_contains_the_data_root_opens_the_session_in_the_
 
     backend = build_third_party_backend(stub_config("a"))
     reply = await backend.run("ping", task_id="t1", workspace=home, executor=None)
-    fallback = data_root / "tmp" / "subagents" / "a"
+    fallback = data_root / "tmp" / "subagents" / _fallback_scope("a", "default", "t1")
     assert launched == [str(home)]
     assert opened == [str(fallback if is_raven else home)]
     if is_raven:

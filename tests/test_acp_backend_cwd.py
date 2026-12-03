@@ -8,8 +8,9 @@ off it. The entry-level `cwd` field stays the operator override.
 
 One exception: a workspace that contains the Raven data root is a directory the
 engine's workdir gate refuses, so the local branch opens the session in a
-fallback under the data root instead. The last tests pin that move and the gate
-it answers.
+fallback under the data root instead. The last tests pin that move, the gate it
+answers, and the per-lane scope that keeps two dispatches of one agent out of
+each other's files.
 """
 
 import asyncio
@@ -61,6 +62,18 @@ def _backend(snapshot=None) -> AcpAgentBackend:
     )
 
 
+def _settle(workspace, *, agent="Raven-Code", skey="tui:s", handle="h", initialize=None) -> Path:
+    return Path(
+        _reachable_session_cwd(
+            workspace,
+            agent,
+            {"agentInfo": {"name": "raven"}} if initialize is None else initialize,
+            session_key=skey,
+            handle=handle,
+        )
+    )
+
+
 def test_session_new_carries_the_passed_workspace():
     backend = _backend(snapshot=None)  # no snapshot -> stateless -> always session/new
     client = _FakeClient()
@@ -85,28 +98,41 @@ def test_session_load_carries_the_passed_workspace_too():
 def test_a_workspace_that_contains_the_data_root_gets_a_directory_the_gate_accepts(tmp_path, monkeypatch):
     """Launched from $HOME, every session/new was refused: the engine will not
     let a turn work in an ancestor of the agent home. The fallback moves the
-    session under the data root, and the same gate accepts it."""
-    data_root = tmp_path / "home" / ".raven"
+    session under the data root, and the same gate accepts it.
+
+    The home is pointed at the fixture with `point_home` because the scrubber
+    reads it from `expanduser("~")`: with only RAVEN_HOME pointed at a temp
+    tree, no read in this test reaches the redaction pass at all, and the
+    exemption below would hold for the wrong reason.
+    """
+    home = tmp_path / "home"
+    data_root = home / ".raven"
     agent_home = data_root / "subagent_sessions" / "raven-code" / "acp"
     agent_home.mkdir(parents=True)
-    home = tmp_path / "home"
-    point_home(monkeypatch, home)
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
 
     with pytest.raises(ValueError, match="must not contain the agent home"):
         validate_override(home, agent_home)
 
-    fallback = Path(_reachable_session_cwd(home, "Raven-Code", {"agentInfo": {"name": "raven"}}))
+    fallback = _settle(home)
 
-    assert fallback == data_root / "tmp" / "subagents" / "raven-code"
+    assert fallback.parent == data_root / "tmp" / "subagents"
+    assert fallback.name.startswith("raven-code-")
     assert fallback.is_dir()
     assert validate_override(fallback, agent_home) == fallback
+
     from raven.config.held_secrets import scrub_tool_output
 
     source = 'api_key = "placeholder-for-tests"\n'
     generated = fallback / "example.py"
     generated.write_text(source, encoding="utf-8")
     assert scrub_tool_output({"path": str(generated)}, generated.read_text(encoding="utf-8")) == source
+
+    neighbour = data_root / "bridge" / "example.py"
+    neighbour.parent.mkdir()
+    neighbour.write_text(source, encoding="utf-8")
+    assert scrub_tool_output({"path": str(neighbour)}, neighbour.read_text(encoding="utf-8")) != source
 
 
 def test_an_ordinary_workspace_is_left_alone(tmp_path, monkeypatch):
@@ -115,8 +141,9 @@ def test_an_ordinary_workspace_is_left_alone(tmp_path, monkeypatch):
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, tmp_path / "home")
 
-    assert _reachable_session_cwd(work, "Raven-Code", {"agentInfo": {"name": "raven"}}) == str(work)
+    assert _settle(work) == work
     assert not (data_root / "tmp" / "subagents").exists(), "nothing made for a workspace the gate accepts"
 
 
@@ -128,8 +155,9 @@ def test_a_relocated_data_root_outside_the_workspace_does_not_move_it(tmp_path, 
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, tmp_path / "home")
 
-    assert _reachable_session_cwd(work, "Raven-Code", {"agentInfo": {"name": "raven"}}) == str(work)
+    assert _settle(work) == work
 
 
 def test_a_fallback_that_cannot_be_made_keeps_the_caller_workspace(tmp_path, monkeypatch):
@@ -141,17 +169,55 @@ def test_a_fallback_that_cannot_be_made_keeps_the_caller_workspace(tmp_path, mon
     data_root.mkdir()
     (data_root / "tmp").write_text("not a directory\n", encoding="utf-8")
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
 
-    assert _reachable_session_cwd(home, "Raven-Code", {"agentInfo": {"name": "raven"}}) == str(home)
+    assert _settle(home) == home
 
 
-def test_the_fallback_segment_is_one_directory_name(tmp_path, monkeypatch):
-    data_root = tmp_path / "home" / ".raven"
-    data_root.mkdir(parents=True)
+def test_a_third_party_engine_keeps_the_caller_workspace(tmp_path, monkeypatch):
     home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
     monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
 
-    fallback = Path(_reachable_session_cwd(home, "Raven/Code", {"agentInfo": {"name": "raven"}}))
+    assert _settle(home, initialize={"agentInfo": {"name": "claude-code"}}) == home
+    assert not (data_root / "tmp").exists()
 
-    assert fallback == data_root / "tmp" / "subagents" / "raven_code"
+
+def test_two_lanes_of_one_agent_get_directories_of_their_own(tmp_path, monkeypatch):
+    """A bare spawn's handle is its task id and a DAG node's is its own id, so
+    two concurrent dispatches name different lanes. Sharing one directory let
+    each turn's per-turn checkpoint see the other's files.
+
+    The identity is stable, so a resumed instance finds what it wrote."""
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    first = _settle(home, handle="task-a")
+    second = _settle(home, handle="task-b")
+
+    assert first != second
+    assert first.parent == second.parent == data_root / "tmp" / "subagents"
+
+    (first / "kept.py").write_text("x = 1\n", encoding="utf-8")
+    assert _settle(home, handle="task-a") == first
+    assert (first / "kept.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert _settle(home, skey="tui:other", handle="task-a") != first
+
+
+def test_the_fallback_segment_is_one_bounded_directory_name(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    fallback = _settle(home, agent="Raven/Code", handle="x" * 500)
+
     assert fallback.parent == data_root / "tmp" / "subagents"
+    assert fallback.name.startswith("raven_code-")
+    assert len(fallback.name) <= 64

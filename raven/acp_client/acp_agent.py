@@ -26,6 +26,7 @@ Two consequences worth stating, because they are what the transport buys:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import time
 import weakref
@@ -1148,7 +1149,24 @@ def forget_session_state(identity: tuple[str, str, str]) -> None:
 set_session_state_forget(forget_session_state)
 
 
-def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any) -> str:
+def _fallback_scope(agent: str, session_key: str, handle: str) -> str:
+    """One directory name per dispatch lane under the subagent scratch root.
+
+    The agent name keeps the tree readable; the digest is what makes two lanes
+    of one agent distinct. The identity is ``(session_key, agent, handle)`` --
+    the same triple the ACP session registry keys on -- so a turn that resumes
+    an instance finds the directory its earlier turn wrote, while a bare spawn
+    (whose handle is its task id) and a sibling DAG node get directories of
+    their own. Bounded rather than spelled out: ``handle`` is caller-supplied
+    and ``session_key`` is a channel key, and neither may reach a filesystem
+    name limit.
+    """
+    name = safe_path_segment(agent.lower())[:40] or "agent"
+    identity = f"{session_key}\x00{agent}\x00{handle}".encode("utf-8")
+    return f"{name}-{hashlib.sha256(identity).hexdigest()[:8]}"
+
+
+def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any, *, session_key: str, handle: str) -> str:
     """The workspace a local session gets, moved off a directory the engine refuses.
 
     The engine refuses a session whose working directory is the agent home, an
@@ -1156,11 +1174,20 @@ def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any) -
     would commit the data directory into a shadow repository. A caller launched
     from ``$HOME`` names just such an ancestor. The check stays; when the
     workspace contains the Raven data root, the turn works in a directory
-    beside the per-agent session root instead, which the same check accepts.
-    That fallback is keyed by agent rather than session so a resumed session
-    finds the same working tree. A workspace anywhere else is returned
-    unchanged, including one equal to or inside the agent home or a protected
-    tree; the engine's handshake remains the refusal for those cases.
+    under the data root's scratch tree instead, which the same check accepts.
+    A workspace anywhere else is returned unchanged.
+
+    The predicate is deliberately the caller's workspace containing the HOST
+    data root, and it is narrower than the gate. It covers the reported case
+    and every workspace above the data root, and it does not move a workspace
+    that is the engine's own home, one inside that home's
+    ``user_memory``/``skills``/``sessions`` trees, or one between the data root
+    and that home (``<data_root>/subagent_sessions/...``): the gate refuses
+    those too, and the handshake still explains the refusal. It is also blind
+    to an engine home relocated outside this data root by the product's own
+    ACP-home override, which the host cannot see. Widening it to guess at
+    those trees would move sessions off directories the gate accepts, so the
+    uncovered set is stated rather than guessed.
     """
     info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
     if not isinstance(info, dict) or info.get("name") != "raven":
@@ -1169,7 +1196,7 @@ def _reachable_session_cwd(workspace: str | Path, agent: str, initialize: Any) -
     data_root = raven_home().expanduser().resolve()
     if not data_root.is_relative_to(resolved):
         return str(workspace)
-    fallback = data_root / "tmp" / "subagents" / (safe_path_segment(agent.lower()) or "agent")
+    fallback = data_root / "tmp" / "subagents" / _fallback_scope(agent, session_key, handle)
     try:
         fallback.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -1933,7 +1960,9 @@ class AcpAgentBackend:
                 )
                 client = connection.client
                 if launched is None:
-                    session_cwd = _reachable_session_cwd(workspace, self.name, connection.initialize)
+                    session_cwd = _reachable_session_cwd(
+                        workspace, self.name, connection.initialize, session_key=skey, handle=handle
+                    )
                 # On a machine, rendered only now: the stanzas name the
                 # agent's task there, which the launch just settled.
                 mcp_servers, lent = await self._lent_stanzas(endpoints, launched, client, task_id)
