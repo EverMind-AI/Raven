@@ -209,6 +209,46 @@ def test_two_lanes_of_one_agent_get_directories_of_their_own(tmp_path, monkeypat
     assert _settle(home, skey="tui:other", handle="task-a") != first
 
 
+def test_two_agents_that_share_a_truncated_name_keep_their_own_directories(tmp_path, monkeypatch):
+    """The readable part of the name is cut at 40 characters, so two agents
+    can share it. The digest is what tells their lanes apart.
+
+    The handle is a name the caller picks, so two agents can be handed the
+    same one; without the agent in the identity the two lanes shared a
+    directory, and each turn's per-turn checkpoint could see the other's
+    files.
+    """
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    shared = "a" * 40
+    first = _settle(home, agent=f"{shared}-one", handle="same")
+    second = _settle(home, agent=f"{shared}-two", handle="same")
+
+    assert first != second
+    assert first.parent == second.parent == data_root / "tmp" / "subagents"
+
+
+def test_two_spellings_of_one_agent_land_in_one_directory(tmp_path, monkeypatch):
+    """The registry keys on the canonical name, so the directory does too.
+
+    Two spellings of one agent that reached two directories would give the
+    agent's own files two homes.
+    """
+    from raven.config.agent_names import GENERIC_AGENT
+
+    home = tmp_path / "home"
+    data_root = home / ".raven"
+    data_root.mkdir(parents=True)
+    monkeypatch.setenv("RAVEN_HOME", str(data_root))
+    point_home(monkeypatch, home)
+
+    assert _settle(home, agent="raven", handle="x") == _settle(home, agent=GENERIC_AGENT, handle="x")
+
+
 def test_the_fallback_segment_is_one_bounded_directory_name(tmp_path, monkeypatch):
     home = tmp_path / "home"
     data_root = home / ".raven"
@@ -221,3 +261,6 @@ def test_the_fallback_segment_is_one_bounded_directory_name(tmp_path, monkeypatc
     assert fallback.parent == data_root / "tmp" / "subagents"
     assert fallback.name.startswith("raven_code-")
     assert len(fallback.name) <= 64
+    # The lanes are never reclaimed, so the digest has to be wide enough that
+    # two of them do not collide: eight hex characters are 32 bits.
+    assert len(fallback.name.rsplit("-", 1)[1]) == 16
