@@ -203,6 +203,22 @@ def _store_budget(message_count: int) -> float:
     return _STORE_TIMEOUT_S + _STORE_TIMEOUT_PER_MESSAGE_S * max(0, message_count)
 
 
+def _not_indexed(message_count: int) -> str:
+    """What a failed store says about the turn it carried.
+
+    A slice over ``_MAX_ADD_MESSAGES`` goes out as several adds, and the ones
+    sent before the failure were already accepted, so "not indexed" is only
+    true of a slice that fit in one.
+    """
+    if message_count <= _MAX_ADD_MESSAGES:
+        return "this turn was not indexed"
+    batches = -(-message_count // _MAX_ADD_MESSAGES)
+    return (
+        f"this turn was not fully indexed: it went out in {batches} batches, "
+        "and any that landed before the failure stay with EverOS"
+    )
+
+
 class ServiceState(Enum):
     """Whether the memory service is usable, and what would change that.
 
@@ -1505,8 +1521,9 @@ class EverosBackend:
             # is slow, not absent, and demoting would drop the next write too --
             # turning one slow batch into the loss of the batch behind it.
             self._logger.warning(
-                "EverosBackend.store timed out after %ss; this turn was not indexed",
+                "EverosBackend.store timed out after %ss; %s",
                 budget,
+                _not_indexed(len(payload)),
             )
             return False
         except Exception as e:
@@ -1518,15 +1535,17 @@ class EverosBackend:
                 # blame it for our exit, leaving the next session to open
                 # against a state this process invented.
                 self._logger.info(
-                    "EverosBackend.store abandoned at shutdown (%s); this turn was not indexed",
+                    "EverosBackend.store abandoned at shutdown (%s); %s",
                     type(e).__name__,
+                    _not_indexed(len(payload)),
                 )
                 return False
             self._demote_from_exception(e)
             self._logger.warning(
-                "EverosBackend.store failed (%s); state=%s; this turn was not indexed",
+                "EverosBackend.store failed (%s); state=%s; %s",
                 _format_exc(e),
                 self._state.value,
+                _not_indexed(len(payload)),
             )
             return False
         if is_final:

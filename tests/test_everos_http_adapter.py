@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -40,6 +42,10 @@ class _MockEverOS:
             "data": {"message_count": 0, "status": "accumulated"},
         }
         self.status_for_path: dict[str, int] = {}
+        # Statuses for successive /memory/add calls, consumed in order; once it
+        # runs out the path's status applies. One batch of a chunked add can
+        # fail while the ones around it land.
+        self.add_statuses: list[int] = []
         # Mirrors a real everos >=1.2.1 /health. `rerank` is what decides
         # whether agent-track search has to ask for the LLM rerank lane, so
         # tests set it directly; None drops `capabilities` entirely, which is
@@ -54,6 +60,8 @@ class _MockEverOS:
         if path.endswith("/memory/search"):
             return httpx.Response(status, json=self.search_response)
         if path.endswith("/memory/add"):
+            if self.add_statuses:
+                status = self.add_statuses.pop(0)
             return httpx.Response(status, json=self.add_response)
         if path == "/health":
             payload: dict = {"status": "ok"}
@@ -428,6 +436,22 @@ class TestHttpAdapterMemorize:
         assert len(body["messages"]) == 500
         assert body["messages"] == msgs
 
+    async def test_a_failed_batch_stops_the_batches_behind_it_and_the_flush(self, mock, http_client) -> None:
+        """Each batch is checked before the next one goes out. Checking only the
+        last response would send the rest after a failure and then flush, and
+        EverOS would extract a turn with a hole in its middle while the caller
+        was told the write landed."""
+        mock.add_statuses = [200, 500, 200]
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        msgs = [{"sender_id": "alice", "role": "user", "timestamp": i, "content": f"m{i}"} for i in range(1001)]
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await adapter.memorize("session-big", msgs, is_final=True)
+
+        assert [r.url.path for r in mock.requests] == ["/api/v2/memory/add", "/api/v2/memory/add"]
+        sent = [json.loads(r.content.decode())["messages"] for r in mock.requests]
+        assert sent == [msgs[:500], msgs[500:1000]]
+
 
 class TestHttpAdapterLifecycle:
     async def test_aclose_idempotent(self) -> None:
@@ -566,3 +590,76 @@ class TestBackendHttpMode:
         await b.stop()
         # Second stop should not raise even though client is closed
         await b.stop()
+
+
+class TestAChunkedStoreThatFailsPartway:
+    """A slice over the add cap goes out as several adds, so a failure can land
+    after some of them were accepted. The write still reports False, which is
+    what makes the caller retry, but the log must not claim nothing landed."""
+
+    @staticmethod
+    def _turn(count: int) -> list[dict[str, Any]]:
+        # Stamped the way AgentLoop stamps every row it saves; a row without a
+        # timestamp is given the conversion time, which differs on a retry.
+        start = datetime(2026, 12, 3, 8, 0, 0)
+        return [
+            {"role": "user", "content": f"m{i}", "timestamp": (start + timedelta(milliseconds=i)).isoformat()}
+            for i in range(count)
+        ]
+
+    @staticmethod
+    def _logged(b: EverosBackend) -> str:
+        args = b._logger.warning.call_args.args
+        return args[0] % args[1:]
+
+    async def test_the_log_says_part_of_the_turn_may_have_landed(self, tmp_path: Path) -> None:
+        mock = _MockEverOS()
+        mock.add_statuses = [200, 500]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock.handler)) as client:
+            b = EverosBackend(_ctx(tmp_path), adapter=_HttpEverosAdapter("http://m", client=client))
+            b._logger = MagicMock()
+
+            assert await b.store("s", self._turn(651), metadata={"is_final": True}) is False
+
+        assert [len(json.loads(r.content.decode())["messages"]) for r in mock.requests] == [500, 151]
+        line = self._logged(b)
+        assert "not fully indexed" in line and "2 batches" in line
+        # Still owed a flush: the first batch is with EverOS, and only a flush
+        # makes it extract, so the shutdown sweep has to reach this session.
+        assert "s" in b._unflushed
+
+    async def test_a_single_add_that_fails_still_reads_as_not_indexed(self, tmp_path: Path) -> None:
+        mock = _MockEverOS()
+        mock.add_statuses = [500]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock.handler)) as client:
+            b = EverosBackend(_ctx(tmp_path), adapter=_HttpEverosAdapter("http://m", client=client))
+            b._logger = MagicMock()
+
+            assert await b.store("s", self._turn(500), metadata={"is_final": True}) is False
+
+        line = self._logged(b)
+        assert "this turn was not indexed" in line and "fully" not in line
+
+    async def test_a_retry_resends_the_rows_that_already_landed_unchanged(self, tmp_path: Path) -> None:
+        """The batch that landed goes out again on the retry. That is safe
+        because it is the same rows byte for byte: EverOS derives each message
+        id from session, timestamp and content, and drops an id it holds."""
+        mock = _MockEverOS()
+        mock.add_statuses = [200, 500]
+        turn = self._turn(651)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock.handler)) as client:
+            b = EverosBackend(_ctx(tmp_path), adapter=_HttpEverosAdapter("http://m", client=client))
+            b._logger = MagicMock()
+            assert await b.store("s", turn, metadata={"is_final": True}) is False
+            first = [r.content for r in mock.requests]
+            mock.requests.clear()
+
+            assert await b.store("s", turn, metadata={"is_final": True, "attempt": 1}) is True
+
+        assert [r.url.path for r in mock.requests] == [
+            "/api/v2/memory/add",
+            "/api/v2/memory/add",
+            "/api/v2/memory/flush",
+        ]
+        assert [r.content for r in mock.requests[:2]] == first
+        assert "s" not in b._unflushed
