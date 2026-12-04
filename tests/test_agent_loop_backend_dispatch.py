@@ -470,6 +470,7 @@ class TestTheTurnNeverWaitsOnIndexing:
         assert "no further attempt will be made" in log.exceptions[-1]
         assert len([w for w in log.warnings if "gave up on a turn" in w]) == 1
 
+    async def test_the_records_own_deadline_is_still_reported_as_the_budget(self, monkeypatch) -> None:
         """The other half of the split, so the fix cannot pass by simply
         relabelling every timeout: when *our* deadline cancels the call, the
         record budget is the true account and no backend traceback exists."""
