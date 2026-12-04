@@ -4451,10 +4451,11 @@ class SessionInitInfo(_Strict):
     reasoning_effort: str | None = Field(
         default=None,
         description=(
-            "The reasoning effort this session's own model calls run at: its own pick bounded by the model, "
-            "else its mode's, else agents.defaults.reasoningEffort; null when the provider's own default "
-            "stands. A pick the model declares runs as named; a pick it does not declare runs at the highest "
-            "word it declares below that pick."
+            "The reasoning effort this session's own model calls run at: its own pick, else its mode's, else "
+            "agents.defaults.reasoningEffort, then bounded by the model, which is what the next turn sends; null "
+            "when no place names a word and the provider's own default stands. A word the model declares runs as "
+            "named; one it does not runs at the highest word it declares below it, or at its lowest declared word "
+            "when the word sits below the whole ladder; a model declaring no level leaves the word as it stands."
         ),
     )
     read_only: bool | None = Field(

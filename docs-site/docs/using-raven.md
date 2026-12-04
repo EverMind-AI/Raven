@@ -111,13 +111,16 @@ blank to fall back to the table.
 A pick made for one session outranks the global setting and the
 session's mode. It is kept on the session's own record, so it survives
 a gateway restart and comes back when the session is resumed, and it lands
-on the next turn. A pick the current model does not declare runs at the
-highest word that model declares below it (`max` picked on one model, then a
-switch to a model that stops at `high`, runs at `high`); only when the model
-declares nothing at or below it does the session's mode word or the
-global setting run instead. The pick stays saved as named for a model that
-declares it. It moves Raven's own model calls only; sub-agents keep the
-configured default.
+on the next turn. Whichever of the three is in force is then bounded by the
+current model: a word the model does not declare runs at the highest word it
+declares below it (`max` picked on one model, then a switch to a model that
+stops at `high`, runs at `high`), or at its lowest declared word when the
+word sits below the whole ladder. That bound covers the mode word and the
+global setting too, so an install-wide `minimal` reaches a model whose ladder
+starts at `low` as `low` rather than falling through. A model that declares
+no level leaves the word as it stands. The pick stays saved as named for a
+model that declares it. It moves Raven's own model calls only; sub-agents
+keep the configured default.
 
 ## Add capability deliberately
 

@@ -12,6 +12,8 @@ Another session's turns are untouched.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from raven.agent import session_effort
@@ -507,6 +509,48 @@ async def test_minimal_runs_at_low_on_a_model_whose_ladder_starts_at_low(tmp_pat
     session.metadata["reasoning_effort"] = "minimal"
     await loop._process_message(_req())
     assert provider.calls[1]["reasoning_effort"] == "low"
+
+
+async def test_the_bundle_reports_minimal_as_low_where_the_turn_runs_low(tmp_path, monkeypatch):
+    """One word in three places: the status bar's bundle, the default report and
+    the turn. M4 declares no minimal, so an install-wide minimal runs at its
+    floor in all three. The bundle used to report the configured word untouched
+    while the next turn sent low, so the bar showed minimal until a set."""
+    from raven.agent.loop import wiring
+    from raven.config.loader import load_config
+    from raven.rpc.methods import session as session_module
+
+    monkeypatch.setattr(
+        wiring.effort_levels,
+        "levels_for",
+        lambda model, declared=(), *, provider=None, refresh=False: ("low", "medium", "high", "xhigh", "max"),
+    )
+    provider = _ScriptedProvider([_text("ok")])
+    loop = _loop(tmp_path, provider)
+    binding = replace(loop.binding_for_session("cli:c"), model="minimax-cn-api/MiniMax-M4")
+    loop.set_session_binding("cli:c", binding)
+    loop._live_config = _live_with_effort(tmp_path, "minimal")
+    cfg = load_config()
+    cfg.agents.defaults.reasoning_effort = "minimal"
+    cfg.agents.defaults.model = "minimax-cn-api/MiniMax-M4"
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    async def no_usage(*_args, **_kwargs):
+        return {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "context_max": 0, "cost": 0.0}
+
+    monkeypatch.setattr(session_module, "_baseline_usage", no_usage)
+    monkeypatch.setattr(session_module, "_enumerate_skills", lambda *_args: {})
+    monkeypatch.setattr(session_module, "_enumerate_tools", lambda *_args: {})
+
+    await loop._process_message(_req())
+    info = await session_module._default_session_info(loop, cfg, "cli:c")
+    report = await session_module.session_set_effort({"session_key": "cli:c"}, agent_loop_factory=lambda: loop)
+
+    assert info["model"] == "minimax-cn-api/MiniMax-M4"
+    assert info["reasoning_effort"] == "low"
+    assert report["default"] == "low"
+    assert provider.calls[0]["reasoning_effort"] == "low"
+    assert loop.session_reasoning_effort("cli:c") == "low"
 
 
 async def test_a_routed_model_bounds_the_effort_the_turn_sends(tmp_path, monkeypatch):

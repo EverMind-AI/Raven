@@ -658,8 +658,9 @@ def _effort_in_force(
     """The effort this session's own calls run at: its pick, bounded by its model, over the default."""
     model_id = model_id or _session_model(agent_loop, config, session_key)
     picked = session_effort.read(manager_for(agent_loop, config), session_key) if session_key else None
-    picked = session_effort.downgrade(picked, _effort_levels(model_id, config))
-    return session_effort.in_force(picked, _mode_effort(agent_loop, session_key), _configured_effort(config))
+    levels = _effort_levels(model_id, config)
+    effective = session_effort.in_force(picked, _mode_effort(agent_loop, session_key), _configured_effort(config))
+    return session_effort.downgrade(effective, levels) if levels else effective
 
 
 def _read_knowledge(agent_loop: object, config: object, session_key: str | None) -> tuple[str, ...]:
