@@ -109,6 +109,11 @@ def test_bold_decimal_quantity_with_a_single_unit_stays_in_paragraph(lead):
     assert _subheaded(block) == [block]
 
 
+def test_bold_decimal_quantity_with_qualifier_stays_in_paragraph():
+    block = Block("paragraph", "**1.5 rpm at idle** was the reported reading.")
+    assert _subheaded(block) == [block]
+
+
 @pytest.mark.parametrize(
     ("text", "name"),
     [("**1.1 report overview** Details.", "1.1 report overview"), ("**1.1 overview**: Details.", "1.1 overview")],
