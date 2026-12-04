@@ -116,6 +116,7 @@ def test_bold_decimal_quantity_with_a_single_unit_stays_in_paragraph(lead):
         ("1.5 knots at low throttle", "was the reported speed."),
         ("1.5 fps under load", "was the reported frame rate."),
         ("1.5 miles from shore", "was the reported distance."),
+        ("1.5 miles from shore", "marked the boundary."),
         ("1.5 mmol of glucose", "was measured."),
     ],
 )
@@ -129,6 +130,7 @@ def test_bold_decimal_quantity_with_qualifier_stays_in_paragraph(figure, rest):
     [
         ("**1.1 report overview** Details.", "1.1 report overview"),
         ("**1.1 overview**: Details.", "1.1 overview"),
+        ("**1.1 A/B testing**: Details.", "1.1 A/B testing"),
         ("**1.1 overview** Details.", "1.1 overview"),
         ("**1.1 performance under load**: Details.", "1.1 performance under load"),
         ("**1.1 performance under load** Details.", "1.1 performance under load"),

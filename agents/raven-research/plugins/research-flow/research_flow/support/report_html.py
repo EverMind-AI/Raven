@@ -133,7 +133,6 @@ _DECIMAL_UNIT_RE = re.compile(
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
 _DECIMAL_LEAD_RE = re.compile(r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+")
-_PROSE_PREDICATE_RE = re.compile(r"(?:is|are|was|were|has|have|had)\b")
 #: A run of paragraphs that each open with a name is set as numbered points from this many on.
 _POINTS_FROM = 3
 #: A bold lead that is a whole sentence: it ends where the sentence does, a closing quote or bracket allowed after.
@@ -1163,11 +1162,13 @@ def _subheaded(block: Block) -> list[Block]:
         return [block]
     lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
-    if _DECIMAL_UNIT_RE.match(lead):
-        return [block]
     name = _SUBHEAD_END_RE.sub("", lead)
-    if not hit.group("colon") and name == lead and _DECIMAL_LEAD_RE.match(lead) and _PROSE_PREDICATE_RE.match(rest):
-        return [block]
+    if not (hit.group("colon") or lead.endswith((":", "\uff1a"))):
+        if _DECIMAL_UNIT_RE.match(lead):
+            return [block]
+        # A lowercase continuation that finishes the sentence can belong to a bold decimal subject.
+        if name == lead and _DECIMAL_LEAD_RE.match(lead) and rest[:1].islower() and _NAME_STOP_RE.search(rest):
+            return [block]
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])
 
 
