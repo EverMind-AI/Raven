@@ -494,15 +494,29 @@ class TestPinnedBodies:
 
 
 class TestTheLadder:
-    async def test_shortening_one_result_is_enough_to_stay_whole(self, tmp_path: Path) -> None:
+    async def test_a_prompt_the_window_cannot_hold_is_pruned_and_then_compacted(self, tmp_path: Path) -> None:
+        """The pruner is the exception, not the first rung. It rewrites the
+        middle of the history, so it runs only when the prompt cannot be sent,
+        and compaction follows it in the same turn: a prune that crosses back
+        under the trigger has cost the prefix and bought nothing else."""
         session = _tool_heavy()
         segment = await _builder(tmp_path).build(_ctx(session))
 
         assert segment.meta["pruned_messages"] >= 1
-        assert segment.meta["compacted_away"] == 0
-        assert segment.meta["compaction_action"] == "pass"
-        assert len(segment.history) == len(session)
+        assert segment.meta["compacted_away"] > 0
+        assert segment.meta["compaction_action"] == "compact"
         assert HistoryTrimmer.structural_errors(segment.history) == []
+
+    async def test_a_prompt_that_fits_the_window_is_compacted_without_pruning(self, tmp_path: Path) -> None:
+        """Over the trigger with room to spare. Pruning here would rewrite the
+        middle of the history and cost the prefix the summary then replays, so
+        messages go without it."""
+        config = _config(trigger_ratio_max=0.5, trigger_ratio_min=0.5)
+        segment = await _builder(tmp_path, config=config).build(_ctx(_tool_heavy(tokens=20_000)))
+
+        assert segment.meta["pruned_messages"] == 0
+        assert segment.meta["compacted_away"] > 0
+        assert segment.meta["compaction_action"] == "compact"
 
     async def test_the_forty_kilobyte_result_is_one_line_that_reads_back_whole(self, tmp_path: Path) -> None:
         session = _tool_heavy()
@@ -539,7 +553,7 @@ class TestTheLadder:
         assert first.history == second.history
         assert second.meta["pruned_messages"] == 0
         assert second.meta["pruned_total"] == first.meta["pruned_total"] >= 1
-        assert second.meta["compaction_generation"] == 0
+        assert second.meta["compaction_generation"] == first.meta["compaction_generation"] == 1
 
     async def test_a_turn_under_the_line_is_handed_over_untouched(self, tmp_path: Path) -> None:
         session = [{"role": "user", "content": "read it"}, *_tool_exchange("c1", "read_file", BIG_RESULT)]
@@ -1156,7 +1170,8 @@ class TestTheStoreUnderStress:
 
     async def test_without_a_named_checkpoint_the_folder_is_not_read(self, tmp_path: Path, monkeypatch) -> None:
         session = _tool_heavy()
-        await _builder(tmp_path).build(_ctx(session))
+        config = _config(summary=ContextSummaryConfig(mode="off", fold=False))
+        await _builder(tmp_path, config=config).build(_ctx(session))
         store = CheckpointStore(tmp_path / CHECKPOINT_DIR)
         reads: list[Path] = []
         monkeypatch.setattr(CheckpointStore, "_read", staticmethod(lambda path, **_: reads.append(path)))
@@ -1211,7 +1226,7 @@ class TestCostAndShape:
         monkeypatch.setattr(ledger_module, "estimate_message_tokens", counted)
         await builder.build(_ctx(_grow(session, 0)))
 
-        assert len(calls) <= 2, "two new messages; everything else is already priced"
+        assert len(calls) <= 3, "two new messages and the standing checkpoint; everything else is already priced"
 
     async def test_an_overflow_reclaim_keeps_every_key_the_loop_put_on_a_message(self, tmp_path: Path) -> None:
         builder = _builder(tmp_path)

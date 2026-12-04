@@ -159,7 +159,7 @@ def test_a_symlink_loop_does_not_prevent_reading_other_instruction_files(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_repository_instructions_and_concurrency_enter_system_together(tmp_path):
+async def test_repository_instructions_enter_system_for_a_second_session_too(tmp_path):
     root = _checkout(tmp_path, **{"AGENTS.md": "run the tests with make test"})
     ledger = SessionLedger()
     first = CodeFlowHook(ledger, project_files=PROJECT_FILES)
@@ -167,7 +167,8 @@ async def test_repository_instructions_and_concurrency_enter_system_together(tmp
     await _system(first, root, key="s1")
     text = await _system(second, root, key="s2")
     assert text is not None
-    assert text.index(PROJECT_INSTRUCTIONS_HEAD) < text.index("# Workspace concurrency")
+    assert PROJECT_INSTRUCTIONS_HEAD in text
+    assert "concurrency" not in text.lower()
     assert TASK not in text
 
 

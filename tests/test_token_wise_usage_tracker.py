@@ -436,7 +436,7 @@ async def test_in_process_subagent_usage_is_written_as_delegated_usage(tmp_path:
     since = datetime.now(timezone.utc) - timedelta(seconds=1)
     owner = {"root_session_key": "cli:root", "telemetry_dir": str(tmp_path)}
     with usage_context.bind("cli:root", owner), activity.collecting() as did:
-        await activity.note_provider_usage(
+        await activity.note_in_process_usage(
             {"prompt_tokens": 40, "completion_tokens": 5, "cost_usd": 0.2},
             model="provider/model",
             session_key="cli:root",
@@ -449,6 +449,51 @@ async def test_in_process_subagent_usage_is_written_as_delegated_usage(tmp_path:
     assert got.input_tokens == 40
     assert got.output_tokens == 5
     assert got.cost_usd == pytest.approx(0.2)
+
+
+async def test_an_in_process_call_the_seam_books_is_not_written_a_second_time(tmp_path: Path):
+    """The in-process backend's calls go out through the instrumented providers,
+    so the seam books them into the delegating conversation's tracker. A
+    delegated row on top of that counts one call twice."""
+    from datetime import datetime, timedelta, timezone
+
+    from raven.agent.subagent import activity
+    from raven.providers import usage_record
+    from raven.token_wise import usage_context
+    from raven.token_wise.usage_tracker import delegated_usage
+
+    since = datetime.now(timezone.utc) - timedelta(seconds=1)
+    owner = {"root_session_key": "cli:root", "telemetry_dir": str(tmp_path)}
+
+    async def _sink(response, usage):  # noqa: ANN001, ANN202
+        return None
+
+    usage_record.install(_sink)
+    try:
+        with usage_context.bind("cli:root", owner), activity.collecting() as did:
+            await activity.note_in_process_usage(
+                {"prompt_tokens": 40, "completion_tokens": 5, "cost_usd": 0.2},
+                model="provider/model",
+                session_key="cli:root",
+                task_id="worker-1",
+            )
+            # A stream that closed before its usage frame arrived is the one
+            # call the seam cannot book, so it still gets its row.
+            await activity.note_in_process_usage(
+                {"cost_usd": 0.05},
+                model="provider/model",
+                session_key="cli:root",
+                task_id="worker-1",
+                counts_known=False,
+            )
+    finally:
+        usage_record.install(None)
+
+    got = delegated_usage("cli:root", since, telemetry_dir=tmp_path)
+    assert (did.tokens_in, did.tokens_out) == (40, 5)
+    assert got.calls == 1
+    assert (got.input_missing_calls, got.output_missing_calls) == (1, 1)
+    assert got.cost_usd == pytest.approx(0.05)
 
 
 async def test_a_delegated_call_without_counts_is_booked_with_its_cost_alone(tmp_path: Path):
