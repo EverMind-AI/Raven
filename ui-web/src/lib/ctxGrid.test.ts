@@ -1,11 +1,11 @@
 /* The popover's grid: the window drawn as cells.
  *
  * The rule under test is the one that maps a window onto its cells: how many
- * there are, and which part each one belongs to.
+ * there are, which part each one belongs to, and the swatch it wears.
  */
 import { describe, expect, it } from 'vitest'
 
-import { CELLS, ctxCells, groupTotal, ROWS, TOOL_PARTS } from './ctxGrid'
+import { CELLS, ctxCells, groupTotal, ROWS, SWATCH, TOOL_PARTS } from './ctxGrid'
 
 const parts = (
   over: Partial<
@@ -114,6 +114,40 @@ describe('the context grid', () => {
        the schemas and the talk. */
     expect(cells[28]!.part).toBe('tool_calls')
     expect(cells[29]!.part).toBe('tool_output')
+    /* The counts are the tokens' own, but the colour is the group's: the call
+       and its answer are not painted apart. */
+    expect(cells.filter((c) => c.swatch === 'tools')).toHaveLength(42)
+    expect(cells[28]!.swatch).toBe('tools')
+    expect(cells[29]!.swatch).toBe('tools')
+  })
+})
+
+describe('the swatches', () => {
+  it('wears the tools colour for the whole Tools group', () => {
+    expect(SWATCH.tools).toBe('tools')
+    expect(SWATCH.tool_calls).toBe('tools')
+    expect(SWATCH.tool_output).toBe('tools')
+    expect(new Set(TOOL_PARTS.map((p) => SWATCH[p]))).toEqual(new Set(['tools']))
+    /* The other five top-level rows keep a swatch of their own. */
+    expect(SWATCH.system).toBe('system')
+    expect(SWATCH.conversation).toBe('conversation')
+    expect(SWATCH.files).toBe('files')
+    expect(SWATCH.memory).toBe('memory')
+    expect(SWATCH.skills).toBe('skills')
+  })
+
+  it('keeps the traffic cells sized by each part rather than by the group', () => {
+    const cells = ctxCells(
+      parts({ tools: 12_800, tool_calls: 900, tool_output: 40_000, conversation: 146_300 }),
+      200_000,
+      200_000,
+    )
+    /* The group is 53 700 of 200 000: 30 cells, and the call's share is the
+       one cell it can hold. Merging the colours does not merge the counts. */
+    expect(cells.filter((c) => c.part === 'tool_calls')).toHaveLength(1)
+    expect(cells.filter((c) => c.part === 'tool_output')).toHaveLength(22)
+    expect(cells.filter((c) => c.part === 'tools')).toHaveLength(7)
+    expect(cells.filter((c) => c.swatch === 'tools')).toHaveLength(30)
   })
 })
 

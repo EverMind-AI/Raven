@@ -39,14 +39,12 @@
      silver for what every request carries (the system prompt, the tools), mist
      teal for the conversation, dusty blue for the files riding in it, and
      bronze and gold for what this turn recalled -- the memory and the skills,
-     which are what Raven itself added. The tool traffic gets the two hues the
-     palette had left: moss for the calls the model made, clay for the answers
-     the world sent back. Neighbours alternate in lightness, so two parts side
-     by side never rest on hue alone. */
+     which are what Raven itself added. The tool traffic stays in the tools
+     silver: the calls and the answers are one group, told apart by the row
+     names and not by hue. Neighbours alternate in lightness, so two parts
+     side by side never rest on hue alone. */
   --ctx-system: #4f5a63;
   --ctx-tools: #c4cace;
-  --ctx-tool-calls: #6b8f6a;
-  --ctx-tool-output: #b5796a;
   --ctx-skills: #e8c870;
   --ctx-conversation: #8fa9ab;
   --ctx-files: #5f7595;
@@ -426,8 +424,6 @@
        where it lands on the dark card. */
     --ctx-system: #cdd6dc;
     --ctx-tools: #8796a1;
-    --ctx-tool-calls: #5f8f5f;
-    --ctx-tool-output: #b3705f;
     --ctx-skills: #9c7a38;
     --ctx-conversation: #5e7678;
     --ctx-files: #8fa8c9;
@@ -564,8 +560,6 @@
   /* The context parts' colours in the dark -- see the media query above. */
   --ctx-system: #cdd6dc;
   --ctx-tools: #8796a1;
-  --ctx-tool-calls: #5f8f5f;
-  --ctx-tool-output: #b3705f;
   --ctx-skills: #9c7a38;
   --ctx-conversation: #5e7678;
   --ctx-files: #8fa8c9;
@@ -683,7 +677,7 @@
   --elev-up: 0 2px 4px rgba(28, 27, 25, .06), 0 14px 30px -12px rgba(28, 27, 25, .22);
   --seam: -1px 0 0 rgba(28, 27, 25, .05), -16px 0 32px -18px rgba(28, 27, 25, .16);
   --scrim-detail: rgba(26, 24, 20, .4);
-  --ctx-system: #4f5a63; --ctx-tools: #c4cace; --ctx-tool-calls: #6b8f6a; --ctx-tool-output: #b5796a;
+  --ctx-system: #4f5a63; --ctx-tools: #c4cace;
   --ctx-skills: #e8c870;
   --ctx-conversation: #8fa9ab; --ctx-files: #5f7595; --ctx-memory: #9c7a38;
   --ctx-ink: #6c551e; --ctx-ink-bg: #e8dfb0; --ctx-muted: #4f5a63; --ctx-chip: #eef1f3;
@@ -1554,32 +1548,28 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
    cell that is not square would read as two things rather than one. */
 .chrome-ctx-grid { display: grid; grid-template-columns: repeat(28, 1fr); gap: 2px; margin: 13px 0 14px; }
 .chrome-ctx-cell { aspect-ratio: 1; border-radius: 2px; background: var(--raised); }
-.chrome-ctx-cell[data-part="system"] { background: var(--ctx-system); }
-.chrome-ctx-cell[data-part="tools"] { background: var(--ctx-tools); }
-.chrome-ctx-cell[data-part="tool_calls"] { background: var(--ctx-tool-calls); }
-.chrome-ctx-cell[data-part="tool_output"] { background: var(--ctx-tool-output); }
-.chrome-ctx-cell[data-part="skills"] { background: var(--ctx-skills); }
-.chrome-ctx-cell[data-part="conversation"] { background: var(--ctx-conversation); }
-.chrome-ctx-cell[data-part="files"] { background: var(--ctx-files); }
-.chrome-ctx-cell[data-part="memory"] { background: var(--ctx-memory); }
+.chrome-ctx-cell[data-swatch="system"] { background: var(--ctx-system); }
+.chrome-ctx-cell[data-swatch="tools"] { background: var(--ctx-tools); }
+.chrome-ctx-cell[data-swatch="skills"] { background: var(--ctx-skills); }
+.chrome-ctx-cell[data-swatch="conversation"] { background: var(--ctx-conversation); }
+.chrome-ctx-cell[data-swatch="files"] { background: var(--ctx-files); }
+.chrome-ctx-cell[data-swatch="memory"] { background: var(--ctx-memory); }
 .chrome-ctx-rows { list-style: none; margin: 0; padding: 0; }
 .chrome-ctx-row { display: flex; align-items: center; gap: 9px; padding: 4px 0; font-size: 13px; }
-/* The Tools total: the three tool rows' colours in its swatch, and the three
-   rows themselves indented under it. Only the dot moves, so the counts stay
-   in one right-hand column however deep a row sits. */
+/* The Tools total and its three rows wear one swatch and are told apart by
+   their names; the rows themselves are indented under the total. Only the dot
+   moves, so the counts stay in one right-hand column however deep a row
+   sits. */
 .chrome-ctx-row-group { font-weight: 600; }
 .chrome-ctx-row-sub { font-size: 12.5px; }
 .chrome-ctx-row-sub .chrome-ctx-dot { margin-left: 16px; width: 6px; height: 6px; }
 .chrome-ctx-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; background: var(--line); }
-.chrome-ctx-dot[data-part="system"] { background: var(--ctx-system); }
-.chrome-ctx-dot[data-part="tools"] { background: var(--ctx-tools); }
-.chrome-ctx-dot[data-part="tool_calls"] { background: var(--ctx-tool-calls); }
-.chrome-ctx-dot[data-part="tool_output"] { background: var(--ctx-tool-output); }
-.chrome-ctx-dot[data-group="tools"] { background: linear-gradient(90deg, var(--ctx-tools) 0 34%, var(--ctx-tool-calls) 34% 67%, var(--ctx-tool-output) 67% 100%); }
-.chrome-ctx-dot[data-part="skills"] { background: var(--ctx-skills); }
-.chrome-ctx-dot[data-part="conversation"] { background: var(--ctx-conversation); }
-.chrome-ctx-dot[data-part="files"] { background: var(--ctx-files); }
-.chrome-ctx-dot[data-part="memory"] { background: var(--ctx-memory); }
+.chrome-ctx-dot[data-swatch="system"] { background: var(--ctx-system); }
+.chrome-ctx-dot[data-swatch="tools"] { background: var(--ctx-tools); }
+.chrome-ctx-dot[data-swatch="skills"] { background: var(--ctx-skills); }
+.chrome-ctx-dot[data-swatch="conversation"] { background: var(--ctx-conversation); }
+.chrome-ctx-dot[data-swatch="files"] { background: var(--ctx-files); }
+.chrome-ctx-dot[data-swatch="memory"] { background: var(--ctx-memory); }
 .chrome-ctx-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chrome-ctx-num { font-family: var(--mono); font-size: 11.5px; color: var(--ctx-muted); font-variant-numeric: tabular-nums; }
 /* The rows are the loop's own estimate, not the provider's count the headline

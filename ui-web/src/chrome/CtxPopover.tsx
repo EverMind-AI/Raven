@@ -24,7 +24,7 @@ import { Fragment, useEffect, useSyncExternalStore } from 'react'
 
 import * as model from '../features/model/store'
 import { t } from '../i18n/t'
-import { ctxCells, groupTotal, ROWS } from '../lib/ctxGrid'
+import { ctxCells, groupTotal, ROWS, SWATCH } from '../lib/ctxGrid'
 import * as ctx from '../state/ctxWindow'
 import * as lang from '../state/lang'
 
@@ -110,7 +110,7 @@ export function CtxPopover(): JSX.Element {
       </div>
       <div className="chrome-ctx-grid" aria-hidden="true">
         {cells.map((c, i) => (
-          <span key={i} className="chrome-ctx-cell" data-part={c.part ?? undefined} />
+          <span key={i} className="chrome-ctx-cell" data-part={c.part ?? undefined} data-swatch={c.swatch ?? undefined} />
         ))}
       </div>
       {parts ? (
@@ -122,7 +122,7 @@ export function CtxPopover(): JSX.Element {
                   <span
                     className="chrome-ctx-dot"
                     data-part={row.group ? undefined : row.part}
-                    data-group={row.group ? row.part : undefined}
+                    data-swatch={SWATCH[row.part]}
                     aria-hidden="true"
                   />
                   <span className="chrome-ctx-name">{t(row.group ? GROUP_LABEL : LABEL[row.part])}</span>
@@ -132,7 +132,7 @@ export function CtxPopover(): JSX.Element {
                 </li>
                 {(row.group ?? []).map((part) => (
                   <li key={part} className="chrome-ctx-row chrome-ctx-row-sub">
-                    <span className="chrome-ctx-dot" data-part={part} aria-hidden="true" />
+                    <span className="chrome-ctx-dot" data-part={part} data-swatch={SWATCH[part]} aria-hidden="true" />
                     <span className="chrome-ctx-name">{t(LABEL[part])}</span>
                     <span className="chrome-ctx-num">{fmt(parts[part] ?? 0)}</span>
                   </li>
