@@ -4,8 +4,9 @@ Parallel raven-code DAG nodes are sessions of ONE raven-code process on ONE
 working directory (the host's connection pool keeps one process per agent
 name and mints each node its own session). Nothing locks that directory any
 more, so the ledger records who works where and who has shared a tree with
-whom. It counts in-flight peers for its own bookkeeping; no session is told
-the count, because a number that moves with every neighbour's turn rewrites
+whom. It still marks a session in flight and expires a mark no turn
+refreshed; nothing counts those marks, and no session is told about its
+neighbours, because a number that moves with every neighbour's turn rewrites
 the system prompt and invalidates the cached prefix of every session reading
 it.
 """
@@ -172,3 +173,32 @@ async def test_an_iteration_of_an_unknown_or_finished_session_refreshes_nothing(
     clock.now += 10.0
     await hook.before_iteration(AgentHookContext(session_key="s1"))
     assert ledger.record("s1").in_flight is False
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_never_reported_back_expires_after_the_ttl(tmp_path):
+    """A failed or cancelled turn fires no after_send, so its in-flight mark
+    would otherwise stick forever."""
+    clock = _Clock()
+    ledger = SessionLedger(clock=clock, ttl_s=60.0)
+    hook = CodeFlowHook(ledger=ledger)
+    await _system(hook, "s1", tmp_path)
+    assert ledger.record("s1").in_flight is True
+    clock.now += 61.0
+    await _system(hook, "s2", tmp_path)
+    assert ledger.record("s1").in_flight is False
+
+
+@pytest.mark.asyncio
+async def test_a_long_turn_that_keeps_iterating_keeps_its_mark_past_the_ttl(tmp_path):
+    """The ttl is for a turn that stopped reporting. One that is still
+    iterating refreshes its mark at every iteration."""
+    clock = _Clock()
+    ledger = SessionLedger(clock=clock, ttl_s=60.0)
+    hook = CodeFlowHook(ledger=ledger)
+    await _system(hook, "s1", tmp_path)
+    clock.now += 50.0
+    await hook.before_iteration(AgentHookContext(session_key="s1"))
+    clock.now += 50.0
+    await _system(hook, "s2", tmp_path)
+    assert ledger.record("s1").in_flight is True, "100s after its start the still-iterating s1 was forgotten"
