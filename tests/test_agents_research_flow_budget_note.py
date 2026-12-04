@@ -44,14 +44,16 @@ class _Response:
         self.usage = {"prompt_tokens": prompt_tokens, "completion_tokens": 0}
 
 
-def _note_for(window: int, used_tokens: int) -> str:
+def _note_for(window: int, used_tokens: int, **usage: int | bool) -> str:
     obs = BudgetNoteObserver(max_iterations=40, context_window_tokens=window)
     messages = [{"role": "tool", "content": "body"}]
+    response = _Response(used_tokens)
+    response.usage.update(usage)
     ctx = AgentHookContext(
         session_key="t",
         iteration=3,
         messages=messages,
-        response=_Response(used_tokens),
+        response=response,
         metadata={},
     )
     decision = asyncio.run(obs.after_iteration(ctx))
@@ -62,6 +64,22 @@ def _note_for(window: int, used_tokens: int) -> str:
 def _pct(note: str) -> int | None:
     m = re.search(r"context ~(\d+)%", note)
     return int(m.group(1)) if m else None
+
+
+def test_budget_warning_counts_separately_reported_prompt_cache():
+    note = _note_for(
+        100_000,
+        10_000,
+        completion_tokens=1_000,
+        cache_read_input_tokens=55_000,
+        cache_creation_input_tokens=17_000,
+        prompt_tokens_include_cache=False,
+    )
+    assert _pct(note) == 83
+    assert "budget warning" in note
+
+    note = _note_for(100_000, 82_000, completion_tokens=1_000, cache_read_input_tokens=55_000)
+    assert _pct(note) == 83
 
 
 def test_the_note_text_is_what_actually_changes():
