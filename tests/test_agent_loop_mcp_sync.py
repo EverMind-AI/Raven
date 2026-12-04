@@ -1447,8 +1447,15 @@ async def test_a_relay_fault_from_the_model_call_keeps_the_executor(workspace, m
     assert await loop.tools.execute("mcp_sd_search", {}) == "ok"
 
 
-async def test_a_genuine_turn_crash_still_closes_the_executor(workspace, monkeypatch) -> None:
-    loop, calls = await _turn_raising(workspace, monkeypatch, RuntimeError("sandbox died"))
+class _FaultWithoutInstanceState(RuntimeError):
+    @property
+    def __dict__(self):
+        raise AttributeError("no instance state")
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, _FaultWithoutInstanceState])
+async def test_a_genuine_turn_crash_still_closes_the_executor(workspace, monkeypatch, error_type) -> None:
+    loop, calls = await _turn_raising(workspace, monkeypatch, error_type("sandbox died"))
 
     assert calls == {"close": 1, "reap": 1}
     states = {server["name"]: (server["state"], server["error"]) for server in loop.mcp_manager.status()}
