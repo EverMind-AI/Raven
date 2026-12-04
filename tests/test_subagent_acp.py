@@ -10176,11 +10176,11 @@ async def test_a_session_open_timeout_with_no_turn_in_flight_drops_the_connectio
     from raven.acp_client.protocol import AcpTimeoutError
 
     cfg = stub_config("a")
-    dropped: list[str] = []
+    dropped: list[tuple[str, Any]] = []
 
     class _Pool:
-        async def drop(self, name: str) -> None:
-            dropped.append(name)
+        async def drop(self, name: str, *, client: Any) -> None:
+            dropped.append((name, client))
 
     # Handed in rather than patched over the module: the backend takes the pool
     # it serves turns from, so the drop is asserted on the one this backend was
@@ -10201,9 +10201,53 @@ async def test_a_session_open_timeout_with_no_turn_in_flight_drops_the_connectio
         async def request(self, method: str, params: dict[str, Any], *, timeout: float):
             raise AcpTimeoutError(f"acp agent 'a': {method} timed out after {timeout}s")
 
+    client = _DeafClient()
     with pytest.raises(AcpTimeoutError, match="fresh agent process"):
-        await backend._open_session(_DeafClient(), cwd=str(tmp_path), skey="s", handle="w", budget=5, mcp_servers=[])
-    assert dropped == ["a"], "the silent connection must not stay in the pool for the retry to hit"
+        await backend._open_session(client, cwd=str(tmp_path), skey="s", handle="w", budget=5, mcp_servers=[])
+    assert dropped == [("a", client)], "the silent connection must not stay in the pool for the retry to hit"
+
+
+async def test_a_session_open_timeout_keeps_the_other_binding_running(tmp_path: Path) -> None:
+    from raven.acp_client.protocol import STEER_METHOD, AcpTimeoutError
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        "import os, runpy\n"
+        "os.environ['ACP_STUB_MODE'] = "
+        "'steerable' if os.environ['RAVEN_PARENT_MODEL'] == 'healthy' else 'wedged'\n"
+        f"runpy.run_path({str(_STUB)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    backend = AcpAgentBackend(
+        name="a",
+        command=f"{command_quote(sys.executable)} {command_quote(str(worker))}",
+        ready_timeout_ms=1000,
+    )
+    prompting = asyncio.Event()
+
+    async def on_delta(text: str) -> None:
+        if text == "on it":
+            prompting.set()
+
+    turn = asyncio.create_task(
+        backend.run("first", task_id="one", workspace=tmp_path, executor=None, model="healthy", on_delta=on_delta)
+    )
+    try:
+        await asyncio.wait_for(prompting.wait(), timeout=10)
+        (healthy,) = backend.pool.connections("a")
+        with pytest.raises(AcpTimeoutError, match="session/new timed out"):
+            await backend.run("second", task_id="two", workspace=tmp_path, executor=None, model="silent")
+
+        assert backend.pool.connections("a") == [healthy]
+        assert healthy.alive and healthy.client.prompting
+        assert await healthy.client.request(
+            STEER_METHOD, {"sessionId": "stub-session-1", "text": "finish"}, timeout=5
+        ) == {"status": "injected"}
+        assert "steered: finish" in await asyncio.wait_for(turn, timeout=5)
+    finally:
+        if not turn.done():
+            turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
 
 
 def test_a_reused_connection_routes_unprompted_wakes_to_the_current_generation() -> None:

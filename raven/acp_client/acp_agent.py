@@ -3389,7 +3389,7 @@ class AcpAgentBackend:
                 # fork, three session opens in a row died on one wedged
                 # process because nothing ever gave up on it. Dropping it here
                 # is what turns the judge's retry into a fresh launch.
-                await self.pool.drop(self.name)
+                await self.pool.drop(self.name, client=client)
                 raise AcpTimeoutError(
                     f"acp agent {self.name!r}: {method} timed out after {budget:.0f}s with no turn "
                     f"in flight -- the agent answered nothing the whole wait. Its connection was "
