@@ -66,6 +66,7 @@ from raven.agent.subagent.registry import _row_for
 from raven.config.schema import SubagentsConfig, ThirdPartyAcpSubagentConfig, ThirdPartyCliSubagentConfig
 from raven.config.update_subagents import reject_unsupported_acp_fields
 from raven.utils.commands import command_quote
+from raven.utils.pid import pid_alive
 from tests._windows_dirs import scratch_root, windows_removal
 
 _STUB = Path(__file__).with_name("acp_stub_server.py")
@@ -4526,129 +4527,121 @@ async def _wait_for_pid(path: Path, timeout: float = 5.0) -> int:
 
 async def _wait_gone(pid: int, timeout: float = 5.0) -> bool:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
+    while pid_alive(pid):
+        if time.monotonic() >= deadline:
+            return False
         await asyncio.sleep(0.05)
-    return False
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
     return True
 
 
-async def test_an_interrupt_closes_the_session_and_its_background_work(tmp_path: Path) -> None:
-    """Stopping a turn must stop the work the agent started with it.
+async def _cancel_acp_turn_with_background_work(
+    backend: AcpAgentBackend, workspace: Path, pid_file: Path, *, interrupt_delegation: bool
+) -> int:
+    from raven.agent.subagent import activity
+    from raven.agent.subagent.dag_control_tools import CancelSubagentTool
+    from raven.agent.subagent.live_control import LiveDelegation, controlling
 
-    ``session/cancel`` ends the turn; it does not end the command an agent's own
-    shell tool left running. DeepSeek Harness keeps that command alive and, when
-    it finishes, wakes a new turn -- a stopped instance that goes on working.
-    The ACP resource release is ``session/close``, and an agent that serves it
-    ends the session's background work too.
-    """
-    from raven.acp_client.pool import get_pool
+    def interrupt() -> None:
+        turn.cancel()
 
+    with activity.collecting(instance=("s", "a", "work")) as run:
+        with contextlib.ExitStack() as stack:
+            if interrupt_delegation:
+                stack.enter_context(controlling(run, LiveDelegation("t1", "a", "work", interrupt)))
+            turn = asyncio.create_task(
+                backend.run(
+                    "work on", task_id="t1", workspace=workspace, session_key="s", instance="work", executor=None
+                )
+            )
+            try:
+                pid = await _wait_for_pid(pid_file, timeout=15)
+                assert pid_alive(pid)
+                if interrupt_delegation:
+                    tool = CancelSubagentTool(SimpleNamespace())
+                    tool.set_context("web", "s", "s")
+                    receipt = await tool.execute(agent="a", instance="work", call_id="t1")
+                    assert isinstance(receipt, str) and receipt.startswith("interrupt_requested:")
+                else:
+                    turn.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await turn
+                return pid
+            finally:
+                if not turn.done():
+                    turn.cancel()
+                    await asyncio.gather(turn, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("interrupt_delegation", "advertises_close", "should_close"),
+    [(True, True, True), (False, True, False), (True, False, False)],
+    ids=["delegation-interrupt", "turn-cancel", "no-close-capability"],
+)
+async def test_acp_interrupt_closes_only_an_explicitly_interrupted_delegation(
+    tmp_path: Path, interrupt_delegation: bool, advertises_close: bool, should_close: bool
+) -> None:
     pid_file = tmp_path / "job.pid"
-    cfg = stub_config("a", mode="cancel_close", env={"ACP_STUB_JOB_PID_FILE": str(pid_file)})
-    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    env = {"ACP_STUB_JOB_PID_FILE": str(pid_file)}
+    if not advertises_close:
+        env["ACP_STUB_NO_CLOSE"] = "1"
+    cfg = stub_config("a", mode="cancel_close", env=env)
     backend = AcpAgentBackend(
         name="a",
         command=cfg.command,
         env=dict(cfg.env),
         snapshot=_snapshot("a", cfg, can_resume=True, can_load=True),
-        registry=registry,
+        registry=InstanceRegistry(path=tmp_path / "instances.json"),
     )
-
-    task = asyncio.create_task(
-        backend.run("work on", task_id="t1", workspace=tmp_path, session_key="s", instance="work", executor=None)
+    pid = await _cancel_acp_turn_with_background_work(
+        backend, tmp_path, pid_file, interrupt_delegation=interrupt_delegation
     )
-    pid = await _wait_for_pid(pid_file)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    assert await _wait_gone(pid), "the interrupted run left its background work running"
     stderr = "".join(connection.client.stderr_tail() for connection in get_pool().live("a"))
-    assert "stub: session/close stub-session-1" in stderr
+    assert ("stub: session/close stub-session-1" in stderr) == should_close
+    if should_close:
+        assert await _wait_gone(pid)
+    else:
+        assert pid_alive(pid)
 
 
-async def test_a_closed_session_is_reopened_by_the_next_dispatch(tmp_path: Path) -> None:
-    """Closing frees the live session; the next dispatch must reopen it.
-
-    The resume-only shape is the one this protects: while the connection still
-    lists the session as live, the next turn skips ``session/resume`` and
-    prompts an id the agent no longer holds.
-    """
-    from raven.acp_client.pool import get_pool
+@pytest.mark.parametrize("close_case", ["acknowledged", "lost", "refused", "unsettled-cancel"])
+async def test_acp_interrupt_rechecks_the_same_session_after_a_close_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, close_case: str
+) -> None:
+    from raven.acp_client import acp_agent as backend_mod
+    from raven.acp_client import client as client_mod
 
     pid_file = tmp_path / "job.pid"
-    cfg = stub_config("a", mode="cancel_close_resume", env={"ACP_STUB_JOB_PID_FILE": str(pid_file)})
+    env = {"ACP_STUB_JOB_PID_FILE": str(pid_file), "ACP_STUB_CLOSE_REPLY": close_case}
+    if close_case == "unsettled-cancel":
+        env["ACP_STUB_NO_CANCEL_REPLY"] = "1"
+        monkeypatch.setattr(client_mod, "_CANCEL_SETTLE_S", 0.3)
+    if close_case == "lost":
+        monkeypatch.setattr(backend_mod, "_SESSION_CLOSE_S", 0.3)
+    cfg = stub_config("a", mode="cancel_close_resume", env=env)
     registry = InstanceRegistry(path=tmp_path / "instances.json")
     backend = AcpAgentBackend(
         name="a",
         command=cfg.command,
         env=dict(cfg.env),
-        snapshot=_snapshot("a", cfg, can_resume=True, can_load=False),
+        snapshot=_snapshot("a", cfg, can_resume=True),
         registry=registry,
     )
 
-    first = asyncio.create_task(
-        backend.run("work on", task_id="t1", workspace=tmp_path, session_key="s", instance="work", executor=None)
-    )
-    pid = await _wait_for_pid(pid_file)
-    first.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await first
-    assert await _wait_gone(pid)
-
+    pid = await _cancel_acp_turn_with_background_work(backend, tmp_path, pid_file, interrupt_delegation=True)
+    if close_case == "refused":
+        assert pid_alive(pid)
+    else:
+        assert await _wait_gone(pid)
+    (connection,) = get_pool().live("a")
+    if close_case == "refused":
+        assert "stub-session-1" not in connection.router.seen
+    assert await registry.lookup("s", "a", "work", kind="acp") == "stub-session-1"
     out = await backend.run("again", task_id="t2", workspace=tmp_path, session_key="s", instance="work", executor=None)
     assert out == "pong"
-    stderr = "".join(connection.client.stderr_tail() for connection in get_pool().live("a"))
-    assert "stub: session/resume stub-session-1" in stderr
-
-
-async def test_a_cancel_does_not_close_a_session_the_agent_did_not_advertise(tmp_path: Path) -> None:
-    """Only a close the handshake advertised may be sent.
-
-    An unadvertised call buys a method-not-found round trip and, on an agent
-    whose stop is already enough, changes nothing. The background work is left
-    alone here on purpose: it is the visible proof the close was not sent.
-    """
-    from raven.acp_client.pool import get_pool
-
-    pid_file = tmp_path / "job.pid"
-    cfg = stub_config(
-        "a",
-        mode="cancel_close",
-        env={"ACP_STUB_JOB_PID_FILE": str(pid_file), "ACP_STUB_NO_CLOSE": "1"},
-    )
-    registry = InstanceRegistry(path=tmp_path / "instances.json")
-    backend = AcpAgentBackend(
-        name="a",
-        command=cfg.command,
-        env=dict(cfg.env),
-        snapshot=_snapshot("a", cfg, can_resume=True, can_load=True),
-        registry=registry,
-    )
-
-    task = asyncio.create_task(
-        backend.run("work on", task_id="t1", workspace=tmp_path, session_key="s", instance="work", executor=None)
-    )
-    pid = await _wait_for_pid(pid_file)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    await asyncio.sleep(0.2)
-    assert _alive(pid), "the run sent a close the agent never advertised"
-    stderr = "".join(connection.client.stderr_tail() for connection in get_pool().live("a"))
-    assert "stub: session/close" not in stderr
+    assert "stub-session-1" in connection.router.seen
+    if close_case != "refused":
+        assert "stub: session/resume stub-session-1" in connection.client.stderr_tail()
+    assert await registry.lookup("s", "a", "work", kind="acp") == "stub-session-1"
 
 
 async def test_a_pruned_session_falls_back_to_a_fresh_one(tmp_path: Path) -> None:

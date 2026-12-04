@@ -288,7 +288,12 @@ def start_job(session_id: str) -> None:
     """
     if session_id in _JOBS:
         return
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     _JOBS[session_id] = proc
     pid_file = os.environ.get("ACP_STUB_JOB_PID_FILE")
     if pid_file:
@@ -1110,9 +1115,12 @@ def handle_cancel(params) -> None:
     if MODE == "settle":
         print(f"stub: session/cancel {params.get('sessionId')}", file=sys.stderr, flush=True)
         return
-    if MODE != "cancel_aware" and MODE not in _CLOSE_MODES:
+    if (MODE != "cancel_aware" and MODE not in _CLOSE_MODES) or os.environ.get("ACP_STUB_NO_CANCEL_REPLY"):
         return
-    session_id = params.get("sessionId")
+    settle_cancelled_prompt(params.get("sessionId"))
+
+
+def settle_cancelled_prompt(session_id) -> None:
     for held in list(_AWAITING_CANCEL):
         if held[1] != session_id:
             continue
@@ -1124,10 +1132,16 @@ def handle_close(request_id, params) -> None:
     """Release a session: its background work ends and its id is no longer held."""
     sid = str(params.get("sessionId"))
     print(f"stub: session/close {sid}", file=sys.stderr, flush=True)
+    reply = os.environ.get("ACP_STUB_CLOSE_REPLY")
+    if reply == "refused":
+        err(request_id, -32603, "close refused")
+        return
+    settle_cancelled_prompt(sid)
     kill_job(sid)
     _HELD.discard(sid)
     _CLOSED.add(sid)
-    ok(request_id, {})
+    if reply != "lost":
+        ok(request_id, {})
 
 
 def handle_session_control(method, request_id, params) -> None:

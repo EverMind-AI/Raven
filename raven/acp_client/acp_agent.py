@@ -2810,34 +2810,26 @@ class AcpAgentBackend:
                                     self.name,
                                     exc_info=True,
                                 )
-                        # An UNSETTLED cancel means the turn outlived its cancel
-                        # budget, so it is still running on the agent while this lock
-                        # is about to be released -- prompting the same session again
-                        # would collide with it. Dropping the binding is the same
-                        # recovery `_open_session` makes when a resume fails: the
-                        # instance keeps its handle and the next dispatch opens a
-                        # fresh session under it.
-                        # Evaluated in this order so take_unsettled_cancel -- a
-                        # consuming read -- always clears the flag; skipping it for a
-                        # stateless agent would leak it.
-                        if client.take_unsettled_cancel(session_id) and self.is_stateful:
+                        unsettled = client.take_unsettled_cancel(session_id)
+                        closed = (
+                            control is not None
+                            and control.interrupt_requested
+                            and await self._close_stopped_session(
+                                client, connection, session_id, prompt_out=prompt_out, tracker=tracker
+                            )
+                        )
+                        if not self.is_stateful:
+                            _forget_session(client, session_id)
+                        elif unsettled and not closed:
+                            # A turn that outlived the cancel budget can still be
+                            # running unless close confirmed it was released.
                             await self._registry.unbind(skey, self.name, handle)
                             _forget_session(client, session_id)
-                        elif not self.is_stateful:
-                            _forget_session(client, session_id)
                         elif not resumed:
-                            # A cancel that SETTLED leaves a live session holding the
-                            # partial exchange, and the deferred commit below is
-                            # unreachable from here -- so an instance whose *first*
-                            # turn was interrupted was never bound, and the next
-                            # dispatch opened a fresh session. That reads as the
-                            # sub-agent having forgotten the conversation the user
-                            # just interrupted, which is the one moment they are
-                            # certain it happened.
+                            # The regular commit is unreachable here. Keep the
+                            # partial first exchange addressable after a settled
+                            # cancel or a successful close.
                             await self._registry.commit(skey, self.name, handle, session_id, kind="acp")
-                        await self._close_stopped_session(
-                            client, connection, session_id, prompt_out=prompt_out, tracker=tracker
-                        )
                         # The frames of a turn that was cut short are the ones worth
                         # having, and this path returns no result to hang them off:
                         # published here or the record of a timed-out call points at
@@ -3049,17 +3041,8 @@ class AcpAgentBackend:
         *,
         prompt_out: Sequence[int],
         tracker: Any,
-    ) -> None:
-        """Release a cancelled session, and the work it owns, when the agent serves it.
-
-        ``session/cancel`` ends the turn, not the work the agent started for it:
-        DeepSeek Harness keeps a background command running and wakes a new turn
-        when it finishes. The ACP resource release is ``session/close``, and an
-        agent that advertises it ends the session's work there. Closing frees
-        the live session too, so this connection stops counting it as one it
-        holds -- that set is what makes the next dispatch skip the reopen and
-        prompt an id the agent no longer has.
-        """
+    ) -> bool:
+        """Release the interrupted delegation's session and report whether the agent confirmed it."""
         endpoint = getattr(client, "endpoint", None)
         if (
             not prompt_out
@@ -3069,13 +3052,17 @@ class AcpAgentBackend:
             or getattr(endpoint, "offline", False)
             or getattr(endpoint, "stays", False)
         ):
-            return
+            return False
         try:
             await client.request("session/close", {"sessionId": session_id}, timeout=_SESSION_CLOSE_S)
         except Exception as exc:  # noqa: BLE001 - the cancel is what this path raises
             logger.warning("acp agent {!r}: session/close for {} failed: {}", self.name, session_id, exc)
-            return
-        connection.router.seen.discard(session_id)
+            return False
+        finally:
+            # The agent may release the session before its response is lost
+            # or fails. Reopen on the next dispatch, even after a close error.
+            connection.router.seen.discard(session_id)
+        return True
 
     async def _settle(
         self,
