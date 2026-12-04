@@ -525,12 +525,55 @@ def test_persona_generator_refuses_fields_it_cannot_preserve(extra, message) -> 
             "unknown generated participant function: memory.archive",
         ),
         ({"memory": {"functions": {"intake": ""}}}, "generated participant function is empty: memory.intake"),
-        ({"action": {"checks": {"impl": "custom"}}}, "disabled harness field.*action.checksImpl"),
+        pytest.param(
+            {"action": {"checks": {"impl": "custom"}}},
+            "disabled harness field.*action.checksImpl",
+            id="a-check-implementation-is-named",
+        ),
+        pytest.param(
+            {"action": {"checks": {"impl": "default"}}},
+            "disabled harness field.*action.checksImpl",
+            id="the-default-check-implementation-is-named",
+        ),
     ],
 )
 def test_stored_playbook_refuses_unknown_empty_and_disabled_fields(playbook, message) -> None:
+    """``checksImpl`` is withheld, not defaulted.
+
+    Naming the shipped default is refused on the same ground as naming any
+    other implementation, so the field is reserved until a registry exists to
+    select from rather than merely kept off for the values this build has no
+    implementation for. Letting the default through would read as the field
+    being offered, and the reload path beside it would then re-emit it.
+    """
     with pytest.raises(ValidationError, match=message):
         AgentPlaybookSpec.model_validate({"delegate": [{"name": "worker", "playbook": playbook}]})
+
+
+def test_the_check_implementation_switch_and_the_field_it_gates_are_withheld_together(tmp_path, monkeypatch) -> None:
+    """``checksImpl`` is reserved as a unit, not as a field that happens to be off.
+
+    The catalogue keeps the switch disabled and the model refuses the field, so
+    the two are asserted together: wiring the field means moving both, and this
+    test is what says so. Turning the switch on is refused at load rather than
+    here -- ``_validate_connected`` owns that, and the third case pins it for
+    this switch -- so the first two cases hold the half that gate does not: the
+    model still refusing the field while the catalogue holds the switch off.
+    """
+    assert harness_capabilities.parameter_enabled("action", "checksImpl") is False
+    with pytest.raises(ValidationError, match="disabled harness field.*action.checksImpl"):
+        AgentPlaybookSpec.model_validate(
+            {"delegate": [{"name": "worker", "playbook": {"action": {"checks": {"impl": "custom"}}}}]}
+        )
+
+    document = json.loads(harness_capabilities._PATH.read_text(encoding="utf-8"))
+    document["harnessGeneration"]["action"]["parameters"]["items"]["checksImpl"]["enabled"] = True
+    path = tmp_path / "harness_generation.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.setattr(harness_capabilities, "_PATH", path)
+
+    with pytest.raises(RuntimeError, match="enabled but not wired: action.parameters.checksImpl"):
+        harness_capabilities.parameter_enabled("action", "checksImpl")
 
 
 @pytest.mark.asyncio
