@@ -384,7 +384,7 @@ class ExecTool(Tool):
 
         env: dict[str, str] | None = None
         if self.path_append:
-            if self._executor.is_sandboxed:
+            if self._executor.is_sandboxed and not self._WINDOWS_SHELL:
                 # Inject path inside the sandbox via command wrapper; never pass os.environ
                 # to a sandboxed executor — it would leak host credentials into the sandbox.
                 command = f'export PATH="$PATH:{shlex.quote(self.path_append)}" && {command}'
