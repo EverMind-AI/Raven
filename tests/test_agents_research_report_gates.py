@@ -127,7 +127,9 @@ def test_bold_decimal_quantity_with_qualifier_stays_in_paragraph(figure, rest):
     [
         ("**1.1 report overview** Details.", "1.1 report overview"),
         ("**1.1 overview**: Details.", "1.1 overview"),
+        ("**1.1 overview** Details.", "1.1 overview"),
         ("**1.1 performance under load**: Details.", "1.1 performance under load"),
+        ("**1.1 performance under load** Details.", "1.1 performance under load"),
         ("**1.1\u6982\u89c8** Details.", "1.1\u6982\u89c8"),
     ],
 )

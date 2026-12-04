@@ -121,21 +121,15 @@ _SUBHEAD_LEAD_RE = re.compile(
     r"\*\*(?P<name>(?:\uff08[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341]{1,3}\uff09"
     r"|\([0-9]{1,2}\)|[0-9]{1,2}\.[0-9]{1,2}(?:\."
     r"|(?=[ \t]+(?:[A-Z]|[a-z]{2}|[^\x00-\x7f])|[\u3400-\u4dbf\u4e00-\u9fff])))[^*\n]{1,78}?)\*\*"
-    r"[ \t]*(?:(?P<colon>[:\uff1a])[ \t]*)?(?P<rest>.*)\Z",
+    r"[ \t]*(?:[:\uff1a][ \t]*)?(?P<rest>.*)\Z",
     re.DOTALL,
 )
 # Common unit symbols can also start a decimal figure in bold, including compound units.
 _DECIMAL_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
     r"(?:[numµμ]?s|min|h|[cmk]?m|[mk]?g|[kMG]?Hz|(?:[kMGT]i?)?B|[mkM]?W|m[AV]|m?L|°[CF]"
-    r"|bar|psi|rpm|[AV](?=$|[/·^²³]))"
+    r"|bar|psi|rpm|fps|knots?|[A-Za-z]+/[A-Za-z]+|[AV](?=$|[/·^²³]))"
     r"(?=$|[ \t/·^²³])"
-)
-# A decimal quantity can open a prose sentence with its measurement conditions in bold.
-# Require text after the bold span so standalone lowercase headings still work.
-_DECIMAL_QUANTITY_LEAD_RE = re.compile(
-    r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+[a-z][^\s.:：。]*"
-    r"(?:[ \t]+(?:at|under|above|below)[ \t]+\S(?:.*[^\s.:：。])?)?"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
 #: A run of paragraphs that each open with a name is set as numbered points from this many on.
@@ -1167,7 +1161,7 @@ def _subheaded(block: Block) -> list[Block]:
         return [block]
     lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
-    if _DECIMAL_UNIT_RE.match(lead) or (rest and _DECIMAL_QUANTITY_LEAD_RE.fullmatch(lead) and not hit.group("colon")):
+    if _DECIMAL_UNIT_RE.match(lead):
         return [block]
     name = _SUBHEAD_END_RE.sub("", lead)
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])
