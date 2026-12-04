@@ -1223,6 +1223,19 @@ class _SealedFault(RuntimeError):
         object.__setattr__(self, name, value)
 
 
+class _HiddenMarkFault(RuntimeError):
+    """A caller-defined fault that answers ``AttributeError`` for the mark.
+
+    The mark is on the instance; only the interpreter's
+    ``object.__getattribute__`` reads past this hook.
+    """
+
+    def __getattribute__(self, name: str) -> Any:
+        if name == "_model_call_fault":
+            raise AttributeError(name)
+        return object.__getattribute__(self, name)
+
+
 async def test_a_fault_that_refuses_attribute_writes_still_keeps_stdio_servers(workspace, monkeypatch) -> None:
     """The mark must not depend on the exception's own ``__setattr__``.
 
@@ -1248,6 +1261,42 @@ async def test_a_fault_that_refuses_attribute_writes_still_keeps_stdio_servers(w
         await loop.run_turn(request, _ignore, _no_mid_turn_messages)
 
     assert caught.value is exc
+    assert provider.stream_calls == 1, "the turn must have gone out through the real streaming dispatch"
+    assert calls == {"close": 0, "reap": 0}
+    assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
+    assert loop.tools.has("mcp_sd_search")
+    assert await loop.tools.execute("mcp_sd_search", {}) == "ok"
+
+
+async def test_a_fault_that_hides_the_mark_still_keeps_stdio_servers(workspace, monkeypatch) -> None:
+    """The read must not depend on the exception's own ``__getattribute__``.
+
+    A caller-defined subclass may answer ``AttributeError`` for the mark while
+    the mark sits on the instance. A plain ``getattr`` read takes that answer,
+    the model-call fault looks like a sandbox fault, and the turn reaps the
+    prewarm and closes the executor under a healthy stdio server.
+    ``run_turn`` must read the mark through ``object.__getattribute__``
+    instead, re-raise the same exception object, and leave the executor and
+    the stdio servers alone."""
+    exc = _HiddenMarkFault("the call failed")
+    provider = _RefusingStreamProvider(exc)
+    loop = _loop(
+        workspace,
+        provider=provider,
+        empty_recovery=RecoveryLimits(llm_error_retry_delays=()),
+    )
+    loop._MAX_STREAM_RECONNECTS = 0
+    with patch(_PATCH, new=_fake_connect(["search"])):
+        await loop.apply_mcp_config({"sd": MCPServerConfig(command="echo", args=["hi"])})
+    calls = _spies(monkeypatch, loop)
+
+    request = TurnRequest(Origin.USER, Source("tui", "c1", "user", ChatType.DM), "hi")
+    with pytest.raises(_HiddenMarkFault) as caught:
+        await loop.run_turn(request, _ignore, _no_mid_turn_messages)
+
+    assert caught.value is exc
+    assert object.__getattribute__(exc, "_model_call_fault") is True
+    assert getattr(exc, "_model_call_fault", False) is False, "the subclass must hide the mark from plain reads"
     assert provider.stream_calls == 1, "the turn must have gone out through the real streaming dispatch"
     assert calls == {"close": 0, "reap": 0}
     assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
