@@ -228,6 +228,7 @@ class ChatDelta:
     `finish_reason` / `error_classification` ride the terminal delta of a
     stream (mirroring `LLMResponse`), except that a streamed refusal sets
     ``finish_reason="refusal"`` on the mid-stream delta that carries its text.
+    A terminal delta may also report the limit the transport sent in ``max_tokens``.
     """
 
     content: str | None
