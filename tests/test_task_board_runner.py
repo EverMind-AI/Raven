@@ -44,10 +44,10 @@ from raven.permissions.turn import set_current_tool_call_id
 from raven.session.manager import SessionManager
 
 # Wall-clock budgets for the one-pass reads below. They are sanity checks
-# against a backtracking or quadratic read, which costs orders of magnitude
-# more on these inputs, not strict perf gates: a shared CI runner is several
-# times slower than a developer machine, and a bound tight enough to fail there
-# fails a correct read for the wrong reason.
+# against catastrophic backtracking on the fence input and quadratic work on
+# the longer inputs, not strict perf gates: a shared CI runner is several times
+# slower than a developer machine, and a bound tight enough to fail there fails
+# a correct read for the wrong reason.
 _LINEAR_BUDGET_S = 5.0
 
 KEY = "web:alpha"
