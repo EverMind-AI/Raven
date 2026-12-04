@@ -2,11 +2,11 @@
 
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from raven.sandbox import SandboxConfig, SandboxInitError, build_executor
+from raven.sandbox import ExecResult, SandboxConfig, SandboxInitError, build_executor
 from raven.sandbox import openshell_windows as windows
 from raven.sandbox.openshell_executor import build_sandbox_spec, drain_pending_deletes
 
@@ -129,7 +129,7 @@ def registration(tmp_path, monkeypatch):
     metadata.write_text(
         json.dumps({"gateway_endpoint": "https://127.0.0.1:17670", "auth_mode": "mtls"}), encoding="utf-8"
     )
-    client = Mock()
+    client = MagicMock()
     client._stub.GetGatewayInfo.return_value = SimpleNamespace(compute_drivers=[SimpleNamespace(name="mxc")])
     constructor = Mock(return_value=client)
     monkeypatch.setattr(openshell, "SandboxClient", constructor)
@@ -166,3 +166,150 @@ def test_windows_gateway_rejects_the_docker_driver(registration):
     with pytest.raises(SandboxInitError, match="compute_driver"):
         windows._connect_gateway(None, registration.root, 5.0)
     registration.client.close.assert_called_once()
+
+
+def test_registration_root_falls_back_to_the_user_config_directory(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert windows._registration_root() == (tmp_path / ".config" / "openshell").resolve()
+
+
+def test_busybox_must_be_an_absolute_existing_file(monkeypatch):
+    monkeypatch.setenv("OPENSHELL_BUSYBOX", "relative/busybox.exe")
+    with pytest.raises(SandboxInitError, match="absolute path"):
+        windows._busybox()
+
+
+@pytest.mark.parametrize("name", ["", "../outside", r"C:\outside"])
+def test_gateway_registration_rejects_an_unsafe_name(tmp_path, name):
+    root = (tmp_path / "openshell").resolve()
+    with pytest.raises(SandboxInitError, match="gateway registration"):
+        windows._connect_gateway(name, root, 5.0)
+
+
+def test_gateway_registration_rejects_a_directory_symlink_outside_the_root(tmp_path):
+    root = (tmp_path / "openshell").resolve()
+    outside = (tmp_path / "outside").resolve()
+    outside.mkdir()
+    gateways = root / "gateways"
+    gateways.mkdir(parents=True)
+    (gateways / "escaped").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(SandboxInitError, match="outside the OpenShell config directory"):
+        windows._connect_gateway("escaped", root, 5.0)
+
+
+def test_probe_windows_gateway_starts_the_managed_runtime(tmp_path, monkeypatch):
+    runtime = SimpleNamespace(registration=(tmp_path / "managed").resolve(), ensure_running=Mock())
+    monkeypatch.setattr(windows.WindowsOpenShellRuntime, "for_user", lambda: runtime)
+    client = MagicMock()
+    client.__enter__.return_value = client
+    connect = Mock(return_value=client)
+    monkeypatch.setattr(windows, "_connect_gateway", connect)
+
+    windows.probe_windows_gateway(windows.MANAGED_GATEWAY)
+
+    runtime.ensure_running.assert_called_once_with()
+    connect.assert_called_once_with(windows.MANAGED_GATEWAY, runtime.registration, timeout=5.0)
+    client.list_all.assert_called_once_with(workspace="default", page_size=1)
+
+
+def test_probe_windows_gateway_checks_busybox_for_a_byo_gateway(tmp_path, monkeypatch):
+    client = MagicMock()
+    client.__enter__.return_value = client
+    connect = Mock(return_value=client)
+    monkeypatch.setattr(windows, "_connect_gateway", connect)
+    monkeypatch.setattr(windows, "_busybox", lambda: tmp_path / "busybox.exe")
+    monkeypatch.setattr(windows, "_registration_root", lambda: tmp_path / "openshell")
+
+    windows.probe_windows_gateway("existing")
+
+    connect.assert_called_once_with("existing", tmp_path / "openshell", timeout=5.0)
+    client.list_all.assert_called_once_with(workspace="default", page_size=1)
+
+
+async def test_windows_install_runs_a_smoke_sandbox_and_drains_its_delete(monkeypatch):
+    runtime = Mock()
+    monkeypatch.setattr(windows.WindowsOpenShellRuntime, "for_user", lambda: runtime)
+    instances = []
+
+    class _Executor:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.entered = False
+            self.exited = False
+            instances.append(self)
+
+        async def __aenter__(self):
+            self.entered = True
+            return self
+
+        async def __aexit__(self, *_exc):
+            self.exited = True
+
+    monkeypatch.setattr(windows, "WindowsOpenShellExecutor", _Executor)
+    drain = AsyncMock()
+    monkeypatch.setattr(windows, "drain_pending_deletes", drain)
+    progress = Mock()
+
+    gateway = await windows.install_windows_openshell(progress)
+
+    assert gateway == windows.MANAGED_GATEWAY
+    assert runtime.install.call_args.args == (progress,)
+    assert instances[0].entered is True
+    assert instances[0].exited is True
+    assert instances[0].kwargs["gateway"] == windows.MANAGED_GATEWAY
+    drain.assert_awaited_once_with()
+
+
+def test_windows_helpers_keep_native_paths_and_name_the_gateway_requirement(windows_paths):
+    executor = windows.WindowsOpenShellExecutor(image="unused", workspace=windows_paths.workspace)
+    assert executor._mounts.translate_process_path(r"C:\Tools\bin\test.exe") == r"C:\Tools\bin\test.exe"
+    assert "MXC" in executor._gateway_requirements()
+
+
+def test_unmanaged_windows_executor_uses_the_registered_gateway(windows_paths, monkeypatch):
+    executor = windows.WindowsOpenShellExecutor(image="unused", workspace=windows_paths.workspace, gateway="lab")
+    client = Mock()
+    connect = Mock(return_value=client)
+    monkeypatch.setattr(windows, "_connect_gateway", connect)
+
+    plane = executor._connect()
+
+    assert plane._client is client
+    connect.assert_called_once_with("lab", windows_paths.config / "openshell", timeout=30.0)
+
+
+def test_managed_executor_rejects_a_workspace_inside_its_runtime(tmp_path, monkeypatch):
+    runtime = SimpleNamespace(
+        root=(tmp_path / "runtime").resolve(),
+        gateway=(tmp_path / "runtime" / "gateway").resolve(),
+        busybox=(tmp_path / "runtime" / "busybox.exe").resolve(),
+        registration=(tmp_path / "runtime" / "gateway" / "client" / "openshell").resolve(),
+    )
+    monkeypatch.setattr(windows.WindowsOpenShellRuntime, "for_user", lambda: runtime)
+    executor = windows.WindowsOpenShellExecutor(
+        image="unused",
+        workspace=runtime.root / "workspace",
+        gateway=windows.MANAGED_GATEWAY,
+    )
+    with pytest.raises(SandboxInitError, match="managed OpenShell runtime must be outside"):
+        executor._launch({})
+
+
+def test_windows_executor_rejects_a_drive_root_grant(windows_paths):
+    executor = windows.WindowsOpenShellExecutor(image="unused", workspace=windows_paths.config / "workspace")
+    executor._mounts = SimpleNamespace(
+        mounts=lambda: [("/", "/", False)],
+        workspace=windows_paths.workspace,
+        guest_workspace="/",
+    )
+    with pytest.raises(SandboxInitError, match="Unsafe MXC filesystem grant"):
+        executor._launch({})
+
+
+async def test_windows_startup_probe_reports_a_workspace_that_is_not_writable(windows_paths):
+    executor = windows.WindowsOpenShellExecutor(image="unused", workspace=windows_paths.workspace)
+    executor._startup_probe = AsyncMock(return_value=ExecResult(stdout="", stderr="access denied", exit_code=1))
+    with pytest.raises(SandboxInitError, match="could not write"):
+        await executor._verify(Mock(), "rv123")

@@ -107,6 +107,18 @@ Automatic SDK installation uses verified wheels for standard x64 CPython
 3.12 through 3.15. On ARM64, an x64 Raven Python environment can use those
 wheels while Raven downloads the native ARM64 MXC executables.
 
+The installed executables occupy about 165 MiB. To reclaim that space, first
+select **Host (direct)** in `raven onboard` or set
+`tools.sandbox.backend` to `"none"`. Then stop only the managed gateway and
+remove its directory:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'openshell-gateway.exe'" |
+  Where-Object { $_.ExecutablePath -like "$env:LOCALAPPDATA\Raven\OpenShell\*" } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Remove-Item -LiteralPath "$env:LOCALAPPDATA\Raven\OpenShell" -Recurse -Force
+```
+
 The MXC runtime is experimental. Its proxy applies network rules to
 proxy-aware clients. Sandboxed commands can also reach host loopback services
 outside that proxy, including under a closed network policy. Use the runtime
