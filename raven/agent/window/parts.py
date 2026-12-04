@@ -14,6 +14,12 @@ output carries the two in very different sizes -- the calls are tens of
 tokens and their answers are thousands -- and one row for both would say
 "tools" about a bill the reader cannot act on.
 
+The schemas, the calls and the answers are three rows under one Tools group:
+the tool prompt is what the request offered the model, and the two traffic
+rows are what the turn spent using it. The group is their sum, derived by the
+card, and is not a part here: measuring it beside them would count the same
+tokens twice.
+
 Each part is measured on its own content and never as "what is left of the
 whole": the estimator caches a prompt it has already counted and counts a
 fragment of it differently, so a part measured by subtraction comes out empty
@@ -29,7 +35,14 @@ from raven.utils.tokens import estimate_prompt_tokens
 from raven.utils.wire import TURN_SCRATCH_PARTS_KEY
 
 SYSTEM = "system"
-TOOLS = "tools"
+TOOL_PROMPT = "tools"
+"""The tool prompt: the schemas sent beside the messages, under the wire key
+it has always had.
+
+The card calls the row Tool prompt and groups it with the tool calls and the
+tool output under Tools (:data:`TOOL_PARTS`); the key stays ``tools`` so a
+breakdown stored, or read by a client, from before the rename still reads.
+"""
 TOOL_CALLS = "tool_calls"
 TOOL_OUTPUT = "tool_output"
 CONVERSATION = "conversation"
@@ -40,7 +53,14 @@ SKILLS = "skills"
 # The parts, in the order a window fills: what is fixed first, then the tool
 # traffic of the turn, then the conversation with the files riding in it, and
 # last the memory and the skill material it carries.
-PARTS = (SYSTEM, TOOLS, TOOL_CALLS, TOOL_OUTPUT, CONVERSATION, FILES, MEMORY, SKILLS)
+PARTS = (SYSTEM, TOOL_PROMPT, TOOL_CALLS, TOOL_OUTPUT, CONVERSATION, FILES, MEMORY, SKILLS)
+
+TOOL_PARTS = (TOOL_PROMPT, TOOL_CALLS, TOOL_OUTPUT)
+"""The three rows under the Tools group, whose value is their sum.
+
+A group is a display row, never a measurement: counting it beside its parts
+would count the same tokens twice.
+"""
 
 ATTACHMENT_NOTES_KEY = "_attachment_notes"
 """Set on the user message the attachment notes were appended to, holding them.
@@ -82,7 +102,7 @@ def measure_parts(
 ) -> dict[str, int]:
     """The prompt's tokens, by part.
 
-    The system prompt is the request's system message; the tools are the
+    The system prompt is the request's system message; the tool prompt is the
     schemas sent beside the messages; the tool calls are the ``tool_use``
     blocks the model wrote; the tool output is what the tools answered with;
     the memory and the skills are the recalled texts, each measured on its own
@@ -90,6 +110,9 @@ def measure_parts(
     carry them plus the pictures sent as image blocks; and the conversation is
     what the rest of the prompt is, with the skill results, the tool traffic
     and both taken out.
+
+    The three tool parts are returned apart (:data:`TOOL_PARTS`): the card
+    adds them under one Tools group, and the sum is the group's value.
 
     The tool traffic is split, and the two halves are taken out of the
     conversation rather than counted beside it: a call is the model's own
@@ -143,7 +166,7 @@ def measure_parts(
     talk = [m for m in rest if not _is_skill_result(m) and not _is_tool_result(m)]
     return {
         SYSTEM: estimate_prompt_tokens(system_messages) if system_messages else 0,
-        TOOLS: estimate_prompt_tokens([], tools) if tools else 0,
+        TOOL_PROMPT: estimate_prompt_tokens([], tools) if tools else 0,
         TOOL_CALLS: _calls_tokens(talk),
         TOOL_OUTPUT: estimate_prompt_tokens(tool_results) if tool_results else 0,
         CONVERSATION: estimate_prompt_tokens([_without_tool_calls(m) for m in talk]) if talk else 0,

@@ -1953,6 +1953,10 @@
       "en": "Tools",
       "zh": "工具"
     },
+    "gui.ctx.part.tool_prompt": {
+      "en": "Tool prompt",
+      "zh": "工具提示词"
+    },
     "gui.ctx.part.tool_calls": {
       "en": "Tool calls",
       "zh": "工具调用"

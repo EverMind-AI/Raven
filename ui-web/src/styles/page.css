@@ -1564,11 +1564,18 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 .chrome-ctx-cell[data-part="memory"] { background: var(--ctx-memory); }
 .chrome-ctx-rows { list-style: none; margin: 0; padding: 0; }
 .chrome-ctx-row { display: flex; align-items: center; gap: 9px; padding: 4px 0; font-size: 13px; }
+/* The Tools total: the three tool rows' colours in its swatch, and the three
+   rows themselves indented under it. Only the dot moves, so the counts stay
+   in one right-hand column however deep a row sits. */
+.chrome-ctx-row-group { font-weight: 600; }
+.chrome-ctx-row-sub { font-size: 12.5px; }
+.chrome-ctx-row-sub .chrome-ctx-dot { margin-left: 16px; width: 6px; height: 6px; }
 .chrome-ctx-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; background: var(--line); }
 .chrome-ctx-dot[data-part="system"] { background: var(--ctx-system); }
 .chrome-ctx-dot[data-part="tools"] { background: var(--ctx-tools); }
 .chrome-ctx-dot[data-part="tool_calls"] { background: var(--ctx-tool-calls); }
 .chrome-ctx-dot[data-part="tool_output"] { background: var(--ctx-tool-output); }
+.chrome-ctx-dot[data-group="tools"] { background: linear-gradient(90deg, var(--ctx-tools) 0 34%, var(--ctx-tool-calls) 34% 67%, var(--ctx-tool-output) 67% 100%); }
 .chrome-ctx-dot[data-part="skills"] { background: var(--ctx-skills); }
 .chrome-ctx-dot[data-part="conversation"] { background: var(--ctx-conversation); }
 .chrome-ctx-dot[data-part="files"] { background: var(--ctx-files); }

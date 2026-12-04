@@ -77,7 +77,7 @@ describe('the context panel', () => {
     expect(chip().dataset.tip).toBe('Context 400k/200k 100%')
   })
 
-  it('lists the parts the turn divided', () => {
+  it('lists the parts the turn divided, the tool parts under the Tools total', () => {
     mount()
     act(() => {
       ctx.set(175_600, 200_000, {
@@ -95,6 +95,7 @@ describe('the context panel', () => {
     expect(rows.map((r) => r.querySelector('.chrome-ctx-name')?.textContent)).toEqual([
       'System prompt',
       'Tools',
+      'Tool prompt',
       'Tool calls',
       'Tool output',
       'Messages',
@@ -102,8 +103,11 @@ describe('the context panel', () => {
       'Memory',
       'Skills',
     ])
+    /* The parent is the three children's sum (12.8K + 900 + 40K), not a
+       fourth measurement: the rows still add up to the window. */
     expect(rows.map((r) => r.querySelector('.chrome-ctx-num')?.textContent)).toEqual([
       '4.2K',
+      '53.7K',
       '12.8K',
       '900',
       '40K',
@@ -112,9 +116,78 @@ describe('the context panel', () => {
       '2.1K',
       '3.3K',
     ])
+    /* Six top-level rows, the three tool rows indented under the second. */
+    expect(panel().querySelectorAll('.chrome-ctx-row-group')).toHaveLength(1)
+    expect(rows[1]!.classList.contains('chrome-ctx-row-group')).toBe(true)
+    expect(panel().querySelectorAll('.chrome-ctx-row-sub')).toHaveLength(3)
+    expect(rows.slice(2, 5).every((r) => r.classList.contains('chrome-ctx-row-sub'))).toBe(true)
+    /* The parent's swatch wears its children's colours rather than a hue of
+       its own. */
+    expect(rows[1]!.querySelector('.chrome-ctx-dot')?.getAttribute('data-group')).toBe('tools')
+    expect(rows[2]!.querySelector('.chrome-ctx-dot')?.getAttribute('data-part')).toBe('tools')
     /* The rows are the loop's local estimate, not the headline's provider
        count: the card has to say so where the rows are. */
     expect(text('.chrome-ctx-note')).toBe(t('gui.ctx.estimate'))
+  })
+
+  it('renders a breakdown stored before the split with Tools equal to the tool prompt', () => {
+    mount()
+    act(() => {
+      ctx.set(100_000, 200_000, {
+        system: 10_000,
+        tools: 30_000,
+        conversation: 40_000,
+        files: 4_000,
+        memory: 10_000,
+        skills: 6_000,
+      })
+    })
+    const rows = Array.from(panel().querySelectorAll('.chrome-ctx-row'))
+    expect(rows.map((r) => r.querySelector('.chrome-ctx-name')?.textContent)).toEqual([
+      'System prompt',
+      'Tools',
+      'Tool prompt',
+      'Tool calls',
+      'Tool output',
+      'Messages',
+      'Files',
+      'Memory',
+      'Skills',
+    ])
+    /* The two traffic rows were not in the record, so the parent is the tool
+       prompt alone and the children read zero. */
+    expect(rows.map((r) => r.querySelector('.chrome-ctx-num')?.textContent)).toEqual([
+      '10K',
+      '30K',
+      '30K',
+      '0',
+      '0',
+      '40K',
+      '4K',
+      '10K',
+      '6K',
+    ])
+  })
+
+  it('names the Tools parent and the tool prompt in both languages', () => {
+    const names = (): string[] =>
+      Array.from(panel().querySelectorAll('.chrome-ctx-name')).map((n) => n.textContent ?? '')
+    const set = (): void => {
+      act(() => { ctx.set(100_000, 200_000, { system: 10_000, tools: 30_000, conversation: 40_000 }) })
+    }
+    const en = { parent: t('gui.ctx.part.tools'), prompt: t('gui.ctx.part.tool_prompt') }
+    mount()
+    set()
+    expect(names()[1]).toBe(en.parent)
+    expect(names()[2]).toBe(en.prompt)
+    cleanup()
+    setCode('zh')
+    mount()
+    set()
+    expect(names()[1]).toBe(t('gui.ctx.part.tools'))
+    expect(names()[2]).toBe(t('gui.ctx.part.tool_prompt'))
+    expect(names()[1]).not.toBe(en.parent)
+    expect(names()[2]).not.toBe(en.prompt)
   })
 
   it('says the rows are an estimate in the page\'s language', () => {

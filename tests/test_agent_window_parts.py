@@ -2,7 +2,7 @@
 
 The parts are what a reader is told when they ask what is filling the context
 window, so the split has to be the one the request actually had: the system
-prompt is the request's system message, the tools are the schemas sent beside
+prompt is the request's system message, the tool prompt is the schemas sent beside
 it, the memory is the recalled segment, the skills are every byte the skill
 subsystem put in the prompt (a resident digest, a routed segment, a pull menu,
 a skill tool's result), and the conversation is what the rest of the prompt
@@ -25,7 +25,8 @@ from raven.agent.window.parts import (
     SYSTEM,
     TOOL_CALLS,
     TOOL_OUTPUT,
-    TOOLS,
+    TOOL_PARTS,
+    TOOL_PROMPT,
     measure_parts,
 )
 from raven.context_engine.scratch import TURN_SCRATCH_TAG
@@ -45,19 +46,19 @@ def test_the_system_prompt_is_the_system_message() -> None:
     parts = measure_parts([{"role": "system", "content": "you are raven, a terminal agent"}])
 
     assert parts[SYSTEM] > 0
-    assert parts[TOOLS] == 0
+    assert parts[TOOL_PROMPT] == 0
     assert parts[CONVERSATION] == 0
     assert parts[MEMORY] == 0
     assert parts[SKILLS] == 0
 
 
-def test_the_tools_are_the_schemas_sent_beside_the_messages() -> None:
+def test_the_tool_prompt_is_the_schemas_sent_beside_the_messages() -> None:
     parts = measure_parts(
         [{"role": "user", "content": "hi"}],
         [{"type": "function", "function": {"name": "exec", "description": "run a command"}}],
     )
 
-    assert parts[TOOLS] > 0
+    assert parts[TOOL_PROMPT] > 0
     assert parts[CONVERSATION] > 0
     assert parts[SYSTEM] == 0
 
@@ -75,7 +76,7 @@ def test_the_conversation_is_the_talk_and_not_the_tool_traffic() -> None:
 
     assert parts[SYSTEM] > 0
     assert parts[CONVERSATION] > 0
-    assert parts[TOOLS] == 0
+    assert parts[TOOL_PROMPT] == 0
     assert parts[TOOL_CALLS] == 0
     # The tool's answer is the tool output's, not the talk's.
     assert parts[TOOL_OUTPUT] > 0
@@ -212,8 +213,9 @@ def test_the_recalled_text_is_taken_out_of_a_message_sent_as_blocks() -> None:
 
 
 def test_the_parts_add_up_to_the_prompt() -> None:
-    """Each part is measured on its own, so the five come to the whole within
-    a few tokens -- the estimator's own boundaries, not a hole in the account."""
+    """Each part is measured on its own, so the six top-level rows come to the
+    whole within a few tokens -- the estimator's own boundaries, not a hole in
+    the account. The Tools row is its three parts' sum, counted once."""
     messages = [
         {"role": "system", "content": "you are raven"},
         {"role": "user", "content": "hello there"},
@@ -222,14 +224,47 @@ def test_the_parts_add_up_to_the_prompt() -> None:
     tools = [{"type": "function", "function": {"name": "exec", "description": "run a command"}}]
     parts = measure_parts(messages, tools, {"memory": MEMORY_TEXT})
 
+    top_level = (
+        parts[SYSTEM]
+        + sum(parts[part] for part in TOOL_PARTS)
+        + parts[CONVERSATION]
+        + parts[FILES]
+        + parts[MEMORY]
+        + parts[SKILLS]
+    )
     whole = estimate_prompt_tokens(messages) + estimate_prompt_tokens([], tools)
-    assert abs(sum(parts.values()) - whole) <= 20
+    assert top_level == sum(parts.values())
+    assert abs(top_level - whole) <= 20
+
+
+def test_the_tools_group_is_the_sum_of_its_three_parts() -> None:
+    """The card's Tools row is a sum, not a fourth measurement.
+
+    The schemas, the calls and the answers are returned apart so the card can
+    add them; measuring the group here as well would count the same tokens
+    twice and the account would stop closing.
+    """
+    messages = [
+        {"role": "system", "content": "you are raven"},
+        {"role": "user", "content": "what is in the log?"},
+        {"role": "assistant", "content": None, "tool_calls": [TOOL_CALL]},
+        TOOL_RESULT,
+    ]
+    tools = [{"type": "function", "function": {"name": "exec", "description": "run a command"}}]
+    parts = measure_parts(messages, tools)
+
+    group = sum(parts[part] for part in TOOL_PARTS)
+    assert group == parts[TOOL_PROMPT] + parts[TOOL_CALLS] + parts[TOOL_OUTPUT]
+    assert parts[TOOL_PROMPT] > 0
+    assert parts[TOOL_CALLS] > 0
+    assert parts[TOOL_OUTPUT] > 0
+    assert group < sum(parts.values())
 
 
 def test_an_empty_prompt_has_no_parts() -> None:
     assert measure_parts([]) == {
         SYSTEM: 0,
-        TOOLS: 0,
+        TOOL_PROMPT: 0,
         TOOL_CALLS: 0,
         TOOL_OUTPUT: 0,
         CONVERSATION: 0,

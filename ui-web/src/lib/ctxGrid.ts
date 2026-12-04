@@ -9,6 +9,11 @@
  * block that stops short, the way a bar does, rather than a row of empty
  * squares that would have to be read as "empty of context" rather than "empty
  * of window".
+ *
+ * The parts are the leaves, and the card lists them under six top-level rows:
+ * the three tool parts are one group (ROWS), whose total is their sum. The
+ * grid still draws the three apart -- merging them would hide which half of a
+ * tool bill the reader is paying -- and the group is never a cell of its own.
  */
 
 export type CtxPart =
@@ -23,6 +28,8 @@ export type CtxPart =
 
 export interface CtxParts {
   readonly system: number
+  /** The tool prompt: the schemas sent beside the messages. The wire key is
+      still `tools`, the name the row had before the card renamed it. */
   readonly tools: number
   readonly tool_calls: number
   readonly tool_output: number
@@ -50,6 +57,39 @@ export const PARTS: readonly CtxPart[] = [
   'memory',
   'skills',
 ]
+
+/** The three rows under the Tools parent, in the order they fill: the schemas
+    the request sent, the calls the model made with them, and the answers the
+    tools returned. */
+export const TOOL_PARTS: readonly CtxPart[] = ['tools', 'tool_calls', 'tool_output']
+
+/** One row of the popover's list. `group` is the rows nested under it, and a
+    parent's value is their sum rather than a measurement of its own. */
+export interface CtxRow {
+  readonly part: CtxPart
+  readonly group?: readonly CtxPart[]
+}
+
+/** The rows the card lists: six top-level, with the three tool parts nested
+    under the Tools parent. The parent's `part` only names the row; its swatch
+    wears its children's three colours, and its count is their sum. */
+export const ROWS: readonly CtxRow[] = [
+  { part: 'system' },
+  { part: 'tools', group: TOOL_PARTS },
+  { part: 'conversation' },
+  { part: 'files' },
+  { part: 'memory' },
+  { part: 'skills' },
+]
+
+/** A parent row's value: the sum of the parts under it.
+ *
+ * A breakdown stored before the traffic was split carries no `tool_calls` or
+ * `tool_output`, and counts zero for them: the parent is then the tool prompt
+ * alone, which is what that window held. */
+export function groupTotal(parts: CtxParts, group: readonly CtxPart[]): number {
+  return group.reduce((sum, part) => sum + (parts[part] ?? 0), 0)
+}
 
 /** The cells a full window is drawn with: a hundred and twelve, twenty-eight
     across. The stylesheet's grid has those twenty-eight columns, and the two

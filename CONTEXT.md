@@ -1909,16 +1909,20 @@ _Avoid_: checking `requires.tools` in the registry — it has no view of the liv
 
 **Context parts**:
 The window divided: one request's prompt by part — the system prompt, the tool
-schemas, the tool calls, the tool output, the conversation, the files, the
+prompt, the tool calls, the tool output, the conversation, the files, the
 memory and the skills (`raven/agent/window/parts.py`). An estimate of the
 request the loop sent, not a provider's count: the provider reports a prompt
-as one number and does not split it. The tool schemas are the definitions sent
-beside the messages; the tool calls are what the model asked for with them
-(`tool_use` blocks), and the tool output is what the tools answered with
-(`tool_result` blocks). The two are split because they are not the same size:
-a call is tens of tokens and its answer is thousands, so one row for both
-would describe a bill nobody can act on. The files are what the request
-carries besides talk: the attachment notes the assembler appended, recorded
+as one number and does not split it. The three tool parts are one group: the
+tool prompt (the schemas sent beside the messages), the tool calls (what the
+model asked for with them, the `tool_use` blocks) and the tool output (what
+the tools answered with, the `tool_result` blocks). The card draws the three
+under one Tools row whose value is their sum; the group is derived, never
+measured beside them, so the same tokens are counted once. The traffic is two
+rows because the halves are not the same size: a call is tens of tokens and
+its answer is thousands, so one row for both would describe a bill nobody can
+act on. The tool prompt keeps the wire key `tools` it was first sent under, so
+a breakdown stored or read by a client from before the rename still reads.
+The files are what the request carries besides talk: the attachment notes the assembler appended, recorded
 under `_attachment_notes` on the message that carries them, plus the pictures
 sent as `image_url` blocks. The record's scope is that one message, not the
 request: a reply that quotes a note, or a second message with the same
@@ -1941,8 +1945,9 @@ off that same reply -- an older breakdown describes a prompt the newer reading
 did not measure.
 _Avoid_: "segments" for these — a Segment is a piece the context engine assembles
 the prompt from, not a share of the window.
-_Avoid_: "tools" for the tool calls or the tool output — the tools row is the
-schemas sent beside the messages.
+_Avoid_: "tools" for the tool calls or the tool output — the `tools` key and
+the Tool prompt row are the schemas sent beside the messages, while Tools is
+the group that adds the three.
 
 **Consolidation**:
 The legacy path's lossy distillation: when the prompt outgrows the window, old

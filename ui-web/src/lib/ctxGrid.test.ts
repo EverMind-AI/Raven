@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { CELLS, ctxCells } from './ctxGrid'
+import { CELLS, ctxCells, groupTotal, ROWS, TOOL_PARTS } from './ctxGrid'
 
 const parts = (
   over: Partial<
@@ -114,5 +114,40 @@ describe('the context grid', () => {
        the schemas and the talk. */
     expect(cells[28]!.part).toBe('tool_calls')
     expect(cells[29]!.part).toBe('tool_output')
+  })
+})
+
+describe('the context rows', () => {
+  it('lists six top-level rows with the three tool parts under one Tools parent', () => {
+    expect(ROWS.map((r) => r.part)).toEqual(['system', 'tools', 'conversation', 'files', 'memory', 'skills'])
+    expect(ROWS.filter((r) => r.group).map((r) => r.part)).toEqual(['tools'])
+    expect(ROWS.find((r) => r.group)?.group).toEqual(TOOL_PARTS)
+    expect(TOOL_PARTS).toEqual(['tools', 'tool_calls', 'tool_output'])
+  })
+
+  it('gives the Tools parent the sum of its three parts', () => {
+    const p = parts({
+      system: 4_200,
+      tools: 12_800,
+      tool_calls: 900,
+      tool_output: 40_000,
+      conversation: 108_600,
+      memory: 2_100,
+      skills: 3_300,
+    })
+    expect(groupTotal(p, TOOL_PARTS)).toBe(53_700)
+  })
+
+  it('reads a breakdown stored before the split with the parent equal to the tool prompt', () => {
+    /* Six keys: the traffic rows are not in the record at all, and the group
+       must be the tool prompt alone rather than a measured fourth row. */
+    const stored = { system: 1_000, tools: 2_000, conversation: 3_000, files: 4_000, memory: 5_000, skills: 6_000 }
+    expect(groupTotal(parts(stored), TOOL_PARTS)).toBe(2_000)
+  })
+
+  it('draws no traffic cells for a breakdown stored before the split', () => {
+    const cells = ctxCells(parts({ system: 25_000, tools: 25_000, conversation: 150_000 }), 200_000, 200_000)
+    expect(cells).toHaveLength(CELLS)
+    expect(cells.filter((c) => c.part === 'tool_calls' || c.part === 'tool_output')).toHaveLength(0)
   })
 })

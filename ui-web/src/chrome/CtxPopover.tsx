@@ -4,7 +4,8 @@
  * thinking about -- and this answers the next one: what is in it. The headline
  * is the same number the ring draws, so the two can never disagree; the grid
  * below it is the fill as cells, coloured by the part each cell belongs to,
- * and the rows under the grid are those parts with their own counts.
+ * and the rows under the grid are those parts with their own counts, the
+ * three tool parts nested under one Tools total.
  *
  * The headline and the rows are two different measurements, and the card says
  * so rather than leaving the reader to add them up: the loop measures the
@@ -19,11 +20,11 @@
  * the permission modes' popover is.
  */
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { Fragment, useEffect, useSyncExternalStore } from 'react'
 
 import * as model from '../features/model/store'
 import { t } from '../i18n/t'
-import { ctxCells, PARTS } from '../lib/ctxGrid'
+import { ctxCells, groupTotal, ROWS } from '../lib/ctxGrid'
 import * as ctx from '../state/ctxWindow'
 import * as lang from '../state/lang'
 
@@ -41,7 +42,9 @@ const fmt = (n: number): string => {
     cannot be left out of here: the compiler says so first. */
 const LABEL: Record<CtxPart, string> = {
   system: 'gui.ctx.part.system',
-  tools: 'gui.ctx.part.tools',
+  /* The leaf keeps the wire key `tools`; the row it names is the schemas the
+     request offered, not the traffic that used them. */
+  tools: 'gui.ctx.part.tool_prompt',
   tool_calls: 'gui.ctx.part.tool_calls',
   tool_output: 'gui.ctx.part.tool_output',
   conversation: 'gui.ctx.part.conversation',
@@ -49,6 +52,10 @@ const LABEL: Record<CtxPart, string> = {
   memory: 'gui.ctx.part.memory',
   skills: 'gui.ctx.part.skills',
 }
+
+/** The Tools parent's name. Its own key, so the group the three tool rows
+    hang under is not one of them. */
+const GROUP_LABEL = 'gui.ctx.part.tools'
 
 export function CtxPopover(): JSX.Element {
   const s = useSyncExternalStore(ctx.subscribe, ctx.get)
@@ -109,12 +116,28 @@ export function CtxPopover(): JSX.Element {
       {parts ? (
         <>
           <ul className="chrome-ctx-rows">
-            {PARTS.map((part) => (
-              <li key={part} className="chrome-ctx-row">
-                <span className="chrome-ctx-dot" data-part={part} aria-hidden="true" />
-                <span className="chrome-ctx-name">{t(LABEL[part])}</span>
-                <span className="chrome-ctx-num">{fmt(parts[part] ?? 0)}</span>
-              </li>
+            {ROWS.map((row) => (
+              <Fragment key={row.part}>
+                <li className={`chrome-ctx-row${row.group ? ' chrome-ctx-row-group' : ''}`}>
+                  <span
+                    className="chrome-ctx-dot"
+                    data-part={row.group ? undefined : row.part}
+                    data-group={row.group ? row.part : undefined}
+                    aria-hidden="true"
+                  />
+                  <span className="chrome-ctx-name">{t(row.group ? GROUP_LABEL : LABEL[row.part])}</span>
+                  <span className="chrome-ctx-num">
+                    {fmt(row.group ? groupTotal(parts, row.group) : (parts[row.part] ?? 0))}
+                  </span>
+                </li>
+                {(row.group ?? []).map((part) => (
+                  <li key={part} className="chrome-ctx-row chrome-ctx-row-sub">
+                    <span className="chrome-ctx-dot" data-part={part} aria-hidden="true" />
+                    <span className="chrome-ctx-name">{t(LABEL[part])}</span>
+                    <span className="chrome-ctx-num">{fmt(parts[part] ?? 0)}</span>
+                  </li>
+                ))}
+              </Fragment>
             ))}
           </ul>
           {/* Said in the card, not left to be inferred: these rows and the
