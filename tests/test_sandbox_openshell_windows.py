@@ -1,0 +1,168 @@
+"""Exercise the Windows OpenShell launch, path grants, and gateway authentication."""
+
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from raven.sandbox import SandboxConfig, SandboxInitError, build_executor
+from raven.sandbox import openshell_windows as windows
+from raven.sandbox.openshell_executor import build_sandbox_spec, drain_pending_deletes
+
+
+@pytest.fixture
+def windows_paths(tmp_path, monkeypatch):
+    config = (tmp_path / "config").resolve()
+    workspace = (tmp_path / "workspace with spaces").resolve()
+    readonly = (tmp_path / "read-only").resolve()
+    busybox = (tmp_path / "busybox.exe").resolve()
+    workspace.mkdir()
+    readonly.mkdir()
+    busybox.touch()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setenv("OPENSHELL_BUSYBOX", str(busybox))
+    return SimpleNamespace(config=config, workspace=workspace, readonly=readonly, busybox=busybox)
+
+
+async def test_windows_executor_starts_and_executes_on_mxc(windows_paths, monkeypatch):
+    pytest.importorskip("openshell")
+    paths = windows_paths
+    monkeypatch.setattr("raven.sandbox.sys.platform", "win32")
+    executor = build_executor(
+        SandboxConfig(backend="openshell"),
+        paths.workspace,
+        ((str(paths.readonly), "/input", "ro"),),
+    )
+    assert isinstance(executor, windows.WindowsOpenShellExecutor)
+    assert executor.is_sandboxed
+    assert executor.supports_process_spawning
+
+    plane = Mock()
+    plane.list_labeled.return_value = []
+    plane.ocsf_lines.return_value = []
+    plane.exec.side_effect = [iter([("stdout", b"ok\r\n"), ("exit", 0)]), iter([("stdout", b"child"), ("exit", 0)])]
+    monkeypatch.setattr(executor, "_connect", lambda: plane)
+
+    async with executor:
+        result = await executor.exec("echo child", cwd=str(paths.readonly), timeout=10)
+        assert result.stdout == "child"
+        assert result.exit_code == 0
+        launch = plane.create.call_args.kwargs
+        assert launch["image"] == "mxc:process-container"
+        assert launch["driver_config"]["mxc"] == {
+            "command": [str(paths.busybox), "sleep", "2147483647"],
+            "cwd": str(paths.workspace),
+            "denied_paths": [str(paths.config / "openshell")],
+        }
+        assert launch["resources"] == {}
+        assert launch["policy"]["filesystem"] == {
+            "include_workdir": False,
+            "read_only": [str(paths.busybox), str(paths.readonly)],
+            "read_write": [str(paths.workspace)],
+        }
+        assert "landlock" not in launch["policy"]
+        assert plane.exec.call_args.args[1] == [str(paths.busybox), "sh", "-c", "echo child"]
+        assert plane.exec.call_args.kwargs["workdir"] == str(paths.readonly)
+        assert plane.exec.call_args.kwargs["env"] == {}
+    await drain_pending_deletes()
+    plane.delete.assert_called_once_with(launch["name"])
+
+
+def test_windows_executor_refuses_a_workspace_containing_the_gateway_registration(windows_paths):
+    executor = windows.WindowsOpenShellExecutor(image="unused", workspace=windows_paths.config.parent)
+    with pytest.raises(SandboxInitError, match="contains the OpenShell gateway registration"):
+        executor._launch({})
+
+
+def test_managed_executor_reopens_its_gateway_without_shell_environment(windows_paths, monkeypatch):
+    runtime = windows.WindowsOpenShellRuntime(windows_paths.config / "managed", "x64")
+    monkeypatch.delenv("OPENSHELL_BUSYBOX")
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setattr(runtime, "ensure_running", Mock())
+    monkeypatch.setattr(windows.WindowsOpenShellRuntime, "for_user", lambda: runtime)
+    connect = Mock()
+    monkeypatch.setattr(windows, "_connect_gateway", connect)
+    executor = windows.WindowsOpenShellExecutor(
+        image="unused", workspace=windows_paths.workspace, gateway=windows.MANAGED_GATEWAY
+    )
+    executor._connect()
+    runtime.ensure_running.assert_called_once()
+    connect.assert_called_once_with(windows.MANAGED_GATEWAY, runtime.registration, timeout=30.0)
+    launch = executor._launch({})
+    assert launch.driver_config["mxc"]["command"][0] == str(runtime.busybox)
+    assert launch.driver_config["mxc"]["denied_paths"] == [str(runtime.gateway)]
+
+
+def test_windows_network_rules_match_native_executables(windows_paths):
+    executor = windows.WindowsOpenShellExecutor(image="unused", workspace=windows_paths.workspace)
+    rules = {
+        "all": {"name": "all", "binaries": [{"path": "/**"}]},
+        "exact": {"name": "exact", "binaries": [{"path": r"C:\Windows\System32\curl.exe"}]},
+    }
+    converted = executor._launch(rules).policy["network_policies"]
+    assert converted["all"]["binaries"] == [{"path": "**"}]
+    assert converted["exact"] == rules["exact"]
+    assert rules["all"]["binaries"] == [{"path": "/**"}]
+
+
+def test_windows_sdk_launch_uses_a_detached_workload(windows_paths):
+    pytest.importorskip("openshell")
+    executor = windows.WindowsOpenShellExecutor(image="unused", workspace=windows_paths.workspace)
+    launch = executor._launch({})
+    spec = build_sandbox_spec(
+        image=launch.image, policy=launch.policy, driver_config=launch.driver_config, resources=launch.resources
+    )
+    assert list(spec.command) == launch.driver_config["mxc"]["command"]
+    assert not spec.tty
+
+
+@pytest.fixture
+def registration(tmp_path, monkeypatch):
+    openshell = pytest.importorskip("openshell")
+    root = tmp_path / "openshell"
+    directory = root / "gateways" / "raven-mxc"
+    directory.mkdir(parents=True)
+    (root / "active_gateway").write_text("raven-mxc\n", encoding="utf-8")
+    monkeypatch.delenv("OPENSHELL_GATEWAY", raising=False)
+    metadata = directory / "metadata.json"
+    metadata.write_text(
+        json.dumps({"gateway_endpoint": "https://127.0.0.1:17670", "auth_mode": "mtls"}), encoding="utf-8"
+    )
+    client = Mock()
+    client._stub.GetGatewayInfo.return_value = SimpleNamespace(compute_drivers=[SimpleNamespace(name="mxc")])
+    constructor = Mock(return_value=client)
+    monkeypatch.setattr(openshell, "SandboxClient", constructor)
+    return SimpleNamespace(root=root, directory=directory, metadata=metadata, client=client, constructor=constructor)
+
+
+def test_windows_gateway_uses_registered_client_certificates(registration):
+    assert windows._connect_gateway(None, registration.root, 5.0) is registration.client
+    args, kwargs = registration.constructor.call_args
+    assert args == ("127.0.0.1:17670",)
+    assert kwargs["tls"].key_path == registration.directory / "mtls" / "tls.key"
+    assert kwargs["tls"].cert_path == registration.directory / "mtls" / "tls.crt"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "auth_mode"),
+    [
+        ("http://127.0.0.1:17670", "mtls"),
+        ("https://gateway.example.com:17670", "mtls"),
+        ("https://127.0.0.1:17670", "oidc"),
+    ],
+)
+def test_windows_gateway_rejects_nonlocal_or_unauthenticated_registration(registration, endpoint, auth_mode):
+    registration.metadata.write_text(
+        json.dumps({"gateway_endpoint": endpoint, "auth_mode": auth_mode}), encoding="utf-8"
+    )
+    with pytest.raises(SandboxInitError, match="loopback HTTPS"):
+        windows._connect_gateway(None, registration.root, 5.0)
+    registration.constructor.assert_not_called()
+
+
+def test_windows_gateway_rejects_the_docker_driver(registration):
+    registration.client._stub.GetGatewayInfo.return_value.compute_drivers[0].name = "docker"
+    with pytest.raises(SandboxInitError, match="compute_driver"):
+        windows._connect_gateway(None, registration.root, 5.0)
+    registration.client.close.assert_called_once()

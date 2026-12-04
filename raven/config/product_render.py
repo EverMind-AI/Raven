@@ -36,7 +36,6 @@ import hashlib
 import json
 import os
 import re
-import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, get_args
 
@@ -391,7 +390,7 @@ def inherit_host_permissions(config: dict, host: dict, *, keep_own_mode: bool = 
     loader reads it, an unpersisted ``tools.sandbox.allowNet`` included.
 
     A product runs its commands where the host runs its own: the host's
-    OpenShell backend, gateway and image, on a platform OpenShell runs on.
+    OpenShell backend, gateway and image.
     The product's other sandbox settings stay its own.
     """
     from raven.config.loader import _migrate_retired_sandbox_backend, _migrate_sandbox_network
@@ -426,8 +425,8 @@ def inherit_host_permissions(config: dict, host: dict, *, keep_own_mode: bool = 
 def inherited_sandbox(host: dict) -> dict | None:
     """The sandbox settings a product takes from the host: its OpenShell backend, gateway and image.
 
-    None when the host runs no OpenShell sandbox or this platform cannot run
-    one. The host's file is read the way its loader reads it, so a retired
+    None when the host runs no OpenShell sandbox. The host's file is read the
+    way its loader reads it, so a retired
     backend it still names counts as the OpenShell one. A launcher that renders
     something from the sandbox before :func:`write_rendered` asks here, so it
     names the sandbox the rendered config will run in.
@@ -438,7 +437,7 @@ def inherited_sandbox(host: dict) -> dict | None:
     _migrate_retired_sandbox_backend(host)
     tools = host.get("tools")
     sandbox = tools.get("sandbox") if isinstance(tools, dict) else None
-    if not isinstance(sandbox, dict) or sandbox.get("backend") != "openshell" or sys.platform == "win32":
+    if not isinstance(sandbox, dict) or sandbox.get("backend") != "openshell":
         return None
     return {key: sandbox[key] for key in ("backend", "gateway", "image") if key in sandbox}
 
