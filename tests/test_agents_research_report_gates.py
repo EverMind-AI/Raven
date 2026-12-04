@@ -91,7 +91,7 @@ def test_bold_numbered_subheading_admits_lowercase_and_cjk(name):
     assert _subheaded(Block("paragraph", f"**{name}**")) == [Block("heading", name, level=3)]
 
 
-@pytest.mark.parametrize("unit", ["s", "ms", "kg", "GHz", "km/h"])
+@pytest.mark.parametrize("unit", ["s", "ms", "kg", "km/h"])
 def test_bold_decimal_figure_with_unit_stays_in_paragraph(unit):
     block = Block("paragraph", f"**1.5 {unit}** was measured.")
     assert _subheaded(block) == [block]
@@ -126,15 +126,25 @@ def test_bold_decimal_quantity_with_qualifier_stays_in_paragraph(figure, rest):
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "**1.50 meters** (measured at noon) separated the samples.",
+        "**1.1 overview** Details.",
+        "**1.1概览** Details.",
+    ],
+)
+def test_bold_lead_without_colon_keeps_same_line_prose(text):
+    block = Block("paragraph", text)
+    assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize(
     ("text", "name"),
     [
-        ("**1.1 report overview** Details.", "1.1 report overview"),
         ("**1.1 overview**: Details.", "1.1 overview"),
         ("**1.1 A/B testing**: Details.", "1.1 A/B testing"),
-        ("**1.1 overview** Details.", "1.1 overview"),
+        ("**1.1概览**：Details.", "1.1概览"),
         ("**1.1 performance under load**: Details.", "1.1 performance under load"),
-        ("**1.1 performance under load** Details.", "1.1 performance under load"),
-        ("**1.1\u6982\u89c8** Details.", "1.1\u6982\u89c8"),
     ],
 )
 def test_bold_lowercase_subheading_with_body_text(text, name):

@@ -120,7 +120,8 @@ _NAME_CHARS = 80
 _SUBHEAD_LEAD_RE = re.compile(
     r"\*\*(?P<name>(?:\uff08[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341]{1,3}\uff09"
     r"|\([0-9]{1,2}\)|[0-9]{1,2}\.[0-9]{1,2}(?:\."
-    r"|(?=[ \t]+(?:[A-Z]|[a-z]{2}|[^\x00-\x7f])|[\u3400-\u4dbf\u4e00-\u9fff])))[^*\n]{1,78}?)\*\*"
+    r"|(?=[ \t]+(?:[A-Z]|[^\x00-\x7f]))"
+    r"|(?P<expanded>(?=[ \t]+[a-z]{2}|[\u3400-\u4dbf\u4e00-\u9fff]))))[^*\n]{1,78}?)\*\*"
     r"[ \t]*(?:(?P<colon>[:\uff1a])[ \t]*)?(?P<rest>.*)\Z",
     re.DOTALL,
 )
@@ -132,7 +133,6 @@ _DECIMAL_UNIT_RE = re.compile(
     r"(?=$|[ \t/·^²³])"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
-_DECIMAL_LEAD_RE = re.compile(r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+")
 #: A run of paragraphs that each open with a name is set as numbered points from this many on.
 _POINTS_FROM = 3
 #: A bold lead that is a whole sentence: it ends where the sentence does, a closing quote or bracket allowed after.
@@ -1162,13 +1162,11 @@ def _subheaded(block: Block) -> list[Block]:
         return [block]
     lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
+    # Lowercase and adjacent CJK names need a colon before same-line prose.
+    explicit = hit.group("colon") or lead.endswith((":", "："))
+    if hit.group("expanded") is not None and not explicit and (rest or _DECIMAL_UNIT_RE.match(lead)):
+        return [block]
     name = _SUBHEAD_END_RE.sub("", lead)
-    if not (hit.group("colon") or lead.endswith((":", "\uff1a"))):
-        if _DECIMAL_UNIT_RE.match(lead):
-            return [block]
-        # A lowercase continuation that finishes the sentence can belong to a bold decimal subject.
-        if name == lead and _DECIMAL_LEAD_RE.match(lead) and rest[:1].islower() and _NAME_STOP_RE.search(rest):
-            return [block]
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])
 
 
