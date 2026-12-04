@@ -902,9 +902,9 @@ class LiteLLMProvider(LiteLLMShape):
             args = tc.function.arguments
             sent = args
             repaired = False
-            if args is None or args == "":
-                # No arguments text is an empty object, not a repair: the
-                # streaming and Anthropic exits read it the same way.
+            if args is None or (isinstance(args, str) and not args.strip()):
+                # Absent or whitespace-only arguments are an empty object,
+                # not a repair.
                 args = {}
             elif isinstance(args, str):
                 try:

@@ -153,6 +153,15 @@ def test_no_arguments_value_is_an_empty_object_on_the_non_streaming_exits():
     assert _azure_call(None).arguments == {}
 
 
+@pytest.mark.parametrize("exit_", [_parsed_call, _azure_call], ids=lambda f: f.__name__)
+@pytest.mark.parametrize("arguments", [" ", "\n", "\t"])
+def test_whitespace_only_arguments_are_an_empty_object_on_the_non_streaming_exits(exit_, arguments):
+    call = exit_(arguments)
+
+    assert call.arguments == {}
+    assert call.run_meta is None or call.run_meta.arguments_repaired is False
+
+
 class _NoArgs(Tool):
     """A tool with no required parameters: schema validation alone would let a parked call through."""
 
