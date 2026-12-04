@@ -48,7 +48,7 @@ this build does not serve is a refusal rather than a silent drop when the
 catalogue is read -- except under a top-level module this loader does not
 know, which is skipped. One switch is reserved rather than only off:
 `action.checksImpl` would select an installed check implementation, no such
-registry exists yet and nothing reads the field, so a Harness that names one
+registry exists yet and nothing reads its value, so a Harness that names one
 -- the shipped default included -- is refused as a disabled field. A Harness
 already stored is checked against the catalogue when it is loaded, so a
 capability the catalogue has since turned off makes that stored file
