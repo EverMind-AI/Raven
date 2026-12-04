@@ -70,6 +70,127 @@ def test_a_block_inside_the_thinking_is_no_call():
         assert recover_text_tool_calls(_reply(thought + "No call after all."), _OFFERED) is None
 
 
+def test_a_thought_the_reply_never_closed_is_no_call():
+    """A reply cut at the output ceiling leaves the think open, so a call in it is a thought."""
+    thought = f"<think>I could write {_BLOCK}"
+
+    assert recover_text_tool_calls(_reply(thought, finish_reason="length"), _OFFERED) is None
+
+    recovered = recover_text_tool_calls(_reply(_BLOCK + "\n" + thought), _OFFERED)
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == thought
+
+
+def test_an_unclosed_think_owns_a_paired_think_inside_it():
+    thought = f"<think>outer <thinking>inner</thinking> {_BLOCK}"
+
+    assert recover_text_tool_calls(_reply(thought, finish_reason="length"), _OFFERED) is None
+
+
+def test_a_stray_closing_think_after_thinking_is_spoken():
+    for prefix in ("<think>reason</think>", "</think>"):
+        recovered = recover_text_tool_calls(_reply(prefix + "</think>\n" + _BLOCK), _OFFERED)
+
+        assert recovered is not None
+        assert [c.name for c in recovered.tool_calls] == ["web_search"]
+        assert recovered.content == prefix + "</think>"
+
+
+def test_a_block_inside_a_fenced_example_is_no_call():
+    """A reply that quotes the form names a tool in an example, not in a call."""
+    example = f"Here is the form:\n\n```xml\n{_BLOCK}\n```\n"
+
+    assert recover_text_tool_calls(_reply(example), _OFFERED) is None
+
+
+def test_a_fenced_example_leaves_the_call_after_it_running():
+    example = f"Here is the form:\n\n```xml\n{_BLOCK}\n```\n\nNow searching.\n"
+
+    recovered = recover_text_tool_calls(_reply(example + _BLOCK), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == example.strip()
+
+
+def test_a_fence_that_never_closes_covers_the_rest_of_the_reply():
+    content = f"```xml\n{_BLOCK}\n"
+
+    assert recover_text_tool_calls(_reply(content + _BLOCK), _OFFERED) is None
+
+
+def test_a_fenced_example_can_hold_think_tags_without_hiding_the_fence():
+    """Think tags inside a fence are example text, not a boundary around it."""
+    for thought in ("<think>example</think>", "<think>example"):
+        example = f"```xml\n{thought}\n{_BLOCK}\n```\n"
+
+        assert recover_text_tool_calls(_reply(example), _OFFERED) is None
+
+        recovered = recover_text_tool_calls(_reply(example + _BLOCK), _OFFERED)
+        assert recovered is not None
+        assert [c.name for c in recovered.tool_calls] == ["web_search"]
+        assert recovered.content == example.strip()
+
+
+def test_a_thought_can_hold_a_fence_without_hiding_the_call_after_it():
+    """Fence markers inside thinking are thought text, not a fence around the answer."""
+    thought = f"<think>```xml\n{_BLOCK}\n```</think>\n"
+
+    recovered = recover_text_tool_calls(_reply(thought + _BLOCK), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == thought.strip()
+
+
+def test_an_orphan_closing_think_inside_a_fence_is_example_text():
+    example = f"```xml\n</think>\n{_BLOCK}\n```\n"
+
+    recovered = recover_text_tool_calls(_reply(example + _BLOCK), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == example.strip()
+
+
+def test_a_fence_closes_only_on_the_character_it_opened_with():
+    """Markdown closes a backtick fence with backticks and a tilde fence with tildes."""
+    mixed = f"~~~\n{_BLOCK}\n```\n{_BLOCK}\n~~~\n"
+
+    assert recover_text_tool_calls(_reply(mixed), _OFFERED) is None
+
+    recovered = recover_text_tool_calls(_reply(f"~~~\n{_BLOCK}\n~~~\n\n{_BLOCK}"), _OFFERED)
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+
+
+def test_a_backtick_info_string_cannot_open_a_fence():
+    content = f"``` `inline code`\n{_BLOCK}"
+
+    recovered = recover_text_tool_calls(_reply(content), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == "``` `inline code`"
+
+
+def test_a_fence_does_not_close_on_a_line_with_an_info_string():
+    example = f"```xml\n{_BLOCK}\n``` javascript\n{_BLOCK}\n```\n"
+
+    assert recover_text_tool_calls(_reply(example), _OFFERED) is None
+
+
+def test_a_fence_closes_after_whitespace_only():
+    example = f"```xml\n{_BLOCK}\n``` \t\n"
+
+    recovered = recover_text_tool_calls(_reply(example + _BLOCK), _OFFERED)
+
+    assert recovered is not None
+    assert [call.name for call in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == example.strip()
+
+
 def test_repaired_arguments_are_flagged_on_the_call():
     broken = _BLOCK.replace('"count": 10}', '"count": 10')
     call = recover_text_tool_calls(_reply(broken), _OFFERED).tool_calls[0]
