@@ -708,14 +708,15 @@ class AcpConnectionPool:
             return list(self._connections.get(name, {}).values())
 
     def _prune_retired_slot(self, connection: _Connection) -> None:
-        """Forget a loop slot with no connection and no session records left."""
+        """Forget a loop slot with no live connection and no session records left."""
         identity = getattr(connection.client, "session_identity", None)
         if not identity or len(identity) != 4:
             return
         name, bkey, ckey, token = identity
         with self._registry_lock:
             held = self._connections.get(name)
-            if held is not None and (bkey, ckey, token) in held:
+            registered = held.get((bkey, ckey, token)) if held is not None else None
+            if registered is not None and registered.alive:
                 return
             if not _session_state_is_empty(identity):
                 return
@@ -1511,6 +1512,38 @@ class AcpConnectionPool:
             return None
         return live[0] if len(live) == 1 else None
 
+    def _retired_holder_of(self, name: str, session_id: str, session_key: str) -> _Connection | None:
+        """The dead connection whose slot recorded ``session_id`` for ``session_key``.
+
+        A dead connection cannot deliver the wire delete, but it still names the
+        slot whose record and cost baseline the session left. The raven session
+        is required for the same reason it routes a live delete: one id can name
+        a session in two workspaces, and only this one's row was forgotten.
+        """
+        if not session_key:
+            return None
+        candidates = [
+            connection
+            for connection in self.connections(name)
+            if not connection.alive and getattr(connection.router, "owners", {}).get(session_id) == session_key
+        ]
+        return candidates[0] if len(candidates) == 1 else None
+
+    def _release_retired_session(self, name: str, session_id: str, session_key: str) -> None:
+        """Drop what the host recorded for a session whose last holder has died.
+
+        The registry row is already gone, so nothing can resume the session and
+        no turn can read its record or cost baseline again. Leaving them behind
+        also keeps ``_session_state_is_empty`` false, which pins the dead slot's
+        name in ``_loop_slots`` -- ``close_idle`` could retire the connection but
+        never the slot.
+        """
+        connection = self._retired_holder_of(name, session_id, session_key)
+        if connection is None:
+            return
+        _forget_one_session(connection, session_id)
+        self._prune_retired_slot(connection)
+
     async def delete_session(
         self, name: str, session_id: str, *, session_key: str = "", timeout: float = _DELETE_TIMEOUT_S
     ) -> bool:
@@ -1533,15 +1566,20 @@ class AcpConnectionPool:
         channel to deliver the delete on, and starting one just to delete a
         session would be worse than the leak.
 
-        The host's own record of the session goes either way, and goes here
-        because this is the only call that says the session is unreachable: the
-        registry row is already gone, so no turn can resume it and no clear will
-        ever read its record or its cost baseline again. Left behind they keep
-        the slot's bookkeeping non-empty, which is what holds a closed slot in
-        ``_loop_slots`` for the life of the process.
+        The host's own record of the session goes either way. When a live
+        connection holds the id, it goes in the ``finally`` around a delete that
+        may fail. When the agent has already ended, there is no wire send and the
+        dead connection still names the slot to clear, so the record and its cost
+        baseline are dropped before returning. Either way this is the only call
+        that says the session is unreachable: the registry row is already gone,
+        so no turn can resume it and no clear will ever read its record or its
+        cost baseline again. Left behind they keep the slot's bookkeeping
+        non-empty, which is what holds a closed slot in ``_loop_slots`` for the
+        life of the process.
         """
         connection = self._holder_of(name, session_id, asyncio.get_running_loop(), session_key)
         if connection is None:
+            self._release_retired_session(name, session_id, session_key)
             return False
         try:
             return await self._send_delete(connection, name, session_id, timeout)

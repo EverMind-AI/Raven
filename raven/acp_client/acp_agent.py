@@ -1203,9 +1203,9 @@ def forget_session_on(client: Any, session_id: str) -> None:
     _forget_session(client, session_id)
     identity = getattr(client, "session_identity", None)
     if identity is None:
-        # An unpooled client's baseline is keyed by the session id alone, shared
-        # with every other unpooled client this backend served: dropping it
-        # would move another caller's next turn onto the wrong baseline.
+        # An unpooled client's baseline is keyed by the session id under the
+        # shared ``None`` prefix every unpooled client this backend served uses:
+        # dropping it would move another caller's next turn onto the wrong baseline.
         return
     for backend in list(_LIVE_BACKENDS):
         backend._session_spend.pop((identity, session_id), None)

@@ -6792,6 +6792,53 @@ async def test_forgetting_instances_releases_the_slot_bookkeeping_they_left(
     assert pool._loop_slots == {}, "a slot whose sessions are all forgotten must not outlive them"
 
 
+async def test_forgetting_an_instance_whose_agent_ended_releases_its_host_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent that exits before its instance is forgotten still leaves records.
+
+    ``delete_session`` routes the wire delete through a live holder, but the
+    host's own record and cost baseline belong to the slot, not to the process
+    that held it. Skipping the cleanup with the early return left them behind,
+    and ``_session_state_is_empty`` then kept the dead slot in ``_loop_slots``
+    for the life of the process -- after ``close_idle(0)`` had retired the
+    connection it named.
+    """
+    from raven.rpc.methods import instances as instances_rpc
+
+    pool = get_pool()
+    cfg = stub_config("crashed")
+    backend = AcpAgentBackend(name="crashed", command=cfg.command, cwd=str(tmp_path))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    connection = await pool.acquire(
+        name="crashed",
+        command=cfg.command,
+        env=dict(cfg.env),
+        cwd=str(workspace),
+        ready_timeout_s=15.0,
+    )
+    opened = await connection.client.request("session/new", {"cwd": str(workspace), "mcpServers": []}, timeout=15.0)
+    session_id = opened["sessionId"]
+    connection.router.reserve(session_id, "s1")
+    _session_state(connection.client, session_id)
+    backend._session_spend[(connection.client.session_identity, session_id)] = 1.5
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s1", "crashed", "work", session_id, kind="acp")
+    monkeypatch.setattr(instances_rpc, "get_registry", lambda: registry)
+
+    await connection.client.close()
+    assert not connection.alive
+    assert pool.connections("crashed") == [connection]
+
+    forgotten = await instances_rpc.instances_forget({"session_key": "s1", "agent": "crashed", "handle": "work"})
+
+    assert forgotten == {"removed": True}
+    assert _SESSION_STATE == {}
+    assert backend._session_spend == {}
+    assert pool._loop_slots == {}
+
+
 async def test_a_retracted_request_cancels_the_handler_still_answering_it() -> None:
     """An agent that takes a question back leaves a form on somebody's screen.
 
