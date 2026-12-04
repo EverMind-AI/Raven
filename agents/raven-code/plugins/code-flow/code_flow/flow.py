@@ -1,12 +1,11 @@
 """The code flow's turn participant.
 
-Repository instructions and workspace concurrency notices join the system
-message through the ``system_addendum`` verb. They never rewrite the inbound
-query. The participant tracks the turn in the session ledger,
-binds and restores its checklist, and files the workspace report at send.
-Session deletion discards product state; new session IDs isolate new tasks.
-One participant per turn: the checklist binding and the per-directory instruction
-cache are attributes that die with the turn.
+Repository instructions join the system message through the ``system_addendum``
+verb. They never rewrite the inbound query. The participant tracks the turn in
+the session ledger, binds and restores its checklist, and files the workspace
+report at send. Session deletion discards product state; new session IDs isolate
+new tasks. One participant per turn: the checklist binding and the per-directory
+instruction cache are attributes that die with the turn.
 """
 
 from __future__ import annotations
@@ -40,22 +39,6 @@ ACP_META_OBSERVER = "acp_meta"
 HOLD_TURN_KEY = "raven.holdTurn"
 #: The ``_meta`` namespace this product's workspace report travels under.
 MANIFEST_META_KEY = "raven.harnessManifest"
-
-CONCURRENCY_NOTICE = (
-    "# Workspace concurrency\n"
-    "{count} other Raven-Code session{plural} {verb} working in this same directory right "
-    "now, and nothing locks the tree. Re-read a file immediately before every write; modify "
-    "only the files this task explicitly covers; never overwrite unrelated or unexplained "
-    "existing changes. If a target file changes unexpectedly or appears concurrently modified "
-    "by another task, stop writing and report it."
-)
-
-
-def concurrency_notice(peers: int) -> str:
-    plural = "" if peers == 1 else "s"
-    verb = "is" if peers == 1 else "are"
-    return CONCURRENCY_NOTICE.format(count=peers, plural=plural, verb=verb)
-
 
 #: The coding set of a checkout's own instruction files, read from the bound
 #: working directory. The launcher renders these names into the slice; the
@@ -199,12 +182,10 @@ class CodeParticipant(AgentParticipant):
         cwd = workdir.current()
         if self._instructions is None or self._instructions[0] != cwd:
             self._instructions = (cwd, project_instructions(cwd, self._project_files))
-        peers = self._ledger.peers_in_flight(step.session_key)
         return sized_addendum(
             step.transcript,
             step.tools,
             self._instructions[1],
-            concurrency_notice(peers) if peers else "",
             window=step.window,
             min_reply_headroom_tokens=step.min_reply_headroom_tokens,
             pending_note=self._pending_note,
@@ -381,7 +362,6 @@ def _todo_store(ctx: "PluginContext", cfg: FlowConfig) -> TodoStore | None:
 
 __all__ = [
     "ACP_META_OBSERVER",
-    "CONCURRENCY_NOTICE",
     "MANIFEST_META_KEY",
     "PROJECT_FILES",
     "PROJECT_FILE_MAX_CHARS",
@@ -389,7 +369,6 @@ __all__ = [
     "CodeParticipant",
     "CodeFlowHook",
     "SessionForget",
-    "concurrency_notice",
     "make_flow_hook",
     "make_session_forget",
     "make_session_observer",

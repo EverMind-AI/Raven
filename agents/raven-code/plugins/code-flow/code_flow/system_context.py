@@ -3,9 +3,9 @@
 The host has already selected history. The allowance includes tools and local
 reply headroom; the transcript is never shrunk to make room
 for product instructions -- when they do not fit, they are truncated, and when
-even the notice cannot fit, the turn is ended with the fix named. The splice
-itself (and taking the previous iteration's addition back out) is the participant
-adapter's job; this module only answers what the addition should say.
+not even the truncation marker fits, the turn is ended with the fix named. The
+splice itself (and taking the previous iteration's addition back out) is the
+participant adapter's job; this module only answers what the addition should say.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ _TRUNCATED = (
 )
 _NO_SYSTEM_MESSAGE = "Raven-Code could not find a system message for repository instructions."
 _UNFIT = (
-    "Raven-Code could not fit repository instructions and workspace notices alongside this conversation "
+    "Raven-Code could not fit repository instructions alongside this conversation "
     "and the model's reply allowance. Shorten the conversation or use a model with a larger context window."
 )
 
@@ -33,7 +33,6 @@ def sized_addendum(
     transcript: Sequence[dict[str, Any]],
     tools: Sequence[dict[str, Any]],
     repository: str,
-    concurrency: str,
     *,
     window: int | None = None,
     min_reply_headroom_tokens: int | None = None,
@@ -47,7 +46,7 @@ def sized_addendum(
     the same call. Nothing to add answers nothing; a prompt with no system
     message to splice into ends the turn with the fix named.
     """
-    if not repository and not concurrency:
+    if not repository:
         return None
     messages = list(transcript)
     if not messages:
@@ -93,12 +92,11 @@ def sized_addendum(
             candidate.append({"role": "user", "content": pending_note})
         return estimate_prompt_tokens(candidate, list(tools) or None) <= allowance
 
-    tail = ("\n\n" if repository and concurrency else "") + concurrency
-    text = repository + tail
+    text = repository
     if not fits(text):
-        # Keep the complete concurrency warning even when repository text has
-        # to shrink. If even the notice cannot fit, do not send an oversized call.
-        suffix = (_TRUNCATED if repository else "") + tail
+        # Shrink the instructions rather than send an oversized call; if even
+        # the truncation marker cannot fit, the turn ends with the fix named.
+        suffix = _TRUNCATED
         if not fits(suffix):
             return Intake(text="", reply=_UNFIT)
         lo, hi = 0, len(repository)
