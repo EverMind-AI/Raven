@@ -27,8 +27,9 @@ the model's thinking - a paired ``<think>`` block, a think the reply never close
 text before an orphan closing tag - since a thought can name the form without making a
 call, and the thinking is left in the reply for the loop's own strip. A fenced code
 block is an example of the form rather than the form itself, so a block inside one is
-read as words. The server name is dropped: this loop's tools are not grouped by server.
-Like the reasoning split
+read as words. A fence and a think block each make their contents literal, so a tag of
+the other kind inside one does not move the boundary. The server name is dropped: this
+loop's tools are not grouped by server. Like the reasoning split
 (``raven.providers.reasoning``) this needs the whole text, so it runs once the reply is
 in hand; words of the block that already streamed to a reader stay shown, unless the
 loop held the draft, which then shows the words around the blocks.
@@ -57,9 +58,10 @@ _ARGS_RE = re.compile(r"<arguments>(?P<args>.*?)</arguments>", re.DOTALL)
 _WRAPPER_RE = re.compile(r"</?toolbox>")
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(?P<mark>`{3,}|~{3,})", re.MULTILINE)
 _NS = r"(?:[a-z][\w.-]{0,15}:)?"
-_THOUGHT_RE = re.compile(rf"<{_NS}(think|thinking|reasoning)>[\s\S]*?</{_NS}\1>", re.IGNORECASE)
-_OPEN_THOUGHT_RE = re.compile(rf"<{_NS}(?:think|thinking|reasoning)>", re.IGNORECASE)
-_CLOSE_THOUGHT_RE = re.compile(rf"</{_NS}(?:think|thinking|reasoning)>", re.IGNORECASE)
+_CONTEXT_RE = re.compile(
+    rf"^[ \t]{{0,3}}(?P<fence>`{{3,}}|~{{3,}})|<(?P<close>/)?{_NS}(?P<thought>think|thinking|reasoning)>",
+    re.IGNORECASE | re.MULTILINE,
+)
 _ALNUM = string.ascii_letters + string.digits
 
 
@@ -172,25 +174,57 @@ def _without(text: str, spans: list[tuple[int, int]]) -> str:
     return "".join(pieces)
 
 
+def _thinking_spans(content: str) -> list[tuple[int, int]]:
+    """The spans of *content* that are model thinking.
+
+    A fence and a think block both make their contents literal: think tags
+    inside a fence do not split it, and fence markers inside thinking do not
+    open one. The context that opens first therefore wins until it closes.
+    """
+    spans: list[tuple[int, int]] = []
+    opened: tuple[str, int, str, int] | None = None
+    seen_open = False
+    orphan_seen = False
+    for hit in _CONTEXT_RE.finditer(content):
+        fence = hit.group("fence")
+        if fence is not None:
+            if opened is None:
+                opened = ("fence", hit.start(), fence[0], len(fence))
+            elif opened[0] == "fence" and fence[0] == opened[2] and len(fence) >= opened[3]:
+                opened = None
+            continue
+
+        close = hit.group("close") is not None
+        name = hit.group("thought").casefold()
+        if opened is not None and opened[0] == "think":
+            if close and name == opened[2]:
+                spans.append((opened[1], hit.end()))
+                opened = None
+            continue
+        if opened is not None:
+            continue
+        if close:
+            # The first close with no opener before it is the shape a server
+            # leaves when it swallows the opener into its prompt template.
+            if not seen_open and not orphan_seen:
+                spans.append((0, hit.end()))
+                orphan_seen = True
+            continue
+        seen_open = True
+        opened = ("think", hit.start(), name, 0)
+    if opened is not None and opened[0] == "think":
+        spans.append((opened[1], len(content)))
+    return spans
+
+
 def _spoken(content: str) -> list[tuple[bool, str]]:
     """``content`` in order as (spoken, text) runs: thinking is the runs that are not spoken."""
     runs: list[tuple[bool, str]] = []
-    close = _CLOSE_THOUGHT_RE.search(content)
-    if close is not None and not _OPEN_THOUGHT_RE.search(content, 0, close.start()):
-        runs.append((False, content[: close.end()]))
-        content = content[close.end() :]
     at = 0
-    for hit in _THOUGHT_RE.finditer(content):
-        runs += [(True, content[at : hit.start()]), (False, hit.group(0))]
-        at = hit.end()
-    tail = content[at:]
-    opening = _OPEN_THOUGHT_RE.search(tail)
-    if opening is None:
-        runs.append((True, tail))
-    else:
-        # A think the reply never closed: what follows it is still the
-        # thought, so a call written in it is a call the model only thought of.
-        runs += [(True, tail[: opening.start()]), (False, tail[opening.start() :])]
+    for start, end in _thinking_spans(content):
+        runs += [(True, content[at:start]), (False, content[start:end])]
+        at = end
+    runs.append((True, content[at:]))
     return runs
 
 
