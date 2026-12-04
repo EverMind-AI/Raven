@@ -49,6 +49,7 @@ def test_minimax_m4_is_an_optional_direct_model(provider, prefix) -> None:
     assert effort_levels.levels_for(model, provider=provider) == ("low", "medium", "high", "xhigh", "max")
     assert rates.resolve_context_window(model, allow_fetch=False) == 1_000_000
     assert rates.declared_max_output_tokens(model, allow_fetch=False) == 262_144
+    assert rates.token_rates(model) == pytest.approx((0.80e-6, 3.10e-6))
 
 
 def test_a_curated_row_lends_tags_to_a_model_its_provider_never_listed() -> None:
