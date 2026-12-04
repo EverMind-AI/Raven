@@ -119,7 +119,7 @@ def agent_capabilities() -> dict[str, Any]:
     }
 
 
-def initialize_result(params: dict[str, Any] | None) -> dict[str, Any]:
+def initialize_result(params: dict[str, Any] | None, *, workspace: str | None = None) -> dict[str, Any]:
     """The full ``InitializeResponse`` for a client's initialize request.
 
     Tolerant by construction: unknown params are ignored rather than rejected,
@@ -132,14 +132,22 @@ def initialize_result(params: dict[str, Any] | None) -> dict[str, Any]:
     ``authMethods: []`` is a positive statement, not an omission: it says this
     agent needs no authentication, which is what lets a client proceed straight
     to ``session/new``.
+
+    ``workspace`` is the path this engine's workdir gate answers for, carried
+    under ``_meta`` for a client that launches this process -- the config a
+    launcher renders is not the one in the data root, and a parent deciding a
+    session's cwd needs the gate's own answer, not a guess at that file.
     """
     requested = (params or {}).get("protocolVersion")
-    return {
+    result: dict[str, Any] = {
         "protocolVersion": protocol.negotiated_version(requested),
         "agentCapabilities": agent_capabilities(),
         "authMethods": [],
         "agentInfo": _agent_info(),
     }
+    if workspace:
+        result["_meta"] = {protocol.ENGINE_WORKSPACE_KEY: workspace}
+    return result
 
 
 @dataclass

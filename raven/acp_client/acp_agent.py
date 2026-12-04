@@ -26,10 +26,14 @@ Two consequences worth stating, because they are what the transport buys:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
+import shutil
+import threading
 import time
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -39,8 +43,8 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from raven.acp_client import background_settle, remote, remote_runs
-from raven.acp_client.acp_dialects import AcpDialect, ToolCall, agent_version, dialect_for
+from raven.acp_client import background_settle, protocol, remote, remote_runs
+from raven.acp_client.acp_dialects import AcpDialect, ToolCall, agent_info, agent_version, dialect_for
 from raven.acp_client.ask_user import AskUserResponder, clarify_responder
 from raven.acp_client.background_settle import RAW_MESSAGE_METHOD, BackgroundSettle, wake_marker
 from raven.acp_client.capabilities import (
@@ -54,6 +58,7 @@ from raven.acp_client.capabilities import (
     steer_offered,
 )
 from raven.acp_client.elicitor import Elicitor
+from raven.acp_client.leftovers import process_identity
 from raven.acp_client.permissions import PERMISSION_METHOD
 from raven.acp_client.pool import get_pool, set_session_state_forget
 from raven.acp_client.protocol import (
@@ -87,13 +92,17 @@ from raven.agent.subagent.mirasim_presets import MIRASIM_SHIM_PRESETS
 from raven.agent.tools.removals import RemovalWatch
 from raven.agent.tools.snapshot import take as take_snapshot
 from raven.agent.turn_report import REPORT_INSTRUCTION
+from raven.config.agent_names import canonical_agent_name
+from raven.contracts.path_policy import CONFIG_FILENAME, HOME_ENV_VAR
 from raven.contracts.subagent_backend import SubagentActionAbortedError
 from raven.contracts.tool import FileChange
-from raven.home import subagent_role_env
+from raven.home import raven_home, subagent_role_env
 from raven.mcp.endpoint import McpEndpoints, bridge_command
 from raven.ops import remote_path
 from raven.providers.usage import reported_cost, token_count
 from raven.spine.message import Media
+from raven.utils.paths import safe_path_segment
+from raven.utils.pid import pid_alive
 
 if TYPE_CHECKING:
     from raven.contracts.llm_provider import LLMProvider
@@ -1147,6 +1156,690 @@ def forget_session_state(identity: tuple[str, str, str]) -> None:
 set_session_state_forget(forget_session_state)
 
 
+def _fallback_scope(agent: str, session_key: str, handle: str) -> str:
+    """One directory name per dispatch lane under the subagent scratch root.
+
+    The agent name keeps the tree readable; the digest is what makes two lanes
+    of one agent distinct. The identity is ``(session_key, agent, handle)`` --
+    the same triple the ACP session registry keys on -- so a turn that resumes
+    an instance finds the directory its earlier turn wrote, while a bare spawn
+    (whose handle is its task id) and a sibling DAG node get directories of
+    their own. Bounded rather than spelled out: ``handle`` is caller-supplied
+    and ``session_key`` is a channel key, and neither may reach a filesystem
+    name limit.
+
+    The agent is spelled the way the registry spells it, so two spellings of
+    one agent cannot land in two directories. The digest carries 64 bits, not
+    the 32 that eight hex characters did: the width should not depend on how
+    many lanes are currently alive -- a host serving a burst of dispatches, or
+    one whose lanes are never reclaimed because it stays up, must not put two
+    conversations in one directory, and 64 bits puts a million lanes at 2.7e-11
+    where 32 bits put 100k at 0.69. The name stays at most 57 characters
+    (40 + 1 + 16), inside the bound above.
+
+    The lane outlives the dispatch: it is where the agent wrote, and a resumed
+    instance finds it again, so it is reclaimed once the host that used it is
+    gone rather than at the end of the turn.
+    """
+    canonical = canonical_agent_name(agent) if agent else agent
+    name = safe_path_segment(canonical.lower())[:40] or "agent"
+    identity = f"{session_key}\x00{canonical}\x00{handle}".encode("utf-8")
+    return f"{name}-{hashlib.sha256(identity).hexdigest()[:16]}"
+
+
+# The host process that last dispatched into a lane, written beside the lane
+# itself. A live process is the only proof this code can have that a turn may
+# still be running: a turn can run for hours and write nothing for long
+# stretches, and a directory's mtime does not move when a file below it does, so
+# neither a quiet window nor a parent's stamp can stand in for it. A pid alone
+# is not that proof -- the number names a process only inside one boot and one
+# PID namespace -- so the record carries the start time and namespace too.
+_LANE_OWNER = ".owner"
+# A lane quiet for less than this is held back even when its owner is gone: a
+# conversation resumed by a process that has since exited may still come back
+# to it. A floor, not a proof -- `_LANE_OWNER` is what proves.
+_LANE_QUIET_SECONDS = 6 * 3600
+# A lane with no owner marker predates the marker: an older build, or a tree
+# copied in. Nothing can say whether its process is running, so only a week of
+# silence makes it a candidate.
+_LANE_UNOWNED_SECONDS = 7 * 24 * 3600
+# Where a lane's own record lives: one file per lane, beside the lanes rather
+# than inside them. It outlives the lane it names on purpose -- a lane that was
+# reclaimed and is created again has to be announced as empty, and the record is
+# the only thing that remembers there was one.
+_LANE_STATE_DIR = ".lanes"
+# What a lane's owner record carries beyond the pid, where the system names it.
+# Absent from an older build's record, and from a system that cannot read them.
+_OWNER_IDENTITY_FIELDS = ("start", "boot_id", "pid_ns")
+# Where a long-lived host's finished lanes are bounded. The bounds are the
+# operator's, through the environment, because the trade is theirs: a lane is a
+# conversation's scratch directory, so keeping one longer spends disk on the
+# chance that conversation comes back.
+_LANES_MAX_ENV = "RAVEN_SUBAGENT_LANES_MAX"
+_LANES_MAX_DEFAULT = 512
+_LANES_MAX_BYTES_ENV = "RAVEN_SUBAGENT_LANES_MAX_BYTES"
+_LANES_MAX_BYTES_DEFAULT = 2 * 1024 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class _LaneRetention:
+    """What one sweep may leave of finished lanes, and how much disk it may hold.
+
+    Both bounds apply to lanes whose owner is dead, and to lanes too young for
+    the quiet window only when the bounds are exceeded: an uncongested tree
+    still waits out ``_LANE_QUIET_SECONDS`` before it deletes anything. A lane
+    an owner is still named by is never a candidate, at any size -- that rule
+    is what the owner record exists for and it outranks the bound.
+
+    ``RAVEN_SUBAGENT_LANES_MAX`` caps how many finished lanes may remain
+    (default 512); ``RAVEN_SUBAGENT_LANES_MAX_BYTES`` caps what they hold
+    together (default 2 GiB). A value that is not a number falls back to the
+    default; the oldest lanes go first when either bound is exceeded.
+    """
+
+    max_dead: int
+    max_bytes: int
+
+
+def _env_size(name: str, default: int) -> int:
+    """A non-negative count or byte bound from the environment, else ``default``."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+def _lane_retention() -> _LaneRetention:
+    return _LaneRetention(
+        max_dead=_env_size(_LANES_MAX_ENV, _LANES_MAX_DEFAULT),
+        max_bytes=_env_size(_LANES_MAX_BYTES_ENV, _LANES_MAX_BYTES_DEFAULT),
+    )
+
+
+def _lane_owner(lane: Path) -> dict[str, Any] | None:
+    """The process recorded as using ``lane``, if it recorded one.
+
+    Two spellings are read: the object this version writes, and the bare pid an
+    earlier one did. A bare pid is an identity only inside one boot and one PID
+    namespace; without the fields below to compare, the pid probe stands in for
+    them, as it did before they were recorded.
+    """
+    try:
+        text = (lane / _LANE_OWNER).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if text.startswith("{"):
+        try:
+            record = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(record, dict):  # pragma: no cover - a body that starts with "{" parses as one
+            return None
+        pid = record.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            return None
+        return record
+    try:
+        pid = int(text)
+    except ValueError:
+        return None
+    return {"pid": pid} if pid > 0 else None
+
+
+def _write_lane_owner(lane: Path) -> None:
+    """Record this process as the lane's user: its pid, start time and PID namespace."""
+    record = process_identity(os.getpid()) or {"pid": os.getpid()}
+    record["written"] = int(time.time())
+    try:
+        (lane / _LANE_OWNER).write_text(json.dumps(record) + "\n", encoding="utf-8")
+    except OSError:
+        logger.debug("acp: could not mark lane {} in use", lane, exc_info=True)
+
+
+def _lane_state_path(root: Path, name: str) -> Path:
+    return root / _LANE_STATE_DIR / f"{name}.json"
+
+
+def _lane_state(root: Path, name: str) -> dict[str, Any] | None:
+    """The record of what this lane has already been told, if there is one.
+
+    Written beside the lanes rather than inside one, because the lane is what
+    reclamation removes: a record inside it would go with the files that make a
+    recreated lane need announcing.
+    """
+    try:
+        record = json.loads(_lane_state_path(root, name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _write_lane_state(root: Path, name: str, record: dict[str, Any]) -> None:
+    """Record ``record`` for this lane, replacing any earlier one in a single step."""
+    path = _lane_state_path(root, name)
+    stamp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        os.replace(stamp, path)
+    except OSError:
+        logger.debug("acp: could not record lane state for {}", name, exc_info=True)
+
+
+def _prune_lane_state(root: Path, now: float) -> None:
+    """Forget the record of a lane that is not coming back.
+
+    A record is what lets a recreated lane say it starts empty, so it outlives
+    the lane it names -- but only for as long as an unowned lane would be kept.
+    After that the lane's conversation is gone by the same measure.
+    """
+    state = root / _LANE_STATE_DIR
+    try:
+        entries = list(state.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            age = now - entry.stat().st_mtime
+        except OSError:
+            continue
+        if age < _LANE_UNOWNED_SECONDS or (root / entry.stem).exists():
+            continue
+        try:
+            entry.unlink()
+        except OSError:
+            continue
+
+
+def _remember_reclaim(root: Path, name: str) -> None:
+    """Keep the record of a lane that was just reclaimed, so the next dispatch knows.
+
+    The record is what tells a recreated lane that it starts empty, and the
+    sweep that removed the lane would otherwise forget the record with it: a
+    lane announced more than a week before its reclaim is past the age at
+    which the record is forgotten, so the next dispatch would tell the reader
+    that the files it wrote are there -- on a directory that holds nothing.
+
+    A lane with no record is left without one: nothing announced it, so
+    nothing has to be told again.
+    """
+    record = _lane_state(root, name)
+    if record is None:
+        return
+    record["announced"] = True
+    record["reclaimed_at"] = int(time.time())
+    _write_lane_state(root, name, record)
+
+
+def _owner_state(owner: Mapping[str, Any], mine: Mapping[str, Any] | None) -> str:
+    """Whether the process ``owner`` names is ``"alive"``, ``"dead"``, or ``"unknown"``.
+
+    A pid reused by an unrelated process is dead: the start time recorded when
+    the lane was written is not the one the number carries now. A record from
+    another boot is dead too -- its process cannot exist on this one.
+
+    ``"unknown"`` is the answer whenever the two identities cannot be compared:
+    another PID namespace, an earlier record that carries no identity, a start
+    time this system will not read. Pids mean nothing across namespaces, and a
+    live owner mistaken for a gone one loses a running turn's working
+    directory, so what cannot be compared is a hold, never a guess.
+    """
+    pid = int(owner["pid"])
+    recorded = {field: owner.get(field) for field in _OWNER_IDENTITY_FIELDS}
+    if not all(recorded.values()):
+        return "alive" if pid_alive(pid) else "dead"
+    if mine is None:
+        return "unknown"
+    if recorded["boot_id"] != mine["boot_id"]:
+        return "dead"
+    if recorded["pid_ns"] != mine["pid_ns"]:
+        return "unknown"
+    if not pid_alive(pid):
+        return "dead"
+    current = process_identity(pid)
+    if current is None:
+        return "unknown"
+    return "alive" if current["start"] == recorded["start"] else "dead"
+
+
+def _last_used(lane: Path) -> float:
+    """When ``lane`` last took a dispatch: its owner marker, else the directory."""
+    stamps: list[float] = []
+    for path in (lane / _LANE_OWNER, lane):
+        try:
+            stamps.append(path.stat().st_mtime)
+        except OSError:
+            continue
+    return max(stamps, default=0.0)
+
+
+def _drop_lane(lane: Path) -> bool:
+    """Remove ``lane`` and answer whether it is gone."""
+    shutil.rmtree(lane, ignore_errors=True)
+    return not lane.exists()
+
+
+def _lane_bytes(lane: Path) -> int:
+    """How much ``lane`` holds, counted without following a link out of it."""
+    total = 0
+    stack = [lane]
+    while stack:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    # A junction reports as a directory and is not a symlink,
+                    # so the no-follow check above lets it through; its target
+                    # is outside the lane, and counting it would inflate the
+                    # bound by a tree this lane does not hold.
+                    if not entry.is_junction():
+                        stack.append(Path(entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    total += entry.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+    return total
+
+
+def _prune_lanes(root: Path, *, current: Path) -> list[str]:
+    """Reclaim every lane whose dispatch is over, never one still in use.
+
+    A lane is in use while the host process named in its ``.owner`` file is
+    still running, and that is the only thing that can hold it back: a queue
+    position does not say who is working, and a quiet window cannot prove that
+    nobody is. A live host keeps its lanes, because they are where its sessions
+    resume from and nothing here can tell a conversation it will never see
+    again from one it has merely not touched yet. What reclamation does is a
+    restart's leftovers, and a second instance sharing the data root does the
+    same to the first one's.
+
+    The rest go once they have also been quiet for ``_LANE_QUIET_SECONDS``
+    (``_LANE_UNOWNED_SECONDS`` for a lane that never recorded an owner): a lane
+    resumed by a process that has since exited must not lose its files the
+    moment that process does. A lane whose owner cannot be compared with this
+    process -- another PID namespace, an identity this system will not read --
+    is held back as if it were alive: what cannot be compared is not evidence
+    that the lane is free.
+
+    A long-lived host serves conversations it will never see again, and its
+    finished lanes would otherwise pile up until the next restart. So the lanes
+    whose owner is dead are also bounded, oldest first, by
+    ``_LaneRetention``: past ``max_dead`` lanes or ``max_bytes`` of disk the
+    excess goes even inside the quiet window. A lane an owner still names is
+    never part of that count. The bound is on the lanes this host finds dead --
+    another host's leftovers and its own finished conversations -- not on the
+    live lanes of a long-lived host, which only a restart bounds. A lane that
+    cannot be read or removed is left for the next dispatch, and nothing here
+    raises into the turn.
+    """
+    try:
+        lanes = [
+            entry for entry in root.iterdir() if entry.is_dir() and entry != current and not entry.name.startswith(".")
+        ]
+    except OSError:
+        return []
+
+    mine = process_identity(os.getpid())
+    retention = _lane_retention()
+    now = time.time()
+    dropped: list[str] = []
+    finished: list[tuple[float, Path]] = []
+    for lane in lanes:
+        owner = _lane_owner(lane)
+        last_used = _last_used(lane)
+        if owner is not None:
+            if _owner_state(owner, mine) != "dead":
+                continue
+            quiet = _LANE_QUIET_SECONDS
+        else:
+            quiet = _LANE_UNOWNED_SECONDS
+            if now - last_used < quiet:
+                continue
+        if now - last_used >= quiet:
+            if _drop_lane(lane):
+                dropped.append(lane.name)
+                _remember_reclaim(root, lane.name)
+        else:
+            finished.append((last_used, lane))
+
+    if finished:
+        finished.sort()
+        sizes = {lane: _lane_bytes(lane) for _, lane in finished}
+        held = sum(sizes.values())
+        while finished and (len(finished) > retention.max_dead or held > retention.max_bytes):
+            _, lane = finished.pop(0)
+            held -= sizes[lane]
+            if _drop_lane(lane):
+                dropped.append(lane.name)
+                _remember_reclaim(root, lane.name)
+
+    _prune_lane_state(root, now)
+    return dropped
+
+
+# How often a dispatch may start a sweep. A turn never waits for one: the sweep
+# runs on its own thread, so a tree with thousands of lanes costs the turn
+# nothing, and two dispatches in one minute pay for one sweep rather than two.
+_SWEEP_INTERVAL_SECONDS = 60.0
+_sweep_lock = threading.Lock()
+_sweep_running = False
+_last_sweep = 0.0
+
+
+def _schedule_lane_sweep(root: Path, *, current: Path) -> None:
+    """Start one sweep in the background, at most once per interval.
+
+    On the turn path this was a full walk of the lane tree: measured at 10ms
+    for 500 lanes, 19ms for 1,000 and 46ms for 2,000, paid by every fallback
+    dispatch while the event loop waited. Nothing in a turn needs the answer,
+    so the work goes to a daemon thread and the dispatch returns.
+    """
+    global _last_sweep, _sweep_running
+    now = time.monotonic()
+    with _sweep_lock:
+        if _sweep_running or now - _last_sweep < _SWEEP_INTERVAL_SECONDS:
+            return
+        _sweep_running = True
+        _last_sweep = now
+
+    def sweep() -> None:
+        global _sweep_running
+        try:
+            if reclaimed := _prune_lanes(root, current=current):
+                logger.debug("acp: reclaimed {} finished lane(s) under tmp/subagents", len(reclaimed))
+        except Exception:  # noqa: BLE001 - a sweep must never reach into a turn
+            logger.debug("acp: lane sweep under {} failed", root, exc_info=True)
+        finally:
+            with _sweep_lock:
+                _sweep_running = False
+
+    threading.Thread(target=sweep, name="acp-lane-sweep", daemon=True).start()
+
+
+def _gate_accepts(workspace: Path, engine_workspace: Path | None = None) -> bool | None:
+    """What the engine's own workdir gate answers for ``workspace``.
+
+    ``validate_override`` against the engine's workspace path is the very check
+    the engine holds the session's cwd to (:class:`~raven.agent.workdir.
+    WorkdirResolver` is built from it), so asking it here is asking the
+    authority instead of restating its rule. It refuses that path, any ancestor
+    of it, and the trees under it; it accepts everything else, an engine home
+    the operator moved out of the data root included.
+
+    ``engine_workspace`` is the path of the engine that will open the session --
+    the child's, not this host's, when an ACP row hands it a ``RAVEN_HOME`` of
+    its own. ``None`` reads this host's config.
+
+    ``None`` when no answer can be had -- an unreadable config. The caller then
+    keeps the narrower containment test this function replaced, so a broken
+    config does not turn the move off, and says in its note that the gate could
+    not be checked rather than claiming a refusal that never happened.
+    """
+    from raven.agent.workdir import validate_override
+    from raven.config.loader import load_config
+
+    try:
+        home = load_config().workspace_path if engine_workspace is None else engine_workspace
+        validate_override(workspace, home)
+    except ValueError:
+        return False
+    except Exception:  # noqa: BLE001 - a config that cannot be read answers nothing
+        logger.debug("acp: the engine config could not be read to gate {}", workspace, exc_info=True)
+        return None
+    return True
+
+
+def _child_home(env: Mapping[str, str]) -> Path:
+    """The data root the ACP child runs on, from the ``RAVEN_HOME`` its row hands it.
+
+    Every local row carries one: a seed row has the host's home filled in
+    (:func:`raven.agent.subagent.builtin_agents._acp_host_override`), and a row
+    may replace it with another instance's. No value means the child inherits
+    this process's environment, which ``raven_home`` already answers.
+    """
+    text = str(env.get(HOME_ENV_VAR, "") or "").strip()
+    return Path(text).expanduser() if text else raven_home().expanduser()
+
+
+def _child_config_path(home: Path, command: str | Sequence[str] | None) -> Path:
+    """The config file the child reads: its own ``--config`` if it was given one, else its home's.
+
+    ``--config`` outranks ``RAVEN_HOME`` in the child, and a host started with
+    one passes it to the agent it launches, so the row's environment alone does
+    not name the file.
+    """
+    argv: Sequence[str] = ()
+    if command:
+        try:
+            from raven.acp_client.client import command_argv
+
+            argv = command_argv(command) if isinstance(command, str) else command
+        except ValueError:
+            argv = ()
+    for index, word in enumerate(argv):
+        if word == "--config" and index + 1 < len(argv):
+            return Path(argv[index + 1]).expanduser()
+        if word.startswith("--config="):
+            return Path(word.split("=", 1)[1]).expanduser()
+    return home / CONFIG_FILENAME
+
+
+def _child_workspace_path(home: Path, command: str | Sequence[str] | None) -> Path | None:
+    """The ``workspace_path`` the child's own config resolves, not this host's.
+
+    ``None`` when that config cannot be read: the engine boots on defaults, but
+    what its gate will answer is then unknown, and a caller must not present a
+    guess as the gate's answer. The dispatch falls back to the containment test
+    and says in its note that the gate could not be checked.
+
+    The gate is per engine instance, and the ACP row may hand the child a
+    ``RAVEN_HOME`` of its own. Judging the caller's workspace against this
+    host's gate leaves the child's refusal in place: with this host's engine
+    home moved outside the caller's workspace the host gate accepts a directory
+    the child still refuses, and the session dies on the original ``-32602 cwd
+    is not usable``.
+
+    The default follows the child's home, exactly as ``Config.workspace_path``
+    derives it for the host. That property cannot be used here: it reads this
+    process's ``RAVEN_HOME`` and would answer for the wrong instance.
+    """
+    from raven.config.loader import load_config
+    from raven.config.schema import AgentDefaults
+
+    try:
+        config = load_config(_child_config_path(home, command))
+        raw = config.agents.defaults.workspace
+    except Exception:  # noqa: BLE001 - a config the child cannot read answers nothing
+        logger.debug("acp: the child config under {} could not be read to gate", home, exc_info=True)
+        return None
+    if raw == AgentDefaults.model_fields["workspace"].default:
+        return home / "workspace"
+    return Path(raw).expanduser()
+
+
+def _reported_workspace(initialize: Any) -> Path | None:
+    """The engine workspace the child reported in its handshake, if it reported one.
+
+    A built-in agent is started by a launcher (``agents/<product>/run.py``),
+    and the launcher renders the config its child loads: ``agents.defaults.
+    workspace`` is a path the launcher computes, not the one in the child's
+    ``RAVEN_HOME``. Reading that file here answered for an engine the child
+    does not run -- a host config with the engine home outside the caller's
+    workspace accepted a directory the rendered config refuses, and the
+    session died on the original ``-32602``.
+
+    The child is already running when this is asked (the pool has completed
+    its handshake), so the answer costs nothing and cannot drift from the gate
+    that will hold the session: the same process reports the same
+    ``workspace_path`` its ``_validated_cwd`` reads.
+    """
+    meta = initialize.get("_meta") if isinstance(initialize, dict) else None
+    value = meta.get(protocol.ENGINE_WORKSPACE_KEY) if isinstance(meta, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return Path(value).expanduser()
+
+
+def _reachable_session_cwd(
+    workspace: str | Path,
+    agent: str,
+    initialize: Any,
+    *,
+    session_key: str,
+    handle: str,
+    env: Mapping[str, str] | None = None,
+    command: str | Sequence[str] | None = None,
+) -> str:
+    """The workspace a local session gets, moved off a directory the engine refuses.
+
+    The engine refuses a session whose working directory is its own home, an
+    ancestor of it, or inside its protected trees: the per-turn checkpoint
+    would commit the data directory into a shadow repository. A caller launched
+    from ``$HOME`` names just such an ancestor. The check stays; when the
+    workspace is one it refuses, the turn works in a directory under the data
+    root's scratch tree instead, which the same check accepts. Those lanes are
+    reclaimed once the host that used them is gone (``_prune_lanes``), never
+    while it is running.
+
+    Which workspaces those are is the gate's own answer, read from it
+    (``_gate_accepts``) rather than restated here. Restating it moved a
+    workspace the gate accepted: with ``agents.defaults.workspace`` pointing
+    this host's engine home outside the data root, a caller's ``$HOME`` is
+    neither the home nor an ancestor nor inside its trees, so the gate takes
+    it, and a containment test on the data root moved it anyway. So the
+    invariant is exact in both directions: accepted is opened as given, refused
+    is moved.
+
+    The engine that matters is the child's, not this host's. An ACP row may hand
+    the child a ``RAVEN_HOME`` of its own, and then the child's gate is the one
+    the session is held to. The child is asked first (``_reported_workspace``),
+    because a launcher renders the config its child loads and the file in its
+    home is then only the launcher's source; ``_child_workspace_path`` is the
+    fallback for a child that does not report one. Asking this host's gate
+    instead would leave a child's refusal, and the original failed handshake,
+    in place. ``env`` is the row's environment, ``command`` its command line.
+
+    Only raven's own engine, whose gate this is. A peer engine gates on a tree
+    this host does not know, and moving a workspace the caller chose would
+    carry its files out from under it, so a workspace is left alone for it.
+    """
+    if agent_info(initialize).get("name") != "raven":
+        return str(workspace)
+    resolved = Path(workspace).expanduser().resolve()
+    child_home = _child_home(env or {})
+    child_workspace = _reported_workspace(initialize)
+    if child_workspace is None:
+        child_workspace = _child_workspace_path(child_home, command)
+    accepted = None if child_workspace is None else _gate_accepts(resolved, child_workspace)
+    if accepted is not None:
+        if accepted:
+            return str(workspace)
+    elif not child_home.resolve().is_relative_to(resolved):
+        # No answer from the gate: the narrower test this one replaced.
+        return str(workspace)
+    fallback = child_home.resolve() / "tmp" / "subagents" / _fallback_scope(agent, session_key, handle)
+    root = fallback.parent
+    record = _lane_state(root, fallback.name)
+    was_announced = bool(record and record.get("announced"))
+    missing = not fallback.exists()
+    try:
+        fallback.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # The handshake refuses the caller's directory with the reason.
+        return str(workspace)
+    # A lane created again after a reclaim starts empty, and the reader has to
+    # hear that: the earlier note promised files that are no longer there. The
+    # record is what tells this host apart from one that has never announced
+    # the lane -- it is on disk, so a restart or a second process reads it too.
+    reset = missing and was_announced
+    announce = reset or not was_announced
+    if announce:
+        generation = int(record.get("generation", 0)) + (1 if reset else 0) if record else 0
+        _write_lane_state(
+            root, fallback.name, {"generation": generation, "announced": True, "announced_at": int(time.time())}
+        )
+    else:
+        # The record's age is what the sweep measures a lane's silence by, so
+        # a lane still in use keeps its record as fresh as its last dispatch.
+        record["seen_at"] = int(time.time())
+        _write_lane_state(root, fallback.name, record)
+    _write_lane_owner(fallback)
+    _schedule_lane_sweep(root, current=fallback)
+    gate = "unchecked" if accepted is None else "refused"
+    return _SessionCwd(str(fallback), announce=announce, reset=reset, gate=gate)
+
+
+class _SessionCwd(str):
+    """The directory a session opens in, plus what the move decided about it.
+
+    A ``str``, so every caller keeps handing it to ``session/new`` unchanged,
+    and the note that explains the move reads the decision from the value it is
+    given instead of a second table keyed by lane.
+    """
+
+    announce: bool
+    reset: bool
+    gate: str
+
+    def __new__(cls, value: str, *, announce: bool = True, reset: bool = False, gate: str = "refused") -> "_SessionCwd":
+        instance = super().__new__(cls, value)
+        instance.announce = announce
+        instance.reset = reset
+        instance.gate = gate
+        return instance
+
+    def __reduce__(self):
+        # A copy or a pickle of the cwd is still a cwd: the decisions travel
+        # with it, or a reader of the copy would be told the wrong story.
+        return (type(self), (str(self),), {"announce": self.announce, "reset": self.reset, "gate": self.gate})
+
+
+def _workspace_note(workspace: str | Path, session_cwd: str, launched: Any) -> str | None:
+    """One line, once per lane, and no host path in it.
+
+    Once per lane, not once per turn: the lane is a property of the dispatch,
+    so a conversation's second turn said the same thing again, and a reader
+    who saw it once needs no reminder that the turn is still in the same
+    directory. A lane that was reclaimed and recreated is the one exception:
+    it is announced again, saying that it starts empty, because the earlier
+    note promised files that are no longer there.
+
+    What was decided rides on the value the dispatch got from
+    ``_reachable_session_cwd``: whether to announce at all, whether the lane
+    was reset, and what the gate answered. When the gate could not be read the
+    note says so rather than claiming a refusal that never happened.
+
+    No path either. The reply is read by whoever the channel is talking to --
+    a group chat, a person who is not the operator -- and ``session_cwd`` is
+    inside the host's data root, whose absolute path names the operator's home
+    and account. ``tmp/subagents`` is where the files are, relative to a data
+    directory the reader already knows by name.
+    """
+    if launched is not None or session_cwd == str(workspace):
+        return None
+    if not getattr(session_cwd, "announce", True):
+        return None
+    logger.debug("acp: session for {} runs in {} instead", workspace, session_cwd)
+    if getattr(session_cwd, "gate", "refused") == "unchecked":
+        reason = (
+            "the engine's workspace setting could not be read, so whether it accepts that directory "
+            "could not be checked"
+        )
+    else:
+        reason = "the engine will not let a session work in it"
+    head = f"Worked in a scratch directory under raven's data directory (tmp/subagents) instead of the workspace it was given: {reason}"
+    if getattr(session_cwd, "reset", False):
+        return head + "; the one it used before had been reclaimed, so this is a new empty directory"
+    return head + "; the files it wrote are there"
+
+
 class AcpAgentBackend:
     """Runs a task as one ``session/prompt`` against a pooled ACP connection."""
 
@@ -1892,6 +2585,16 @@ class AcpAgentBackend:
                     launcher=launched.launcher if launched is not None else None,
                 )
                 client = connection.client
+                if launched is None:
+                    session_cwd = _reachable_session_cwd(
+                        workspace,
+                        self.name,
+                        connection.initialize,
+                        session_key=skey,
+                        handle=handle,
+                        env=self.env,
+                        command=self.command,
+                    )
                 # On a machine, rendered only now: the stanzas name the
                 # agent's task there, which the launch just settled.
                 mcp_servers, lent = await self._lent_stanzas(endpoints, launched, client, task_id)
@@ -2305,6 +3008,7 @@ class AcpAgentBackend:
 
                 reply = await self._finished(collector.reply, stop_reason=stop_reason, span=span, sink=on_delta)
                 notes = [self._resume_lost.pop((skey, handle), None), self._mcp_note(grant, lent), settle_notice]
+                notes.append(_workspace_note(workspace, session_cwd, launched))
                 if launched is not None:
                     # Where to find what it made: the caller's workspace line names
                     # this computer, and what it wrote is there, by address --
@@ -2565,8 +3269,7 @@ class AcpAgentBackend:
         conversation (the prompt's ``raven.usage``), so booking its turn here as
         well would count it twice.
         """
-        info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
-        if isinstance(info, dict) and info.get("name") == "raven":
+        if agent_info(initialize).get("name") == "raven":
             return
         before = self._session_spend.get(session_id, None if resumed else 0.0)
         cost, spent = _turn_cost(collector.usage, before)
@@ -3142,7 +3845,7 @@ class AcpAgentBackend:
         if journal is None or start is None:
             return {}
         initialize = getattr(connection, "initialize", None)
-        info = initialize.get("agentInfo") if isinstance(initialize, dict) else None
+        info = agent_info(initialize)
         return {
             "path": str(journal.path),
             "session_id": session_id,
@@ -3154,7 +3857,7 @@ class AcpAgentBackend:
             # read is the only record of which dialect to replay with. Only the
             # agent info is kept -- it is all ``dialect_for`` reads, and the
             # handshake's capabilities belong to the connection, not this run.
-            "initialize": {"agentInfo": info} if isinstance(info, dict) else None,
+            "initialize": {"agentInfo": info} if info else None,
         }
 
     def _record(

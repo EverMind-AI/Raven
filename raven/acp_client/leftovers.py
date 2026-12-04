@@ -34,7 +34,11 @@ What each check reads differs by system: ``/proc`` on Linux; ``sysctl`` and
 environment of its own platform binaries (``/bin/sh``, ``/bin/sleep``), so a
 group there is marked only by a member that is not one.
 
-Everything here is a no-op off Linux and macOS.
+Everything here is a no-op off Linux and macOS, with one exception:
+``process_identity`` answers on Windows too, because the lane owner record
+(``raven.acp_client.acp_agent``) needs an identity wherever the host runs, and
+Windows has one to give -- the creation time, which a reused pid cannot share
+with its predecessor.
 """
 
 from __future__ import annotations
@@ -60,6 +64,7 @@ from loguru import logger
 from raven.config.paths import get_runtime_subdir
 from raven.utils.atomic_io import atomic_replace, remove_with_lock
 from raven.utils.paths import resolve_directory_program
+from raven.utils.pid import process_start_time
 
 # Run by the interpreter that becomes the agent; each system's wrapper ties the
 # agent to its host and then runs the shared exec below.
@@ -401,6 +406,53 @@ def _host() -> dict[str, Any] | None:
     if start is None or boot_id is None or pid_ns is None:
         return None
     return {"version": _VERSION, "boot_id": boot_id, "pid_ns": pid_ns, "host_pid": os.getpid(), "host_start": start}
+
+
+# Windows has one boot and one PID namespace, so the two fields the POSIX
+# record fills from the system are constants there; the creation time is what
+# tells a reused pid number from its predecessor, and it is absolute (a
+# FILETIME), so it also tells a record from a previous boot.
+_WINDOWS_BOOT_ID = "windows"
+_WINDOWS_PID_NAMESPACE = "windows"
+
+
+def _windows_identity(pid: int) -> dict[str, Any] | None:
+    """``pid`` on Windows: its creation time is the identity.
+
+    Windows recycles pids aggressively and has no boot id or PID namespace to
+    compare, so the bare ``pid_alive`` probe reads a reused number as its
+    owner and a lane is pinned for as long as the stranger lives. The creation
+    time is absolute, so the comparison ``_owner_state`` runs answers the same
+    way it does on POSIX: a different start is a different process.
+    """
+    start = process_start_time(pid)
+    if start is None:
+        return None
+    return {"pid": pid, "start": start, "boot_id": _WINDOWS_BOOT_ID, "pid_ns": _WINDOWS_PID_NAMESPACE}
+
+
+def process_identity(pid: int) -> dict[str, Any] | None:
+    """``pid`` as the boot, PID namespace and start time that name it, or None when unreadable.
+
+    The triple a host record already carries (``_host``), asked of any pid: a
+    pid alone is only an identity inside one boot and one PID namespace, and
+    the number is reused once its process is gone. On Windows the triple is the
+    creation time with two constants for the fields Windows does not have.
+    ``None`` is "cannot compare", never "gone" -- a caller deciding whether to
+    reclaim something a process may still be using must read it that way.
+    """
+    if sys.platform == "win32":
+        return _windows_identity(pid)
+    try:
+        start = _start_time(pid)
+    except OSError:
+        return None
+    if start is None:
+        return None
+    boot_id, pid_ns = _boot_id(), _pid_namespace()
+    if boot_id is None or pid_ns is None:
+        return None
+    return {"pid": pid, "start": start, "boot_id": boot_id, "pid_ns": pid_ns}
 
 
 def _stem(host_pid: int, host_start: int) -> str:

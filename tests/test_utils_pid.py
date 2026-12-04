@@ -166,3 +166,66 @@ def test_the_platform_decides_which_probe_answers(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(sys, "platform", "linux")
     assert pid_alive(4321) == "posix"
+
+
+class _FakeTimesKernel32:
+    """The calls that read a process's creation time."""
+
+    def __init__(self, creation: int = 133_000_000_000_000_000, reads: bool = True) -> None:
+        self._creation = creation
+        self._reads = reads
+        self.opened: tuple[int, bool, int] | None = None
+        self.closed: list[int] = []
+
+    def OpenProcess(self, access: int, inherit: bool, pid: int) -> int:  # noqa: N802 - the win32 name
+        self.opened = (access, inherit, pid)
+        return 77
+
+    def GetProcessTimes(self, handle: int, creation: int, exit: int, kernel: int, user: int) -> bool:  # noqa: N802
+        if not self._reads:
+            return False
+        import ctypes
+
+        ctypes.c_uint64.from_address(creation).value = self._creation
+        return True
+
+    def CloseHandle(self, handle: int) -> bool:  # noqa: N802 - the win32 name
+        self.closed.append(handle)
+        return True
+
+
+def test_the_creation_time_is_what_names_a_windows_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows recycles pid numbers, so the number alone cannot say whether the
+    process behind it is the one that wrote the lane: the creation time can,
+    because it is absolute."""
+    fake = _FakeTimesKernel32()
+    monkeypatch.setattr(pid_module, "_win32_api", lambda: (fake, lambda: 0))
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert pid_module.process_start_time(4321) == 133_000_000_000_000_000
+    assert fake.opened == (0x1000, False, 4321), "the times are the query right's answer"
+    assert fake.closed == [77], "an opened handle leaks unless every path closes it"
+
+
+def test_a_creation_time_that_cannot_be_read_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """None is "cannot compare", never "gone"."""
+    fake = _FakeTimesKernel32(reads=False)
+    monkeypatch.setattr(pid_module, "_win32_api", lambda: (fake, lambda: 0))
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert pid_module.process_start_time(4321) is None
+    assert fake.closed == [77], "a handle opened for a refused read still closes"
+
+
+def test_only_windows_answers_a_creation_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """POSIX has its own start-time readers; a pid that names nothing is not a
+    process to time."""
+    fake = _FakeTimesKernel32()
+    monkeypatch.setattr(pid_module, "_win32_api", lambda: (fake, lambda: 0))
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    assert pid_module.process_start_time(4321) is None
+    assert fake.opened is None, "the Windows call is not made off Windows"
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert pid_module.process_start_time(0) is None

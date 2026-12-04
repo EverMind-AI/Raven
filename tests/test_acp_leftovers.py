@@ -1687,3 +1687,37 @@ async def test_a_launch_that_cannot_start_names_the_agent_not_the_wrapper(tmp_pa
     with pytest.raises(AcpConnectionError) as raised:
         await AcpClient.launch(name="stuck", command=str(program), cwd=str(tmp_path / "missing"))
     assert f"cannot start {str(program)!r}" in str(raised.value)
+
+
+def test_a_process_this_host_cannot_name_has_no_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The identity a lane is held by is the boot, the namespace and the start
+    time. A system that cannot read one of them has no identity to offer, and
+    "cannot compare" is not "gone"."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(leftovers, "_start_time", lambda pid: (_ for _ in ()).throw(OSError("no /proc")))
+    assert leftovers.process_identity(os.getpid()) is None
+
+    monkeypatch.setattr(leftovers, "_start_time", lambda pid: None)
+    assert leftovers.process_identity(os.getpid()) is None
+
+    monkeypatch.setattr(leftovers, "_start_time", lambda pid: 1)
+    monkeypatch.setattr(leftovers, "_boot_id", lambda: None)
+    assert leftovers.process_identity(os.getpid()) is None
+
+
+def test_a_windows_process_is_named_by_its_creation_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows has no boot id and no PID namespace to compare, and it recycles
+    pid numbers, so the creation time is the whole identity: a number that
+    belongs to somebody else now carries a different one."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(leftovers, "process_start_time", lambda pid: 133_000_000_000_000_000 if pid == 42 else None)
+
+    identity = leftovers.process_identity(42)
+
+    assert identity == {
+        "pid": 42,
+        "start": 133_000_000_000_000_000,
+        "boot_id": "windows",
+        "pid_ns": "windows",
+    }
+    assert leftovers.process_identity(43) is None, "a process that cannot be named has no identity"

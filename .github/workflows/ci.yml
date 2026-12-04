@@ -150,6 +150,18 @@ jobs:
         # job runs pytest with --noconftest, where the option does not exist.
         run: make coverage-shard COVERAGE_SHARD=${{ matrix.shard }} PYTEST_ARGS=--idle-ceiling-strict
 
+      # The unit shards leave tests/integration out, and this file is the only
+      # check that asks the shipped launcher which workspace its child holds a
+      # session to: it spawns the real launcher and reads the real handshake.
+      # It needs no LLM and takes about fifteen seconds, so it runs in one
+      # shard rather than four.
+      - name: Test the ACP workspace handshake against the shipped launcher
+        if: matrix.shard == '1/4'
+        run: >-
+          uv run --frozen --python ${{ matrix.python }} --no-sync pytest
+          tests/integration/test_acp_workspace_e2e.py -m integration
+          -q -n 0 --tb=short
+
       - name: Name the data file after the shard
         run: mv .coverage .coverage.shard-${{ strategy.job-index }}
 
@@ -417,6 +429,12 @@ jobs:
 
       - name: Test ACP handshakes and bundled launchers
         run: uv run --frozen --python 3.13 --no-sync pytest tests/integration/test_acp_stdio_smoke.py -m integration -q -n 0 --tb=short
+
+      # The lane fallback is where the Windows branches live: the owner record
+      # carries a creation time there, and the tests read the identity they
+      # need rather than the one the platform can give.
+      - name: Test the ACP workspace fallback on Windows
+        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_acp_backend_cwd.py -q -n 0 --tb=short
 
       - name: Test the registered launcher command
         run: uv run --frozen --python 3.13 --no-sync pytest tests/test_cli_agents_commands.py::test_register_pins_the_resolved_row_into_the_host_roster -q -n 0 --tb=short

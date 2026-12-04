@@ -89,6 +89,12 @@ Asked by raven's own client before it closes the agent for idleness; same names
 there, advertised the same way as the steer extension.
 """
 
+ENGINE_WORKSPACE_KEY = "raven.workspace"
+"""The engine workspace this agent gates a session's cwd against, under the
+``initialize`` result's ``_meta``. Reported rather than left to be guessed:
+a launcher renders the config this process loads, so the file in the data
+root is not the one the gate answers for."""
+
 STOP_REASONS = frozenset(
     {
         "end_turn",
