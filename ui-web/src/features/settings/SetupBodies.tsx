@@ -82,7 +82,12 @@ export function WebStepBody(): JSX.Element {
               <Chip state={searchReady ? 'on' : 'off'}>{searchReady ? t('gui.settings.setup.ready') : t('gui.settings.setup.unset')}</Chip>
             </>}
             >
-              <VendorSelect keyName={searchPick.path} value={searchVendor} opts={searchPick.vendors.map((v) => [v, WEB_VENDOR_LABEL[v] || v])} />
+              <VendorSelect
+                label={t('gui.settings.tools.search_vendor')}
+                keyName={searchPick.path}
+                value={searchVendor}
+                opts={searchPick.vendors.map((v) => [v, WEB_VENDOR_LABEL[v] || v])}
+              />
             </Row>
             <KeyRow
               label={searchLabel}
@@ -97,7 +102,12 @@ export function WebStepBody(): JSX.Element {
               <Chip state={fetchReady ? 'on' : 'off'}>{fetchReady ? t('gui.settings.setup.ready') : t('gui.settings.setup.unset')}</Chip>
             </>}
             >
-              <VendorSelect keyName={fetchPick.path} value={fetchVendor} opts={fetchPick.vendors.map((v) => [v, WEB_VENDOR_LABEL[v] || v])} />
+              <VendorSelect
+                label={t('gui.settings.tools.fetch_vendor')}
+                keyName={fetchPick.path}
+                value={fetchVendor}
+                opts={fetchPick.vendors.map((v) => [v, WEB_VENDOR_LABEL[v] || v])}
+              />
             </Row>
             <KeyRow label={fetchLabel} keyName={vendorKey(fetchVendor)} legacy={legacyKey('web_fetch', fetchVendor)} url={WEB_VENDOR_URL[fetchVendor]} raw={raw} />
             {fetchOptional && <Row><Rov>{t('gui.settings.setup.fetch_keyless_hint')}</Rov></Row>}

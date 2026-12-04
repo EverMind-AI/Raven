@@ -4,6 +4,7 @@
 import { useState, useSyncExternalStore } from 'react'
 
 import { KeyInput } from '../../components/KeyInput'
+import { Select } from '../../components/Select'
 import { t } from '../../i18n/t'
 import { KeyLink, Row } from './Fields'
 import { str } from './source'
@@ -50,12 +51,20 @@ export function KeyRow({ label, keyName, legacy, url, raw }: {
   )
 }
 
-export function VendorSelect({ keyName, value, opts }: { keyName: string; value: string; opts: Array<[string, string]> }): JSX.Element {
+export function VendorSelect({ label, keyName, value, opts }: {
+  label: string
+  keyName: string
+  value: string
+  opts: Array<[string, string]>
+}): JSX.Element {
   return (
-    <span className="selw">
-      <select className="sel" value={value} aria-label={t('gui.settings.tools.vendor')} onChange={(e) => void store.write(keyName, e.currentTarget.value)}>
-        {opts.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-      </select>
-    </span>
+    <Select
+      className="settings-vendor"
+      value={value}
+      options={opts}
+      onPick={(v) => void store.write(keyName, v)}
+      label={label}
+      host={document.body}
+    />
   )
 }

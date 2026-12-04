@@ -400,8 +400,7 @@
    clip, which left selection saying no more than hover did; `--elev-up` went
    with it, a drop shadow being outward by definition. */
 .tkfork .nd[data-sel="1"] .tkrun {
-  border-color: var(--text);
-  box-shadow: inset 0 0 0 1.5px var(--text);
+  border-color: var(--focus-warm);
 }
 .tkfork .nd[data-sel="1"] .tkrunl1 { font-weight: 600; }
 @media (prefers-reduced-motion: reduce) {
@@ -411,8 +410,7 @@
    group, and the only box inside that group is the one this domain hands
    `DagGraph` through `renderNode` -- so the tabbing ring is drawn there. */
 .tkfork .nd:focus-visible .tkrun {
-  border-color: var(--warm);
-  outline: 1px solid var(--warm);
+  outline: 1px solid var(--focus-warm);
   /* Inward, like the ring above: at `2px` the whole outline sat outside the
      clip and tabbing to a node showed nothing at all. It stays an `outline`
      rather than becoming a third shadow because forced-colors mode keeps an
@@ -434,9 +432,7 @@
    and lost it for as long as it ran. Selection owns the border and the inner
    ring, and the status glow sits just outside it. */
 .tkfork .nd[data-sel="1"][data-st="running"] .tkrun {
-  border-color: var(--text);
-  box-shadow: inset 0 0 0 1.5px var(--text),
-              inset 0 0 0 3.5px color-mix(in oklab, var(--amber) 16%, transparent);
+  border-color: var(--focus-warm);
 }
 .tkfork .nd[data-st="pending"] .tkrun { opacity: .62; border-style: dashed; }
 .tkfork .nd[data-st="skipped"] .tkrun { opacity: .45; border-style: dashed; }
@@ -656,7 +652,7 @@
   transition: color .14s ease;
 }
 .tkless:hover { color: var(--text); }
-.tkless:focus-visible { outline: 1.5px solid var(--warm); outline-offset: 1px; }
+.tkless:focus-visible { outline: 1.5px solid var(--focus-warm); outline-offset: -1px; }
 .tkless svg { transform: rotate(180deg); }
 
 /* ── the task board (BoardList.tsx) ───────────────────────────────────────
@@ -702,7 +698,7 @@
 /* The ring the page's keyboard focus draws belongs on the card, not on the
    head inside it, where it would cut the card in two. */
 .tkgroup:focus-visible { outline: none; }
-.tkgcard:has(> .tkgroup:focus-visible) { box-shadow: 0 0 0 2px var(--amber-dp); }
+.tkgcard:has(> .tkgroup:focus-visible) { box-shadow: 0 0 0 2px var(--focus-warm); }
 .tkgroup {
   display: flex;
   flex-direction: column;
@@ -776,7 +772,7 @@
 .tkqignore:active,
 .tkaskbtn[data-kind="ignore"]:active { background: var(--line-soft); }
 .tkqignore:focus-visible,
-.tkaskbtn[data-kind="ignore"]:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+.tkaskbtn[data-kind="ignore"]:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .tkaskacts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 8px; }
 .tkaskbtn {
   padding: 3px 12px;
@@ -1147,8 +1143,8 @@
    would cut an unfolded card in two. A row's is drawn inside it: the list
    clips what spills past its rounded edge. */
 .tkbface:focus-visible { outline: none; }
-.tkbcard:has(> .tkbface:focus-visible) { box-shadow: 0 0 0 2px var(--amber-dp); }
-.tkbrow:has(> .tkbface:focus-visible) { box-shadow: inset 0 0 0 2px var(--amber-dp); }
+.tkbcard:has(> .tkbface:focus-visible) { box-shadow: 0 0 0 2px var(--focus-warm); }
+.tkbrow:has(> .tkbface:focus-visible) { box-shadow: inset 0 0 0 2px var(--focus-warm); }
 .tkbcard > .tkthread { margin: 0 13px; }
 /* The face stops at the summary; its foot is a row of its own under it, so
    Move on is a press apart from the one that unfolds the card. */

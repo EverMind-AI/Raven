@@ -25,10 +25,11 @@
   --amber:    #b5791c;
   --amber-dp: #f1e3c4;
   /* The warm yellow this palette speaks in: the ring that marks a selected
-     item, and the accent on the data marks. It is a token of its own because
-     --amber is also the error colour and the focus ring, and those two want
-     the deeper, more legible shade. */
+     item, and the accent on the data marks. */
   --warm: #e0a63a;
+  /* A warmer gold for focus rings: higher chroma than --amber, while still
+     holding a 3:1 boundary on both the light and dark grounds. */
+  --focus-warm: #cf7e00;
   --moss:     #3f7d2c;
   --clay:     #b4402f;
   --gold:     #9a6516;
@@ -79,7 +80,7 @@
      goes with the focused edge (the control standard above input[type]). */
   --ctl-h: 32px;
   --ctl-r: 8px;
-  --ctl-focus: 0 0 0 3px color-mix(in srgb, var(--warm) 16%, transparent);
+  --ctl-focus: 0 0 0 3px color-mix(in srgb, var(--focus-warm) 18%, transparent);
   /* The ground a CONVERSATION is read on: the same paper, with a cool cast
      falling from the top right and a warm one rising from the bottom left. It
      is a gradient rather than a flat fill because the column that sits on it is
@@ -753,7 +754,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* One quiet focus ring for the whole page: the warm hairline the rail and
    the changes list already wear. The old 2px text-colour band read as an
    error box everywhere it landed, worst of all around a dag node. */
-:focus-visible { outline: 1px solid var(--warm); outline-offset: 2px; border-radius: 6px; }
+:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; border-radius: 6px; }
 
 /* ── scrollbars ─────────────────────────────────────────────────────────
    Every scroller in the app is scrolled the same way, so it gets the same bar:
@@ -921,7 +922,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   padding: 4px 26px 4px 28px; outline: 0; font-size: 12.5px;
 }
 .find input:hover { border-color: var(--line); }
-.find input:focus { border-color: var(--muted); background: var(--ink); }
+.find input:focus { border-color: var(--focus-warm); background: var(--ink); }
 .find input::placeholder { color: var(--faint); }
 .find .ic { position: absolute; left: 8px; top: 6px; display: grid; color: var(--faint); pointer-events: none; }
 .find .clr { position: absolute; right: 5px; top: 2px; color: var(--faint); padding: 2px 4px; border-radius: 4px; }
@@ -956,7 +957,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* The caret carries the push to the far end of the row, now that the hairline
    which used to do it is gone -- one element fewer than a spacer would be. */
 .list .grp .car { margin-right: auto; }
-.list .grp:focus-visible { outline: 1px solid var(--warm); outline-offset: 2px; }
+.list .grp:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 .list .sess + .sess { margin-top: 2px; }
 /* An empty group's heading folds nothing: no hand and no hover ground, and
    with no caret to push the Manage verb to the far end, the label does it. */
@@ -1242,7 +1243,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
    ground alone is too faint to find, so the edge and a soft lift carry it. */
 .navi[aria-current="true"], .sess[aria-current="true"] {
   background: var(--rail-on); color: var(--rail-ink-on); font-weight: 500;
-  box-shadow: inset 3px 0 0 var(--amber), var(--rail-on-lift);
+  box-shadow: inset 3px 0 0 var(--focus-warm), var(--rail-on-lift);
 }
 .navi[aria-current="true"]:hover, .sess[aria-current="true"]:hover { background: var(--rail-on); }
 /* A module page covers the chat, so the page is where you are; the session
@@ -1424,7 +1425,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   font-family: var(--mono); font-size: 11px; color: var(--faint);
 }
 .chip:hover { color: var(--text); background: var(--surface); }
-.chip[aria-expanded="true"] { border-color: var(--faint); color: var(--text); background: var(--surface); }
+.chip[aria-expanded="true"] { border-color: var(--focus-warm); color: var(--text); background: var(--surface); }
 .led { width: 6px; height: 6px; border-radius: 50%; background: var(--moss); flex: none; }
 .led.warn { background: var(--gold); }
 .led.bad { background: var(--clay); }
@@ -1436,7 +1437,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 .provider-link > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .provider-link::after { content: '↗'; flex: none; color: var(--faint); font-size: .78em; font-weight: 500; }
 .provider-link:hover > span:first-child { text-decoration: underline; text-underline-offset: 3px; }
-.provider-link:focus-visible { outline: 1px solid var(--warm); outline-offset: 3px; border-radius: 2px; }
+.provider-link:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; border-radius: 2px; }
 .model-provider-row { position: relative; }
 .model-provider-row > :not(.model-provider-action) { position: relative; z-index: 1; pointer-events: none; }
 .model-provider-row .provider-link { pointer-events: auto; }
@@ -1453,8 +1454,8 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 .row:hover .model-tag, [aria-selected="true"] ~ .model-tags .model-tag { color: var(--muted); }
 .model-window { flex: none; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px;
   color: var(--faint); font-family: var(--mono); font-size: 10px; line-height: 15px; }
-.model-provider-row:has(> .model-provider-action:focus-visible) { outline: 1px solid var(--warm);
-  outline-offset: 1px; }
+.model-provider-row:has(> .model-provider-action:focus-visible) { outline: 1px solid var(--focus-warm);
+  outline-offset: -1px; }
 /* Only ever drawn for a connected provider -- see `ProviderStatus`, which
    renders nothing for the rest. The `.on` class is kept on the element so the
    selector still says which state it is. */
@@ -1643,7 +1644,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 #permPop .prow .sub { font-size: 11.5px; line-height: 1.45; color: var(--muted); }
 #permPop .prow[aria-checked="true"] .nm { font-weight: 600; }
 #permPop .prow[aria-checked="true"] .chrome-perm-badge {
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warm) 45%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--focus-warm) 45%, transparent);
 }
 #permPop .prow .tick { flex: none; width: 15px; height: 15px; margin-top: 1px; stroke-width: 2; color: var(--gold); }
 #permPop .prow .chrome-tick-slot { flex: none; width: 15px; }
@@ -1699,7 +1700,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 .chrome-wd-typed { appearance: none; border: 0; border-radius: 6px; background: none; padding: 3px 4px;
   outline: none; }
 .chrome-wd-typed:hover { background: var(--surface); }
-.chrome-wd-typed:focus { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
+.chrome-wd-typed:focus { background: var(--surface); box-shadow: inset 0 0 0 1px var(--focus-warm); }
 .chrome-wd-typed::placeholder { color: var(--faint); direction: ltr; }
 .chrome-wd-drives { color: var(--muted); }
 .chrome-wd-list { max-height: 236px; overflow-y: auto; padding: 4px 0; }
@@ -1927,7 +1928,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
    hairline ring, the mouse gets nothing but a colour shift */
 .wrow:focus, .think:focus, .tfh:focus { outline: none; }
 .wrow:focus-visible, .think:focus-visible, .tfh:focus-visible {
-  outline: 1px solid var(--line); outline-offset: 3px;
+  outline: 1px solid var(--focus-warm); outline-offset: -1px;
 }
 
 /* thinking: a shimmering one-liner while streaming, a quiet fold after */
@@ -2207,7 +2208,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   position: absolute; inset: 0; border: 0; background: none; padding: 0;
   cursor: pointer; border-radius: inherit;
 }
-.atile .hit:focus-visible { outline: 1px solid var(--warm); outline-offset: -2px; }
+.atile .hit:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -2px; }
 .atile .hit:disabled { cursor: default; }
 /* The file's mark, or its picture at the mark's height: an image as itself, a
    deck or a pdf by its first page. */
@@ -2265,7 +2266,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   transition: color .12s, background .12s;
 }
 .transcript-act:hover { color: var(--text); background: var(--surface); }
-.transcript-act:focus-visible { outline: 1px solid var(--warm); outline-offset: 1px; }
+.transcript-act:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 .amore {
   display: inline-flex; margin: 8px 0 0; padding: 2px 0; border: 0; background: none;
   font-size: 12px; line-height: 1.5; color: var(--faint); cursor: pointer;
@@ -2884,7 +2885,7 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   background: color-mix(in oklab, var(--amber) 26%, var(--amber-dp));
   border-color: color-mix(in oklab, var(--amber) 55%, transparent);
 }
-.prose code.pth:focus-visible { outline: 1px solid var(--warm); outline-offset: 1px; }
+.prose code.pth:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 /* The deliverable chip: a linked FILE wearing the author's words. It keeps the
    paragraph's own line rhythm -- one compact row, not a card -- because a
    hand-off is still a word in a sentence. Amber stays its accent, in the icon
@@ -2919,7 +2920,7 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
   background: color-mix(in oklab, var(--amber) 14%, transparent);
   border-color: color-mix(in oklab, var(--amber) 48%, transparent);
 }
-.prose .artf:focus-visible { outline: 1px solid var(--warm); outline-offset: 1px; }
+.prose .artf:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 /* Web links are blue -- the one colour every reader already parses as "goes
    somewhere else". Amber stays on workspace paths, which open in-app. */
 .prose a {
@@ -3509,7 +3510,7 @@ textarea:focus, textarea:focus-visible,
 .model-picker-model .model-picker-win {margin-left:auto; color:var(--faint); font-size:11.5px; font-family:var(--sans)}
 .model-picker-model .model-picker-tick + .model-picker-win {margin-left:8px}
 .model-picker-empty {padding:18px 14px; color:var(--faint); font-size:12.5px; text-align:center}
-.model-picker-prov:focus-visible,.model-picker-model:focus-visible {outline:2px solid var(--warm); outline-offset:-2px}
+.model-picker-prov:focus-visible,.model-picker-model:focus-visible {outline:2px solid var(--focus-warm); outline-offset:-2px}
 .model-picker-hr {height:1px; background:var(--line-soft); margin:6px 4px}
 .model-picker-model.model-picker-opt {font-family:var(--sans)}
 .model-picker-model[disabled] {opacity:.4; cursor:not-allowed}
@@ -3849,7 +3850,7 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .chghd { display: flex; align-items: center; gap: 8px; padding: 7px 12px; cursor: pointer;
   min-width: 0; width: 100%; border: 0; background: none; font: inherit; text-align: left; }
 .chghd:hover { background: var(--raised); }
-.chghd:focus-visible { outline: 1px solid var(--warm); outline-offset: -1px; }
+.chghd:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 /* Reserved, not injected on hover: appearing space would nudge the counts
    sideways every time the pointer crossed a row. */
 .chgm { flex: none; width: 20px; height: 20px; margin-left: -2px; border-radius: 5px;
@@ -3930,7 +3931,7 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 }
 .btab:hover { background: var(--raised); color: var(--text); }
 .btab[aria-current="true"] {
-  background: var(--ink); border-color: var(--line-soft); color: var(--text);
+  background: var(--ink); border-color: var(--focus-warm); color: var(--text);
 }
 .btab .fav { width: 13px; height: 13px; flex: none; border-radius: 3px; }
 .btab .fav.ltr {
@@ -3971,8 +3972,7 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
   transition: border-color .13s ease, box-shadow .13s ease, background .13s ease;
 }
 .bbar .url:focus {
-  border-color: var(--warm); background: var(--ink);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--warm) 13%, transparent);
+  border-color: var(--focus-warm); background: var(--ink);
 }
 /* loading progress: an indeterminate amber sweep pinned under the toolbar */
 .bprog { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; z-index: 2; }
@@ -4382,8 +4382,7 @@ details[open] summary { margin-bottom: 8px; }
   transition: border-color .14s ease, box-shadow .14s ease, background .14s ease;
 }
 .cfind input:focus {
-  border-color: var(--warm); background: var(--ink);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--warm) 14%, transparent);
+  border-color: var(--focus-warm); background: var(--ink);
 }
 .cfind .ic { position: absolute; left: 10px; top: 10px; color: var(--faint); pointer-events: none; }
 .pills { display: flex; gap: 5px; }
@@ -4407,7 +4406,7 @@ details[open] summary { margin-bottom: 8px; }
   transition: transform .28s cubic-bezier(.22, .61, .36, 1), box-shadow .28s cubic-bezier(.22, .61, .36, 1);
 }
 .hubcard:hover { transform: translateY(-1px); box-shadow: var(--elev-up); }
-.hubcard:focus-visible { outline: 2px solid var(--warm); outline-offset: 2px; }
+.hubcard:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 @media (prefers-reduced-motion: reduce) {
   .hubcard { transition: none; }
   .hubcard:hover { transform: none; }
@@ -4507,9 +4506,9 @@ details[open] summary { margin-bottom: 8px; }
 .hub-head-tab:hover { color: var(--text); }
 .hub-head-tab[aria-selected="true"] { color: var(--text); cursor: default; }
 .hub-head-tab[aria-selected="true"]::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--text);
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--focus-warm);
 }
-.hub-head-tab:focus-visible { outline: 2px solid var(--warm); outline-offset: 3px; border-radius: 4px; }
+.hub-head-tab:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; border-radius: 4px; }
 .hub-head-sub { margin: -4px 0 16px; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
 .pmchips { display: flex; gap: 7px; flex-wrap: wrap; margin: 14px 0 18px; }
 .pmcard { cursor: pointer; }
@@ -4575,8 +4574,8 @@ details[open] summary { margin-bottom: 8px; }
 .pstep.done { color: var(--muted); }
 .pstep.done .ic { color: var(--moss); border-color: color-mix(in oklab, var(--moss) 45%, transparent); }
 .pstep.cur { color: var(--text); }
-.pstep.cur .ic { border-color: var(--gold); }
-.pstep.cur .ic::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--gold);
+.pstep.cur .ic { border-color: var(--focus-warm); }
+.pstep.cur .ic::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--focus-warm);
   animation: pmbr 1.2s ease-in-out infinite; }
 .pstep.fail { color: var(--clay); }
 .pstep.fail .ic { color: var(--clay); border-color: color-mix(in oklab, var(--clay) 45%, transparent); }
@@ -4650,7 +4649,7 @@ details[open] summary { margin-bottom: 8px; }
   width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
   padding: 7px 10px; color: var(--text); font: 12.5px var(--mono); outline: none;
 }
-.pminp:focus { border-color: var(--warm); }
+.pminp:focus { border-color: var(--focus-warm); }
 .pmrow { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 .pmwarn { border-left: 2px solid var(--amber); background: var(--surface);
   border-radius: 0 10px 10px 0; padding: 12px 14px; margin-top: 12px; }
@@ -4686,7 +4685,7 @@ details[open] summary { margin-bottom: 8px; }
 }
 .chrow + .chrow { border-top: 1px solid var(--line); }
 .chrow:hover { background: var(--raised); }
-.chrow:focus-visible { outline: 1px solid var(--warm); outline-offset: -1px; }
+.chrow:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
 .chrow > .bd { flex: 1; min-width: 0; }
 .chrow .nm { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .chrow .nm .tt { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4731,8 +4730,8 @@ details[open] summary { margin-bottom: 8px; }
 }
 .surow + .surow { border-top: 1px solid var(--line); }
 .surow:hover { background: var(--raised); }
-.surow:focus-visible { outline: 1px solid var(--warm); outline-offset: -1px; }
-.surow[aria-current="true"] { background: var(--raised); box-shadow: inset 2px 0 0 var(--warm); }
+.surow:focus-visible { outline: 1px solid var(--focus-warm); outline-offset: -1px; }
+.surow[aria-current="true"] { background: var(--raised); box-shadow: inset 2px 0 0 var(--focus-warm); }
 /* A row that cannot run wears the mark on its edge, not as a red wash: the
    state line already says what is wrong, in words. */
 .surow.bad { box-shadow: inset 2px 0 0 var(--clay); }
@@ -4778,7 +4777,7 @@ details[open] summary { margin-bottom: 8px; }
 .tabbar button { appearance: none; background: none; border: 0; border-bottom: 2px solid transparent;
   margin-bottom: -1px; padding: 8px 11px; font: inherit; font-size: 13px; color: var(--muted); cursor: pointer; }
 .tabbar button:hover { color: var(--text); }
-.tabbar button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--warm); font-weight: 600; }
+.tabbar button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--focus-warm); font-weight: 600; }
 .tabbar button .n { margin-left: 7px; font-family: var(--mono); font-size: 10.5px; color: var(--faint);
   font-variant-numeric: tabular-nums; }
 .seg.cronfilter { margin: 0 0 14px; }
@@ -4805,7 +4804,7 @@ details[open] summary { margin-bottom: 8px; }
   width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
   padding: 7px 10px; font: inherit; font-size: 12.5px; color: var(--text); outline: 0;
 }
-.sufield > input:focus, .sufield > textarea:focus { border-color: var(--warm); background: var(--ink); }
+.sufield > input:focus, .sufield > textarea:focus { border-color: var(--focus-warm); background: var(--ink); }
 .sufield > textarea { resize: vertical; min-height: 62px; }
 /* The only thing that may sit under a field, which is what makes it read. */
 .sufield > .e { font-size: 11.5px; color: var(--gold); margin-top: 4px; }
@@ -4914,7 +4913,7 @@ details[open] summary { margin-bottom: 8px; }
   background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
   padding: 7px 10px; outline: 0; font-family: var(--mono); font-size: 12.5px; flex: 1; min-width: 150px;
 }
-.adv input:focus { border-color: var(--muted); }
+.adv input:focus { border-color: var(--focus-warm); }
 
 /* The shape of a card that has not arrived yet: the card's own anatomy drawn
    empty, at a settled height. The wait used to be one line of grey text, which
@@ -5143,7 +5142,7 @@ details[open] summary { margin-bottom: 8px; }
    wash with the accent down its left side. */
 .snav button.sitem[aria-current="true"] {
   background: var(--set-paper-2); color: var(--set-ink); font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--set-rule), inset 3px 0 0 var(--set-accent);
+  box-shadow: inset 0 0 0 1px var(--set-rule), inset 3px 0 0 var(--focus-warm);
 }
 .snav button.sitem svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor;
   stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; color: var(--set-faint); }
@@ -5206,7 +5205,7 @@ details[open] summary { margin-bottom: 8px; }
   border: 1px solid var(--line); border-radius: var(--ctl-r); background: var(--paper);
   padding: 0 11px; height: var(--ctl-h); box-sizing: border-box;
 }
-.two-pane-search:focus-within { border-color: var(--warm); box-shadow: var(--ctl-focus); }
+.two-pane-search:focus-within { border-color: var(--focus-warm); }
 .two-pane-search svg { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--faint); stroke-width: 1.7; stroke-linecap: round; }
 .two-pane-search input { flex: 1; min-width: 0; font: inherit; font-size: 13px; border: 0; background: none; color: var(--text); outline: none; }
 .two-pane-add {
@@ -5280,7 +5279,7 @@ details[open] summary { margin-bottom: 8px; }
   flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px;
   font: inherit; text-align: left; padding: 8px 9px; border-radius: 8px; color: var(--text);
 }
-.two-pane-hit:focus-visible { outline: 2px solid var(--warm); outline-offset: -2px; }
+.two-pane-hit:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
 .two-pane-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .two-pane-txt .nm { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .two-pane-row[aria-current="true"] .two-pane-txt .nm { font-weight: 500; }
@@ -5394,7 +5393,7 @@ details[open] summary { margin-bottom: 8px; }
   transition: border-color .12s, background .12s;
 }
 .spick .pk:hover { background: var(--surface); }
-.spick .pk[aria-pressed="true"] { border-color: var(--warm); background: var(--amber-dp); }
+.spick .pk[aria-pressed="true"] { border-color: var(--focus-warm); background: var(--amber-dp); }
 .spick .pk .n { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .spick .pk .n .tick { width: 13px; height: 13px; margin-left: auto; color: var(--warm); flex: none;
   fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
@@ -5570,7 +5569,7 @@ input[type="text"], input[type="password"], select {
   height: var(--ctl-h); box-sizing: border-box;
 }
 input[type="text"]:focus, input[type="password"]:focus, select:focus {
-  border-color: var(--warm); box-shadow: var(--ctl-focus);
+  border-color: var(--focus-warm);
 }
 /* The dropdown, page vocabulary rather than any one section's: the native
    arrow is replaced by one caret so a select reads as the same control as the
@@ -5583,11 +5582,50 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
   appearance: none; -webkit-appearance: none; cursor: pointer; min-width: 140px;
   height: var(--ctl-h); box-sizing: border-box;
 }
-.sel:focus { outline: none; border-color: var(--warm); box-shadow: var(--ctl-focus); }
+.sel:focus { outline: none; border-color: var(--focus-warm); }
 .selw::after {
   content: "\2304"; position: absolute; right: 9px; top: 50%; transform: translateY(-60%);
   color: var(--faint); font-size: 11px; pointer-events: none;
 }
+/* A dropdown the page draws itself, for the controls whose native popup was
+   the wrong shape: the browser's own is the OS's to draw, and it opens as a
+   grey list of blue-highlighted rows that knows nothing of this page's type,
+   radius or palette. The button is the control the native select was styled
+   to look like -- the same height, radius and ink as the boxes beside it --
+   and the list it opens is this page's own. `select*` is the component's
+   namespace (components/Select.tsx). */
+.select {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-width: 140px; height: var(--ctl-h); box-sizing: border-box;
+  padding: 0 10px; border: 1px solid var(--line); border-radius: var(--ctl-r);
+  background: var(--paper); color: var(--text);
+  font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.select:hover { background: var(--surface); }
+.select:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; border-color: transparent; }
+.select-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-ch { flex: none; color: var(--faint); font-size: 11px; }
+.select-list {
+  position: fixed; z-index: calc(var(--z-onboarding) + 1);
+  box-sizing: border-box;
+  overflow-y: auto; padding: 4px; border-radius: 10px;
+  background: var(--paper); border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 10px 24px -12px rgba(0,0,0,.2), 0 24px 56px -22px rgba(0,0,0,.3);
+}
+.select-opt {
+  display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0;
+  padding: 6px 9px; border: 0; border-radius: 7px; background: none;
+  color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.select-opt:hover { background: var(--surface); }
+.select-opt:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
+.select-opt[data-active="true"] {
+  background: color-mix(in srgb, var(--focus-warm) 8%, var(--paper));
+  outline: 2px solid var(--focus-warm); outline-offset: -2px;
+}
+.select-opt[aria-selected="true"] { background: var(--raised); font-weight: 600; }
+.select-opt-tick { flex: none; display: inline-flex; width: 13px; }
+.select-opt-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The small text vocabulary a settings page reads with, one rule each rather
    than a copy per section: the mono caption over a block of fields, the grey
@@ -5610,7 +5648,7 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
   font-size: 13px; color: var(--link); text-decoration: none; border-radius: 5px;
 }
 .exlink:hover { text-decoration: underline; }
-.exlink:focus-visible { outline: 2px solid var(--warm); outline-offset: 3px; }
+.exlink:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .exlink svg {
   width: 13px; height: 13px; fill: none; stroke: currentColor;
   stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
@@ -5621,7 +5659,7 @@ input[type="text"]:focus, input[type="password"]:focus, select:focus {
   cursor: pointer; border-radius: 6px;
 }
 .foldcap:hover { color: var(--text); }
-.foldcap:focus-visible { outline: 2px solid var(--warm); outline-offset: 3px; }
+.foldcap:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .foldcap svg {
   width: 11px; height: 11px; fill: none; stroke: currentColor;
   stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s ease;
@@ -5721,7 +5759,7 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   border: 1px solid var(--line); border-radius: var(--ctl-r);
   background: var(--paper); color: var(--text); padding: 0 11px; font: inherit; font-size: 13px;
 }
-.memconnect-in:focus { border-color: var(--warm); box-shadow: var(--ctl-focus); outline: none; }
+.memconnect-in:focus { border-color: var(--focus-warm); outline: none; }
 .memconnect-link { margin-top: 12px; }
 .memconnect-link a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
 /* The Save button while the key is being checked. */
@@ -6007,7 +6045,7 @@ button.mtog:hover:not([disabled]) { border-color: var(--faint); color: var(--tex
    would be a state the form let a person build and the icon row then drew. */
 button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .mdrawer .grp[data-off] .gt { opacity: .5; }
-.mtog[aria-pressed="true"] { border-color: var(--warm); color: var(--text);
+.mtog[aria-pressed="true"] { border-color: var(--focus-warm); color: var(--text);
   background: color-mix(in oklab, var(--warm) 12%, transparent); }
 .mdrawer footer { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
   padding: 12px 16px; border-top: 1px solid var(--line-soft); }
@@ -6037,7 +6075,7 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   color: var(--muted); cursor: pointer;
 }
 .mkind:hover { background: color-mix(in oklab, var(--text) 6%, transparent); }
-.mkind[aria-pressed="true"] { border-color: var(--line); background: var(--surface); color: var(--text); }
+.mkind[aria-pressed="true"] { border-color: var(--focus-warm); background: var(--surface); color: var(--text); }
 .mkind .model-tag { width: 13px; height: 13px; color: inherit; }
 .mkind i { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--faint); }
 /* A row already in the list reads as done rather than as offered: the button
@@ -6098,7 +6136,7 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
   padding: 7px 10px; font-size: 12.5px; min-height: 58px;
 }
-.agf textarea:focus { border-color: var(--muted); }
+.agf textarea:focus { border-color: var(--focus-warm); }
 .agf .hint { font-size: 11px; line-height: 1.5; color: var(--faint); }
 /* A card being configured takes the whole row: a credential form crammed into
    one grid cell wraps its own labels into confetti. */
@@ -6264,8 +6302,11 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   width: auto; flex: none; gap: 6px; height: 30px; padding: 0 12px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--ink); font-size: 13px;
 }
-.csheet.perm .cp-acts .opt:hover, .csheet.perm .cp-acts .opt:focus-visible {
+.csheet.perm .cp-acts .opt:hover {
   border-color: var(--muted); background: var(--surface);
+}
+.csheet.perm .cp-acts .opt:focus-visible {
+  border-color: var(--focus-warm); background: var(--surface);
 }
 .csheet.perm .cp-acts .opt:first-child { margin-right: auto; }
 .csheet.perm .cp-acts .opt:last-child { background: var(--black); border-color: var(--black); color: var(--ink); }
@@ -7528,7 +7569,7 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   background: var(--surface); border: 1px solid var(--line); border-radius: 9px;
   padding: 10px 12px; color: var(--text); font: 13px var(--sans); outline: none;
 }
-.kbdlg .kbname:focus { border-color: var(--warm); }
+.kbdlg .kbname:focus { border-color: var(--focus-warm); }
 .kbdlg select.mini { width: 100%; text-align: left; }
 /* A note is written, not filled in: the dialog that holds one is sized for
    paragraphs rather than for a name and a picker. */
@@ -7538,7 +7579,7 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   padding: 10px 12px; color: var(--text); font: 13px/1.55 var(--mono); outline: none;
   min-height: 260px; resize: vertical;
 }
-.kbdlg .kbnote:focus { border-color: var(--warm); }
+.kbdlg .kbnote:focus { border-color: var(--focus-warm); }
 .kbdlg .kbnote:disabled { color: var(--faint); }
 
 /* The drop target covers the panel it belongs to rather than a strip of it: a
@@ -7599,7 +7640,8 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--line);
   color: var(--faint); font: 600 9.5px/12px var(--serif); text-align: center; cursor: help;
 }
-.kbhelp:hover, .kbhelp:focus { color: var(--text); border-color: var(--muted); outline: none; }
+.kbhelp:hover { color: var(--text); border-color: var(--muted); outline: none; }
+.kbhelp:focus { color: var(--text); border-color: var(--focus-warm); outline: none; }
 /* What the model is, not a way to change it: the store is sized to its width
    when the base is made. */
 .kbfixed { font-family: var(--mono); font-size: 11.5px; color: var(--muted);
@@ -7798,7 +7840,7 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   transition: transform .26s cubic-bezier(.22, .61, .36, 1), box-shadow .26s cubic-bezier(.22, .61, .36, 1);
 }
 .pbcard:hover { transform: translateY(-1px); box-shadow: var(--elev-up); }
-.pbcard:focus-visible { outline: 2px solid var(--warm); outline-offset: 2px; }
+.pbcard:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 @media (prefers-reduced-motion: reduce) {
   .pbcard { transition: none; }
   .pbcard:hover { transform: none; }
@@ -7876,9 +7918,9 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   font-family: inherit; font-size: var(--step-0); color: var(--muted);
   border-bottom: 2px solid transparent; margin-bottom: -1px;
 }
-.pbtab[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--text); }
+.pbtab[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--focus-warm); }
 .pbtab:hover { color: var(--text); }
-.pbtab:focus-visible { outline: 2px solid var(--warm); outline-offset: 2px; }
+.pbtab:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -1px; }
 .pbsec { margin-bottom: 30px; }
 .pbsec > h2 { margin: 0 0 12px; font-size: var(--step-0); font-weight: 600; }
 .pbsec .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -7910,7 +7952,7 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
     var(--ink);
 }
 .gstage:active { cursor: grabbing; }
-.gstage:focus-visible { outline: 1.5px solid var(--warm); outline-offset: 2px; }
+.gstage:focus-visible { outline: 1.5px solid var(--focus-warm); outline-offset: -1px; }
 .gview { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .gzoom {
   position: absolute; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 1px;
@@ -7950,7 +7992,8 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
 }
 .pbnode:hover { border-color: var(--faint); transform: translateY(-1px); }
 .pbnode[data-picked] {
-  border-color: var(--text); box-shadow: 0 0 0 1.5px var(--text), var(--elev-up); transform: translateY(-1px);
+  outline: 2px solid var(--focus-warm); outline-offset: -2px;
+  box-shadow: var(--elev-up); transform: translateY(-1px);
 }
 .pbnode[data-picked] .l1 { font-weight: 700; }
 @media (prefers-reduced-motion: reduce) {
@@ -8270,7 +8313,7 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
   line-height: 1.6; background: var(--surface); border: 1px solid transparent; border-radius: 8px;
   padding: 4px 10px; cursor: pointer; }
 .wchip:hover { background: var(--raised); }
-.wchip:focus-visible { outline: 1.5px solid var(--warm); outline-offset: 1px; }
+.wchip:focus-visible { outline: 1.5px solid var(--focus-warm); outline-offset: -1px; }
 /* Every output chip leads with a small faint glyph, the way the prototype's
    `.wchip svg` does -- a written file's document icon, a change's diff icon. */
 .wchip svg { flex: none; width: 13px; height: 13px; color: var(--faint); }

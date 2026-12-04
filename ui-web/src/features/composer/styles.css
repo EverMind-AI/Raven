@@ -40,7 +40,8 @@
   border: 1px solid var(--line-soft); background: var(--surface); transition: border-color .12s;
 }
 .cp-tpl-card .cp-tpl-cover.cp-tpl-empty { display: grid; place-items: center; color: var(--faint); font-size: 11px; padding: 6px; text-align: center; }
-.cp-tpl-card:hover .cp-tpl-cover, .cp-tpl-card:focus-visible .cp-tpl-cover { border-color: var(--text); }
+.cp-tpl-card:hover .cp-tpl-cover { border-color: var(--text); }
+.cp-tpl-card:focus-visible .cp-tpl-cover { border-color: var(--focus-warm); }
 /* Spanning both of the body's rows: alone in the body, the pages would sit in
    the `auto` row meant for the hint, and a percentage height of an auto row
    is nothing -- which left the strip at the size of its placeholder text. */
@@ -76,7 +77,7 @@
   height: 100%; max-width: 100%; justify-self: center;
 }
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-strip::-webkit-scrollbar { display: none; }
-.cp-tpl-sheet .cp-tpl-pages .cp-tpl-strip:focus-visible { border-color: var(--text); }
+.cp-tpl-sheet .cp-tpl-pages .cp-tpl-strip:focus-visible { border-color: var(--focus-warm); }
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-strip > img { flex: none; width: 100%; height: 100%; object-fit: contain; scroll-snap-align: start; user-select: none; }
 .cp-tpl-sheet .cp-tpl-pages .cp-tpl-strip > .cp-tpl-cover.cp-tpl-empty { position: static; width: 100%; height: 100%; border: 0; }
 /* The wait for a template's pages, in the shape of the page that is coming.
@@ -152,11 +153,11 @@
 }
 .cp-ask .cp-step.cp-done { color: var(--muted); }
 .cp-ask .cp-step.cp-skip { text-decoration: line-through; }
-.cp-ask .cp-step.cp-on { color: var(--text); border-color: var(--text); }
+.cp-ask .cp-step.cp-on { color: var(--text); border-color: var(--focus-warm); }
 .cp-ask .cp-step:disabled { cursor: default; opacity: .6; }
 /* A pick the reader can still take back: nothing is reported until the last
    step, so a chosen row has to read as held rather than as spent. */
-.cp-ask .opt.cp-on { background: var(--raised); box-shadow: inset 0 0 0 1px var(--text); }
+.cp-ask .opt.cp-on { background: var(--raised); box-shadow: inset 0 0 0 1px var(--focus-warm); }
 .cp-ask .opt.cp-on .n { background: var(--text); color: var(--ink); }
 /* On a multi-select row the box is the mark, so the row itself only warms:
    half a dozen ringed rows at once would read as a wall. */
@@ -165,7 +166,7 @@
   margin-left: auto; width: 14px; height: 14px; border-radius: 4px;
   border: 1px solid var(--faint); flex: none;
 }
-.cp-ask .opt.cp-on .cp-box { background: var(--text); border-color: var(--text); }
+.cp-ask .opt.cp-on .cp-box { background: var(--focus-warm); border-color: var(--focus-warm); }
 .cp-ask .cp-rec { margin-left: auto; font-size: 10.5px; color: var(--faint); }
 .cp-ask .opt .cp-rec + .cp-box { margin-left: 8px; }
 .cp-ask .cp-hint { font-size: 11.5px; color: var(--faint); margin-top: 2px; }

@@ -457,6 +457,8 @@ describe('WebStepBody', () => {
     expect(document.querySelectorAll('.settings-card')).toHaveLength(2)
     expect(screen.getByText('gui.settings.setup.web_search')).toBeTruthy()
     expect(screen.getByText('gui.settings.setup.web_fetch')).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: 'gui.settings.tools.search_vendor, Serper' })).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: 'gui.settings.tools.fetch_vendor, Jina Reader' })).toBeTruthy()
     // The fixture's default search vendor (serper) carries no key yet; its
     // default fetch vendor (jina) needs none, so that card reads ready.
     expect(screen.getByText('gui.settings.setup.unset')).toBeTruthy()

@@ -210,6 +210,7 @@ describe('SkillsToolsApp', () => {
     await act(async () => { fireEvent.click(featuredCard) })
     expect(detail.get().owner).toBe('skillsTools')
     expect(document.querySelector('#dBody .skillsTools-sheet')).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: 'gui.skillsTools.tools.search_vendor, Serper' })).toBeTruthy()
 
     const input = document.querySelector<HTMLInputElement>('#dBody .keyfield input')!
     fireEvent.change(input, { target: { value: 'sk-test-key' } })
