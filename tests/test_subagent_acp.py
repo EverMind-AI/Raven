@@ -10175,8 +10175,9 @@ async def test_a_session_open_timeout_with_no_turn_in_flight_drops_the_connectio
     dropped: list[tuple[str, Any]] = []
 
     class _Pool:
-        async def drop(self, name: str, *, client: Any) -> None:
+        async def drop_if_idle(self, name: str, client: Any) -> bool:
             dropped.append((name, client))
+            return True
 
     # Handed in rather than patched over the module: the backend takes the pool
     # it serves turns from, so the drop is asserted on the one this backend was
@@ -10201,6 +10202,55 @@ async def test_a_session_open_timeout_with_no_turn_in_flight_drops_the_connectio
     with pytest.raises(AcpTimeoutError, match="fresh agent process"):
         await backend._open_session(client, cwd=str(tmp_path), skey="s", handle="w", budget=5, mcp_servers=[])
     assert dropped == [("a", client)], "the silent connection must not stay in the pool for the retry to hit"
+
+
+async def test_a_turn_that_starts_during_timeout_recovery_keeps_its_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.acp_client.protocol import AcpBusyError, AcpTimeoutError
+
+    cfg = stub_config("a")
+    backend = AcpAgentBackend(
+        name=cfg.name, command=cfg.command, registry=InstanceRegistry(path=tmp_path / "instances.json")
+    )
+    pool = backend.pool
+    connection = await pool.acquire(name=cfg.name, command=cfg.command, env=dict(cfg.env), cwd=str(tmp_path))
+    expired = asyncio.Event()
+
+    async def timeout(method: str, params: dict, *, timeout: float) -> None:
+        expired.set()
+        raise AcpTimeoutError("no reply")
+
+    monkeypatch.setattr(connection.client, "request", timeout)
+    session = connection.session_lock("still-working")
+    task = None
+    try:
+        async with pool._lock_for(cfg.name):
+            task = asyncio.create_task(
+                backend._open_session(
+                    connection.client,
+                    cwd=str(tmp_path),
+                    skey="s",
+                    handle="w",
+                    budget=5,
+                    mcp_servers=[],
+                    in_flight=connection.holds_a_session,
+                )
+            )
+            await asyncio.wait_for(expired.wait(), timeout=5)
+            await session.acquire()
+
+        with pytest.raises(AcpBusyError, match="turn still pending"):
+            await asyncio.wait_for(task, timeout=5)
+        assert pool.connections(cfg.name) == [connection]
+        assert connection.alive
+    finally:
+        if session.locked():
+            session.release()
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_a_session_open_timeout_keeps_the_other_binding_running(tmp_path: Path) -> None:

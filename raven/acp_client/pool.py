@@ -871,15 +871,31 @@ class AcpConnectionPool:
             self._watch_idle()
             return connection, True
 
-    async def drop(self, name: str, *, client: AcpClient | None = None) -> None:
-        """Close an agent's connections, or only the slot still holding the given client."""
+    async def drop_if_idle(self, name: str, client: AcpClient) -> bool:
+        """Retire this client if it still holds its slot and has no turn underway."""
         async with self._lock_for(name):
             with self._registry_lock:
                 held = self._connections.get(name, {})
-                slots = [slot for slot, connection in held.items() if client is None or connection.client is client]
-                connections = [held.pop(slot) for slot in slots]
+                selected = next(((slot, item) for slot, item in held.items() if item.client is client), None)
+                if selected is None:
+                    return True
+                slot, connection = selected
+                if client.prompting or connection.holds_a_session():
+                    return False
+                del held[slot]
                 if not held:
-                    self._connections.pop(name, None)
+                    del self._connections[name]
+        try:
+            await self._end(connection)
+        except Exception as exc:
+            logger.warning("acp agent {!r}: a close in a drop did not finish: {}", name, exc)
+        return True
+
+    async def drop(self, name: str) -> None:
+        """Close and forget one agent's connections, if any."""
+        async with self._lock_for(name):
+            with self._registry_lock:
+                connections = list((self._connections.pop(name, None) or {}).values())
         if not connections:
             return
         # Started together, not one after another: a close handed to another
