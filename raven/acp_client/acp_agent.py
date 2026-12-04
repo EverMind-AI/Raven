@@ -116,6 +116,15 @@ if TYPE_CHECKING:
 _BREAKING_UPDATES = ("tool_call", "tool_call_update")
 _MESSAGE_BREAK = "\n\n"
 
+# How long a control request may wait for a turn already running on its
+# connection before it declares the agent busy. Separate from the entry's
+# `readyTimeoutMs` because the two measure different things: that budget bounds
+# the agent's answer, and the queue in front of it is somebody else's turn
+# -- a worker whose turns legitimately run for minutes would otherwise fail
+# every open behind it as if its transport had gone. The ceiling exists so a
+# turn that never ends still fails the caller instead of holding it forever.
+_QUEUE_TIMEOUT_S = 600.0
+
 
 def _uploads_root() -> Path | None:
     """The host's agent home, where the page deposits uploads; None when no config loads."""
@@ -2732,6 +2741,7 @@ class AcpAgentBackend:
                         if tracker is not None:
                             tracker.prompt_sent(request_id)
 
+                    self._note_prompt_queue(client)
                     deadline_s = _prompt_deadline(self.timeout)
                     prompt_sent_at = time.monotonic()
                     settle_notice: str | None = None
@@ -3348,6 +3358,15 @@ class AcpAgentBackend:
         # one first for the same reason it was budgeted first here.
         return await clamp_output(text, self.max_output_chars, agent=self.name, reserved=notice, sink=sink)
 
+    def _note_prompt_queue(self, client: Any) -> None:
+        """Say when a prompt waits for a turn already running on this connection.
+
+        One turn at a time is what the agent does, so the wait is correct; said
+        out loud it reads as queueing rather than a hang.
+        """
+        if getattr(client, "prompting", False):
+            logger.info("acp agent {!r}: turn queued behind a turn already running", self.name)
+
     async def _open_session(
         self,
         client: Any,
@@ -3372,16 +3391,48 @@ class AcpAgentBackend:
             # timing out behind one long-running turn were judged transport
             # failures, and the re-dispatch loop ran seven adjudication rounds
             # against an agent working correctly the whole time.
+            #
+            # The turn already running is not this request's latency. The agent
+            # reads one frame at a time, so an open sent mid-turn is answered
+            # only after it, and charging that wait to `budget` made a turn
+            # longer than `readyTimeoutMs` fail every open behind it while the
+            # agent worked the whole time (measured 2026-12-04: four concurrent
+            # spawns, the three opens behind a 133s turn each died at exactly
+            # 120.0s). So the request goes out at once with no deadline while a
+            # turn is in flight, and `budget` starts counting when that turn
+            # ends -- an agent that can answer mid-turn is not made to wait for
+            # a budget it never owed.
+            sent = asyncio.ensure_future(client.request(method, params, timeout=None))
+            waiting: asyncio.Future[Any] | None = None
+            queued = 0.0
             try:
-                return await client.request(method, params, timeout=budget)
+                if getattr(client, "prompting", False):
+                    queued_at = time.monotonic()
+                    waiting = asyncio.ensure_future(client.wait_for_prompt_end(_QUEUE_TIMEOUT_S))
+                    done, _ = await asyncio.wait({sent, waiting}, return_when=asyncio.FIRST_COMPLETED)
+                    queued = time.monotonic() - queued_at
+                    logger.info(
+                        "acp agent {!r}: {} queued {:.1f}s behind a turn already running",
+                        self.name,
+                        method,
+                        queued,
+                    )
+                    if sent in done:
+                        return sent.result()
+                try:
+                    return await asyncio.wait_for(sent, timeout=budget)
+                except asyncio.TimeoutError:
+                    raise AcpTimeoutError(
+                        f"acp agent {self.name!r}: {method} timed out after {budget}s", method=method
+                    ) from None
             except AcpTimeoutError:
                 if getattr(client, "prompting", False) or (in_flight is not None and in_flight()):
                     raise AcpBusyError(
-                        f"acp agent {self.name!r}: {method} waited {budget:.0f}s behind a turn "
-                        f"already running on this agent's one connection. The agent is busy, not "
-                        f"broken: nothing failed and the transport needs no fixing. Wait for the "
-                        f"running turn to end and submit this work again -- re-dispatching now "
-                        f"only queues another wait behind the same turn."
+                        f"acp agent {self.name!r}: {method} queued {queued:.0f}s behind a turn still "
+                        f"running on this agent's one connection. The agent is busy, not broken: "
+                        f"nothing failed and the transport needs no fixing. Wait for the running turn "
+                        f"to end and submit this work again -- re-dispatching now only queues another "
+                        f"wait behind the same turn."
                     ) from None
                 # Idle the whole budget and silent: nobody is home on this
                 # connection, and a retry against it would wait out the same
@@ -3396,6 +3447,10 @@ class AcpAgentBackend:
                     f"dropped, so a retry launches a fresh agent process instead of waiting out "
                     f"the same silence again."
                 ) from None
+            finally:
+                for pending in (sent, waiting):
+                    if pending is not None and not pending.done():
+                        pending.cancel()
 
         lost: str | None = None
         if self.is_stateful:

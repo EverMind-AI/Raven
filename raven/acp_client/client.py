@@ -493,6 +493,11 @@ class AcpClient:
         # turn, and a session open that times out behind it needs to say
         # "busy", not "broken" (see AcpBusyError).
         self._request_methods: dict[int, str] = {}
+        # Woken when this connection's last unanswered `session/prompt`
+        # settles, so a control request can wait the turn out instead of
+        # spending its own budget on a queue it does not own
+        # (`wait_for_prompt_end`).
+        self._prompt_waiters: list[asyncio.Future[None]] = []
         # Agent-initiated requests raven had no answer for. Kept because the
         # refusal is invisible from the caller's side: the agent asks, gets
         # "method not found", and whatever it does next usually arrives as a
@@ -959,6 +964,8 @@ class AcpClient:
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)
             self._request_answered.pop(request_id, None)
+            if method == "session/prompt":
+                self._release_prompt_waiters()
 
     @property
     def endpoint(self) -> Endpoint:
@@ -1004,6 +1011,8 @@ class AcpClient:
             self._pending.pop(request_id, None)
             self._request_sessions.pop(request_id, None)
             self._request_methods.pop(request_id, None)
+            if method == "session/prompt":
+                self._release_prompt_waiters()
 
     @property
     def prompting(self) -> bool:
@@ -1014,6 +1023,42 @@ class AcpClient:
         the condition under which another session's open can only queue.
         """
         return any(method == "session/prompt" for method in self._request_methods.values())
+
+    def _release_prompt_waiters(self) -> None:
+        waiters, self._prompt_waiters = self._prompt_waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
+
+    async def wait_for_prompt_end(self, timeout: float | None = None) -> bool:
+        """Wait until this connection's last unanswered ``session/prompt`` settles.
+
+        The agent reads one frame at a time, so a request sent while a turn runs
+        is answered only after it. That queue belongs to the turn, not to the
+        waiting request, and a caller that budgets its *answer* waits here
+        first rather than spending the budget on somebody else's turn.
+
+        Returns True when no turn is in flight, False when ``timeout`` expires
+        first or the connection ended while waiting.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while self.prompting:
+            if not self.alive:
+                return False
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return False
+            waiter = loop.create_future()
+            self._prompt_waiters.append(waiter)
+            try:
+                await asyncio.wait_for(waiter, timeout=remaining)
+            except asyncio.TimeoutError:
+                return False
+            finally:
+                if waiter in self._prompt_waiters:
+                    self._prompt_waiters.remove(waiter)
+        return True
 
     @property
     def busy(self) -> bool:
@@ -1388,6 +1433,7 @@ class AcpClient:
             if not future.done():
                 future.set_exception(exc)
         self._pending.clear()
+        self._release_prompt_waiters()
 
 
 __all__ = [

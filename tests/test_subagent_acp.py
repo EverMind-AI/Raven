@@ -10157,6 +10157,9 @@ async def test_a_session_open_behind_a_running_turn_says_busy_not_broken(tmp_pat
     class _BusyClient:
         prompting = True
 
+        async def wait_for_prompt_end(self, timeout: float | None = None) -> bool:
+            return False
+
         async def request(self, method: str, params: dict[str, Any], *, timeout: float):
             raise AcpTimeoutError(f"acp agent 'a': {method} timed out after {timeout}s")
 
@@ -10164,7 +10167,45 @@ async def test_a_session_open_behind_a_running_turn_says_busy_not_broken(tmp_pat
         await backend._open_session(_BusyClient(), cwd=str(tmp_path), skey="s", handle="w", budget=5, mcp_servers=[])
     message = str(exc.value)
     assert "busy, not" in message and "broken" in message
+    assert "queued" in message
     assert "Wait for the" in message and "re-dispatching" in message.lower() or "re-dispatching" in message
+
+
+@pytest.mark.production_timing("waits out a real 3.5s stub turn before opening the second session")
+async def test_a_session_open_waits_out_a_running_turn_instead_of_its_own_budget(tmp_path: Path) -> None:
+    """Queue time is not response time.
+
+    The agent reads one frame at a time, so a ``session/new`` sent while another
+    session's turn runs is answered only after that turn. Charged to the ready
+    budget, a turn longer than that budget failed every open behind it while the
+    agent worked correctly the whole time -- measured 2026-12-04: four
+    concurrent spawns on one agent, the three opens behind a 133s turn each died
+    at exactly 120.0s. Waiting the turn out first leaves the budget for the
+    answer, which is what it was documented to bound.
+    """
+    cfg = ThirdPartyAcpSubagentConfig(
+        name="a",
+        command=f"{command_quote(sys.executable)} {command_quote(str(_STUB))}",
+        env={"ACP_STUB_MODE": "ok", "ACP_STUB_PROMPT_DELAY_S": "3.5"},
+        ready_timeout_ms=2000,
+    )
+    backend = AcpAgentBackend(
+        name="a",
+        command=cfg.command,
+        env=dict(cfg.env),
+        ready_timeout_ms=2000,
+        snapshot=_snapshot("a", cfg, can_resume=False),
+        registry=InstanceRegistry(path=tmp_path / "instances.json"),
+    )
+
+    first = asyncio.create_task(backend.run("one", task_id="t1", workspace=tmp_path, executor=None, session_key="host"))
+    # Long enough for its prompt to be on the wire and holding the frame loop.
+    await asyncio.sleep(1.0)
+    second = await asyncio.wait_for(
+        backend.run("two", task_id="t2", workspace=tmp_path, executor=None, session_key="host"), timeout=30
+    )
+    assert await first == "pong"
+    assert second == "pong"
 
 
 async def test_a_session_open_timeout_with_no_turn_in_flight_drops_the_connection(tmp_path: Path) -> None:
