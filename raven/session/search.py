@@ -9,9 +9,9 @@ The scan is what a resume reads: metadata and `turn_meta` records are not
 messages, every other dict carrying a role is one wire message, and a hit's
 ``message_index`` is that message's position in the list `session.resume`
 returns. A file's parsed rows are cached under ``(st_mtime_ns, st_size)`` so a
-picker polling `session.search` does not re-read an unchanged transcript; a
-transcript is append-only, so an append moves both fields and the next query
-re-parses it.
+picker polling `session.search` does not re-read an unchanged transcript.
+An append changes the size. The session manager explicitly drops entries for
+transcripts it rewrites or deletes, since a replacement can keep both fields.
 """
 
 from __future__ import annotations
@@ -102,9 +102,8 @@ def _parse_file(path: Path) -> tuple[Entry, ...]:
     return tuple(rows)
 
 
-# path -> (mtime_ns, size, parsed rows). See the module docstring for why the
-# stat pair is the whole invalidation criterion.
-_cache: OrderedDict[str, tuple[int, int, tuple[Entry, ...]]] = OrderedDict()
+# A pending read has no rows until it publishes its result.
+_cache: OrderedDict[Path, tuple[int, int, tuple[Entry, ...] | None]] = OrderedDict()
 _lock = threading.Lock()
 
 
@@ -113,20 +112,31 @@ def _entries_for(path: Path) -> tuple[Entry, ...]:
         stat = path.stat()
     except OSError:
         return ()
-    key = str(path)
+    stamp = (stat.st_mtime_ns, stat.st_size)
     with _lock:
-        cached = _cache.get(key)
-        if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
-            _cache.move_to_end(key)
-            return cached[2]
-        # Stamped before the read: a write that lands during it leaves the stamp
-        # behind the file, so the next query parses again rather than serving it.
-        rows = _parse_file(path)
-        _cache[key] = (stat.st_mtime_ns, stat.st_size, rows)
-        _cache.move_to_end(key)
+        cached = _cache.get(path)
+        if cached is None or cached[:2] != stamp:
+            cached = (*stamp, None)
+            _cache[path] = cached
+        _cache.move_to_end(path)
         while len(_cache) > _MAX_CACHE_FILES:
             _cache.popitem(last=False)
-        return rows
+        if cached[2] is not None:
+            return cached[2]
+
+    rows = _parse_file(path)
+    with _lock:
+        # A rewrite, eviction, or newer read may have replaced this entry
+        # while the file was being parsed.
+        if _cache.get(path) is cached:
+            _cache[path] = (*stamp, rows)
+    return rows
+
+
+def forget_cached_transcript(path: Path) -> None:
+    """Drop cached rows and pending reads for a replaced transcript."""
+    with _lock:
+        _cache.pop(path, None)
 
 
 def _snippet(text: str, needle: str) -> str:
@@ -184,4 +194,4 @@ def _reset_cache_for_tests() -> None:
         _cache.clear()
 
 
-__all__ = ["Entry", "Hit", "search_sessions"]
+__all__ = ["Entry", "Hit", "forget_cached_transcript", "search_sessions"]

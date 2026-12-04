@@ -8,12 +8,14 @@ wire message, and a hit's `message_index` is the position in that list.
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
 from raven.session import search as search_module
-from raven.session.search import search_sessions
+from raven.session.search import forget_cached_transcript, search_sessions
 
 
 def _write(path: Path, rows: list[dict]) -> None:
@@ -177,6 +179,45 @@ def test_an_appended_message_is_seen(tmp_path: Path) -> None:
         fh.write(json.dumps({"role": "assistant", "content": "the second thing"}) + "\n")
     hits, _, _ = search_sessions([_entry(path)], "second")
     assert [h.message_index for h in hits] == [1]
+
+
+def test_invalidation_discards_a_pending_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "tui_test.jsonl"
+    _write(path, _conversation([{"role": "user", "content": "alpha"}]))
+    entry = _entry(path)
+    before = path.stat()
+    read = Event()
+    finish = Event()
+    parse = search_module._parse_file
+
+    def delayed_parse(p: Path) -> tuple:
+        rows = parse(p)
+        read.set()
+        assert finish.wait(timeout=5)
+        return rows
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(search_module, "_parse_file", delayed_parse)
+        pending = pool.submit(search_sessions, [entry], "alpha")
+        try:
+            assert read.wait(timeout=5)
+            _write(path, _conversation([{"role": "user", "content": "bravo"}]))
+            assert path.stat().st_size == before.st_size
+            forget_cached_transcript(path)
+        finally:
+            finish.set()
+        assert [hit.text for hit in pending.result(timeout=5)[0]] == ["alpha"]
+
+    real_stat = Path.stat
+
+    def same_mtime(self: Path, *, follow_symlinks: bool = True):
+        if self == path:
+            return before
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", same_mtime)
+    assert [hit.text for hit in search_sessions([entry], "bravo")[0]] == ["bravo"]
+    assert search_sessions([entry], "alpha")[0] == []
 
 
 def test_an_undecodable_transcript_is_left_out_not_raised(tmp_path: Path) -> None:

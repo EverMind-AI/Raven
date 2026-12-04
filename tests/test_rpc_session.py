@@ -4961,6 +4961,39 @@ async def test_session_search_finds_a_message_that_is_not_the_last(
     assert "needle" in resumed["messages"][0]["text"]
 
 
+async def test_session_search_sees_a_same_size_rewrite_with_the_same_mtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    monkeypatch.setattr(session_module.imported, "list_sessions", lambda: [])
+    key = "tui:20261203_100000_rewrite"
+    session = mgr.get_or_create(key)
+    session.add_message("user", "alpha")
+    session.add_message("assistant", "a plain reply")
+    mgr.save(session)
+    path = mgr.session_path(key)
+    before = path.stat()
+    assert [hit["text"] for hit in (await session_search({"query": "alpha"}))["hits"]] == ["alpha"]
+
+    assert session.undo_last_turn() == 2
+    session.add_message("user", "bravo")
+    session.add_message("assistant", "a plain reply")
+    mgr.save(session)
+    assert path.stat().st_size == before.st_size
+
+    real_stat = Path.stat
+
+    def same_mtime(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self == path:
+            return before
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", same_mtime)
+    hits = (await session_search({"query": "bravo"}))["hits"]
+    assert [(hit["session_id"], hit["message_index"], hit["text"]) for hit in hits] == [(key, 0, "bravo")]
+    assert (await session_search({"query": "alpha"}))["hits"] == []
+
+
 async def test_session_search_searches_cron_and_skips_archived(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mgr = _search_workspace(tmp_path, monkeypatch)
     live = "tui:20261203_100000_live01"

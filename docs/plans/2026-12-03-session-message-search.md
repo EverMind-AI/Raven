@@ -55,7 +55,7 @@
 
 - [ ] **Step 1: Write the failing test**
 
-Cover: match in an old message (not first/last); case-insensitive; `(` and `*` literal; message_index equals the index in the message list a reader loads (build a file with two metadata records and one `_type: turn_meta` record between messages); per-session cap keeps the newest; total cap and `truncated`; snippet window with ASCII `...`; a cached file is not re-read until its stat changes; an appended message is seen after the stat changes; tool/system/notice rows are not searched; empty query returns no hits.
+Cover: match in an old message (not first/last); case-insensitive; `(` and `*` literal; message_index equals the index in the message list a reader loads (build a file with two metadata records and one `_type: turn_meta` record between messages); per-session cap keeps the newest; total cap and `truncated`; snippet window with ASCII `...`; an unchanged file is read once; an append or a same-size rewrite through the session manager refreshes the hits; tool/system/notice rows are not searched; empty query returns no hits.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -64,7 +64,7 @@ Expected: collection error, `raven.session.search` does not exist.
 
 - [ ] **Step 3: Implement `raven/session/search.py`**
 
-Read each line, skip `_type` records, count every dict with a `role` as one wire message, and keep `(index, role, at, text)` only when: `role == "user"` with no `origin`/`delegated`, or `role == "assistant"` with no `turn_ended`/`notice` and `silent is not True`, and the flattened text is non-empty. Match with `query.lower() in text.lower()`; snippet is 24 characters before and 64 after, with `...` on a cut side. Cache per path in a module dict keyed by `(st_mtime_ns, st_size)` behind a `threading.Lock`, bounded to 256 files (LRU). Sessions are scanned in the given order; hits within one are newest index first.
+Read each line, skip `_type` records, count every dict with a `role` as one wire message, and keep `(index, role, at, text)` only when: `role == "user"` with no `origin`/`delegated`, or `role == "assistant"` with no `turn_ended`/`notice` and `silent is not True`, and the flattened text is non-empty. Match with `query.lower() in text.lower()`; snippet is 24 characters before and 64 after, with `...` on a cut side. Cache per path and `(st_mtime_ns, st_size)` with a 256-file LRU. Session-manager rewrites and deletes invalidate the corresponding entry. The cache lock covers lookups and updates, leaving file reads outside it. Sessions are scanned in the given order; hits within one are newest index first.
 
 - [ ] **Step 4: Run test to verify it passes**
 
