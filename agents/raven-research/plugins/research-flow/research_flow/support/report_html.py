@@ -131,9 +131,12 @@ _DECIMAL_UNIT_RE = re.compile(
     r"|bar|psi|rpm|[AV](?=$|[/·^²³]))"
     r"(?=$|[ \t/·^²³])"
 )
-# A bare decimal and a lowercase unit can be the bold opening of a prose sentence.
+# A decimal quantity can open a prose sentence with its measurement conditions in bold.
 # Require text after the bold span so standalone lowercase headings still work.
-_DECIMAL_QUANTITY_LEAD_RE = re.compile(r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+[a-z][^\s.:：。]*")
+_DECIMAL_QUANTITY_LEAD_RE = re.compile(
+    r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+[a-z][^\s.:：。]*"
+    r"(?:[ \t]+(?:at|under|above|below)[ \t]+\S(?:.*[^\s.:：。])?)?"
+)
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
 #: A run of paragraphs that each open with a name is set as numbered points from this many on.
 _POINTS_FROM = 3

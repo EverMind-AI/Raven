@@ -109,14 +109,27 @@ def test_bold_decimal_quantity_with_a_single_unit_stays_in_paragraph(lead):
     assert _subheaded(block) == [block]
 
 
-def test_bold_decimal_quantity_with_qualifier_stays_in_paragraph():
-    block = Block("paragraph", "**1.5 rpm at idle** was the reported reading.")
+@pytest.mark.parametrize(
+    ("figure", "rest"),
+    [
+        ("1.5 rpm at idle", "was the reported reading."),
+        ("1.5 knots at low throttle", "was the reported speed."),
+        ("1.5 fps under load", "was the reported frame rate."),
+    ],
+)
+def test_bold_decimal_quantity_with_qualifier_stays_in_paragraph(figure, rest):
+    block = Block("paragraph", f"**{figure}** {rest}")
     assert _subheaded(block) == [block]
 
 
 @pytest.mark.parametrize(
     ("text", "name"),
-    [("**1.1 report overview** Details.", "1.1 report overview"), ("**1.1 overview**: Details.", "1.1 overview")],
+    [
+        ("**1.1 report overview** Details.", "1.1 report overview"),
+        ("**1.1 overview**: Details.", "1.1 overview"),
+        ("**1.1 performance under load**: Details.", "1.1 performance under load"),
+        ("**1.1\u6982\u89c8** Details.", "1.1\u6982\u89c8"),
+    ],
 )
 def test_bold_lowercase_subheading_with_body_text(text, name):
     assert _subheaded(Block("paragraph", text)) == [
