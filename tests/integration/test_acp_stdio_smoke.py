@@ -29,6 +29,39 @@ pytestmark = pytest.mark.integration
 _TIMEOUT = 60.0
 
 
+def test_protocol_input_duplicate_is_private_on_a_native_pipe():
+    program = """
+import os
+import subprocess
+import sys
+from unittest.mock import patch
+
+from raven.acp.stdio import claim_stdin
+
+duplicate = os.dup
+
+
+def duplicate_stdin(fd):
+    copy = duplicate(fd)
+    if os.name != "nt":
+        # Windows can give a duplicate of a standard descriptor inheritable.
+        os.set_inheritable(copy, True)
+    return copy
+
+
+with patch.object(os, "dup", duplicate_stdin), claim_stdin() as protocol_fd:
+    assert not os.get_inheritable(protocol_fd)
+    subprocess.run(
+        [sys.executable, "-c", "import sys; assert sys.stdin.buffer.read(1) == b''"],
+        timeout=10,
+        check=True,
+    )
+    assert os.read(protocol_fd, 4) == b"ACP!"
+"""
+    result = subprocess.run([sys.executable, "-c", program], input=b"ACP!", capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+
+
 def _raven_bin() -> Path:
     """The console script next to the interpreter running the tests.
 

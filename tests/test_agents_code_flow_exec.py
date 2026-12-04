@@ -109,6 +109,27 @@ def _write_command(tmp_path: Path, files: dict[str, str], *, exit_code: int = 0)
     return _python_command(tmp_path, source + f"raise SystemExit({exit_code})\n")
 
 
+def test_exec_gives_a_child_eof_when_its_host_has_stdin(tmp_path, monkeypatch):
+    source = tmp_path / "host-stdin"
+    source.write_bytes(b"input for the host\n")
+    command = _python_command(tmp_path, "import sys\nprint(repr(sys.stdin.buffer.read()))\n")
+    spawn = asyncio.create_subprocess_shell
+
+    with source.open("rb") as inherited:
+
+        async def spawn_with_host_stdin(command, **kwargs):
+            if kwargs.get("stdin") is None:
+                kwargs["stdin"] = inherited
+            return await spawn(command, **kwargs)
+
+        monkeypatch.setattr(asyncio, "create_subprocess_shell", spawn_with_host_stdin)
+        executor = CodeExecutor(max_timeout=10, spill_dir=tmp_path)
+        result = _run(executor.exec(command, cwd=str(tmp_path)))
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == "b''"
+
+
 def test_exec_created_python_gets_name_diagnostics_in_the_command_result(tmp_path):
     tool = _diagnostic_tool(tmp_path)
     out = _run(tool.execute(command=_write_command(tmp_path, {"created.py": "result = missing_value\n"})))
