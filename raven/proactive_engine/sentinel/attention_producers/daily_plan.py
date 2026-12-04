@@ -243,9 +243,10 @@ class DailyPlanProducer(AttentionProducer):
 
     async def _run_llm(self, now: datetime) -> str:
         weekday = WEEKDAY[now.weekday()]
-        memory_md = self._memory_store.read_long_term()
-        attention_md = self._read_attention_excerpt()
-        used_tags = self._recent_topic_tags(now)
+        memory_md, attention_md, used_tags = await asyncio.to_thread(
+            self._load_planning_inputs,
+            now,
+        )
 
         used_tags_block = t("## Used topic_tags (reuse these; do not coin new names)\n") + (
             "\n".join(f"- `{tag}`" for tag in used_tags) if used_tags else t("(no history)")
@@ -347,6 +348,13 @@ class DailyPlanProducer(AttentionProducer):
             return "\n\n".join(parts)
         except Exception:  # noqa: BLE001
             return ""
+
+    def _load_planning_inputs(self, now: datetime) -> tuple[str, str, list[str]]:
+        return (
+            self._memory_store.read_long_term(),
+            self._read_attention_excerpt(),
+            self._recent_topic_tags(now),
+        )
 
 
 __all__ = ["DailyPlanProducer"]
