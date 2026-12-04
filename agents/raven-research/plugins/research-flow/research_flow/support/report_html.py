@@ -128,7 +128,7 @@ _SUBHEAD_LEAD_RE = re.compile(
 _DECIMAL_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
     r"(?:[numµμ]?s|min|h|[cmk]?m|[mk]?g|[kMG]?Hz|(?:[kMGT]i?)?B|[mkM]?W|m[AV]|m?L|°[CF]"
-    r"|bar|[AV](?=$|[/·^²³]))"
+    r"|bar|psi|[AV](?=$|[/·^²³]))"
     r"(?=$|[ \t/·^²³])"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")

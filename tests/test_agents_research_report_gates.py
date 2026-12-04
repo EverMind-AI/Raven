@@ -97,6 +97,7 @@ def test_bold_decimal_figure_with_unit_stays_in_paragraph(unit):
     assert _subheaded(block) == [block]
 
 
-def test_bold_decimal_pressure_stays_in_paragraph():
-    block = Block("paragraph", "**1.5 bar** of pressure.")
+@pytest.mark.parametrize("unit", ["bar", "psi"])
+def test_bold_decimal_pressure_stays_in_paragraph(unit):
+    block = Block("paragraph", f"**1.5 {unit}** of pressure.")
     assert _subheaded(block) == [block]
