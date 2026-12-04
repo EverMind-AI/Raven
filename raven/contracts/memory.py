@@ -208,8 +208,15 @@ class MemoryBackend(Protocol):
         ``metadata`` is an optional dict for caller-supplied context
         that does not fit the message list.  Callers may pass
         backend-specific fields such as ``app_id``, ``project_id``,
-        or ``is_final``; normal AgentLoop turns leave it ``None``.
-        Backends that do not consume metadata ignore it silently.
+        or ``is_final``.  Backends that do not consume metadata ignore
+        it silently.
+
+        Optional to the backend, not to an ordinary AgentLoop turn: the
+        host stores every turn through ``StorePipeline``, which always
+        passes ``attempt`` and ``timeout_s`` alongside whatever else the
+        caller supplied, so a backend may rely on both keys being there
+        on that path.  A caller that keeps no such budget does not go
+        through ``StorePipeline`` and sends neither of them.
 
         These keys are conventions every backend should honour if it can:
 
