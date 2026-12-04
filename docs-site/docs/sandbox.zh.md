@@ -26,7 +26,7 @@ uv pip install --python /path/to/raven/python 'openshell>=0.1.8,<0.2'
 
 这个可选依赖锁定 `openshell>=0.1.8,<0.2`。SDK 和 gateway 同步发布，请让两者保持在同一个小版本。
 
-### 1.2 Docker gateway（Linux、macOS、WSL2） { #12-the-gateway }
+### 1.2 Docker gateway（Linux、macOS、WSL2） { #12-docker-gateway-linux-macos-wsl2 }
 
 用官方安装脚本安装 OpenShell 0.1.8，并锁定到发布标签。首次启动前先关闭遥测，打包版 gateway 会读取
 `~/.config/openshell/gateway.env`：
@@ -83,12 +83,23 @@ Raven 会下载并校验固定版本的 OpenShell、Microsoft MXC 和 busybox-w3
 并在生成证书、注册本机网关和启动测试沙箱后保存设置。
 
 安装目录为 `%LOCALAPPDATA%\Raven\OpenShell`，网关会在 Raven 使用沙箱时按需启动。
-已有独立网关可继续使用，手动安装步骤见[英文版 Windows 配置](https://evermind-ai.github.io/Raven/sandbox/#bring-your-own-windows-gateway)。
 
 MXC 按原生 Windows 路径授权。`extraVolumes` 使用配置中的宿主路径和访问模式，
 `image`、`cpus` 和 `memoryMib` 适用于 Docker。MXC 通过代理应用网络规则，
 沙箱里的命令也可以直接访问宿主机的回环服务，即便网络策略为 `closed`。详见
-[上游 Windows 限制](https://github.com/ai-openshell/openshell/blob/7e4e113e3249238b61db71947c4b79b2d7a247e3/WINDOWS.md#runtime-and-current-limits)。
+上游 Windows 限制：
+`https://github.com/ai-openshell/openshell/blob/7e4e113e3249238b61db71947c4b79b2d7a247e3/WINDOWS.md#runtime-and-current-limits`。
+
+#### 自带 Windows gateway { #bring-your-own-windows-gateway }
+
+已有独立 gateway 可以继续使用。手动安装时，从 OpenShell 0.1.9 Windows release
+（`https://github.com/ai-openshell/openshell/releases/tag/v0.1.9`）安装对应架构的四个 NVIDIA
+签名可执行文件，并使用 Microsoft MXC SDK
+（`https://www.npmjs.com/package/@microsoft/mxc-sdk`）1.0.1 或更新版本中的
+`wxc-exec.exe`。把可信的 busybox-w32
+（`https://frippery.org/busybox/`）绝对路径写入 `OPENSHELL_BUSYBOX`，然后按照英文页的
+证书生成、gateway TOML、启动和注册步骤完成配置：
+`https://evermind-ai.github.io/Raven/sandbox/#bring-your-own-windows-gateway`。
 
 ## 2. 配置 { #2-configuration }
 
