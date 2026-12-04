@@ -828,9 +828,7 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
   display: flex; align-items: center; gap: 8px; text-align: left;
 }
 .skillsTools-mpill-btn:hover { background: var(--surface); }
-.skillsTools-mpill :focus-visible { outline: none; box-shadow: none; }
-/* The pill's own edge takes the focus ring: its buttons carry no border, so a
-   ring drawn on one would sit inside the pill. */
+.skillsTools-mpill .skillsTools-mpill-btn:focus-visible { outline: none; box-shadow: none; }
 .skillsTools-mpill:has(:focus-visible) {
   outline: 2px solid var(--focus-warm); outline-offset: -1px; border-color: transparent;
 }
@@ -842,6 +840,9 @@ button.skillsTools-cname:focus-visible { outline: 2px solid var(--focus-warm); o
   background: none; color: var(--faint); cursor: pointer; font-size: 15px; flex: none;
 }
 .skillsTools-mpill-x:hover { color: var(--clay); background: var(--st-tray-bad-bg); }
+.skillsTools-mpill .skillsTools-mpill-x:focus-visible {
+  outline: 2px solid var(--focus-warm); outline-offset: -4px; color: var(--clay);
+}
 
 /* Skill modal files + markdown */
 .skillsTools-ftags { display: flex; flex-wrap: wrap; gap: 6px; }

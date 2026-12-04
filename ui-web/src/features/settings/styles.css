@@ -593,8 +593,8 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-mpill:hover {border-color:var(--amber)}
 .settings-mpill .settings-pm {flex:1; min-width:0; display:flex; align-items:center; gap:7px; font:inherit; color:inherit; background:none; border:0;
   padding:5px 8px 5px 10px; cursor:pointer; text-align:left}
-/* The pill owns the focus frame; a child outline would draw a second one. */
-.settings-mpill :focus-visible {outline:none}
+/* The picker uses the pill edge, while the clear button marks its own focus. */
+.settings-mpill .settings-pm:focus-visible {outline:none}
 .settings-mpill:has(:focus-visible) {
   outline:2px solid var(--focus-warm); outline-offset:-1px; border-color:transparent;
 }
@@ -608,6 +608,7 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-mpill.settings-clearable:hover .settings-ch,.settings-mpill.settings-clearable:focus-within .settings-ch {display:none}
 .settings-mpill.settings-clearable:hover .settings-pm,.settings-mpill.settings-clearable:focus-within .settings-pm {padding-right:31px}
 .settings-mpill .settings-px:hover {color:var(--clay)}
+.settings-mpill .settings-px:focus-visible {outline:2px solid var(--focus-warm); outline-offset:-4px; color:var(--clay)}
 .settings-mpill .settings-id {flex:1; min-width:0}
 .settings-mpill .settings-pv {overflow:hidden; text-overflow:ellipsis; max-width:45%}
 .settings-mpill .settings-id {font-family:var(--mono); font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}

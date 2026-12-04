@@ -1,5 +1,5 @@
-/* Selection frames use the one focus token, each composite control owns one
- * focus frame, and the active listbox option remains visible in forced colors.
+/* Selection frames use the one focus token, composite pills distinguish
+ * their clear action, and the active listbox option remains visible in forced colors.
  *
  * happy-dom applies no stylesheet, so these paint and cascade contracts live in
  * the sheets themselves. The broad retired-token check keeps later selected
@@ -158,15 +158,28 @@ describe('selected frames', () => {
 
 describe('composite focus frames', () => {
   for (const pill of [
-    { name: 'settings model', sheet: SETTINGS, selector: '.settings-mpill' },
-    { name: 'skills and tools model', sheet: SKILLS_TOOLS, selector: '.skillsTools-mpill' },
+    { name: 'settings model', sheet: SETTINGS, selector: '.settings-mpill', picker: '.settings-pm', clear: '.settings-px' },
+    {
+      name: 'skills and tools model',
+      sheet: SKILLS_TOOLS,
+      selector: '.skillsTools-mpill',
+      picker: '.skillsTools-mpill-btn',
+      clear: '.skillsTools-mpill-x',
+    },
   ]) {
-    it(`draws the ${pill.name} pill focus on its outer edge only`, () => {
-      expect(decls(`${pill.selector} :focus-visible`, pill.sheet)?.get('outline')).toBe('none')
+    it(`draws the ${pill.name} picker focus on the pill edge`, () => {
+      expect(decls(`${pill.selector} ${pill.picker}:focus-visible`, pill.sheet)?.get('outline')).toBe('none')
       const owner = decls(`${pill.selector}:has(:focus-visible)`, pill.sheet)
       expect(owner?.get('outline')).toBe('2px solid var(--focus-warm)')
       expect(owner?.get('outline-offset')).toBe('-1px')
       expect(owner?.get('border-color')).toBe('transparent')
+    })
+
+    it(`draws a distinct inset focus outline on the ${pill.name} clear action`, () => {
+      expect(decls(`${pill.selector} :focus-visible`, pill.sheet)?.get('outline')).toBeUndefined()
+      const clear = decls(`${pill.selector} ${pill.clear}:focus-visible`, pill.sheet)
+      expect(clear?.get('outline')).toBe('2px solid var(--focus-warm)')
+      expect(clear?.get('outline-offset')).toBe('-4px')
     })
   }
 
