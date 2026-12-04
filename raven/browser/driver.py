@@ -377,32 +377,33 @@ class Browser:
             self._s.playwright = await async_playwright().start()
             context = None
             profile = _profile_dir()
-            profile.mkdir(parents=True, exist_ok=True)
-            profile_lock = self._acquire_profile_lock(profile)
-            if profile_lock is None:
-                logger.info("browser: profile is in use; using a throwaway one")
-            else:
-                self._profile_lock = profile_lock
-                try:
+            try:
+                profile.mkdir(parents=True, exist_ok=True)
+                profile_lock = self._acquire_profile_lock(profile)
+                if profile_lock is None:
+                    logger.info("browser: profile is in use; using a throwaway one")
+                else:
+                    self._profile_lock = profile_lock
                     context = await self._s.playwright.chromium.launch_persistent_context(
                         str(profile), **launch, **ctx_opts
                     )
-                except Exception as exc:
-                    # Another Raven (an old TUI, a second serve) may hold the
-                    # profile's singleton lock; browsing must still work, just
-                    # without the shared cookie jar. Chromium words that failure per
-                    # platform and per locale, and only its English Linux words are
-                    # known here, so every failure gets the one relaunch except
-                    # those no profile can fix, where it would only bury the first
-                    # error under the same one again.
-                    text = str(exc)
-                    if _cannot_start_at_all(text):
-                        raise
-                    self._release_profile_lock()
-                    logger.warning(
-                        "browser: launch with the profile failed, retrying with a throwaway one ({})",
-                        text.partition("\n")[0] or type(exc).__name__,
-                    )
+            except Exception as exc:
+                # Another Raven (an old TUI, a second serve) may hold the
+                # profile's singleton lock, and the profile directory or its
+                # lock file may not be creatable at all; browsing must still
+                # work, just without the shared cookie jar. Chromium words that
+                # failure per platform and per locale, and only its English
+                # Linux words are known here, so every failure gets the one
+                # relaunch except those no profile can fix, where it would only
+                # bury the first error under the same one again.
+                text = str(exc)
+                if _cannot_start_at_all(text):
+                    raise
+                self._release_profile_lock()
+                logger.warning(
+                    "browser: launch with the profile failed, retrying with a throwaway one ({})",
+                    text.partition("\n")[0] or type(exc).__name__,
+                )
             if context is None:
                 self._s.browser = await self._s.playwright.chromium.launch(**launch)
                 context = await self._s.browser.new_context(**ctx_opts)

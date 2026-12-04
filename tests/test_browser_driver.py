@@ -766,6 +766,98 @@ async def test_the_profile_lock_is_released_with_the_browser(monkeypatch: pytest
     lease.close()
 
 
+async def test_a_live_browser_keeps_the_lock_its_first_launch_took(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A second ``_ensure`` must reuse the page, not move a live Raven to
+    the throwaway profile by releasing and re-taking the lock."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    calls: list[str] = []
+    _playwright_with_working_launches(monkeypatch, calls)
+    b = get_browser()
+    b._wire = lambda _page: None  # type: ignore[method-assign]
+
+    await b._ensure()
+    lease = b._profile_lock
+    assert lease is not None
+
+    await b._ensure()
+
+    assert calls == ["persistent"], "a live browser is not launched again"
+    assert b._profile_lock is lease
+
+
+async def test_a_profile_that_cannot_be_made_launches_a_throwaway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Browsing must survive an uncreatable profile directory, as it did
+    before the lock was taken: the shared cookie jar is what is lost."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".raven").write_text("not a directory", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    calls: list[str] = []
+    _playwright_with_working_launches(monkeypatch, calls)
+    b = get_browser()
+    b._wire = lambda _page: None  # type: ignore[method-assign]
+
+    await b._ensure()
+
+    assert calls == ["throwaway"]
+    assert b._profile_lock is None
+
+
+async def test_a_lock_file_that_cannot_be_opened_launches_a_throwaway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    profile = _profile_dir()
+    profile.mkdir(parents=True)
+    _profile_lock_path(profile).mkdir()
+    calls: list[str] = []
+    _playwright_with_working_launches(monkeypatch, calls)
+    b = get_browser()
+    b._wire = lambda _page: None  # type: ignore[method-assign]
+
+    await b._ensure()
+
+    assert calls == ["throwaway"]
+    assert b._profile_lock is None
+
+
+async def test_the_profile_lock_is_released_when_closing_the_stream_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    calls: list[str] = []
+    _playwright_with_working_launches(monkeypatch, calls)
+    b = get_browser()
+    b._wire = lambda _page: None  # type: ignore[method-assign]
+    await b._ensure()
+    assert b._profile_lock is not None
+
+    async def failing_stop_stream() -> None:
+        raise RuntimeError("stream close failed")
+
+    monkeypatch.setattr(b, "stop_stream", failing_stop_stream)
+    with pytest.raises(RuntimeError):
+        await b.close()
+
+    assert b._profile_lock is None
+    lease = Browser()._acquire_profile_lock(_profile_dir())
+    assert lease is not None
+    lease.close()
+
+
+def test_the_profile_lock_sits_beside_the_profile(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """The location is what lets an older Raven and this one agree on the
+    profile, so it is pinned here rather than derived through the helper."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert _profile_dir() == tmp_path / ".raven" / "browser-profile"
+    assert _profile_lock_path(_profile_dir()) == tmp_path / ".raven" / "browser-profile.lock"
+
+
 # ── tabs ────────────────────────────────────────────────────────────────
 
 
