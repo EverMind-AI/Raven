@@ -56,7 +56,7 @@ async def test_minimax_m4_region_and_effort_on_the_wire(monkeypatch, region, hos
     if effort is None:
         assert "reasoning" not in body
     else:
-        assert body["reasoning"] == {"effort": "low" if effort == "minimal" else effort}
+        assert body["reasoning"] == {"effort": effort}
     assert body["input"][0]["content"][0] == {"type": "input_image", "image_url": image, "detail": "auto"}
     call, result = body["input"][1:]
     assert call["type"] == "function_call" and call["name"] == "lookup"
