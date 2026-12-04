@@ -8,6 +8,7 @@ from raven.utils import portable_lock
 
 def test_windows_blocking_lock_retries_contention(tmp_path, monkeypatch):
     attempts = []
+    delays = []
     released = []
 
     def acquire(fh, flags):
@@ -16,11 +17,13 @@ def test_windows_blocking_lock_retries_contention(tmp_path, monkeypatch):
             raise portalocker.exceptions.AlreadyLocked()
 
     monkeypatch.setattr(portable_lock.sys, "platform", "win32")
+    monkeypatch.setattr(portable_lock, "sleep", delays.append)
     monkeypatch.setattr(portalocker, "lock", acquire)
     monkeypatch.setattr(portalocker, "unlock", lambda fh: released.append(fh))
 
     with portable_lock.file_lock(tmp_path / "lock"):
         assert attempts == [portalocker.LOCK_EX] * 3
+        assert delays == [portable_lock._WINDOWS_RETRY_DELAY_S] * 2
         assert not released
 
     assert len(released) == 1

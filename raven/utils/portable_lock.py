@@ -14,6 +14,7 @@ from __future__ import annotations
 import sys
 from contextlib import contextmanager
 from pathlib import Path
+from time import sleep
 from typing import Iterator
 
 import portalocker
@@ -21,6 +22,9 @@ import portalocker
 
 class LockTimeoutError(RuntimeError):
     """Raised for a non-blocking acquire when another holder has the lock."""
+
+
+_WINDOWS_RETRY_DELAY_S = 0.05
 
 
 @contextmanager
@@ -31,7 +35,9 @@ def file_lock(lock_path: Path, *, blocking: bool = True) -> Iterator[None]:
     :class:`LockTimeoutError` is raised immediately if another process holds it.
     A blocking acquire waits for as long as the contention lasts: the Windows
     backend's own blocking call gives up after about ten seconds, so it is
-    retried rather than reported. The retry cannot tell another process's
+    retried rather than reported. A short delay between retries avoids a busy
+    loop if the backend reports contention immediately. The retry cannot tell
+    another process's
     contention from a same-process re-entry through a second handle, so a
     re-entering caller waits indefinitely -- the self-deadlock POSIX ``flock``
     already has.
@@ -50,6 +56,7 @@ def file_lock(lock_path: Path, *, blocking: bool = True) -> Iterator[None]:
                 break
             except portalocker.exceptions.LockException as exc:
                 if blocking and sys.platform == "win32" and isinstance(exc, portalocker.exceptions.AlreadyLocked):
+                    sleep(_WINDOWS_RETRY_DELAY_S)
                     continue
                 raise LockTimeoutError(f"lock already held: {lock_path}") from exc
         try:
