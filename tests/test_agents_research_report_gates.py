@@ -101,3 +101,20 @@ def test_bold_decimal_figure_with_unit_stays_in_paragraph(unit):
 def test_bold_decimal_pressure_stays_in_paragraph(unit):
     block = Block("paragraph", f"**1.5 {unit}** of pressure.")
     assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize("lead", ["1.5 rpm", "1.5 fps", "1.5 widgets/s"])
+def test_bold_decimal_quantity_with_a_single_unit_stays_in_paragraph(lead):
+    block = Block("paragraph", f"**{lead}** at idle.")
+    assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [("**1.1 report overview** Details.", "1.1 report overview"), ("**1.1 overview**: Details.", "1.1 overview")],
+)
+def test_bold_lowercase_subheading_with_body_text(text, name):
+    assert _subheaded(Block("paragraph", text)) == [
+        Block("heading", name, level=3),
+        Block("paragraph", "Details."),
+    ]
