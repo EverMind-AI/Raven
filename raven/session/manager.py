@@ -18,6 +18,7 @@ from typing import Any
 from loguru import logger
 
 from raven.contracts.context import SessionRevision
+from raven.session.search import forget_cached_transcript
 from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
 from raven.session.turn_shape import TakeBack, TakeBackStep
 from raven.utils.atomic_io import atomic_replace, locked_append, write_transaction
@@ -1480,6 +1481,7 @@ class SessionManager:
                 # the platform's newline on Windows and the same rows would land
                 # a different number of bytes than the append wrote.
                 atomic_replace(path, "".join(line + "\n" for line in lines), newline="")
+                forget_cached_transcript(path)
                 # The file now holds these rows, so this copy's list holds them
                 # too; otherwise the next append would be written past a prefix
                 # it never read. The repair is applied once, after a call still
@@ -1655,6 +1657,7 @@ class SessionManager:
                 removed = True
             except OSError:
                 logger.warning("session.delete: failed to remove file for {}", key)
+        forget_cached_transcript(path)
         for observer in self._delete_observers:
             try:
                 if _declares(observer.on_session_deleted, "session_dir"):
