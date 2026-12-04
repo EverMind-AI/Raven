@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import typer
@@ -1608,6 +1608,53 @@ def test_sandbox_probe_success_persists_openshell(tmp_env: Path, monkeypatch: py
     assert json.loads(tmp_env.read_text())["tools"]["sandbox"]["backend"] == "openshell"
 
 
+def test_windows_sandbox_probe_reports_its_specific_failure(
+    tmp_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import questionary
+
+    from raven.sandbox import openshell_windows
+
+    class _FQ:
+        def ask(self):
+            return "openshell"
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(questionary, "select", lambda *a, **kw: _FQ())
+    monkeypatch.setattr(onboard_commands, "_probe_openshell", lambda: (False, "MXC is too old"))
+    monkeypatch.setattr(onboard_commands, "_failure_choice", lambda options, *, non_interactive: "skip")
+    monkeypatch.setattr(openshell_windows, "WINDOWS_GATEWAY_HELP", "Repair the gateway")
+
+    onboard_commands._step2_sandbox(skip=False, non_interactive=False)
+
+    output = " ".join(capsys.readouterr().out.split())
+    assert "OpenShell MXC gateway is unavailable" in output
+    assert "MXC is too old" in output
+
+
+def test_sandbox_retry_probes_again_before_saving(tmp_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import questionary
+
+    class _FQ:
+        def ask(self):
+            return "openshell"
+
+    probe = Mock(side_effect=[(False, "unreachable"), (True, "ok")])
+    choices = iter(["retry"])
+    monkeypatch.setattr(questionary, "select", lambda *a, **kw: _FQ())
+    monkeypatch.setattr(onboard_commands, "_probe_openshell", probe)
+    monkeypatch.setattr(
+        onboard_commands,
+        "_failure_choice",
+        lambda options, *, non_interactive: next(choices),
+    )
+
+    onboard_commands._step2_sandbox(skip=False, non_interactive=False)
+
+    assert probe.call_count == 2
+    assert json.loads(tmp_env.read_text())["tools"]["sandbox"]["backend"] == "openshell"
+
+
 class TestProbeOpenShell:
     def test_a_missing_sdk_is_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setitem(sys.modules, "openshell", None)
@@ -1646,6 +1693,23 @@ class TestProbeOpenShell:
         monkeypatch.setattr(openshell_windows, "probe_windows_gateway", gateways.append)
         assert onboard_commands._probe_openshell() == (True, "ok")
         assert gateways == ["local-mxc"]
+
+    @pytest.mark.parametrize("failure", ["sandbox", "other"])
+    def test_windows_probe_returns_a_useful_failure(self, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+        pytest.importorskip("openshell")
+        from raven.sandbox import SandboxInitError, openshell_windows
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(onboard_commands, "_load_raw_config", lambda: {})
+
+        def _probe(_gateway):
+            if failure == "sandbox":
+                raise SandboxInitError("native MXC unavailable")
+            raise RuntimeError("transport broke")
+
+        monkeypatch.setattr(openshell_windows, "probe_windows_gateway", _probe)
+        expected = (False, "native MXC unavailable") if failure == "sandbox" else (False, "unreachable")
+        assert onboard_commands._probe_openshell() == expected
 
 
 # --------------------------------------------------------------------------- memory step

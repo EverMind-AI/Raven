@@ -83,6 +83,16 @@ Raven 会下载并校验固定版本的 OpenShell、Microsoft MXC 和 busybox-w3
 并在生成证书、注册本机网关和启动测试沙箱后保存设置。
 
 安装目录为 `%LOCALAPPDATA%\Raven\OpenShell`，网关会在 Raven 使用沙箱时按需启动。
+安装后的可执行文件约占 165 MiB。需要回收空间时，先在 `raven onboard` 选择
+**本机直接运行**，或者把 `tools.sandbox.backend` 设为 `"none"`，然后只停止托管
+gateway 并删除它的目录：
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'openshell-gateway.exe'" |
+  Where-Object { $_.ExecutablePath -like "$env:LOCALAPPDATA\Raven\OpenShell\*" } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+Remove-Item -LiteralPath "$env:LOCALAPPDATA\Raven\OpenShell" -Recurse -Force
+```
 
 MXC 按原生 Windows 路径授权。`extraVolumes` 使用配置中的宿主路径和访问模式，
 `image`、`cpus` 和 `memoryMib` 适用于 Docker。MXC 通过代理应用网络规则，

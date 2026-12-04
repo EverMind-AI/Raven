@@ -1,22 +1,41 @@
 """Test Windows MXC installation and startup without running Windows programs."""
 
 import base64
+import contextlib
+import ctypes
 import hashlib
 import io
 import json
 import shutil
+import socket
 import subprocess
 import tarfile
 import tomllib
 import zipfile
+from ctypes import wintypes
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
 from raven.sandbox import SandboxInitError
 from raven.sandbox import openshell_windows_runtime as windows
+
+
+def _download_response(chunks=(), next_url=None):
+    response = Mock()
+    response.next_request = SimpleNamespace(url=next_url) if next_url else None
+    response.iter_bytes.return_value = chunks
+    return response
+
+
+def _download_client(response):
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.__exit__.return_value = False
+    client.stream.return_value = contextlib.nullcontext(response)
+    return client
 
 
 @pytest.fixture
@@ -58,7 +77,7 @@ def release(tmp_path, monkeypatch):
     publishers = Mock()
     monkeypatch.setattr(windows, "_download", downloads)
     monkeypatch.setattr(windows, "_verify_publishers", publishers)
-    return SimpleNamespace(archive=archive, downloads=downloads, publishers=publishers)
+    return SimpleNamespace(archive=archive, mxc=mxc, downloads=downloads, publishers=publishers)
 
 
 def test_installer_validates_and_installs_only_the_pinned_programs(runtime, release):
@@ -214,3 +233,322 @@ def test_startup_preserves_its_failure_when_process_cleanup_times_out(runtime, m
     with pytest.raises(SandboxInitError, match="did not start"):
         runtime._start(17870)
     process.terminate.assert_called_once_with()
+
+
+def test_download_streams_from_an_approved_host_to_disk(tmp_path, monkeypatch):
+    response = _download_response([b"first", b"second"])
+    client = _download_client(response)
+    monkeypatch.setattr(windows.httpx, "Client", Mock(return_value=client))
+    target = tmp_path / "download"
+
+    windows._download("https://github.com/release", target)
+
+    assert target.read_bytes() == b"firstsecond"
+    response.raise_for_status.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (_download_response(next_url="https://not-approved.example/file"), "redirected outside"),
+        (_download_response(next_url="https://github.com/again"), "Too many redirects"),
+    ],
+)
+def test_download_rejects_an_unapproved_redirect_or_a_redirect_loop(tmp_path, monkeypatch, response, message):
+    client = _download_client(response)
+    monkeypatch.setattr(windows.httpx, "Client", Mock(return_value=client))
+
+    with pytest.raises(SandboxInitError, match=message):
+        windows._download("https://github.com/release", tmp_path / "download")
+
+
+def test_download_bounds_the_response_size(tmp_path, monkeypatch):
+    response = _download_response([b"too large"])
+    monkeypatch.setattr(windows.httpx, "Client", Mock(return_value=_download_client(response)))
+    monkeypatch.setattr(windows, "_MAX_DOWNLOAD", 1)
+
+    with pytest.raises(SandboxInitError, match="expected size limit"):
+        windows._download("https://github.com/release", tmp_path / "download")
+
+
+def test_download_wraps_http_errors(tmp_path, monkeypatch):
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.__exit__.return_value = False
+    client.stream.side_effect = windows.httpx.HTTPError("offline")
+    monkeypatch.setattr(windows.httpx, "Client", Mock(return_value=client))
+
+    with pytest.raises(SandboxInitError, match="Check the network and retry"):
+        windows._download("https://github.com/release", tmp_path / "download")
+
+
+def test_release_unpackers_require_the_expected_payload(tmp_path):
+    archive = tmp_path / "release.zip"
+    with zipfile.ZipFile(archive, "w") as source:
+        source.writestr("release/bin/other.exe", b"other")
+    with pytest.raises(SandboxInitError, match="exactly one openshell.exe"):
+        windows._unpack_nvidia(archive, tmp_path)
+
+    mxc = tmp_path / "mxc.tgz"
+    with tarfile.open(mxc, "w:gz") as source:
+        directory = tarfile.TarInfo("package/bin/x64/wxc-exec.exe")
+        directory.type = tarfile.DIRTYPE
+        source.addfile(directory)
+    with pytest.raises(SandboxInitError, match="missing its executable"):
+        windows._unpack_mxc(mxc, tmp_path / "wxc-exec.exe", "x64")
+
+
+def test_run_returns_stdout_and_reports_failures(monkeypatch):
+    monkeypatch.setattr(windows.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0, stdout="ok")))
+    assert windows._run(["tool"], action="run tool") == "ok"
+
+    monkeypatch.setattr(windows.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=7, stdout="")))
+    with pytest.raises(SandboxInitError, match=r"run tool \(exit 7\)"):
+        windows._run(["tool"], action="run tool")
+
+    monkeypatch.setattr(windows.subprocess, "run", Mock(side_effect=OSError("missing")))
+    with pytest.raises(SandboxInitError, match="Could not run tool"):
+        windows._run(["tool"], action="run tool")
+
+
+def test_publisher_check_uses_authenticode_for_all_vendor_binaries(tmp_path, monkeypatch):
+    monkeypatch.setattr(windows, "_system_root", lambda: tmp_path / "Windows")
+    run = Mock(return_value="")
+    monkeypatch.setattr(windows, "_run", run)
+
+    windows._verify_publishers(tmp_path)
+
+    argv = run.call_args.args[0]
+    env = run.call_args.kwargs["env"]
+    assert argv[-2] == "-EncodedCommand"
+    assert len(json.loads(env["RAVEN_MXC_PUBLISHERS"])) == len(windows._NVIDIA_BINARIES) + 1
+
+
+@pytest.mark.parametrize(
+    ("output", "ready"),
+    [
+        (
+            json.dumps(
+                {
+                    "tier": "base-container",
+                    "needsDaclAugmentation": False,
+                    "probes": {
+                        "baseContainerSupportsDenyPaths": True,
+                        "baseContainerSupportsIngressHostLoopbackAllow": True,
+                    },
+                }
+            ),
+            True,
+        ),
+        (
+            json.dumps(
+                {
+                    "tier": "base-container",
+                    "needsDaclAugmentation": False,
+                    "probes": {
+                        "baseContainerSupportsDenyPaths": False,
+                        "baseContainerSupportsIngressHostLoopbackAllow": True,
+                    },
+                }
+            ),
+            False,
+        ),
+    ],
+)
+def test_mxc_probe_requires_every_advertised_capability(monkeypatch, output, ready):
+    monkeypatch.setattr(windows, "_run", Mock(return_value=output))
+    if ready:
+        windows._check_mxc(Path("wxc-exec.exe"))
+    else:
+        with pytest.raises(SandboxInitError, match="cannot run the MXC sandbox"):
+            windows._check_mxc(Path("wxc-exec.exe"))
+
+
+def test_mxc_probe_rejects_invalid_json(monkeypatch):
+    monkeypatch.setattr(windows, "_run", Mock(return_value="not json"))
+    with pytest.raises(SandboxInitError, match="invalid capability report"):
+        windows._check_mxc(Path("wxc-exec.exe"))
+
+
+def test_sdk_check_is_a_noop_when_the_sdk_imports(monkeypatch):
+    monkeypatch.setitem(windows.sys.modules, "openshell", SimpleNamespace(SandboxClient=object()))
+    windows._ensure_sdk()
+
+
+def test_sdk_bootstrap_requires_uv(monkeypatch):
+    monkeypatch.setitem(windows.sys.modules, "openshell", None)
+    monkeypatch.setattr(windows.os, "get_exec_path", lambda: [])
+    with pytest.raises(SandboxInitError, match="requires uv on PATH"):
+        windows._ensure_sdk()
+
+
+def test_sdk_bootstrap_rejects_an_unsupported_interpreter(monkeypatch):
+    monkeypatch.setitem(windows.sys.modules, "openshell", None)
+    uv = Path(windows.sys.executable).with_name("uv.exe")
+    monkeypatch.setattr(windows.os, "get_exec_path", lambda: [str(uv.parent)])
+    monkeypatch.setattr(Path, "is_file", lambda _: True)
+    monkeypatch.setattr(windows.sysconfig, "get_platform", lambda: "win-arm64")
+    monkeypatch.setitem(windows._GRPCIO_WHEELS, windows.sys.version_info[:2], ("wheel", "digest"))
+    with pytest.raises(SandboxInitError, match="standard x64 CPython"):
+        windows._ensure_sdk()
+
+
+def test_windows_environment_keeps_only_allowlisted_user_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    monkeypatch.setenv("SECRET_TOKEN", "must not cross")
+    env = windows._windows_environment()
+    assert env["SystemRoot"] == str(tmp_path / "Windows")
+    assert env["LOCALAPPDATA"] == str(tmp_path / "Local")
+    assert "SECRET_TOKEN" not in env
+
+
+@pytest.mark.parametrize("listening", [True, False])
+def test_loopback_probe_distinguishes_open_and_closed_ports(monkeypatch, listening):
+    if listening:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            assert windows._loopback_listening(listener.getsockname()[1])
+    else:
+        monkeypatch.setattr(windows.socket, "create_connection", Mock(side_effect=OSError("closed")))
+        assert not windows._loopback_listening(9)
+
+
+def test_free_port_returns_a_usable_tcp_port():
+    port = windows._free_port()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", port))
+
+
+def test_native_machine_reads_the_windows_process_architecture(monkeypatch):
+    kernel = Mock()
+    query = Mock()
+
+    def answer(_process, _machine, native):
+        ctypes.cast(native, ctypes.POINTER(wintypes.USHORT))[0] = 0xAA64
+        return True
+
+    query.side_effect = answer
+    kernel.IsWow64Process2 = query
+    monkeypatch.setattr(windows.os, "name", "nt")
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=kernel), raising=False)
+
+    assert windows._native_machine() == 0xAA64
+
+
+def test_user_runtime_uses_the_native_architecture_and_local_app_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(windows, "_native_machine", lambda: None)
+    monkeypatch.delenv("PROCESSOR_ARCHITEW6432", raising=False)
+    monkeypatch.setattr(windows.platform, "machine", lambda: "aarch64")
+    selected = windows.WindowsOpenShellRuntime.for_user()
+    assert selected.arch == "arm64"
+    assert selected.root == (tmp_path / "Raven" / "OpenShell").resolve()
+
+
+def test_user_runtime_rejects_unknown_platforms_or_missing_local_app_data(monkeypatch):
+    monkeypatch.setattr(windows, "_native_machine", lambda: 0x1234)
+    with pytest.raises(SandboxInitError, match="x64 or ARM64"):
+        windows.WindowsOpenShellRuntime.for_user()
+
+
+def test_install_rejects_an_old_windows_build(runtime, monkeypatch):
+    monkeypatch.setattr(windows.sys, "getwindowsversion", lambda: SimpleNamespace(build=22631), raising=False)
+    with pytest.raises(SandboxInitError, match="Windows 11 24H2"):
+        runtime.install(Mock())
+
+
+def test_install_wraps_filesystem_failures(runtime, monkeypatch):
+    monkeypatch.setattr(windows.sys, "getwindowsversion", lambda: SimpleNamespace(build=26100), raising=False)
+    monkeypatch.setattr(runtime, "_valid_bins", Mock(side_effect=OSError("denied")))
+    with pytest.raises(SandboxInitError, match="Could not set up the OpenShell runtime"):
+        runtime.install(Mock())
+
+
+def test_installer_rejects_changed_mxc_or_payload_hashes(runtime, release, monkeypatch):
+    runtime.root.mkdir()
+    monkeypatch.setattr(windows, "_MXC_SHA512", "not-the-pinned-digest")
+    with pytest.raises(SandboxInitError, match="Microsoft MXC SDK archive failed"):
+        runtime._install_bins()
+
+    monkeypatch.setattr(
+        windows,
+        "_MXC_SHA512",
+        base64.b64encode(hashlib.sha512(release.mxc.read_bytes()).digest()).decode(),
+    )
+    monkeypatch.setattr(runtime, "_valid_bins", Mock(return_value=False))
+    with pytest.raises(SandboxInitError, match="executable failed its SHA-256"):
+        runtime._install_bins()
+
+
+def test_gateway_setup_rejects_an_incomplete_certificate_bundle(runtime, monkeypatch):
+    runtime.root.mkdir()
+    monkeypatch.setattr(windows, "_run", Mock(return_value=""))
+    with pytest.raises(SandboxInitError, match="complete certificate bundle"):
+        runtime._prepare_gateway()
+
+
+def test_gateway_port_parser_rejects_an_unsafe_endpoint(runtime):
+    runtime.gateway.mkdir(parents=True)
+    runtime._config.write_text(
+        '[openshell.gateway]\nbind_address = "0.0.0.0:17670"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(SandboxInitError, match="not configured"):
+        runtime._port()
+
+
+def test_certificate_probe_returns_false_when_the_port_closes(runtime, monkeypatch):
+    context = Mock()
+    monkeypatch.setattr(windows.ssl, "create_default_context", lambda **_kwargs: context)
+    monkeypatch.setattr(windows.socket, "create_connection", Mock(side_effect=OSError("closed")))
+    assert not runtime._matches_certificate(17670)
+    context.set_alpn_protocols.assert_called_once_with(["h2"])
+
+
+def test_registration_replaces_a_stale_entry_with_the_command_line(runtime, monkeypatch):
+    entry = runtime.registration / "gateways" / windows.MANAGED_GATEWAY
+    entry.mkdir(parents=True)
+    (entry / "metadata.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(runtime, "_valid_bins", lambda _path: True)
+    run = Mock(return_value="")
+    monkeypatch.setattr(windows, "_run", run)
+
+    runtime._register(17870)
+
+    assert [call.args[0][1:3] for call in run.call_args_list] == [
+        ["gateway", "remove"],
+        ["gateway", "add"],
+    ]
+
+
+def test_registration_refuses_missing_managed_binaries(runtime, monkeypatch):
+    entry = runtime.registration / "gateways" / windows.MANAGED_GATEWAY
+    entry.mkdir(parents=True)
+    (entry / "metadata.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(runtime, "_valid_bins", lambda _path: False)
+    with pytest.raises(SandboxInitError, match="missing or changed"):
+        runtime._register(17870)
+
+
+def test_ensure_running_wraps_filesystem_failures(runtime, monkeypatch):
+    monkeypatch.setattr(runtime, "_ensure_registered", Mock(side_effect=OSError("denied")))
+    with pytest.raises(SandboxInitError, match="Could not start the managed OpenShell gateway"):
+        runtime.ensure_running()
+
+
+def test_start_refuses_missing_managed_binaries(runtime, monkeypatch):
+    monkeypatch.setattr(runtime, "_valid_bins", lambda _path: False)
+    with pytest.raises(SandboxInitError, match="missing or changed"):
+        runtime._start(17870)
+
+
+def test_start_returns_after_the_gateway_answers_with_its_certificate(runtime, monkeypatch):
+    runtime.gateway.mkdir(parents=True)
+    monkeypatch.setattr(runtime, "_valid_bins", lambda _path: True)
+    monkeypatch.setattr(windows.subprocess, "Popen", Mock(return_value=SimpleNamespace(poll=lambda: None)))
+    monkeypatch.setattr(windows, "_loopback_listening", lambda _port: True)
+    monkeypatch.setattr(runtime, "_matches_certificate", lambda _port: True)
+    monkeypatch.setattr(windows.time, "monotonic", Mock(side_effect=[0, 1]))
+    runtime._start(17870)
