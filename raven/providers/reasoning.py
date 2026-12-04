@@ -36,6 +36,45 @@ from __future__ import annotations
 import re
 
 _CLOSE_TAG_RE = re.compile(r"</(?:[a-z][\w.-]{0,15}:)?(?:think|thinking)>", re.IGNORECASE)
+# The close flag separates an opening tag from a lone closing tag: a turn cut
+# off inside an inlined block arrives as the latter, and must not read as prose.
+THINK_TAG_RE = re.compile(r"<(?P<close>/)?(?:[a-z][\w.-]{0,15}:)?(?P<name>think|thinking|reasoning)>", re.IGNORECASE)
+
+
+def think_blocks(text: str) -> tuple[list[tuple[int, int, int, int]], bool]:
+    """The spans of *text* paired think blocks cover, and whether an opener remains.
+
+    Each opener is paired with its nearest same-name closer, then pairs are selected in
+    text order. This preserves regex search semantics even when an earlier opener never
+    closes: scanning every opener against the whole text again would be quadratic on a
+    reply full of unclosed tags.
+    """
+    tags = list(THINK_TAG_RE.finditer(text))
+    next_closer: dict[str, int] = {}
+    partners: dict[int, int] = {}
+    for index in range(len(tags) - 1, -1, -1):
+        tag = tags[index]
+        # IGNORECASE backreference matching reads dotted capital I as i, while a
+        # straightforward lower() leaves the combining dot behind.
+        name = tag.group("name").lower().replace("i̇", "i")
+        if tag.group("close"):
+            next_closer[name] = index
+        elif name in next_closer:
+            partners[index] = next_closer[name]
+
+    spans: list[tuple[int, int, int, int]] = []
+    has_open = False
+    index = 0
+    while index < len(tags):
+        tag = tags[index]
+        if index in partners:
+            end = partners[index]
+            spans.append((tag.start(), tags[end].end(), tag.end(), tags[end].start()))
+            index = end + 1
+        else:
+            has_open |= not bool(tag.group("close"))
+            index += 1
+    return spans, has_open
 
 
 def split_orphan_think(text: str) -> tuple[str | None, str]:
