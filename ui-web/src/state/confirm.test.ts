@@ -21,7 +21,7 @@ let root: ReturnType<typeof createRoot> | null = null
 
 function render(): void {
   root?.unmount()
-  document.body.innerHTML = '<div class="veil" id="veil" data-open="false"></div>'
+  document.body.innerHTML = ''
   root = createRoot(document.createElement('div'))
   flushSync(() => root!.render(createElement(App)))
 }

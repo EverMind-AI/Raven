@@ -283,7 +283,7 @@ const LEGACY_LOCAL = {
   model: 4,
   onboard: 0,
   /* Down one: an empty group is its heading alone, so `.grp-empty` is gone. */
-  rail: 9,
+  rail: 8,
   settings: 0,
   skillsTools: 0,
   /* Up one the same way: `.chev` was shared with the schedules island's run

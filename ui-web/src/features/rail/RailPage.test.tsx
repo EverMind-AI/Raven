@@ -10,6 +10,7 @@ import {
   setCurrent,
 } from '../../lib/session'
 import * as confirmStore from '../../state/confirm'
+import * as menu from '../../state/menu'
 import * as pageStore from '../../state/page'
 import { add as rackAdd, remove as rackRemove } from '../../state/sheetRack'
 import { resetSources, setSources, sources } from '../../state/sources'
@@ -66,7 +67,7 @@ function install(over: Partial<RailSnapshot> = {}): Harness {
     '<div class="app" data-page="off">' +
     '<button id="newBtn"></button><button id="agentsBtn"></button>' +
     PAGES.map(p => `<div id="${p}" data-open="false"></div>`).join('') +
-    '<div id="list"></div><h1 id="title">t</h1></div>'
+    '<div id="list"></div><h1 id="title">t</h1></div><div id="menu"></div>'
   return { state, calls, toasts }
 }
 
@@ -107,8 +108,20 @@ const rowByTitle = (host: HTMLElement, title: string): HTMLElement =>
 const rowItems = (host: HTMLElement, title: string): Array<MenuItem | '-'> =>
   (rowByTitle(host, title) as HTMLElement & { _ctx: () => Array<MenuItem | '-'> })._ctx()
 
+function openRowMenu(host: HTMLElement, title: string): readonly (MenuItem | '-')[] {
+  fireEvent.click(rowByTitle(host, title).querySelector('.quick button')!)
+  return menu.get().items
+}
+
+function pickRowItem(host: HTMLElement, title: string, action: string): void {
+  const item = openRowMenu(host, title).find(item => item !== '-' && item.label === action)
+  if (!item || item === '-') throw new Error(`No menu item: ${action}`)
+  act(() => menu.pick(item))
+}
+
 afterEach(() => {
   cleanup()
+  menu._resetForTests()
   sessionReset()
   localStorage.clear()
   resetSources()
@@ -436,15 +449,15 @@ describe('rail island', () => {
     ])
   })
 
-  it('offers an imported row rename and delete only, on its buttons and in both menus', () => {
+  it('offers an imported row only rename and delete from both menu entry points', () => {
     install({ rows: [row(), row({ id: 'imported:1', title: 'a bug report', from: 'imported', sourceName: 'br-1.tar.gz' })] })
     const host = mount()
     const imported = rowByTitle(host, 'a bug report')
-    const buttons = [...imported.querySelectorAll<HTMLButtonElement>('.quick button')].map((b) => b.getAttribute('aria-label'))
-    expect(buttons).toEqual(['gui.sess.rename', 'gui.sess.delete'])
-    expect(imported.querySelector('.quick-pin')).toBeNull()
-    const items = rowItems(host, 'a bug report').map((x) => (x === '-' ? '-' : x.label))
-    expect(items).toEqual(['gui.sess.rename', '-', 'gui.sess.delete'])
+    const button = imported.querySelector<HTMLButtonElement>('.quick button')!
+    expect(button.getAttribute('aria-label')).toBe('gui.sess.more')
+    const labels = (items: readonly (MenuItem | '-')[]): string[] => items.map(x => x === '-' ? '-' : x.label)
+    expect(labels(openRowMenu(host, 'a bug report'))).toEqual(['gui.sess.rename', '-', 'gui.sess.delete'])
+    expect(labels(rowItems(host, 'a bug report'))).toEqual(['gui.sess.rename', '-', 'gui.sess.delete'])
     /* An ordinary row keeps its whole menu. */
     expect(rowItems(host, 'GTM research').map((x) => (x === '-' ? '-' : x.label))).toContain('gui.sess.archive')
     expect(imported.getAttribute('title')).toBe('a bug report\nbr-1.tar.gz')
@@ -468,24 +481,16 @@ describe('rail island', () => {
     expect(sessionCurrent()).toBe('a')
   })
 
-  it('renames and deletes an imported row from its hover buttons', () => {
+  it('renames and deletes an imported row from its More menu', () => {
     install({ rows: [row(), row({ id: 'imported:1', title: 'a bug report', from: 'imported', sourceName: 'br-1.tar.gz' })] })
     const gone: string[] = []
     src().remove = (s: SessRow) => gone.push(s.id)
     const host = mount()
-    const [rename, del] = rowByTitle(host, 'a bug report').querySelectorAll<HTMLButtonElement>('.quick button')
-    act(() => rename!.click())
+    pickRowItem(host, 'a bug report', 'gui.sess.rename')
     expect(host.querySelector('input.ren')).toBeTruthy()
     fireEvent.keyDown(host.querySelector('input.ren')!, { key: 'Escape' })
-    act(() => del!.click())
+    pickRowItem(host, 'a bug report', 'gui.sess.delete')
     expect(gone).toEqual(['imported:1'])
-  })
-
-  it('keeps an imported row to its two actions', () => {
-    install({ rows: [row(), row({ id: 'imported:1', title: 'a bug report', from: 'imported', sourceName: 'br-1.tar.gz' })] })
-    const host = mount()
-    const buttons = [...rowByTitle(host, 'a bug report').querySelectorAll<HTMLButtonElement>('.quick button')].map((b) => b.getAttribute('aria-label'))
-    expect(buttons).toEqual(['gui.sess.rename', 'gui.sess.delete'])
   })
 
   it('never opens the header editor on an imported session', () => {
@@ -514,12 +519,12 @@ describe('rail island', () => {
     expect(h.calls.find(c => c[0] === 'openSession')).toBeUndefined()
   })
 
-  it('pins through the hover shortcut, optimistically and persisted', () => {
+  it('pins through the More menu, optimistically and persisted', () => {
     const h = install({ rows: [row(), row({ id: 'b', title: 'second task' })] })
     const pins: Array<[string, boolean]> = []
     src().pin = (id: string, pinned: boolean) => pins.push([id, pinned])
     const host = mount()
-    act(() => rowByTitle(host, 'second task').querySelector<HTMLButtonElement>('.quick-pin')!.click())
+    pickRowItem(host, 'second task', 'gui.sess.pin')
     expect(h.state.rows[1]!.pin).toBe(true)
     expect(pins).toEqual([['b', true]])
     expect(h.toasts.map(x => x.text)).toContain('gui.pinned_ok')
@@ -532,16 +537,15 @@ describe('rail island', () => {
     const h = install({ rows: [row(), row({ id: 'b', title: 'second task' })] })
     const host = mount()
     expect(() =>
-      act(() => rowByTitle(host, 'second task').querySelector<HTMLButtonElement>('.quick-pin')!.click())
+      pickRowItem(host, 'second task', 'gui.sess.pin')
     ).not.toThrow()
     expect(h.state.rows[1]!.pin).toBe(true)
   })
 
-  it('archives through the hover shortcut and restores the local row on undo', () => {
+  it('archives through the More menu and restores the local row on undo', () => {
     const h = install({ rows: [row(), row({ id: 'b', title: 'second task' })] })
     const host = mount()
-    const archive = rowByTitle(host, 'second task').querySelectorAll<HTMLButtonElement>('.quick button')[1]!
-    act(() => archive.click())
+    pickRowItem(host, 'second task', 'gui.sess.archive')
     expect(host.querySelectorAll('.sess')).toHaveLength(1)
     const undo = h.toasts.find(x => x.action)!
     expect(undo.text).toBe('gui.sess.archived {"title":"second task"}')
@@ -555,8 +559,7 @@ describe('rail island', () => {
     const archived: string[] = []
     src().archive = s => archived.push(s.id)
     const host = mount()
-    const archive = rowByTitle(host, 'second task').querySelectorAll<HTMLButtonElement>('.quick button')[1]!
-    act(() => archive.click())
+    pickRowItem(host, 'second task', 'gui.sess.archive')
     expect(archived).toEqual(['b'])
     expect(screen.getByText('second task')).toBeTruthy()
   })

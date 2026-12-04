@@ -35,32 +35,14 @@ describe('the rail row CSS contract', () => {
     expect(t.indexOf('min-height: 1.65em')).toBeLessThan(t.indexOf('min-height: 1lh'))
   })
 
-  it('takes the stamp away only when the actions come up to replace it', () => {
-    /* The two halves of one gesture, and they used to answer to different
-       conditions. A row is a div[role=button][tabindex=0], so CLICKING a
-       session leaves the ROW focused -- `.sess:focus-within` hid the stamp
-       there, while the actions, which answer to focus inside `.quick`, stayed
-       away. The session you had just opened was the one row in the rail
-       carrying no time, with a gap of nothing where it had been.
-
-       Read off the stylesheet because this is a cascade fact: jsdom does no
-       layout and computes no :focus-within, so the component test cannot see
-       it, and a real browser only shows it while something holds focus. */
-    const hideStamp = css.split('\n').filter((l) => /^\.sess.*\.w \{ display: none/.test(l));
-    expect(hideStamp).toHaveLength(1);
-    expect(hideStamp[0]).not.toContain('.sess:focus-within');
-    expect(hideStamp[0]).toContain('.sess:has(.quick:focus-within) .w');
-    /* The room made for them moves on the same condition, or the title reflows
-       without the buttons arriving. */
-    const padTitle = css.split('\n').filter((l) => /^\.sess.*\.t \{ padding-right: \d+px/.test(l));
-    expect(padTitle).toHaveLength(1);
-    expect(padTitle[0]).not.toContain('.sess:focus-within');
-    expect(padTitle[0]).toContain('.sess:has(.quick:focus-within) .t');
-    /* And that condition is the one that raises them. */
-    const raise = css.split('\n').find((l) => l.startsWith('.sess:hover .quick,'));
-    expect(raise).toBeTruthy();
-    expect(raise).toContain('.sess .quick:focus-within');
-  });
+  it('keeps a fixed action slot beside the status mark', () => {
+    const actions = oneLiner('.sess .quick')
+    expect(actions).toContain('display: flex')
+    expect(actions).toContain('flex: none')
+    expect(rule('.sess .quick button')).toContain('width: 24px')
+    expect(oneLiner('.sess .w')).toContain('flex: none')
+    expect(css).not.toMatch(/^\.sess[^\n]*(?:hover|focus-within)[^\n]*\.(?:quick|t|w) \{[^}]*\b(?:opacity|display|padding-right):/m)
+  })
 
   it('sizes the naming placeholder in pixels, once, for every row', () => {
     /* A percentage resolves against the title slot, and the slot's width
