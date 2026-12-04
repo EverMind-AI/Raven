@@ -110,20 +110,22 @@ wheels while Raven downloads the native ARM64 MXC executables.
 The MXC runtime is experimental. Its proxy applies network rules to
 proxy-aware clients. Sandboxed commands can also reach host loopback services
 outside that proxy, including under a closed network policy. Use the runtime
-on a trusted host. [OpenShell Windows runtime limits](https://github.com/ai-openshell/openshell/blob/7e4e113e3249238b61db71947c4b79b2d7a247e3/WINDOWS.md#runtime-and-current-limits)
+on a trusted host. OpenShell Windows runtime limits:
+`https://github.com/ai-openshell/openshell/blob/7e4e113e3249238b61db71947c4b79b2d7a247e3/WINDOWS.md#runtime-and-current-limits`
 
 #### Bring your own Windows gateway
 
 Install the four NVIDIA-signed executables for your architecture from the
-[OpenShell 0.1.9 Windows release](https://github.com/ai-openshell/openshell/releases/tag/v0.1.9)
+OpenShell 0.1.9 Windows release
+(`https://github.com/ai-openshell/openshell/releases/tag/v0.1.9`)
 in one directory and put it on `PATH`. Use the matching `wxc-exec.exe` from
-[Microsoft MXC SDK](https://www.npmjs.com/package/@microsoft/mxc-sdk) 1.0.1
+Microsoft MXC SDK (`https://www.npmjs.com/package/@microsoft/mxc-sdk`) 1.0.1
 or newer. Check `wxc-exec.exe --probe` for the `base-container` tier,
 `baseContainerSupportsDenyPaths` and `baseContainerSupportsIngressHostLoopbackAllow`,
 and `needsDaclAugmentation: false`.
 
 Set `OPENSHELL_BUSYBOX` to the absolute path of a trusted
-[busybox-w32](https://frippery.org/busybox/) executable. Raven uses its `sh`
+busybox-w32 (`https://frippery.org/busybox/`) executable. Raven uses its `sh`
 applet. On Windows ARM64, use an x64 Python environment for Raven if a native
 ARM64 `grpcio` wheel is unavailable. Use native binaries for OpenShell and MXC.
 
