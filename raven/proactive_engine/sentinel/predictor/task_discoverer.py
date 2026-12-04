@@ -19,6 +19,7 @@ instantiate it but never call ``run``).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
@@ -142,14 +143,14 @@ class TaskDiscoverer:
         sentinel_obs = _extract_sentinel_observations_block(memory_md)
         # Refresh first so each pass sees fresh decay-weighted candidates
         # without losing user-confirmed status.
-        self._refresh_routines(now_ms=now_ms)
+        await asyncio.to_thread(self._refresh_routines, now_ms=now_ms)
         # Stage 1 LLM gate: validate uncached candidates. Cached verdicts
         # skip the call — cost is paid at most once per routine_id.
         await self._validate_uncached_routines(now_ms=now_ms)
         # Polish raw candidates (description + semantic_group) via LLM.
         await self._aggregate_routines()
         routines_summary = self._format_candidate_routines(now_ms)
-        fire_summary = self._format_fire_history()
+        fire_summary = await asyncio.to_thread(self._format_fire_history)
 
         messages = build_discovery_prompt(
             now=now,
