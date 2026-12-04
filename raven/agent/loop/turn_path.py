@@ -1271,6 +1271,7 @@ class TurnPathMixin:
         on_reasoning_delta: Callable[[str], Awaitable[None]] | None = None,
         *,
         hand_back_partial: bool = False,
+        fallback_first: bool = False,
         **generation: Any,
     ) -> LLMResponse:
         """Stream LLM response via ``provider.chat_stream`` + accumulate to LLMResponse.
@@ -1290,6 +1291,9 @@ class TurnPathMixin:
         it always did. A named parameter and not part of ``generation``, which
         reaches ``chat_stream`` unchanged.
 
+        ``fallback_first`` is set by the answering call while a fallback model
+        remains in the turn's chain.
+
         Generation parameters travel only as the turn's ``gen_overrides``: the
         session's pinned reasoning effort under a hook's rollback override.
         With none, ``chat_stream``'s own signature defaults stand, as they
@@ -1307,7 +1311,7 @@ class TurnPathMixin:
             max_reconnects=self._MAX_STREAM_RECONNECTS,
             retry_delays=tuple(limits.llm_error_retry_delays),
             retry_after_output=bool(limits.llm_retry_after_output),
-            fallback_first=True,
+            fallback_first=fallback_first,
             hand_back_partial=hand_back_partial,
             **generation,
         )
@@ -2373,6 +2377,7 @@ class TurnPathMixin:
                 usage_context.bind(session_key) if session_key else contextlib.nullcontext(),
             ):
                 unstreamed, unstreamed_next = unstreamed_next, False
+                call_fallbacks = [] if unstreamed else list(fallbacks_left)
                 continuing = bool(recovery.parts)
                 try:
                     response = await self.harness.action.decide(
@@ -2383,12 +2388,14 @@ class TurnPathMixin:
                             model=call_model,
                             # An unstreamed resend is still the streamed turn's call: the provider's
                             # own chain is not walked, and a model switch stays the loop's to make.
-                            fallback_models=[] if unstreamed else list(fallbacks_left),
+                            fallback_models=call_fallbacks,
                             # The one streaming call that asks for a cut answer back: a
                             # continuation (``ReplyKind.NETWORK_CUT``) follows it. The
                             # wrap-up and the watch-work judgement call the same method
                             # and have nothing to follow them.
-                            stream_call=functools.partial(self._llm_call_stream, hand_back_partial=True),
+                            stream_call=functools.partial(
+                                self._llm_call_stream, hand_back_partial=True, fallback_first=bool(call_fallbacks)
+                            ),
                             # Spliced here rather than inside the module: the gates are
                             # the shell's own, and which sink a delta reaches is not a
                             # strategy decision. The module reads the field it is handed,
