@@ -115,6 +115,7 @@ if TYPE_CHECKING:
 # its call is pending or in progress is passed over for the same reason.
 _BREAKING_UPDATES = ("tool_call", "tool_call_update")
 _MESSAGE_BREAK = "\n\n"
+_SESSION_OPEN_NOTICE_S = 10.0
 
 
 def _uploads_root() -> Path | None:
@@ -3366,12 +3367,26 @@ class AcpAgentBackend:
     ) -> tuple[str, bool]:
         """The session to prompt, and whether it continues an earlier one."""
 
+        def turn_pending() -> bool:
+            return bool(getattr(client, "prompting", False) or (in_flight is not None and in_flight()))
+
         async def request_or_busy(method: str, params: dict[str, Any]) -> Any:
-            # Keep the connection while a turn may still be making progress.
+            run = activity.current()
+            control = run.control if run is not None else None
+            notice = None
+            if control is not None and budget > _SESSION_OPEN_NOTICE_S and turn_pending():
+
+                def notify_waiting() -> None:
+                    if turn_pending():
+                        control.set_waiting(
+                            f"is waiting for {method} while another turn is pending on the same ACP connection."
+                        )
+
+                notice = asyncio.get_running_loop().call_later(_SESSION_OPEN_NOTICE_S, notify_waiting)
             try:
                 return await client.request(method, params, timeout=budget)
             except AcpTimeoutError:
-                if getattr(client, "prompting", False) or (in_flight is not None and in_flight()):
+                if turn_pending():
                     raise AcpBusyError(
                         f"acp agent {self.name!r}: {method} timed out after {budget:.0f}s with a turn "
                         f"still pending on this connection. The agent may be busy. Wait for the turn to end "
@@ -3391,6 +3406,10 @@ class AcpAgentBackend:
                     f"dropped, so a retry launches a fresh agent process instead of waiting out "
                     f"the same silence again."
                 ) from None
+            finally:
+                if notice is not None and control is not None:
+                    notice.cancel()
+                    control.set_waiting(None)
 
         lost: str | None = None
         if self.is_stateful:

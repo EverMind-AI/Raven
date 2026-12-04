@@ -28,6 +28,14 @@ class LiveDelegation:
     interrupt_requested: bool = False
     report_requested: bool = False
     report_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    waiting: str | None = field(default=None, init=False)
+    _waiting_changed: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False)
+
+    def set_waiting(self, detail: str | None) -> None:
+        """Wake the caller's notice watcher when this run has to wait."""
+        self.waiting = detail
+        if detail is not None:
+            self._waiting_changed.set()
 
     async def request(self, mode: str) -> str:
         if not self.active:
@@ -57,7 +65,8 @@ class LiveDelegation:
         label = f"Subagent {self.agent!r}, instance {self.instance!r}, call {self.call_id!r}"
         if run_id:
             label += f", DAG {run_id!r}, node {node_id!r}"
-        text = f"{label} has been running for {elapsed} seconds and is still active."
+        detail = self.waiting or f"has been running for {elapsed} seconds and is still active."
+        text = f"{label} {detail}"
         if controls:
             args = self.arguments()
             text += (
@@ -97,12 +106,17 @@ async def _watch(
     control: LiveDelegation, began: float, interval: float, announce: Callable[[int], Awaitable[None]]
 ) -> None:
     clock = asyncio.get_running_loop().time
-    notice_at = began + interval
     while control.active:
-        await asyncio.sleep(max(0, notice_at - clock()))
+        try:
+            async with asyncio.timeout(interval):
+                await control._waiting_changed.wait()
+            control._waiting_changed.clear()
+            if control.waiting is None:
+                continue
+        except TimeoutError:
+            pass
         if control.active and not control.interrupt_requested:
             try:
                 await announce(int(clock() - began))
             except Exception:  # noqa: BLE001 - advisory notice cannot fail delegation
                 logger.opt(exception=True).warning("Could not notify host about delegation {}", control.call_id)
-        notice_at = clock() + interval

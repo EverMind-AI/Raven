@@ -10246,6 +10246,101 @@ async def test_a_session_open_timeout_keeps_the_other_binding_running(tmp_path: 
         await asyncio.gather(turn, return_exceptions=True)
 
 
+async def test_a_waiting_session_load_notifies_the_caller_and_keeps_its_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.acp_client import acp_agent
+    from raven.agent.subagent import activity
+    from raven.agent.subagent.live_control import LiveDelegation, controlling
+
+    monkeypatch.setattr(acp_agent, "_SESSION_OPEN_NOTICE_S", 0.05)
+    cfg = stub_config("a", ready_timeout_ms=5000)
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s", "a", "continuation", "existing-session", kind="acp")
+    backend = AcpAgentBackend(
+        name="a",
+        command=cfg.command,
+        env={**cfg.env, "ACP_STUB_PROMPT_DELAY_S": "1.2"},
+        snapshot=_snapshot("a", cfg, can_resume=True, can_load=True),
+        registry=registry,
+        ready_timeout_ms=cfg.ready_timeout_ms,
+    )
+    first = asyncio.create_task(backend.run("first", task_id="one", workspace=tmp_path, session_key="s", executor=None))
+    try:
+        async with asyncio.timeout(10):
+            while not any(conn.client.prompting for conn in backend.pool.connections("a")):
+                await asyncio.sleep(0.01)
+
+        notified = asyncio.Event()
+        notices: list[str] = []
+        control = LiveDelegation("two", "a", "continuation", interrupt=lambda: None)
+
+        async def announce(elapsed: int) -> None:
+            notices.append(control.notice(elapsed, controls=False))
+            notified.set()
+
+        with activity.collecting() as run, controlling(run, control, interval=3600, announce=announce):
+            second = asyncio.create_task(
+                backend.run(
+                    "second", task_id="two", workspace=tmp_path, session_key="s", instance="continuation", executor=None
+                )
+            )
+            try:
+                await asyncio.wait_for(notified.wait(), timeout=1)
+                assert notices == [
+                    "Subagent 'a', instance 'continuation', call 'two' is waiting for session/load "
+                    "while another turn is pending on the same ACP connection."
+                ]
+                assert not first.done() and not second.done()
+                assert await asyncio.wait_for(second, timeout=5) == "pong"
+                assert control.waiting is None
+            finally:
+                if not second.done():
+                    second.cancel()
+                await asyncio.gather(second, return_exceptions=True)
+
+        assert await first == "pong"
+        assert await registry.lookup("s", "a", "continuation", kind="acp") == "existing-session"
+        assert len(backend.pool.connections("a")) == 1
+    finally:
+        if not first.done():
+            first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+
+
+async def test_a_session_open_that_answers_promptly_does_not_leave_a_wait_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.acp_client import acp_agent
+    from raven.agent.subagent import activity
+    from raven.agent.subagent.live_control import LiveDelegation, controlling
+
+    monkeypatch.setattr(acp_agent, "_SESSION_OPEN_NOTICE_S", 0.02)
+    backend = AcpAgentBackend(
+        name="a", command=stub_config("a").command, registry=InstanceRegistry(path=tmp_path / "instances.json")
+    )
+    control = LiveDelegation("one", "a", "work", interrupt=lambda: None)
+    notices: list[str] = []
+
+    class _Client:
+        prompting = True
+
+        async def request(self, method: str, params: dict, *, timeout: float) -> dict:
+            assert method == "session/new"
+            return {"sessionId": "fresh"}
+
+    async def announce(elapsed: int) -> None:
+        notices.append(control.notice(elapsed, controls=False))
+
+    with activity.collecting() as run, controlling(run, control, interval=3600, announce=announce):
+        assert await backend._open_session(
+            _Client(), cwd=str(tmp_path), skey="s", handle="work", budget=5, mcp_servers=[]
+        ) == ("fresh", False)
+        await asyncio.sleep(0.06)
+        assert notices == []
+        assert control.waiting is None
+
+
 def test_a_reused_connection_routes_unprompted_wakes_to_the_current_generation() -> None:
     """Generation N+1 builds a new backend over the pooled connection generation
     N opened. The resident recorder is kept (it is the connection's), but its
