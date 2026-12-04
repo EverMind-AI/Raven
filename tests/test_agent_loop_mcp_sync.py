@@ -1236,6 +1236,20 @@ class _HiddenMarkFault(RuntimeError):
         return object.__getattribute__(self, name)
 
 
+class _ClassMarkFault(RuntimeError):
+    """A caller-defined fault whose type carries the mark's name itself."""
+
+    _model_call_fault = True
+
+
+class _PropertyMarkFault(RuntimeError):
+    """A caller-defined fault whose type owns the mark's name as a property."""
+
+    @property
+    def _model_call_fault(self) -> bool:
+        return False
+
+
 async def test_a_fault_that_refuses_attribute_writes_still_keeps_stdio_servers(workspace, monkeypatch) -> None:
     """The mark must not depend on the exception's own ``__setattr__``.
 
@@ -1297,6 +1311,53 @@ async def test_a_fault_that_hides_the_mark_still_keeps_stdio_servers(workspace, 
     assert caught.value is exc
     assert object.__getattribute__(exc, "_model_call_fault") is True
     assert getattr(exc, "_model_call_fault", False) is False, "the subclass must hide the mark from plain reads"
+    assert provider.stream_calls == 1, "the turn must have gone out through the real streaming dispatch"
+    assert calls == {"close": 0, "reap": 0}
+    assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
+    assert loop.tools.has("mcp_sd_search")
+    assert await loop.tools.execute("mcp_sd_search", {}) == "ok"
+
+
+async def test_a_class_level_mark_is_not_taken_as_a_model_call_fault(workspace, monkeypatch) -> None:
+    """The mark belongs to the instance this turn wrote, not to the type.
+
+    A caller-defined ``RuntimeError`` subclass may declare
+    ``_model_call_fault = True`` on the class. This turn never reached the
+    model call, so that class attribute says nothing about the failure; the
+    crash must still reap the prewarm and close the executor."""
+    loop, calls = await _turn_raising(workspace, monkeypatch, _ClassMarkFault("sandbox died"))
+
+    assert calls == {"close": 1, "reap": 1}
+    states = {server["name"]: (server["state"], server["error"]) for server in loop.mcp_manager.status()}
+    assert states["sd"] == ("error", "sandbox executor closed")
+    assert not loop.tools.has("mcp_sd_search")
+
+
+async def test_a_property_holds_neither_the_write_nor_the_read_of_the_mark(workspace, monkeypatch) -> None:
+    """A read-only property on the type must not stand in for the mark.
+
+    ``object.__setattr__`` still resolves a data descriptor, so a property of
+    that name would replace the real fault with its own ``AttributeError``;
+    the same descriptor also wins over the instance dict on a read. Both the
+    write and the read therefore go through the instance ``__dict__``, and the
+    turn keeps the executor and the stdio servers."""
+    exc = _PropertyMarkFault("the call failed")
+    provider = _RefusingStreamProvider(exc)
+    loop = _loop(
+        workspace,
+        provider=provider,
+        empty_recovery=RecoveryLimits(llm_error_retry_delays=()),
+    )
+    loop._MAX_STREAM_RECONNECTS = 0
+    with patch(_PATCH, new=_fake_connect(["search"])):
+        await loop.apply_mcp_config({"sd": MCPServerConfig(command="echo", args=["hi"])})
+    calls = _spies(monkeypatch, loop)
+
+    request = TurnRequest(Origin.USER, Source("tui", "c1", "user", ChatType.DM), "hi")
+    with pytest.raises(_PropertyMarkFault) as caught:
+        await loop.run_turn(request, _ignore, _no_mid_turn_messages)
+
+    assert caught.value is exc
     assert provider.stream_calls == 1, "the turn must have gone out through the real streaming dispatch"
     assert calls == {"close": 0, "reap": 0}
     assert {server["name"]: server["state"] for server in loop.mcp_manager.status()}["sd"] == "connected"
