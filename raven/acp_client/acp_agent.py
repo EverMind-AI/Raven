@@ -55,7 +55,14 @@ from raven.acp_client.capabilities import (
 )
 from raven.acp_client.elicitor import Elicitor
 from raven.acp_client.permissions import PERMISSION_METHOD
-from raven.acp_client.pool import get_pool, set_session_forget, set_session_state_empty, set_session_state_forget
+from raven.acp_client.pool import (
+    get_pool,
+    set_session_forget,
+    set_session_forget_slot,
+    set_session_owner_note,
+    set_session_state_empty,
+    set_session_state_forget,
+)
 from raven.acp_client.protocol import (
     REPORT_NOW_PROMPT_KEY,
     REPORTED_EARLY_KEY,
@@ -1068,6 +1075,15 @@ class _SessionState:
     instance can be moved to a model other than the row's, whose menu the row's
     effort was never checked against."""
 
+    session_key: str = ""
+    """The raven session that opened this id on the slot.
+
+    Stamped when the id is reserved on the connection. The pool keeps the
+    routing table, but it has no way back to a slot whose connection closed, and
+    this stamp is what tells a forget arriving after an idle close or a relaunch
+    that the record still belongs to the raven session it is forgetting. A new
+    process numbering an id again replaces the record, and the stamp with it."""
+
 
 _SESSION_STATE: dict[tuple[str, ...], dict[str, _SessionState]] = {}
 """Pooled connections' session records, by pool slot and then by session id.
@@ -1130,6 +1146,22 @@ def _session_state(client: Any, session_id: str) -> _SessionState:
 def _fresh_session_state(client: Any, session_id: str) -> None:
     """Start ``session_id`` on an empty record: a session just opened has had nothing pushed."""
     _records_of(client)[session_id] = _SessionState()
+
+
+def note_session_owner(identity: tuple[str, ...], session_id: str, session_key: str) -> None:
+    """Record which raven session opened ``session_id`` on ``identity``'s slot.
+
+    Registered with the pool, which stamps the id as it is reserved on a
+    connection. The stamp outlives the connection: a forget that arrives after
+    ``close_idle`` retired it or ``acquire`` replaced it resolves the slot from
+    the pool's ownership index and clears the record only while this stamp still
+    names the forgotten raven session.
+    """
+    sessions = _SESSION_STATE.setdefault(identity, {})
+    state = sessions.get(session_id)
+    if state is None:
+        state = sessions[session_id] = _SessionState()
+    state.session_key = session_key
 
 
 def _forget_session(client: Any, session_id: str | None) -> None:
@@ -1211,15 +1243,37 @@ def forget_session_on(client: Any, session_id: str) -> None:
         backend._session_spend.pop((identity, session_id), None)
 
 
+def forget_session_on_slot(identity: tuple[str, ...], session_id: str, session_key: str) -> None:
+    """Drop one session's records for a slot whose connection is gone.
+
+    Reached through ``delete_session`` when no live or retired connection names
+    the id: the pool resolved the slot from the ownership index it kept when the
+    id was reserved. The stamp guards an id a relaunched process has since given
+    to another raven session -- that record is not the forgotten session's to
+    drop, and the cost baseline under it is the new session's.
+    """
+    sessions = _SESSION_STATE.get(identity)
+    state = sessions.get(session_id) if sessions is not None else None
+    if state is None or state.session_key != session_key:
+        return
+    sessions.pop(session_id, None)
+    if not sessions:
+        _SESSION_STATE.pop(identity, None)
+    for backend in list(_LIVE_BACKENDS):
+        backend._session_spend.pop((identity, session_id), None)
+
+
 def _session_state_empty(identity: tuple[str, ...]) -> bool:
     return not _SESSION_STATE.get(identity)
 
 
 # The pool may not import this module back (the import-cycle budget counts a
-# function-local import), so it takes this function instead.
+# function-local import), so it takes these functions instead.
 set_session_state_forget(forget_session_state)
 set_session_state_empty(_session_state_empty)
 set_session_forget(forget_session_on)
+set_session_owner_note(note_session_owner)
+set_session_forget_slot(forget_session_on_slot)
 
 
 class AcpAgentBackend:

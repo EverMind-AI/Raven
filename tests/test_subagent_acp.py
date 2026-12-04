@@ -6797,12 +6797,13 @@ async def test_forgetting_an_instance_whose_agent_ended_releases_its_host_record
 ) -> None:
     """An agent that exits before its instance is forgotten still leaves records.
 
-    ``delete_session`` routes the wire delete through a live holder, but the
-    host's own record and cost baseline belong to the slot, not to the process
-    that held it. Skipping the cleanup with the early return left them behind,
-    and ``_session_state_is_empty`` then kept the dead slot in ``_loop_slots``
-    for the life of the process -- after ``close_idle(0)`` had retired the
-    connection it named.
+    The dead connection is still registered, so ``_holder_of`` can name it, but
+    that lookup only collects live holders: the early return skipped the host's
+    own record and cost baseline even though they belong to the slot, not to the
+    process that held it. ``_session_state_is_empty`` then kept the dead slot in
+    ``_loop_slots`` for the life of the process. This is the case where the
+    connection has not been retired yet; a forget after an idle close or a
+    relaunch is covered by the two tests below.
     """
     from raven.rpc.methods import instances as instances_rpc
 
@@ -6837,6 +6838,150 @@ async def test_forgetting_an_instance_whose_agent_ended_releases_its_host_record
     assert _SESSION_STATE == {}
     assert backend._session_spend == {}
     assert pool._loop_slots == {}
+
+
+async def test_forgetting_an_instance_after_an_idle_close_releases_its_host_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent exits and an idle close retires the connection before the forget.
+
+    Cleanup looked for the holder in ``_connections``, so a connection retired by
+    ``close_idle`` left nothing to name: the slot's record kept
+    ``_session_state_is_empty`` false, and the record, the cost baseline and the
+    slot name survived for the life of the process. The raven session's id has
+    to resolve to the slot it was opened on after its connection is gone.
+    """
+    from raven.rpc.methods import instances as instances_rpc
+
+    pool = get_pool()
+    cfg = stub_config("idle_closed")
+    backend = AcpAgentBackend(name="idle_closed", command=cfg.command, cwd=str(tmp_path))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    connection = await pool.acquire(
+        name="idle_closed",
+        command=cfg.command,
+        env=dict(cfg.env),
+        cwd=str(workspace),
+        ready_timeout_s=15.0,
+    )
+    opened = await connection.client.request("session/new", {"cwd": str(workspace), "mcpServers": []}, timeout=15.0)
+    session_id = opened["sessionId"]
+    connection.router.reserve(session_id, "s1")
+    _session_state(connection.client, session_id)
+    backend._session_spend[(connection.client.session_identity, session_id)] = 1.5
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s1", "idle_closed", "work", session_id, kind="acp")
+    monkeypatch.setattr(instances_rpc, "get_registry", lambda: registry)
+
+    await connection.client.close()
+    assert not connection.alive
+    assert await pool.close_idle(0) == ["idle_closed"]
+    assert pool.connections("idle_closed") == []
+
+    forgotten = await instances_rpc.instances_forget({"session_key": "s1", "agent": "idle_closed", "handle": "work"})
+
+    assert forgotten == {"removed": True}
+    assert _SESSION_STATE == {}
+    assert backend._session_spend == {}
+    assert pool._loop_slots == {}
+
+
+async def test_forgetting_an_instance_after_a_relaunch_releases_its_host_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dispatch replaces the dead connection before the instance is forgotten.
+
+    ``acquire`` retires the dead connection and starts a new process in the same
+    slot; the id the old process held is not known to the new one, so a forget
+    finds no holder at all. The record and cost baseline belong to the slot, not
+    to the process, and must go anyway. The replacement is alive, so its slot
+    name stays until an idle close retires it.
+    """
+    from raven.rpc.methods import instances as instances_rpc
+
+    pool = get_pool()
+    cfg = stub_config("restarted")
+    backend = AcpAgentBackend(name="restarted", command=cfg.command, cwd=str(tmp_path))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    connection = await pool.acquire(
+        name="restarted",
+        command=cfg.command,
+        env=dict(cfg.env),
+        cwd=str(workspace),
+        ready_timeout_s=15.0,
+    )
+    opened = await connection.client.request("session/new", {"cwd": str(workspace), "mcpServers": []}, timeout=15.0)
+    session_id = opened["sessionId"]
+    connection.router.reserve(session_id, "s1")
+    _session_state(connection.client, session_id)
+    backend._session_spend[(connection.client.session_identity, session_id)] = 1.5
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    await registry.commit("s1", "restarted", "work", session_id, kind="acp")
+    monkeypatch.setattr(instances_rpc, "get_registry", lambda: registry)
+
+    await connection.client.close()
+    assert not connection.alive
+    replacement = await pool.acquire(
+        name="restarted",
+        command=cfg.command,
+        env=dict(cfg.env),
+        cwd=str(workspace),
+        ready_timeout_s=15.0,
+    )
+    assert replacement is not connection
+    assert replacement.alive
+    assert pool.connections("restarted") == [replacement]
+
+    forgotten = await instances_rpc.instances_forget({"session_key": "s1", "agent": "restarted", "handle": "work"})
+
+    assert forgotten == {"removed": True}
+    assert _SESSION_STATE == {}
+    assert backend._session_spend == {}
+    assert await pool.close_idle(0) == ["restarted"]
+    assert pool._loop_slots == {}
+
+
+async def test_a_retired_session_held_by_two_dead_connections_is_not_guessed(
+    tmp_path: Path,
+) -> None:
+    """Two dead connections naming one id must not make raven pick a slot.
+
+    An agent numbers its sessions per process, so two workspaces can both hold
+    ``stub-session-1`` and both name the same raven session. Neither slot is safe
+    to clear: picking either could drop another workspace's record. The safe
+    answer is no holder, and it has to be visible in the log -- clearing nothing
+    in silence is how this branch went unmeasured.
+    """
+    pool = get_pool()
+    cfg = stub_config("two_dead")
+    connections = []
+    session_id = ""
+    for index in range(2):
+        workspace = tmp_path / f"ws_{index}"
+        workspace.mkdir()
+        connection = await pool.acquire(
+            name="two_dead",
+            command=cfg.command,
+            env=dict(cfg.env),
+            cwd=str(workspace),
+            ready_timeout_s=15.0,
+        )
+        connections.append(connection)
+        opened = await connection.client.request("session/new", {"cwd": str(workspace), "mcpServers": []}, timeout=15.0)
+        session_id = opened["sessionId"]
+        connection.router.reserve(session_id, "s1")
+    for connection in connections:
+        await connection.client.close()
+        assert not connection.alive
+
+    assert len(pool.connections("two_dead")) == 2
+    with _loguru_capture(level="WARNING") as captured:
+        holder = pool._retired_holder_of("two_dead", session_id, "s1")
+
+    assert holder is None
+    assert any("dead connections" in message and "not guessing" in message for message in captured)
 
 
 async def test_a_retracted_request_cancels_the_handler_still_answering_it() -> None:
