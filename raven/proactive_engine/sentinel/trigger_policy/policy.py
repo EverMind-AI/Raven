@@ -173,6 +173,9 @@ class NudgePolicy:
         self._store = store
         self._state_lock = threading.RLock()
         self._state_generation = 0
+        # Reloads capture this token under the state lock and only the newest
+        # started reload may hydrate its blob.
+        self._reload_sequence = 0
 
         # Ring buffers of fire timestamps — used for hour/day quotas.
         self._fired_at: deque[datetime] = deque(maxlen=10_000)
@@ -826,17 +829,20 @@ class NudgePolicy:
     def _reload_from_store(self) -> None:
         """Hydrate in-memory state from the store.
 
-        The disk read stays outside the lock. A local mutation that lands
-        while the read is in flight advances the state generation, so the
-        older blob is discarded rather than hydrated over the newer state.
+        The disk read stays outside the lock. Only the newest started reload
+        may hydrate when reads overlap, and a local mutation that lands while
+        the read is in flight advances the state generation so the older blob
+        is discarded rather than hydrated over the newer state.
         """
         if self._store is None:
             return
         with self._state_lock:
             state_generation = self._state_generation
+            self._reload_sequence += 1
+            reload_sequence = self._reload_sequence
         blob = (self._store.load() or {}).get(self._STATE_KEY) or {}
         with self._state_lock:
-            if state_generation != self._state_generation:
+            if reload_sequence != self._reload_sequence or state_generation != self._state_generation:
                 return
             self._hydrate_from_blob(blob)
 

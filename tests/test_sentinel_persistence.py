@@ -239,6 +239,52 @@ def test_policy_reload_does_not_overwrite_newer_concurrent_write(tmp_state_dir: 
     assert "topic-two" in str(policy._store.load())
 
 
+def test_policy_newer_reload_wins_when_reloads_overlap(tmp_state_dir: Path):
+    """An older reload must not overwrite a newer reload's completed state."""
+    import threading
+
+    now = datetime(2026, 12, 3, 12, 0)
+    path = tmp_state_dir / "policy.json"
+    policy = NudgePolicy(_policy_cfg(), now_fn=lambda: now, store=JsonStateStore(path))
+    peer = NudgePolicy(_policy_cfg(), now_fn=lambda: now, store=JsonStateStore(path))
+    peer.record_fired("nudge", "cli:x", "one", topic_tag="topic-one")
+
+    original_load = policy._store.load
+    older_load_entered = threading.Event()
+    release_older_load = threading.Event()
+    load_calls = 0
+    load_calls_lock = threading.Lock()
+
+    def blocking_load():
+        nonlocal load_calls
+        state = original_load()
+        with load_calls_lock:
+            load_calls += 1
+            call_number = load_calls
+        if call_number == 1:
+            older_load_entered.set()
+            assert release_older_load.wait(timeout=5)
+        return state
+
+    policy._store.load = blocking_load
+    older_reloader = threading.Thread(target=policy._reload_from_store)
+    older_reloader.start()
+    assert older_load_entered.wait(timeout=5)
+
+    peer.record_fired("nudge", "cli:x", "two", topic_tag="topic-two")
+    newer_reloader = threading.Thread(target=policy._reload_from_store)
+    newer_reloader.start()
+    newer_reloader.join(timeout=5)
+    assert not newer_reloader.is_alive()
+
+    release_older_load.set()
+    older_reloader.join(timeout=5)
+
+    assert not older_reloader.is_alive()
+    assert policy.topic_fired_today("topic-two", now)
+    assert "topic-two" in str(policy._store.load())
+
+
 # ---------------------------------------------------------------------------
 # NudgeInjector cross-process
 
