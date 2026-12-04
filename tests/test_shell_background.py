@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -163,6 +164,48 @@ async def test_reap_execution_slow_metadata_leaves_event_loop_responsive(home, m
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["graceful", "forced"])
+async def test_reap_execution_never_reads_metadata_on_the_event_loop(home, monkeypatch, force):
+    loop_thread = threading.get_ident()
+    log = home / "background" / "bg-test.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("last words", encoding="utf-8")
+    meta = log.with_suffix(".json")
+    record = background_exec.BackgroundTask("bg-test", "test", 12345, str(log), time.time(), "s", "e")
+    background_exec._record(record)
+
+    original_exists = Path.exists
+    original_read = Path.read_text
+
+    def check_exists(path, *args, **kwargs):
+        if path == meta:
+            assert threading.get_ident() != loop_thread, "metadata existence checked on the event loop"
+        return original_exists(path, *args, **kwargs)
+
+    def check_read(path, *args, **kwargs):
+        if path == meta:
+            assert threading.get_ident() != loop_thread, "metadata read on the event loop"
+        return original_read(path, *args, **kwargs)
+
+    expected_signals = [signal.SIGTERM]
+    if force:
+        expected_signals.append(getattr(signal, "SIGKILL", signal.SIGTERM))
+    sent_signals = []
+
+    def send_signal(pid, sig):
+        assert pid == record.pid
+        sent_signals.append(sig)
+
+    proc = SimpleNamespace(poll=lambda: 0 if sent_signals == expected_signals else None)
+    monkeypatch.setitem(background_exec._PROCS, record.task_id, proc)
+    monkeypatch.setattr(background_exec.os, "killpg" if hasattr(os, "killpg") else "kill", send_signal)
+    monkeypatch.setattr(Path, "exists", check_exists)
+    monkeypatch.setattr(Path, "read_text", check_read)
+
+    assert await background_exec.reap_execution("s", "e") == "bg-test:\nlast words"
+    assert sent_signals == expected_signals
 
 
 async def test_live_records_scan_leaves_event_loop_responsive(home, monkeypatch):
