@@ -755,9 +755,29 @@ class TestARetryKeepsTheRowsThatCarryNoTimestamp:
         first = json.loads(landed[0].decode())["messages"]
         assert {m["timestamp"] for m in first} == {1_766_000_000_000}
 
-    async def test_a_fresh_record_still_reads_the_clock(self, tmp_path: Path) -> None:
+    async def test_a_fresh_record_still_reads_the_clock(self, tmp_path: Path, monkeypatch) -> None:
         """Freezing is per record, not per session: the next turn of the same
-        session must not inherit the previous turn's millisecond."""
+        session must not inherit the previous turn's millisecond.
+
+        The clock is frozen here, because a real one hides exactly the bug this
+        guards: both turns read it inside the same millisecond often enough that
+        a test asserting ``second >= first`` still passed with the per-record
+        reset deleted, and a stale frozen reading is never greater than itself.
+        So each reading is a fixed, obviously different second, and both stamps
+        are pinned to the exact millisecond they came from.
+        """
+        from raven_everos import backend as mod
+
+        readings = iter([1_766_000_000.0, 1_766_000_100.0, 1_766_000_200.0])
+        monkeypatch.setattr(
+            mod,
+            "time",
+            type(
+                "_Clock",
+                (),
+                {"time": staticmethod(lambda: next(readings)), "monotonic": staticmethod(lambda: 0.0)},
+            ),
+        )
         adapter = MagicMock()
         adapter.memorize = AsyncMock(return_value=None)
         b = EverosBackend(_ctx(tmp_path), adapter=adapter)
@@ -767,7 +787,11 @@ class TestARetryKeepsTheRowsThatCarryNoTimestamp:
         assert await b.store("s", [{"role": "user", "content": "second"}], metadata={"is_final": False}) is True
         second = adapter.memorize.call_args.args[1][0]["timestamp"]
 
-        assert second >= first
+        # The second record's own clock reading, not the first one's: a record
+        # that inherited the frozen reading would be 100_000 ms behind, and the
+        # exactness is what makes that a failure rather than a coincidence.
+        assert first == 1_766_000_000_000
+        assert second == 1_766_000_100_000
 
 
 class TestAChunkedStoreThatFailsPartway:
