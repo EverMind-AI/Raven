@@ -1,16 +1,18 @@
 div#setVeil.veil.setveil[data-open=false][data-section=usage]
   div#setModal.smodal
+    header.shd
+      div.ttl
+        h3#setTitle
+        h3#settingsHeading.chrome-settings-title
+        p#setSub.sub
+      button#setClose.icb
+        svg
+          path
+        span.chrome-settings-close-label
     nav#snav.snav
       div.brandrow
         span.wm
       div#snavList.snavlist
     div.sbody
-      header.shd
-        div.ttl
-          h3#setTitle
-          p#setSub.sub
-        button#setClose.icb
-          svg
-            path
       div#spanels.spanels
       div#cronBody.spanels[data-for=cron]

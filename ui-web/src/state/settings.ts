@@ -122,12 +122,13 @@ export function openSection(id: string): void {
   else open()
 }
 
-let up = false
+const visibility = makeStore(false)
+let invoker: HTMLElement | null = null
 
-/** Whether the dialog is up. Tolerates a page whose markup is not in yet. */
-export function isOpen(): boolean {
-  return up
-}
+export const isOpen = visibility.get
+export const subscribeOpen = visibility.subscribe
+
+const element = (id: string): HTMLElement | null => document.getElementById(id)
 
 /* What runs after every open and close, the flag already written. The dialog
    layers over a page without changing which page is open, so whatever draws
@@ -146,34 +147,46 @@ const notify = (): void => {
 
 /* One writer for the flag on the container. */
 function paint(): void {
-  const el = document.getElementById('setVeil')
-  if (el) el.dataset.open = String(up)
+  const el = element('setVeil')
+  if (el) el.dataset.open = String(isOpen())
 }
 
-/* The veil, the rail's marks, then the focus -- openSet's order. The modal
-   takes the focus rather than any control inside it, so the first Tab lands on
-   the first section and Escape reaches the chrome's chain. */
-export function open(): void {
-  up = true
+export function open(trigger?: HTMLElement): void {
+  if (!isOpen()) {
+    const active = trigger ?? document.activeElement
+    invoker = active instanceof HTMLElement && active.tagName !== 'BODY' ? active : null
+  }
+  visibility.set(true)
   paint()
   markNewCurrent()
-  document.getElementById('setModal')?.focus()
+  element('setClose')?.focus({ preventScroll: true })
   notify()
 }
 
 /** Closing leaves the dialog's contents alone; the island keeps its section. */
 export function close(): void {
-  up = false
+  const wasOpen = isOpen()
+  visibility.set(false)
   paint()
   leaveSection()
   markNewCurrent()
   notify()
+  if (!wasOpen) return
+
+  const previous = invoker
+  invoker = null
+  if (previous?.closest('.app[data-rail="off"] .rail')) {
+    element('railShow')?.focus({ preventScroll: true })
+  } else if (previous?.isConnected) {
+    previous.focus({ preventScroll: true })
+  }
 }
 
 /* Test seam only: whether the dialog stands open, and which pane it opened on,
    are the module's. */
 export function _resetForTests(): void {
-  up = false
+  visibility._resetForTests()
+  invoker = null
   settingsTab.id = 'general'
   opener = null
   slots.clear()
