@@ -385,6 +385,74 @@ describe('ModelPicker', () => {
     h.unmount()
   })
 
+  it('lets an address be saved without retyping a key that is already stored', async () => {
+    // A provider with a key and no address is not authenticated, so it sits in
+    // the list of unconfigured ones -- and this screen is where a credential
+    // refusal sends it. Demanding the key in the same submission locked out the
+    // user who no longer holds it, while the handler keeps the stored one when
+    // only an address is sent.
+    const azure: ModelOptionProvider = {
+      ...custom,
+      authenticated: false,
+      has_key: true,
+      name: 'Azure OpenAI',
+      slug: 'azure_openai'
+    }
+    const h = mount([anthropic, azure], method => {
+      if (method === 'model.save_key') {
+        return { provider: { ...azure, api_base: 'https://acme.openai.azure.com', authenticated: true } }
+      }
+
+      return {}
+    })
+    await delay(60)
+
+    await h.type(DOWN)
+    await h.type(ENTER)
+    await h.type(ENTER)
+
+    // The screen says what an empty field will do, so leaving it is a choice
+    // and not an omission.
+    expect(h.frame()).toContain('the saved key stays when this is left empty')
+
+    // Enter on the empty key advances to the address, as it does for any typed
+    // key; the second Enter submits.
+    await h.type(ENTER)
+    await h.type('https://acme.openai.azure.com')
+    await h.type(ENTER)
+
+    expect(h.gw.request).toHaveBeenCalledWith(
+      'model.save_key',
+      expect.objectContaining({ api_base: 'https://acme.openai.azure.com', api_key: '', slug: 'azure_openai' })
+    )
+
+    h.unmount()
+  })
+
+  it('still refuses an empty key field when nothing is stored to keep', async () => {
+    // The counterpart: `has_key` is the whole difference. A section with no
+    // key has nothing for the handler to merge, so the picker keeps saying so
+    // without a round-trip.
+    const azure: ModelOptionProvider = { ...custom, has_key: false, name: 'Azure OpenAI', slug: 'azure_openai' }
+    const h = mount([anthropic, azure])
+    await delay(60)
+
+    await h.type(DOWN)
+    await h.type(ENTER)
+    await h.type(ENTER)
+
+    expect(h.frame()).not.toContain('the saved key stays when this is left empty')
+
+    // Empty key -> Enter advances to api_base; Enter there submits.
+    await h.type(ENTER)
+    await h.type(ENTER)
+
+    expect(h.frame()).toContain('API key is required')
+    expect(h.gw.request).not.toHaveBeenCalledWith('model.save_key', expect.anything())
+
+    h.unmount()
+  })
+
   it('sends OAuth providers to the sign-in screen, not the key prompt', async () => {
     const h = mount([anthropic, oauthProvider])
     await delay(60)
@@ -490,6 +558,52 @@ describe('ModelPicker', () => {
 
     await h.type('d')
     await waitForFrame(h, 'serves your current model')
+
+    h.unmount()
+  })
+
+  it('stops offering to keep a key once the provider has been disconnected', async () => {
+    // The reset clears the stored credential, and no fresh `model.options`
+    // follows the disconnect to say so. A `has_key` left behind kept the key
+    // screen promising "the saved key stays when this is left empty", so an
+    // empty field passed the picker and the server refused it -- the dead end
+    // `has_key` exists to prevent.
+    const azure: ModelOptionProvider = {
+      ...custom,
+      authenticated: true,
+      has_key: true,
+      models: ['gpt-4o'],
+      name: 'Azure OpenAI',
+      slug: 'azure_openai',
+      total_models: 1
+    }
+    const h = mount([azure], method => (method === 'model.disconnect' ? { disconnected: true } : {}))
+    await delay(60)
+
+    await h.type('d')
+    await waitForFrame(h, 'This removes saved credentials')
+    await h.type(ENTER)
+    await delay(60)
+
+    expect(h.gw.request).toHaveBeenCalledWith('model.disconnect', expect.objectContaining({ slug: 'azure_openai' }))
+
+    // The row left the configured list, so it is reached through the add row.
+    await h.type(ENTER)
+    await h.type(ENTER)
+    await delay(60)
+
+    // `frame()` drops the odd character, so the key screen is asserted by what
+    // only it can put on screen: its own refusal of the empty field below.
+
+    expect(h.frame()).not.toContain('the saved key stays when this is left empty')
+
+    // Enter on the empty key advances to the address; Enter there submits, and
+    // the picker refuses it here instead of at the server.
+    await h.type(ENTER)
+    await h.type(ENTER)
+
+    expect(h.frame()).toContain('API key is required')
+    expect(h.gw.request).not.toHaveBeenCalledWith('model.save_key', expect.anything())
 
     h.unmount()
   })

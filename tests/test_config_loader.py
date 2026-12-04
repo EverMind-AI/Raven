@@ -209,6 +209,78 @@ def test_read_raw_or_raise_empty_file_is_empty_dict(tmp_path: Path) -> None:
     assert read_raw_or_raise(p) == {}  # empty = no data to lose, not malformed
 
 
+def test_read_raw_or_raise_reads_a_file_that_is_being_published(tmp_path: Path, monkeypatch) -> None:
+    """A config that is being published must be read, not refused.
+
+    The writers publish by replacing the file, and a reader that holds the old
+    one is refused with a sharing violation on Windows. The read goes through
+    the retrying reader, so the refusal is waited out rather than surfacing
+    as a read failure -- the file is not broken, it is in flight.
+    """
+    from raven.config.loader import read_raw_or_raise
+
+    p = tmp_path / "c.json"
+    p.write_text('{"a": 1}', encoding="utf-8")
+
+    real_read_text = Path.read_text
+    refused = {"count": 0}
+
+    def flaky_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self == p and refused["count"] == 0:
+            refused["count"] += 1
+            raise PermissionError(13, "Permission denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+
+    assert read_raw_or_raise(p) == {"a": 1}
+    assert refused["count"] == 1
+
+
+def test_read_raw_or_raise_names_a_held_file_for_what_it_is(tmp_path: Path, monkeypatch) -> None:
+    """A file that cannot be read is not a file that will not parse.
+
+    The refusal that outlives the retry is a reader that lost the race for
+    good, and the message says so: "not valid JSON" would send the user to
+    fix a file that is fine.
+    """
+    from raven.config.loader import ConfigReadError, read_raw_or_raise
+
+    p = tmp_path / "c.json"
+    p.write_text('{"a": 1}', encoding="utf-8")
+
+    def denied_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "read_text", denied_read_text)
+
+    with pytest.raises(ConfigReadError) as excinfo:
+        read_raw_or_raise(p)
+
+    assert "not valid JSON" not in str(excinfo.value)
+    assert "could not be read" in str(excinfo.value)
+
+
+def test_read_raw_or_raise_treats_a_vanished_file_as_absent(tmp_path: Path, monkeypatch) -> None:
+    """A config that disappears between the check and the read is absent, not broken.
+
+    A writer can remove the file the check just saw, and there is nothing
+    left to lose: the read answers ``{}`` the way it does for a file that was
+    never there, rather than raising for a path that no longer exists.
+    """
+    from raven.config.loader import read_raw_or_raise
+
+    p = tmp_path / "c.json"
+    p.write_text('{"a": 1}', encoding="utf-8")
+
+    def vanished_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        raise FileNotFoundError(self)
+
+    monkeypatch.setattr(Path, "read_text", vanished_read_text)
+
+    assert read_raw_or_raise(p) == {}
+
+
 def test_a_failed_load_of_another_path_leaves_the_default_cargo_stash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

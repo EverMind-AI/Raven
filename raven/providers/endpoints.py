@@ -164,6 +164,7 @@ def resolve_api_key_env(section: Any, *, provider: str = "") -> str:
             f"the environment variable {name!r} that apiKeyEnv names is not set",
             provider=provider,
             remedy=f"Export {name}, or clear apiKeyEnv and set apiKey instead.",
+            category="other",
         )
     return value
 

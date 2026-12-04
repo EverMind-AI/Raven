@@ -539,7 +539,16 @@ def test_list_reports_every_provider_with_correct_status(cfg_path: Path) -> None
 
 def test_list_reports_endpoints_only_provider_key_state_consistently(cfg_path: Path) -> None:
     """No flat ``api_key`` set, only ``endpoints`` -- the key column must not say
-    ``(empty)`` while the same row's ``configured`` says the credential is present."""
+    ``(empty)`` while the same row's ``configured`` says the credential is present.
+
+    ``has_key`` is the narrower promise and stays false here: it is what lets
+    the picker submit an empty key field, and the save keeps a key only from the
+    sources `_stored_key` reads -- it answers ``""`` for a section whose keys
+    live on ``endpoints``. Reporting the reader's precedence instead said
+    ``true`` for exactly the shape the handler then refuses on
+    ``field=api_key``, so the picker let through a submission that could not
+    succeed. The endpoint keys are reported by ``api_key_redacted``.
+    """
     add_provider_endpoint("openrouter", label="a", api_key="k1", config_path=cfg_path)
     add_provider_endpoint("openrouter", label="b", api_key="k2", config_path=cfg_path)
 
@@ -547,6 +556,42 @@ def test_list_reports_endpoints_only_provider_key_state_consistently(cfg_path: P
 
     assert row["configured"] is True
     assert row["api_key_redacted"] == "****set**** (2 endpoints)"
+    assert row["has_key"] is False
+
+
+def test_list_does_not_call_an_all_empty_key_list_set(cfg_path: Path) -> None:
+    """``api_key_list`` holding only empty strings is no key at all.
+
+    A non-empty list is not the same as a key: ``[""]`` -- what a hand-edit or
+    an older writer can leave behind -- is truthy, so ``bool(api_key_list)``
+    reported ``has_key`` while ``credential_status`` and ``_present`` in
+    ``providers.auth`` (``any(bool(v))``) both called the section unconfigured.
+    The picker was then allowed to submit an empty key, and the server refused
+    it with "Gemini requires an API key" -- a dead end for the user.
+    """
+    set_provider_fields("gemini", {"api_key_list": "k1"}, config_path=cfg_path)
+    # Blanked out by hand after the write: the writer drops empty entries on
+    # the way in, so this shape only exists in a config already on disk.
+    data = json.loads(cfg_path.read_text())
+    data["providers"]["gemini"]["apiKeyList"] = [""]
+    cfg_path.write_text(json.dumps(data))
+
+    row = {p["name"]: p for p in list_providers(config_path=cfg_path)}["gemini"]
+
+    assert row["configured"] is False
+    assert row["has_key"] is False
+    assert row["api_key_redacted"] == "(empty)"
+
+    # And the list still counts when one entry does carry a key, so the rule is
+    # "any real entry", not "lists do not count".
+    data["providers"]["gemini"]["apiKeyList"] = ["", "k1"]
+    cfg_path.write_text(json.dumps(data))
+
+    row = {p["name"]: p for p in list_providers(config_path=cfg_path)}["gemini"]
+
+    assert row["configured"] is True
+    assert row["has_key"] is True
+    assert row["api_key_redacted"] == "****set****"
 
 
 def test_list_does_not_call_keyless_endpoints_set(cfg_path: Path) -> None:
@@ -598,6 +643,9 @@ def test_list_flat_key_residue_does_not_paper_over_keyless_endpoints(cfg_path: P
 
     assert row["configured"] is False
     assert row["api_key_redacted"] == "(empty) (1 endpoints)"
+    # And the flat residue is not a key either, so the picker may not offer to
+    # keep it: the section sends its endpoints' keys and ignores this one.
+    assert row["has_key"] is False
 
 
 def test_endpoint_ops_refuse_an_invalid_section_instead_of_wiping_it(cfg_path: Path) -> None:

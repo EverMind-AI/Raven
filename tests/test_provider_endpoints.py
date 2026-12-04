@@ -8,7 +8,10 @@ others. These assert that precedence and the empty-section fallback.
 
 from __future__ import annotations
 
+import pytest
+
 from raven.config.schema import GeminiProviderConfig, ProviderConfig, ProviderEndpoint
+from raven.providers.auth import MissingCredentialsError
 from raven.providers.endpoints import ResolvedEndpoint, provider_endpoints, provider_endpoints_for_request
 
 
@@ -201,6 +204,22 @@ def test_an_env_reference_that_names_an_unset_variable_does_not_fail_a_declared_
     resolved = provider_endpoints_for_request(section)
 
     assert [e.api_key for e in resolved] == ["sk-explicit"]
+
+
+def test_an_env_reference_that_names_an_unset_variable_says_so_without_a_key_hint(monkeypatch) -> None:
+    """The variable is missing, so the reader is told what is missing.
+
+    The key hint is the wrong advice here: the repair is to export the
+    variable or to clear ``apiKeyEnv``, and the picker cannot clear it, so the
+    reader would be sent around in a circle.
+    """
+    monkeypatch.delenv("RAVEN_TEST_UNSET_KEY", raising=False)
+
+    with pytest.raises(MissingCredentialsError) as caught:
+        provider_endpoints_for_request({"apiKeyEnv": "RAVEN_TEST_UNSET_KEY"})
+
+    assert caught.value.category == "other"
+    assert "RAVEN_TEST_UNSET_KEY" in caught.value.summary
 
 
 def test_a_raw_config_mapping_names_the_variable_too(monkeypatch) -> None:

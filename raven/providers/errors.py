@@ -15,6 +15,8 @@ there.
 
 from __future__ import annotations
 
+from typing import Any
+
 
 class MissingCredentialsError(Exception):
     """A provider cannot be used because its credentials are absent.
@@ -24,9 +26,39 @@ class MissingCredentialsError(Exception):
     the refusal its own way.
     """
 
-    def __init__(self, summary: str, *, provider: str = "", remedy: str = ""):
+    def __init__(
+        self,
+        summary: str,
+        *,
+        provider: str = "",
+        remedy: str = "",
+        headline: str = "",
+        category: str = "auth",
+    ):
         super().__init__(summary)
         self.summary = summary
         self.provider = provider
         #: The command that fixes it, when there is one to name.
         self.remedy = remedy
+        #: The diagnosis without the command; empty only when the caller supplies
+        #: none. `from_status` always fills it from the status, whose headline is
+        #: a full sentence even when the summary names no command.
+        self.headline = headline
+        #: What kind of repair the missing material needs, for surface wording.
+        self.category = category
+
+    @classmethod
+    def from_status(cls, status: Any, *, provider: str = "", remedy: str = "") -> MissingCredentialsError:
+        """The error for a credential status, carrying its command-free diagnosis."""
+        return cls(
+            status.summary,
+            provider=provider or status.provider,
+            remedy=remedy,
+            headline=status.headline,
+            category=status.category,
+        )
+
+    @property
+    def summary_headline(self) -> str:
+        """The diagnosis without the terminal command appended to it."""
+        return self.headline or self.summary

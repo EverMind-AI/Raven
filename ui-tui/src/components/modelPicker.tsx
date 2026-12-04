@@ -372,7 +372,14 @@ export function ModelPicker({ gw, launcher, onCancel, onSelect, scope, sessionId
         // A local deployment is reached by address and has no key; demanding one
         // here blocked the only providers whose key field means nothing, even
         // after the backend stopped requiring it.
-        if (!apiKey && provider?.auth_type !== 'local') {
+        //
+        // An address can also be corrected without retyping a key that is
+        // already saved -- and that is the only repair a provider with a key
+        // and no address has, so refusing the empty field shut the one screen
+        // this failure sends the user to. The handler keeps the stored key for
+        // a submission that carries an address and no key; a provider with
+        // nothing saved is still refused here, without a round-trip.
+        if (!apiKey && provider?.auth_type !== 'local' && !provider?.has_key) {
           setKeyError('API key is required')
 
           return
@@ -708,13 +715,18 @@ export function ModelPicker({ gw, launcher, onCancel, onSelect, scope, sessionId
             const r = asRpcResult<{ disconnected?: boolean }>(raw)
 
             if (r?.disconnected) {
-              // Mark provider as unauthenticated in local state
+              // Mark provider as unauthenticated in local state. `has_key` goes
+              // with it: the reset clears the stored credential, so leaving it
+              // behind kept the key screen saying "the saved key stays when this
+              // is left empty" -- an empty field passed here and was refused by
+              // the server, the dead end `has_key` exists to prevent.
               setProviders(prev =>
                 prev.map(p =>
                   p.slug === provider.slug
                     ? {
                         ...p,
                         authenticated: false,
+                        has_key: false,
                         models: [],
                         total_models: 0,
                         warning: unconfiguredWarning(p)
@@ -955,6 +967,12 @@ export function ModelPicker({ gw, launcher, onCancel, onSelect, scope, sessionId
               {masked || '(empty)'}
               {focusBase ? '' : caret}
             </Text>
+
+            {provider.has_key && !keyInput ? (
+              <Text color={t.color.muted} wrap="truncate-end">
+                {'  '}the saved key stays when this is left empty
+              </Text>
+            ) : null}
           </>
         ) : null}
 

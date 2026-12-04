@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sessionCommands } from '../app/slash/commands/session.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
+import { RpcError } from '../rpc/errors.js'
 
 const cmd = sessionCommands.find(c => c.name === 'model')!
 
@@ -80,5 +81,32 @@ describe('/model', () => {
 
     expect(rpc).not.toHaveBeenCalledWith('session.set_effort', expect.anything(), expect.anything())
     expect(getUiState().info?.reasoning_effort).toBe('high')
+  })
+
+  it('answers a refused switch with what the reader can do here, not a terminal command', async () => {
+    const rpc = vi.fn((method: string) => {
+      if (method === 'config.set') {
+        return Promise.reject(
+          new RpcError({
+            code: -32008,
+            message: 'model_not_available',
+            data: {
+              detail: 'minimax needs an API key',
+              remedy: 'Run: raven provider set minimax --api-key <key>',
+              hint: 'Run /model to check the provider key (disconnect first if it is already saved).'
+            }
+          })
+        )
+      }
+      return Promise.resolve({})
+    })
+    const { lines } = run('m2 --provider minimax', rpc)
+    await flush()
+    await flush()
+
+    expect(lines).toContain(
+      'error: minimax needs an API key. Run /model to check the provider key (disconnect first if it is already saved).'
+    )
+    expect(lines.join('\n')).not.toContain('raven provider set')
   })
 })

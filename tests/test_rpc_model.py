@@ -816,6 +816,323 @@ async def test_save_key_azure_key_only_still_rejected(fake_home: Path) -> None:
     assert excinfo.value.data["field"] == "api_base"
 
 
+async def test_save_key_address_only_keeps_the_key_already_saved(fake_home: Path) -> None:
+    """The address is the only repair an Azure section with a key has left.
+
+    The picker sends the address alone, and that user may no longer hold the
+    key: the submission has to close the section by keeping the stored key,
+    not by demanding it again -- which is what the refusal frame's own hint
+    ("Run /model to set the provider address") tells them to come here for.
+    """
+    _write_config(fake_home, {"providers": {"azure_openai": {"apiKey": "sk-azure-stored"}}})
+
+    result = await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+
+    assert result["provider"]["authenticated"] is True
+    section = json.loads((fake_home / ".raven" / "config.json").read_text())["providers"]["azure_openai"]
+    assert section["apiKey"] == "sk-azure-stored"
+    assert section["apiBase"] == "https://acme.openai.azure.com"
+
+
+async def test_save_key_address_only_without_a_stored_key_still_rejected(fake_home: Path) -> None:
+    """Nothing saved to keep: an address alone is still an incomplete section."""
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+    assert excinfo.value.data["field"] == "api_key"
+
+
+async def test_save_key_refuses_an_empty_key_with_nothing_else_to_write(fake_home: Path) -> None:
+    """An empty key and no address is a no-op, not a repair.
+
+    The kept-key rule exists for the address-only submission: with nothing
+    else to write, keeping the stored key would report a gap closed on a
+    submission that changed nothing, and the handler would answer success for
+    a call that did nothing. It refuses on the key instead.
+    """
+    _write_config(fake_home, {"providers": {"azure_openai": {"apiKey": "sk-azure-stored"}}})
+    config_path = fake_home / ".raven" / "config.json"
+    before = config_path.read_text(encoding="utf-8")
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key({"slug": "azure_openai"})
+
+    assert excinfo.value.data["field"] == "api_key"
+    assert config_path.read_text(encoding="utf-8") == before
+
+
+def test_stored_key_answers_nothing_for_a_section_that_keeps_keys_on_endpoints(fake_home: Path) -> None:
+    """The flat field is not what such a section sends, so it is not a key to keep.
+
+    Reading the residue here would let `save_key` report a gap closed on a key
+    the request never carries -- and the same residue is what the picker's
+    `has_key` refuses to count (`list_providers`).
+    """
+    from raven.rpc.methods.model import _stored_key
+
+    _write_config(
+        fake_home,
+        {
+            "providers": {
+                "openrouter": {
+                    "apiKey": "stale-flat-key",
+                    "endpoints": [{"label": "a", "apiKey": "k1", "apiBase": "https://a.example/v1"}],
+                }
+            }
+        },
+    )
+
+    assert _stored_key("openrouter") == ""
+
+
+async def test_an_endpoint_keyed_section_answers_no_key_to_both_questions(fake_home: Path) -> None:
+    """Both questions answer "no key to keep" for a section keyed by endpoints.
+
+    `has_key` is what lets the picker send an address with an empty key field,
+    and the save keeps a key only from the sources `_stored_key` reads. Here
+    the section has no flat, list or env key, so both answer no: the picker
+    reports `has_key` false, and an address-only save is refused on
+    `field=api_key` -- one answer, not a front end promising more than the
+    server does.
+
+    Having no key source also means the endpoint guard does not decide either
+    answer here, so this test cannot tell it apart. The guard is pinned where a
+    flat residue could otherwise count, in
+    `test_stored_key_answers_nothing_for_a_section_that_keeps_keys_on_endpoints`
+    and `test_list_flat_key_residue_does_not_paper_over_keyless_endpoints`.
+
+    Azure with `endpoints` is a shape `make_provider` rejects, so this pins the
+    pair rather than a reachable state: whichever way the pair is answered,
+    both halves have to say it.
+    """
+    _write_config(
+        fake_home,
+        {
+            "providers": {
+                "azure_openai": {
+                    "endpoints": [{"label": "a", "apiKey": "k1", "apiBase": "https://a.example/v1"}],
+                }
+            }
+        },
+    )
+
+    entry = _entry(await model_options({}), "azure_openai")
+
+    assert entry["auth_type"] == "endpoint"
+    assert entry["needs_api_base"] is True
+    # Not authenticated because no flat address is set, and no key to keep
+    # either -- the endpoint key is not one `save_key` can carry forward.
+    assert entry["has_key"] is False
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+    assert excinfo.value.data["field"] == "api_key"
+
+
+async def test_an_api_key_list_section_answers_its_key_to_both_questions(fake_home: Path) -> None:
+    """Gemini's list is a stored key to `has_key`, so the kept-key lookup must
+    read it too: one answer, not two.
+
+    `model.options` counted a non-empty `api_key_list` entry in `has_key`, and
+    the picker therefore invited an address-only submission; the lookup behind
+    `save_key` read only the flat field and refused it on `field=api_key`.
+    Both now read the same two sources -- a non-empty list entry, then the flat
+    key -- with `endpoints` still the one shape neither keeps. Empty entries
+    are skipped, the same way `has_key` counts them.
+    """
+    from raven.rpc.methods.model import _stored_key
+
+    _write_config(fake_home, {"providers": {"gemini": {"apiKeyList": ["", "g-key-1", "g-key-2"]}}})
+
+    entry = _entry(await model_options({}), "gemini")
+    assert entry["has_key"] is True
+    assert _stored_key("gemini") == "g-key-1"
+
+    result = await model_save_key({"slug": "gemini", "api_base": "https://gemini.example/v1"})
+
+    assert result["provider"]["authenticated"] is True
+    section = json.loads((fake_home / ".raven" / "config.json").read_text())["providers"]["gemini"]
+    assert section["apiKeyList"] == ["", "g-key-1", "g-key-2"]
+    assert section["apiBase"] == "https://gemini.example/v1"
+
+
+async def test_an_api_key_env_section_answers_its_source_to_both_questions(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A section naming an ``apiKeyEnv`` variable is a section with a key.
+
+    The key lives outside the file, and the picker still has to be able to
+    correct the address alone -- the exact repair the refusal's hint names for
+    an Azure section that has a key and no address. `has_key` is what admits
+    that empty key field, so the kept-key lookup has to find the same source,
+    or the picker invites a save the handler refuses on `field=api_key`.
+
+    The variable is deliberately left unset: `credential_status`, the gate
+    every other caller reads, treats a named variable as the key source
+    without resolving it -- only the connectivity probe reports an unset one.
+    A lookup that resolved the value here would answer ``""`` exactly where
+    `has_key` said ``true``, splitting the two answers again.
+    """
+    from raven.rpc.methods.model import _stored_key
+
+    monkeypatch.delenv("RAVEN_TEST_AZURE_OPENAI_ENV_KEY", raising=False)
+    _write_config(
+        fake_home,
+        {"providers": {"azure_openai": {"apiKeyEnv": "RAVEN_TEST_AZURE_OPENAI_ENV_KEY"}}},
+    )
+
+    entry = _entry(await model_options({}), "azure_openai")
+    assert entry["has_key"] is True
+    assert _stored_key("azure_openai") == "RAVEN_TEST_AZURE_OPENAI_ENV_KEY"
+
+    result = await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+
+    assert result["provider"]["authenticated"] is True
+    section = json.loads((fake_home / ".raven" / "config.json").read_text())["providers"]["azure_openai"]
+    assert section["apiKeyEnv"] == "RAVEN_TEST_AZURE_OPENAI_ENV_KEY"
+    assert not section.get("apiKey")
+    assert section["apiBase"] == "https://acme.openai.azure.com"
+
+
+def test_stored_key_answers_nothing_when_the_section_cannot_be_read(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A section that will not load leaves no key to keep, and the refusal below
+    is the honest answer -- raising out of the lookup would turn "no address
+    saved yet" into an internal error."""
+    import raven.rpc.methods.model as model_module
+
+    def _raise(*_a: object, **_k: object) -> dict:
+        raise KeyError("openrouter")
+
+    monkeypatch.setattr(model_module, "get_provider_config", _raise)
+
+    assert model_module._stored_key("openrouter") == ""
+
+
+async def test_save_key_reports_a_corrupt_config_as_a_config_validation_error(fake_home: Path) -> None:
+    """A file that will not parse is its own failure, not a missing credential.
+
+    The kept-key lookup reads the config, so answering ``""`` there would turn
+    the broken file into "azure_openai requires an API key" -- a gap typing a
+    key cannot close, because the write behind it would fail on the same read.
+    Base refused the empty key before reading the file, and that refusal was a
+    ``ConfigValidationError``; reading first must not downgrade the answer to
+    the dispatcher's internal error.
+    """
+    cfg_dir = fake_home / ".raven"
+    cfg_dir.mkdir()
+    config_path = cfg_dir / "config.json"
+    broken = '{"providers": {"azure_openai": '
+    config_path.write_text(broken, encoding="utf-8")
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+
+    assert "not valid JSON" in excinfo.value.detail
+    assert config_path.read_text(encoding="utf-8") == broken
+
+
+async def test_save_key_maps_a_corrupt_config_on_the_key_path_too(fake_home: Path) -> None:
+    """One corrupt file gets one answer from both paths of this handler.
+
+    A submission that carries a key never runs the kept-key lookup, so the
+    read failure surfaces from the write instead. Left unmapped it reached the
+    dispatcher as an internal error, while the same file on the address-only
+    path was a ``ConfigValidationError`` -- two answers from one method.
+    """
+    cfg_dir = fake_home / ".raven"
+    cfg_dir.mkdir()
+    config_path = cfg_dir / "config.json"
+    broken = '{"providers": {"azure_openai": '
+    config_path.write_text(broken, encoding="utf-8")
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key(
+            {"slug": "azure_openai", "api_key": "sk-typed", "api_base": "https://acme.openai.azure.com"}
+        )
+
+    assert "not valid JSON" in excinfo.value.detail
+    assert config_path.read_text(encoding="utf-8") == broken
+
+
+async def test_save_key_reads_a_config_that_is_being_published(fake_home: Path, monkeypatch) -> None:
+    """A save is not refused because a writer is publishing the config.
+
+    The kept-key lookup reads the config off the event loop, and a config
+    that is being published is refused with a sharing violation on Windows --
+    a reader that holds the file the writer is replacing. The read goes
+    through the retrying reader, so the save goes through: the refusal was
+    the reader's timing, not the user's file.
+    """
+    _write_config(fake_home, {"providers": {"azure_openai": {"apiKey": "sk-azure-stored"}}})
+    config_path = fake_home / ".raven" / "config.json"
+
+    real_read_text = Path.read_text
+    refused = {"count": 0}
+
+    def flaky_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self == config_path and refused["count"] == 0:
+            refused["count"] += 1
+            raise PermissionError(13, "Permission denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+
+    result = await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+
+    assert refused["count"] == 1
+    assert result["provider"]["authenticated"] is True
+    section = json.loads(config_path.read_text(encoding="utf-8"))["providers"]["azure_openai"]
+    assert section["apiKey"] == "sk-azure-stored"
+    assert section["apiBase"] == "https://acme.openai.azure.com"
+
+
+async def test_save_key_names_a_held_config_for_what_it_is(fake_home: Path, monkeypatch) -> None:
+    """A file that stays unreadable is not a file that will not parse.
+
+    The retry is bounded, so a config held open for good still fails the
+    save. The refusal says the file is held rather than that its JSON is
+    wrong: the first sends the user to fix a file that is fine.
+    """
+    _write_config(fake_home, {"providers": {"azure_openai": {"apiKey": "sk-azure-stored"}}})
+
+    def denied_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "read_text", denied_read_text)
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        await model_save_key({"slug": "azure_openai", "api_base": "https://acme.openai.azure.com"})
+
+    assert "not valid JSON" not in excinfo.value.detail
+    assert "could not be read" in excinfo.value.detail
+
+
+async def test_save_key_configures_an_address_only_deployment_by_clearing_the_key(fake_home: Path) -> None:
+    """An address-only local server is reached by address; a key left in the
+    section from an earlier shape would go on being sent to that machine."""
+    result = await model_save_key({"slug": "hosted_vllm", "api_base": "http://10.0.0.5:8000/v1"})
+
+    assert result["provider"]["authenticated"] is True
+    section = json.loads((fake_home / ".raven" / "config.json").read_text())["providers"]["hosted_vllm"]
+    assert not section.get("apiKey")
+
+
+async def test_options_reports_a_key_it_has_stored_but_no_address(fake_home: Path) -> None:
+    """`has_key` is what lets the picker offer the address field alone.
+
+    `authenticated` cannot stand in for it: this section is not authenticated
+    -- the address it lacks is the reason -- yet the key it holds is one the
+    picker must not ask for again.
+    """
+    _write_config(fake_home, {"providers": {"azure_openai": {"apiKey": "sk-azure-stored"}}})
+
+    entry = _entry(await model_options({}), "azure_openai")
+
+    assert entry["authenticated"] is False
+    assert entry["has_key"] is True
+
+
 # ----------------------------------------------------------------------------
 # common-model shortlist (curated defaults shown in the picker)
 # ----------------------------------------------------------------------------

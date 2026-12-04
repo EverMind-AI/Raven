@@ -109,6 +109,39 @@ def test_the_tui_is_pointed_at_the_picker_it_owns() -> None:
     assert provider_error_hint("unknown", "openrouter", surface="tui") == ""
 
 
+def test_each_credential_gap_names_the_step_that_fixes_it() -> None:
+    """A key, an address and a sign-in are three different repairs, so each
+    names its own step rather than the picker's in general.
+
+    The wording is pinned exactly: a hint that still named the key while
+    asking for an address would send the reader to the wrong field.
+    """
+    assert (
+        provider_error_hint("auth", "openrouter", surface="tui")
+        == "Run /model to check the provider key (disconnect first if it is already saved)."
+    )
+    assert provider_error_hint("address", "azure_openai", surface="tui") == "Run /model to set the provider address."
+    assert provider_error_hint("sign_in", "openai_codex", surface="tui") == "Run /model to sign in to the provider."
+
+    # A fresh install has no provider to check a key on, so it names the step
+    # that sets one up instead.
+    assert provider_error_hint("not_configured", "anthropic", surface="tui") == "Run /model to set up a provider."
+
+    # A terminal and a chat reader hold no provider credentials of their own,
+    # so neither is handed a step in the screen that owns them.
+    for surface in ("cli", "channel"):
+        for category in ("address", "sign_in"):
+            assert provider_error_hint(category, "openrouter", surface=surface) == "", (surface, category)
+
+
+def test_a_gap_with_no_repair_of_its_own_gets_no_hint() -> None:
+    """Not every failure has a next step the surface can offer: a provider
+    that cannot rotate its endpoints needs its configuration changed, and the
+    screen that shows the failure says the diagnosis alone."""
+    for surface in ("cli", "channel", "tui"):
+        assert provider_error_hint("other", "github_copilot", surface=surface) == ""
+
+
 def test_the_command_the_tui_hint_names_is_one_the_tui_registers() -> None:
     """The hint and the TUI's slash command table are two sources with nothing
     shared between them: renaming or removing `/model` in the TUI would leave

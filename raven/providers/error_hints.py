@@ -39,13 +39,18 @@ _CHANNEL_HINTS = {
 }
 
 #: The advice a TUI reader can act on. The chat's advice, with the one
-#: difference the screen makes: the credential case points at the `/model`
+#: difference the screen makes: the credential cases point at the `/model`
 #: picker, where a key can be set -- or a saved one replaced after its provider
-#: is disconnected -- rather than at a command nobody there can run or a
-#: settings screen the TUI does not have.
+#: is disconnected -- a sign-in can be started, a missing address can be
+#: entered, and a provider that is not set up at all can be added, rather than
+#: at a command nobody there can run or a settings screen the TUI does not
+#: have. ``other`` has no apt line and renders the diagnosis alone.
 _TUI_HINTS = {
     **_CHANNEL_HINTS,
     "auth": "Run /model to check the provider key (disconnect first if it is already saved).",
+    "address": "Run /model to set the provider address.",
+    "sign_in": "Run /model to sign in to the provider.",
+    "not_configured": "Run /model to set up a provider.",
 }
 
 
