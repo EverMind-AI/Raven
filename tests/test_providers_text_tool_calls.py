@@ -184,6 +184,32 @@ def test_a_fence_closes_only_on_the_character_it_opened_with():
     assert [c.name for c in recovered.tool_calls] == ["web_search"]
 
 
+def test_a_backtick_info_string_cannot_open_a_fence():
+    content = f"``` `inline code`\n{_BLOCK}"
+
+    recovered = recover_text_tool_calls(_reply(content), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == "``` `inline code`"
+
+
+def test_a_fence_does_not_close_on_a_line_with_an_info_string():
+    example = f"```xml\n{_BLOCK}\n``` javascript\n{_BLOCK}\n```\n"
+
+    assert recover_text_tool_calls(_reply(example), _OFFERED) is None
+
+
+def test_a_fence_closes_after_whitespace_only():
+    example = f"```xml\n{_BLOCK}\n``` \t\n"
+
+    recovered = recover_text_tool_calls(_reply(example + _BLOCK), _OFFERED)
+
+    assert recovered is not None
+    assert [call.name for call in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == example.strip()
+
+
 def test_repaired_arguments_are_flagged_on_the_call():
     broken = _BLOCK.replace('"count": 10}', '"count": 10')
     call = recover_text_tool_calls(_reply(broken), _OFFERED).tool_calls[0]

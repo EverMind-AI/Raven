@@ -58,11 +58,11 @@ _BLOCK_RE = re.compile(
 _TOOL_RE = re.compile(r"<tool_name>\s*(?P<name>.*?)\s*</tool_name>", re.DOTALL)
 _ARGS_RE = re.compile(r"<arguments>(?P<args>.*?)</arguments>", re.DOTALL)
 _WRAPPER_RE = re.compile(r"</?toolbox>")
-_FENCE_RE = re.compile(r"^[ \t]{0,3}(?P<mark>`{3,}|~{3,})", re.MULTILINE)
+_FENCE_LINE = r"^[ ]{0,3}(?P<fence>`{3,}|~{3,})(?=(?P<info>[^\r\n]*))"
+_FENCE_RE = re.compile(_FENCE_LINE, re.MULTILINE)
 _NS = r"(?:[a-z][\w.-]{0,15}:)?"
 _CONTEXT_RE = re.compile(
-    rf"^[ \t]{{0,3}}(?P<fence>`{{3,}}|~{{3,}})|<(?P<close>/)?{_NS}(?P<thought>think|thinking|reasoning)>",
-    re.IGNORECASE | re.MULTILINE,
+    rf"{_FENCE_LINE}|<(?P<close>/)?{_NS}(?P<thought>think|thinking|reasoning)>", re.IGNORECASE | re.MULTILINE
 )
 _ALNUM = string.ascii_letters + string.digits
 
@@ -116,19 +116,24 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
     """The spans of *text* a fenced code block covers.
 
     A fence opens at the start of a line with three or more backticks or
-    tildes and closes at the next line that opens with the same character at
-    least as many times. A fence that is never closed runs to the end of the
-    text, the way markdown reads it, and a marker of another character inside
-    a fence is part of what the fence holds.
+    tildes and closes at a matching line. Backtick fence info cannot contain
+    another backtick, and a closing fence may be followed only by whitespace.
+    A fence that is never closed runs to the end of the text, the way markdown
+    reads it, and a marker of another character inside a fence is part of what
+    the fence holds.
     """
     spans: list[tuple[int, int]] = []
     opened: tuple[int, int, str] | None = None
     for mark in _FENCE_RE.finditer(text):
-        character = mark.group("mark")[0]
-        length = len(mark.group("mark"))
+        marker = mark.group("fence")
+        character = marker[0]
+        length = len(marker)
+        info = mark.group("info") or ""
         if opened is None:
+            if character == "`" and "`" in info:
+                continue
             opened = (mark.start(), length, character)
-        elif character == opened[2] and length >= opened[1]:
+        elif character == opened[2] and length >= opened[1] and not info.strip(" \t"):
             spans.append((opened[0], mark.end()))
             opened = None
     if opened is not None:
@@ -192,9 +197,11 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
     for hit in _CONTEXT_RE.finditer(content):
         fence = hit.group("fence")
         if fence is not None:
+            info = hit.group("info") or ""
             if opened is None:
-                opened = ("fence", hit.start(), fence[0], len(fence))
-            elif opened[0] == "fence" and fence[0] == opened[2] and len(fence) >= opened[3]:
+                if fence[0] != "`" or "`" not in info:
+                    opened = ("fence", hit.start(), fence[0], len(fence))
+            elif opened[0] == "fence" and fence[0] == opened[2] and len(fence) >= opened[3] and not info.strip(" \t"):
                 opened = None
             continue
 
