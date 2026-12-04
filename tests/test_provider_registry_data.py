@@ -110,6 +110,40 @@ def test_minimax_flash_is_offered_on_both_api_key_routes(provider: str, prefix: 
     assert f"{prefix}/MiniMax-M3.1-Flash" in common_models_for(provider)
 
 
+@pytest.mark.parametrize(
+    ("provider", "cost"),
+    [
+        ("minimax", {"input": 0.15, "output": 0.6}),
+        ("minimax_cn_api", {"input": 0.1494, "output": 0.5976}),
+    ],
+)
+def test_minimax_flash_curated_entry_resolves_metadata(
+    provider: str, cost: dict[str, float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.providers import rates
+    from raven.providers.registry import metadata_model_id
+    from raven.providers.wire import stored_model_id
+
+    row = next(row for row in curated_for(provider) if row.api_model_id == "MiniMax-M3.1-Flash")
+    stored = stored_model_id(provider, row.api_model_id)
+
+    assert row.rank == 7
+    assert row.max_output_tokens == 524_288
+    assert row.cost == cost
+
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+    metadata_id = metadata_model_id(stored) or stored
+
+    assert metadata_id == "minimax/MiniMax-M3.1-Flash"
+    assert rates.resolve_context_window(metadata_id, allow_fetch=False) == 1_048_576
+
+
 @pytest.mark.parametrize("provider", ["minimax", "minimax_cn_api"])
 def test_minimax_shortlist_ranks_are_unique(provider: str) -> None:
     ranks = [row.rank for row in curated_for(provider)]
