@@ -1908,20 +1908,17 @@ degrades to "nothing declared" — see `requires_list`.
 _Avoid_: checking `requires.tools` in the registry — it has no view of the live ToolRegistry.
 
 **Context parts**:
-The window divided: one request's prompt by part — the system prompt, the tool
-prompt, the tool calls, the tool output, the conversation, the files, the
-memory and the skills (`raven/agent/window/parts.py`). An estimate of the
-request the loop sent, not a provider's count: the provider reports a prompt
-as one number and does not split it. The three tool parts are one group: the
-tool prompt (the schemas sent beside the messages), the tool calls (what the
-model asked for with them, the `tool_use` blocks) and the tool output (what
-the tools answered with, the `tool_result` blocks). The card draws the three
-under one Tools row whose value is their sum; the group is derived, never
-measured beside them, so the same tokens are counted once. The traffic is two
-rows because the halves are not the same size: a call is tens of tokens and
-its answer is thousands, so one row for both would describe a bill nobody can
-act on. The tool prompt keeps the wire key `tools` it was first sent under, so
-a breakdown stored or read by a client from before the rename still reads.
+The estimated prompt tokens for one request, divided into eight parts: system
+prompt, reasoning, tool prompt, tool traffic, conversation, files, memory and
+skills (`raven/agent/window/parts.py`). The provider reports a prompt total.
+Reasoning counts the model's thinking carried on assistant history separately
+from its conversation text. In history with Anthropic thinking blocks, signed
+thinking and redacted thinking with data account for the blocks eligible for
+replay. History stored as plain-text reasoning uses that text.
+The card's Tools group has two children. Tool prompt (`tools`) measures the
+schemas offered beside the messages. Tool traffic (`tool_calls`) measures the
+`tool_use` calls together with their `tool_result` replies. The group displays
+the sum of its children.
 The files are what the request carries besides talk: the attachment notes the assembler appended, recorded
 under `_attachment_notes` on the message that carries them, plus the pictures
 sent as `image_url` blocks. The record's scope is that one message, not the
@@ -1934,8 +1931,8 @@ digest in the system prompt, the scent menu in the turn scratch, and the
 results of the skill tools
 (`find_skill`, `read_skill`, `use_skill`) — including one the model reached by
 forwarding through `tool_call`, whose message is named for the tool that
-produced it. A skill tool's result is skill material and not tool output: it
-is counted once, with the skills. A `SKILL.md` read through `read_file` or
+produced it. Skill tool results count once, with the skills. A `SKILL.md` read
+through `read_file` or
 `exec` is not counted:
 the split follows what the skill subsystem wrote, not what a general-purpose
 tool happened to read. Carried on the wire as `context_parts` on a turn's

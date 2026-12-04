@@ -31,6 +31,7 @@ from raven.agent.window.parts import (
     measure_parts,
 )
 from raven.context_engine.scratch import TURN_SCRATCH_TAG
+from raven.providers.anthropic_messages_provider import convert_messages
 from raven.rpc.methods.session import _PART_KEYS
 from raven.utils.images import estimate_content_part_tokens
 from raven.utils.tokens import estimate_prompt_tokens
@@ -475,13 +476,44 @@ def test_a_row_that_thinks_talks_and_calls_fills_three_parts_apart() -> None:
 
 
 def test_thinking_blocks_are_reasoning_too() -> None:
-    """Anthropic's thoughts arrive as blocks rather than as a string, and the
-    estimator counts them, so the row must carry both spellings."""
+    """A history row can carry Anthropic's signed thinking blocks by themselves."""
     blocks = [{"type": "thinking", "thinking": "the reader wants the log", "signature": "sig"}]
     parts = measure_parts([{"role": "assistant", "content": "ok", "thinking_blocks": blocks}])
 
     assert parts[REASONING] == estimate_prompt_tokens([{"role": "assistant", "thinking_blocks": blocks}])
     assert parts[CONVERSATION] == estimate_prompt_tokens([{"role": "assistant", "content": "ok"}])
+
+
+@pytest.mark.parametrize(
+    "replayable",
+    [
+        pytest.param(
+            [
+                {"type": "thinking", "thinking": REASONING_TEXT, "signature": "signed-reasoning"},
+                {"type": "redacted_thinking", "data": "encrypted-reasoning"},
+            ],
+            id="signed-and-redacted",
+        ),
+        pytest.param([], id="unsigned-only"),
+    ],
+)
+def test_anthropic_thinking_counts_only_the_blocks_replayed_on_the_wire(replayable) -> None:
+    unfinished = "I had another thought before the stream was cut."
+    user = {"role": "user", "content": "continue"}
+    assistant = {
+        "role": "assistant",
+        "content": "ok",
+        "reasoning_content": REASONING_TEXT + unfinished,
+        "thinking_blocks": [*replayable, {"type": "thinking", "thinking": unfinished}],
+    }
+    messages = [user, assistant, user]
+
+    _, request = convert_messages(messages)
+    replayed = [block for block in request[1]["content"] if block["type"] in {"thinking", "redacted_thinking"}]
+    assert replayed == replayable
+    assert measure_parts(messages)[REASONING] == estimate_prompt_tokens(
+        [{"role": "assistant", "thinking_blocks": replayed}]
+    )
 
 
 @pytest.mark.parametrize("blank", ["", "   ", None], ids=["empty", "whitespace", "absent"])

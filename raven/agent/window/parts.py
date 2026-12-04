@@ -268,11 +268,27 @@ def _has_reasoning(message: dict[str, Any]) -> bool:
 
 
 def _reasoning_only(message: dict[str, Any]) -> dict[str, Any] | None:
-    """The row's reasoning alone, without the words or the calls beside it."""
-    thought = {key: message[key] for key in REASONING_KEYS if _is_reasoning(message.get(key))}
-    if not thought:
-        return None
-    return {"role": "assistant", **thought}
+    """Count one representation of a row's reasoning.
+
+    Anthropic history can carry both a text copy and the blocks. Its native
+    replay uses signed thinking and redacted thinking that carries data.
+    """
+    blocks = message.get("thinking_blocks")
+    if isinstance(blocks, list) and blocks:
+        replayed = [
+            block
+            for block in blocks
+            if isinstance(block, dict)
+            and (
+                (block.get("type") == "thinking" and block.get("signature"))
+                or (block.get("type") == "redacted_thinking" and block.get("data"))
+            )
+        ]
+        return {"role": "assistant", "thinking_blocks": replayed} if replayed else None
+    thought = message.get("reasoning_content")
+    if _is_reasoning(thought):
+        return {"role": "assistant", "reasoning_content": thought}
+    return None
 
 
 def _talk_only(message: dict[str, Any]) -> dict[str, Any]:

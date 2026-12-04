@@ -46,7 +46,7 @@ export interface CtxCell {
   /** The part whose tokens this cell is; null when no turn has divided the window. */
   readonly part: CtxPart | null
   /** The colour the cell wears, which is the part's own except inside the
-      Tools group, where all three parts share the Tools swatch. */
+      Tools group, where both parts share the Tools swatch. */
   readonly swatch: CtxPart | null
 }
 
