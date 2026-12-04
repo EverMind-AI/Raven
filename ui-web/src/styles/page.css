@@ -1567,11 +1567,12 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 .chrome-ctx-cell[data-swatch="reasoning"] { background: var(--ctx-reasoning); }
 .chrome-ctx-rows { list-style: none; margin: 0; padding: 0; }
 .chrome-ctx-row { display: flex; align-items: center; gap: 9px; padding: 4px 0; font-size: 13px; }
-/* The Tools total and its three rows wear one swatch and are told apart by
-   their names; the rows themselves are indented under the total. Only the dot
-   moves, so the counts stay in one right-hand column however deep a row
-   sits. */
-.chrome-ctx-row-group { font-weight: 600; }
+/* The Tools total and its two rows wear one swatch and are told apart by their
+   names; the rows themselves are indented under the total. Only the dot moves,
+   so the counts stay in one right-hand column however deep a row sits. The
+   total keeps an ordinary row's weight -- the indent says which rows are the
+   children, not the type. */
+.chrome-ctx-row-group { font-weight: inherit; }
 .chrome-ctx-row-sub { font-size: 12.5px; }
 .chrome-ctx-row-sub .chrome-ctx-dot { margin-left: 16px; width: 6px; height: 6px; }
 .chrome-ctx-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; background: var(--line); }

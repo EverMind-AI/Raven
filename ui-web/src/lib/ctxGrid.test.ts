@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { CELLS, ctxCells, groupTotal, ROWS, SWATCH, TOOL_PARTS } from './ctxGrid'
+import { CELLS, ctxCells, groupTotal, PARTS, ROWS, SWATCH, TOOL_PARTS } from './ctxGrid'
 
 const parts = (
   over: Partial<
@@ -100,7 +100,7 @@ describe('the context grid', () => {
     expect(cells).toHaveLength(112)
   })
 
-  it('gives the reasoning its own cells between the prompt and the tools', () => {
+  it('gives the reasoning its own cells between the tools and the talk', () => {
     const cells = ctxCells(
       parts({ system: 25_000, reasoning: 25_000, tools: 25_000, tool_calls: 25_000, conversation: 100_000 }),
       200_000,
@@ -109,10 +109,11 @@ describe('the context grid', () => {
     expect(cells.filter((c) => c.part === 'reasoning')).toHaveLength(14)
     expect(cells.filter((c) => c.part === 'tool_calls')).toHaveLength(14)
     expect(cells).toHaveLength(112)
-    /* The thought sits after the prompt and before the tools. */
-    expect(cells[14]!.part).toBe('reasoning')
-    expect(cells[28]!.part).toBe('tools')
-    expect(cells[42]!.part).toBe('tool_calls')
+    /* The thought sits after the whole Tools group and before the talk, which
+       is the order the rows read in. */
+    expect(cells[14]!.part).toBe('tools')
+    expect(cells[28]!.part).toBe('tool_calls')
+    expect(cells[42]!.part).toBe('reasoning')
     expect(cells[56]!.part).toBe('conversation')
     /* And the traffic is painted as one group, the reasoning as its own. */
     expect(cells.filter((c) => c.swatch === 'tools')).toHaveLength(28)
@@ -154,8 +155,8 @@ describe('the context rows', () => {
   it('lists seven top-level rows with the two tool parts under one Tools parent', () => {
     expect(ROWS.map((r) => r.part)).toEqual([
       'system',
-      'reasoning',
       'tools',
+      'reasoning',
       'conversation',
       'files',
       'memory',
@@ -164,6 +165,8 @@ describe('the context rows', () => {
     expect(ROWS.filter((r) => r.group).map((r) => r.part)).toEqual(['tools'])
     expect(ROWS.find((r) => r.group)?.group).toEqual(TOOL_PARTS)
     expect(TOOL_PARTS).toEqual(['tools', 'tool_calls'])
+    /* The grid has no order of its own: the bar is the list, flattened. */
+    expect(PARTS).toEqual(ROWS.flatMap((r) => (r.group ? [...r.group] : [r.part])))
   })
 
   it('gives the Tools parent the sum of its two parts', () => {

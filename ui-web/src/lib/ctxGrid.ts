@@ -50,15 +50,19 @@ export interface CtxCell {
   readonly swatch: CtxPart | null
 }
 
-/** The parts, in the order they fill the window: what is fixed first, then what
-    the model thought, the tools it was offered and their traffic, then the
-    conversation with the files riding in it, and last what this turn recalled
-    on top of it. */
+/** The parts, in the order the card reads them: what is fixed first, then the
+    tools the request offered and the traffic the turn spent on them, then what
+    the model thought, then the conversation with the files riding in it, and
+    last what this turn recalled on top of it.
+
+    The order is the rows' own (:data:`ROWS` flattened, the group's children in
+    place), because the grid is a composition and not a ranking: it sorts by no
+    size, so a part sits in the bar where its row sits in the list. */
 export const PARTS: readonly CtxPart[] = [
   'system',
-  'reasoning',
   'tools',
   'tool_calls',
+  'reasoning',
   'conversation',
   'files',
   'memory',
@@ -97,8 +101,8 @@ export interface CtxRow {
     wears its children's colour, and its count is their sum. */
 export const ROWS: readonly CtxRow[] = [
   { part: 'system' },
-  { part: 'reasoning' },
   { part: 'tools', group: TOOL_PARTS },
+  { part: 'reasoning' },
   { part: 'conversation' },
   { part: 'files' },
   { part: 'memory' },
