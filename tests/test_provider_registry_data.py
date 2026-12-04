@@ -70,6 +70,13 @@ def test_the_shortlist_keeps_the_spelling_its_metadata_is_filed_under() -> None:
     assert "minimax-global/MiniMax-M3" in common_models_for("minimax_global")
 
 
+@pytest.mark.parametrize(("provider", "prefix"), [("minimax", "minimax"), ("minimax_cn_api", "minimax-cn-api")])
+def test_minimax_flash_is_offered_on_both_api_key_routes(provider: str, prefix: str) -> None:
+    from raven.providers.common_models import common_models_for
+
+    assert f"{prefix}/MiniMax-M3.1-Flash" in common_models_for(provider)
+
+
 def test_the_shortlist_comes_back_in_the_order_it_was_ranked() -> None:
     """The file is sorted for a stable diff; the shortlist is not sorted at all.
 
