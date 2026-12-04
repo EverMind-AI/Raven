@@ -1494,7 +1494,7 @@ async def test_a_retryable_failure_before_any_output_is_handed_back_for_a_fallba
     async def on_delta(_text: str) -> None:
         return None
 
-    response = await call(messages=[], tools=None, model="m", on_token_delta=on_delta)
+    response = await call(messages=[], tools=None, model="m", on_token_delta=on_delta, fallback_first=True)
 
     assert provider.calls == 1, "the reconnect ladder is not spent on the model that just failed"
     assert response.finish_reason == "error"
@@ -1514,6 +1514,6 @@ async def test_a_retryable_failure_after_output_is_still_raised() -> None:
         return None
 
     with pytest.raises(_ApiError):
-        await call(messages=[], tools=None, model="m", on_token_delta=on_delta)
+        await call(messages=[], tools=None, model="m", on_token_delta=on_delta, fallback_first=True)
 
     assert provider.calls == 1

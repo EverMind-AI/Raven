@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from litellm.exceptions import MidStreamFallbackError
 
 from raven.agent.context.silence import SILENCE_INSTRUCTION
 from raven.agent.hook import AgentHook
@@ -67,7 +68,7 @@ from raven.agent.window import shrink
 from raven.config.schema import CompactionConfig
 from raven.contracts.llm_provider import REASONING_EFFORT_LADDER
 from raven.contracts.tool import Tool
-from raven.providers import rates
+from raven.providers import rates, streaming
 from raven.providers.base import (
     ChatDelta,
     ErrorClassification,
@@ -735,8 +736,8 @@ def _efforts(calls: list[dict]) -> list[str | None]:
     return [call.get("reasoning_effort") for call in calls]
 
 
-def _recorded_sleeps(monkeypatch, timeline: list | None = None) -> list[float]:
-    """Make the loop's waits instant and recorded: only ``turn_path``'s ``asyncio.sleep`` is replaced.
+def _recorded_sleeps(monkeypatch, timeline: list | None = None, *, module=turn_path) -> list[float]:
+    """Make the waits instant and recorded by replacing the selected module's ``asyncio.sleep``.
 
     A ``timeline``, when given, also gets ``("sleep", seconds)`` in the order the waits happen
     among whatever else it collects.
@@ -754,7 +755,7 @@ def _recorded_sleeps(monkeypatch, timeline: list | None = None) -> list[float]:
             if timeline is not None:
                 timeline.append(("sleep", delay))
 
-    monkeypatch.setattr(turn_path, "asyncio", _Asyncio())
+    monkeypatch.setattr(module, "asyncio", _Asyncio())
     return slept
 
 
@@ -2469,39 +2470,42 @@ async def test_a_switch_after_a_streamed_error_is_not_billed_an_iteration(worksp
 
 
 @pytest.mark.asyncio
-async def test_an_upstream_error_on_a_stream_waits_when_no_fallback_is_left(workspace, monkeypatch):
+async def test_an_upstream_error_on_a_stream_reconnects_before_waiting(workspace, monkeypatch):
     calls = _served(monkeypatch, [_Stream([_chunk(finish_reason="stop")]), _finished_stream("the answer")])
+    stream_waits = _recorded_sleeps(monkeypatch, module=streaming)
+    turn_waits = _recorded_sleeps(monkeypatch)
     agent = _litellm_agent(workspace)
     sink = _Sink()
 
-    final, _used, _messages, _outcome = await agent._run_agent_loop(
+    final, _used, _messages, outcome = await agent._run_agent_loop(
         _seed(), on_token_delta=sink.delta, on_notice=sink.notice
     )
 
-    assert final == "the answer"
+    assert final == "the answer" and outcome.status == "completed"
     assert _models(calls) == [_MODEL, _MODEL]
-    assert [detail for _kind, detail in sink.notices] == ["network"], "the ladder's one wait, announced"
+    assert stream_waits == turn_waits == []
+    assert sink.notices == []
 
 
-class _StreamRaisesThenFallbackReplies(LLMProvider):
-    """``stub`` raises a retryable server failure before any output; ``fb`` answers."""
+class _StreamRaisesThenReplies(LLMProvider):
+    """Fail the first few calls with a 500 before streaming an answer."""
 
     class _ServerFailure(Exception):
         status_code = 500
 
-    def __init__(self) -> None:
+    def __init__(self, failures: int) -> None:
         super().__init__(api_key="test")
         self.models: list[str | None] = []
+        self.failures = failures
 
     async def chat(self, *args, **kwargs):  # pragma: no cover - the streaming path is under test
         raise AssertionError("the streaming path is the one under test")
 
     async def chat_stream(self, messages, tools=None, model=None, **_kw):
         self.models.append(model)
-        if model == "stub":
+        if len(self.models) <= self.failures:
             raise self._ServerFailure("APIError: the server failed before the first chunk")
-            yield  # pragma: no cover - makes this an async generator
-        yield ChatDelta(content="fb's answer")
+        yield ChatDelta(content=f"{model}'s answer")
         yield ChatDelta(content=None, finish_reason="stop")
 
     def get_default_model(self) -> str:
@@ -2513,17 +2517,43 @@ async def test_an_exception_before_any_output_switches_to_the_fallback(workspace
     """The accumulator hands a raised, fallback-worthy failure back without spending its
     reconnect on the failed model; the loop's fallback branch reads that response and
     switches, so the model that just failed is not asked again."""
-    provider = _StreamRaisesThenFallbackReplies()
+    provider = _StreamRaisesThenReplies(failures=1)
     _recorded_sleeps(monkeypatch)
     sink = _Sink()
 
     final, _used, _messages, outcome = await _make_agent(workspace, provider)._run_agent_loop(
-        _seed(), fallback_models=["fb"], on_token_delta=sink.delta
+        _seed(), fallback_models=["fb"], on_token_delta=sink.delta, on_notice=sink.notice
     )
 
     assert final == "fb's answer" and outcome.status == "completed"
     assert provider.models == ["stub", "fb"]
     assert sink.notices == [], "the fallback went first; no wait was announced"
+
+
+@pytest.mark.parametrize(
+    "fallback_models, expected_models",
+    [
+        pytest.param([], ["stub"] * 5, id="no-fallback"),
+        pytest.param(["fb"], ["stub"] + ["fb"] * 5, id="fallback-exhausted"),
+    ],
+)
+async def test_stream_reconnect_and_ladder_run_when_no_fallback_remains(
+    workspace, monkeypatch, fallback_models, expected_models
+):
+    provider = _StreamRaisesThenReplies(failures=len(expected_models) - 1)
+    turn_waits = _recorded_sleeps(monkeypatch)
+    limits = RecoveryLimits(llm_error_retry_delays=(0.0, 0.0, 0.0))
+    sink = _Sink()
+
+    final, _used, _messages, outcome = await _make_agent(workspace, provider, limits)._run_agent_loop(
+        _seed(), fallback_models=fallback_models, on_token_delta=sink.delta, on_notice=sink.notice
+    )
+
+    assert outcome.status == "completed"
+    assert final == f"{expected_models[-1]}'s answer"
+    assert provider.models == expected_models
+    assert turn_waits == []
+    assert sink.notices == []
 
 
 class _PrefilledCallErrors(LLMProvider):
@@ -3054,17 +3084,19 @@ async def test_a_call_that_raises_with_no_cut_behind_it_still_fails_the_turn(wor
 
 
 @pytest.mark.asyncio
-async def test_an_error_before_any_cut_still_waits_and_fails_as_it_did(workspace, monkeypatch):
-    """The control: with no cut answer behind it, the same error is the turn's to wait out."""
-    _served(monkeypatch, [_unfinished_empty_stream() for _ in range(5)])
-    slept = _recorded_sleeps(monkeypatch)
+async def test_an_error_before_any_cut_raises_after_the_stream_ladder(workspace, monkeypatch):
+    calls = _served(monkeypatch, [_unfinished_empty_stream() for _ in range(5)])
+    stream_waits = _recorded_sleeps(monkeypatch, module=streaming)
+    turn_waits = _recorded_sleeps(monkeypatch)
+    sink = _Sink()
 
-    _final, _used, _messages, outcome = await _litellm_agent(workspace)._run_agent_loop(
-        _seed(), on_token_delta=_Sink().delta
-    )
+    with pytest.raises(MidStreamFallbackError, match="Stream ended before a finish_reason was received"):
+        await _litellm_agent(workspace)._run_agent_loop(_seed(), on_token_delta=sink.delta, on_notice=sink.notice)
 
-    assert outcome.status == "error"
-    assert len(slept) == 3
+    assert _models(calls) == [_MODEL] * 5
+    assert len(stream_waits) == 3
+    assert turn_waits == []
+    assert sink.notices == sink.text == []
 
 
 @pytest.mark.asyncio
