@@ -35,7 +35,7 @@ from loguru import logger
 from raven.security.trust import unwrap_untrusted
 from research_flow.support.process_appendix import _URL_RE as _CITED_URL_RE
 from research_flow.support.process_appendix import _clean as _clean_url
-from research_flow.support.report_markdown import names_sources
+from research_flow.support.report_markdown import names_sources, section_starts
 
 WRITE_TOOL = "write_file"
 _EDIT_TOOL = "edit_file"
@@ -188,8 +188,10 @@ def measure_report(text: str) -> dict[str, Any]:
     """
     counts: dict[str, Any] = {"prose_cjk": 0, "prose_words": 0, "table_cjk": 0, "table_words": 0}
     sections: list[list[Any]] = [["(opening)", 0, 0]]
-    for raw in text.splitlines():
-        if raw.startswith("## "):
+    lines = text.splitlines()
+    starts = set(section_starts(lines))
+    for index, raw in enumerate(lines):
+        if index in starts and raw.startswith("## "):
             sections.append([raw[3:].strip(), 0, 0])
         line = _BARE_URL_RE.sub("", _LINK_TARGET_RE.sub("]", raw))
         cjk = len(_CJK_RE.findall(line))
@@ -210,26 +212,37 @@ def measure_report(text: str) -> dict[str, Any]:
 # "\u4e0d\u5c11\u4e8e3000\u5b57" (at least), "3000\u5b57\u4ee5\u5185" (at most). One unit
 # of length is one CJK character or one other word, the way the count below reads a
 # mixed Chinese report. A length the parse cannot place gets no verdict.
-_NUMBER = r"(\d+(?:\.\d+)?)\s*([kK\u5343wW\u4e07])?"
+_NUMBER = r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([kK\u5343wW\u4e07])?"
 _UNIT = r"(?:\u5b57\u7b26|\u5b57|\u8bcd|characters?|chars?|words?)"
 _RANGE_RE = re.compile(
-    _NUMBER + r"\s*(?:-|~|\uff5e|\u2013|\u2014|to|\u5230|\u81f3)\s*" + _NUMBER + r"\s*" + _UNIT, re.I
+    r"(?<![a-zA-Z0-9_.,-])"
+    + _NUMBER
+    + r"\s*(?:-|~|\uff5e|\u2013|\u2014|to|\u5230|\u81f3)\s*"
+    + _NUMBER
+    + r"\s*"
+    + _UNIT,
+    re.I,
 )
 _AT_LEAST_RE = re.compile(
     r"(?:\u4e0d\u5c11\u4e8e|\u81f3\u5c11|\u4e0d\u4f4e\u4e8e|at least|no fewer than)\s*" + _NUMBER + r"\s*" + _UNIT, re.I
 )
 _AT_MOST_RE = re.compile(
-    r"(?:\u4e0d\u8d85\u8fc7|\u4e0d\u591a\u4e8e|\u6700\u591a|at most|no more than|up to)\s*" + _NUMBER + r"\s*" + _UNIT,
+    r"(?:\u4e0d\u8d85\u8fc7|\u4e0d\u591a\u4e8e|\u6700\u591a|at most|no more than|up to|within)\s*"
+    + _NUMBER
+    + r"\s*"
+    + _UNIT,
     re.I,
 )
-_WITHIN_RE = re.compile(_NUMBER + r"\s*" + _UNIT + r"\s*(?:\u4ee5\u5185|\u4ee5\u4e0b|\u5185)", re.I)
+_WITHIN_RE = re.compile(
+    r"(?<![a-zA-Z0-9_.,-])" + _NUMBER + r"\s*" + _UNIT + r"\s*(?:\u4ee5\u5185|\u4ee5\u4e0b|\u5185)", re.I
+)
 _SCALE = {"k": 1000, "\u5343": 1000, "w": 10000, "\u4e07": 10000}
 #: The share of a bound that still meets it, as the report clause states it.
 LENGTH_TOLERANCE = 0.05
 
 
 def _amount(number: str, scale: str | None) -> int:
-    return round(float(number) * _SCALE.get((scale or "").lower(), 1))
+    return round(float(number.replace(",", "")) * _SCALE.get((scale or "").lower(), 1))
 
 
 def length_bound(task: str) -> tuple[int | None, int | None] | None:
@@ -269,10 +282,15 @@ def body_length(counts: Mapping[str, Any]) -> int:
 def length_verdict(total: int, bound: tuple[int | None, int | None]) -> str:
     """Where ``total`` stands against the task's bound, a twentieth either side counted as meeting it."""
     low, high = bound
-    asked = f"{low}-{high}" if low and high else f"at least {low}" if low else f"at most {high}"
-    if low and total < low * (1 - LENGTH_TOLERANCE):
+    if low is not None and high is not None:
+        asked = f"{low}-{high}"
+    elif low is not None:
+        asked = f"at least {low}"
+    else:
+        asked = f"at most {high}"
+    if low is not None and total < low * (1 - LENGTH_TOLERANCE):
         return f"{total} against the task's {asked}: {low - total} under its floor, so the body needs more"
-    if high and total > high * (1 + LENGTH_TOLERANCE):
+    if high is not None and total > high * (1 + LENGTH_TOLERANCE):
         return f"{total} against the task's {asked}: {total - high} over its ceiling, so trim that much"
     return (
         f"{total} against the task's {asked}: within it (a twentieth either side counts), so the "
@@ -369,7 +387,8 @@ def _report_target(paths: list[str], reply: str) -> str | None:
 
 
 def _headings(text: str) -> set[str]:
-    return {line[3:].strip() for line in text.splitlines() if line.startswith("## ")}
+    lines = text.splitlines()
+    return {lines[index][3:].strip() for index in section_starts(lines) if lines[index].startswith("## ")}
 
 
 def _drafts_reply(path: str, reply_headings: set[str]) -> bool:

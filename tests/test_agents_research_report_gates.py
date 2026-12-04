@@ -1,0 +1,91 @@
+"""Regressions for report length, layout and highlight matching."""
+
+import time
+
+import pytest
+from research_flow.support.report_bold import body_spans
+from research_flow.support.report_file import _headings, body_length, length_bound, length_verdict, measure_report
+from research_flow.support.report_highlights import _Report
+from research_flow.support.report_html import _subheaded
+from research_flow.support.report_markdown import Block, Span, parse_blocks, parse_inline
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        ("1,500-2000 words", (1500, 2000)),
+        ("2,000 words\u4ee5\u5185", (None, 2000)),
+        ("Compare Claude-3.5-4.0 words alone", None),
+        ("within 2,000 words", (None, 2000)),
+    ],
+)
+def test_length_bound_reads_whole_quantities(task, bound):
+    assert length_bound(task) == bound
+
+
+def test_zero_ceiling_still_limits_the_report():
+    assert "9000 over its ceiling" in length_verdict(9000, (None, 0))
+
+
+REPORT_WITH_EXAMPLE = "## Body\n~~~md\n## Sources\n~~~\n" + "word " * 240
+
+
+def test_measure_report_keeps_text_after_example_in_body():
+    assert body_length(measure_report(REPORT_WITH_EXAMPLE)) == 243
+
+
+def test_draft_headings_exclude_fenced_examples():
+    assert _headings(REPORT_WITH_EXAMPLE) == {"Body"}
+
+
+def test_long_invalid_fence_opener_is_fast():
+    start = time.perf_counter()
+    (block,) = parse_blocks("```" + "a" * 25000 + "`")
+    assert block.kind == "paragraph"
+    assert time.perf_counter() - start < 0.5
+
+
+def test_inline_code_does_not_close_emphasis():
+    (strong,) = parse_inline("**compute `2**8` fast**")
+    assert strong == Span("strong", children=(Span("text", "compute "), Span("code", "2**8"), Span("text", " fast")))
+
+
+def test_table_keeps_pipes_inside_code_cells():
+    (table,) = parse_blocks("| Example | Comment |\n| --- | --- |\n| `a|b` | works |")
+    assert table.rows[1] == ("`a|b`", "works")
+
+
+def test_heading_after_table_ends_the_table():
+    table, heading = parse_blocks("| A | B |\n| --- | --- |\n## A | B")
+    assert table.rows == (("A", "B"),)
+    assert heading == Block("heading", "A | B", level=2)
+
+
+def test_deep_quote_preserves_text():
+    (block,) = parse_blocks(">" * 500 + " body")
+    first = block
+    while block.kind == "quote":
+        (block,) = block.children
+    assert first.kind == "quote"
+    assert block.text.endswith("body")
+
+
+@pytest.mark.parametrize(("value", "embedded"), [("5%", "15%"), ("202", "2024")])
+def test_highlight_requires_the_whole_number(value, embedded):
+    assert not _Report(parse_blocks(f"Accuracy reached {embedded}.")).holds("Accuracy", value)
+    assert _Report(parse_blocks(f"Accuracy reached {value}.")).holds("Accuracy", value)
+
+
+def test_bold_leaves_crlf_fenced_code_alone():
+    first = "First paragraph long enough to be considered for the report bold pass."
+    code = "Example code text long enough to pass the prose length threshold."
+    last = "Last paragraph long enough to be considered for the report bold pass."
+    report = f"## Body\n\n{first}\n\n```md\n{code}\n```\n\n{last}\n"
+    for newline in ("\n", "\r\n"):
+        text = report.replace("\n", newline)
+        assert [text[start:end].strip() for start, end in body_spans(text)] == [first, last]
+
+
+@pytest.mark.parametrize("name", ["1.1 overview", "1.1\u6982\u89c8"])
+def test_bold_numbered_subheading_admits_lowercase_and_cjk(name):
+    assert _subheaded(Block("paragraph", f"**{name}**")) == [Block("heading", name, level=3)]
