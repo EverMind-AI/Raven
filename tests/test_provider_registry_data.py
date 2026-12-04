@@ -110,6 +110,15 @@ def test_minimax_flash_is_offered_on_both_api_key_routes(provider: str, prefix: 
     assert f"{prefix}/MiniMax-M3.1-Flash" in common_models_for(provider)
 
 
+@pytest.mark.parametrize("provider", ["minimax", "minimax_cn_api"])
+def test_minimax_shortlist_ranks_are_unique(provider: str) -> None:
+    ranks = [row.rank for row in curated_for(provider)]
+
+    assert ranks
+    assert all(rank is not None for rank in ranks)
+    assert len(ranks) == len(set(ranks))
+
+
 def test_the_shortlist_comes_back_in_the_order_it_was_ranked() -> None:
     """The file is sorted for a stable diff; the shortlist is not sorted at all.
 
