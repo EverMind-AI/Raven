@@ -777,11 +777,13 @@ class WiringMixin:
         was handed for this turn -- the router's pick when it made one, else the
         session's own -- and bounds the **pick** (``session_effort.downgrade``):
         a level it does not declare, by LiteLLM's table or its provider
-        overlay, runs at the highest level it does declare below it, and is
-        dropped only when it declares nothing at or below. The mode's word and
-        the configured default are not narrowed here; they are not this
-        conversation's pick and were sent as they stand before the pick
-        existed. Beside ``session_tier`` for
+        overlay, runs at the highest level it does declare below it, or at its
+        lowest declared level when the word sits below the whole ladder. The
+        word in force is bounded the same way after the ranking, so the mode's
+        word and the configured default do not either: an install-wide
+        ``minimal`` reaches a model whose ladder starts at ``low`` as ``low``
+        rather than falling through to a default above the request. A model
+        declaring no level leaves the word as it stands. Beside ``session_tier`` for
         the reason it gives -- the turn and the RPC need the one rule, and the
         policy it reads lives here -- and reached on ``self`` by the turn, so
         nothing imports anything new.
@@ -812,11 +814,14 @@ class WiringMixin:
                 model_id,
                 valid_pick or "the session default",
             )
-        return session_effort.in_force(
+        effective = session_effort.in_force(
             valid_pick,
             self.session_policy(session_key or "").reasoning_effort,
             self.default_reasoning_effort,
         )
+        if levels:
+            effective = session_effort.downgrade(effective, levels)
+        return effective
 
     @property
     def personalization_enabled(self) -> bool:

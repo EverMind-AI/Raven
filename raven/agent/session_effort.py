@@ -15,8 +15,9 @@ reports): the configured default underneath, a Session Mode's own
 override over the lot (``_run_agent_loop``'s ``gen_overrides``). The model then
 bounds the pick (``downgrade``): a level the current model does not declare
 runs at the highest level it declares below it, the way a fallback hop runs
-the primary's word, and at None -- the provider's own default -- only when it
-declares nothing at or below; the stored pick is left on the record as named,
+the primary's word, and at its lowest declared level when the word sits below
+the whole ladder; only a model that declares no level at all drops to None --
+the provider's own default. The stored pick is left on the record as named,
 so it applies again if a later model declares it. Raven's own calls only: a
 sub-agent is told the configured default, as before.
 
@@ -83,10 +84,11 @@ def downgrade(value: str | None, levels: tuple[str, ...] | None) -> str | None:
     ``max`` picked on a model that takes it, then a switch to one that stops
     at ``high``, runs at ``high`` -- as much thinking as that model takes,
     which is what the person asked for -- rather than at the default they
-    moved away from. A model declaring nothing at or below the value gets
-    None, the provider's own default; an empty tuple (no reasoning at all)
-    drops every word. ``None`` levels mean the table could not be read, which
-    is not a model answer: the caller's value is left alone (fail open).
+    moved away from. A value below the whole ladder runs at the model's lowest
+    declared level; only an empty tuple (no reasoning at all) drops every
+    word, to None, the provider's own default. ``None`` levels mean the table
+    could not be read, which is not a model answer: the caller's value is left
+    alone (fail open).
     """
     from raven.providers.effort_levels import downgrade as _downgrade
 

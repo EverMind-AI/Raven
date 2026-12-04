@@ -158,9 +158,12 @@ def downgrade(value: str | None, levels: tuple[str, ...] | None) -> str | None:
     and dropping straight to None would make the recovery call a different
     request from the one just attempted. For a conversation's own pick
     (``session_effort.downgrade``): the person asked for as much thinking as
-    the word names, and the model they moved to gives as much as it takes. A
-    model declaring nothing at or below the word gets None; an unreadable
-    table keeps the value (fail open).
+    the word names, and the model they moved to gives as much as it takes.
+
+    A word below the whole ladder runs at the lowest level the model declares:
+    asking for less thinking than a model's floor offers gets that floor, not
+    a fall-through to a default above the request. Only a model declaring no
+    level at all gets None; an unreadable table keeps the value (fail open).
     """
     if levels is None or value in levels:
         return value
@@ -168,7 +171,10 @@ def downgrade(value: str | None, levels: tuple[str, ...] | None) -> str | None:
         return None
     rank = LEVEL_ORDER.index(value)
     below = [name for name in levels if name in LEVEL_ORDER and LEVEL_ORDER.index(name) < rank]
-    return max(below, key=LEVEL_ORDER.index) if below else None
+    if below:
+        return max(below, key=LEVEL_ORDER.index)
+    declared = [name for name in levels if name in LEVEL_ORDER]
+    return min(declared, key=LEVEL_ORDER.index) if declared else None
 
 
 def _table() -> dict[str, dict[str, Any]] | None:

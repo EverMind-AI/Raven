@@ -432,7 +432,8 @@ def _fake_model_declares_every_level(monkeypatch):
 async def test_a_pick_the_model_does_not_declare_runs_at_the_highest_it_declares_below(tmp_path, monkeypatch):
     """The pick is the person's ask for that much thinking; a model that stops
     short of the word gives as much as it takes, the way a fallback hop runs the
-    primary's word. Only a model with nothing at or below the word drops it."""
+    primary's word. A word below the whole ladder runs at its lowest rung; only
+    a model that declares no level drops it."""
     from raven.agent.loop import wiring
 
     monkeypatch.setattr(
@@ -444,7 +445,7 @@ async def test_a_pick_the_model_does_not_declare_runs_at_the_highest_it_declares
     assert loop.session_reasoning_effort("cli:c", "max") == "high"
     assert loop.session_reasoning_effort("cli:c", "xhigh") == "high"
     assert loop.session_reasoning_effort("cli:c", "high") == "high"
-    assert loop.session_reasoning_effort("cli:c", "minimal") is None
+    assert loop.session_reasoning_effort("cli:c", "minimal") == "medium"
 
 
 def _live_with_effort(tmp_path, effort: str) -> LiveConfig:
@@ -468,7 +469,7 @@ async def test_a_model_with_no_row_still_gets_the_configured_effort(tmp_path, mo
     assert loop.session_reasoning_effort("cli:c") == "high"
 
 
-async def test_an_undeclared_pick_falls_back_to_the_mode_or_configured_word(tmp_path, monkeypatch):
+async def test_a_pick_below_the_ladder_runs_at_its_floor_ahead_of_the_mode_or_configured_word(tmp_path, monkeypatch):
     from raven.agent.loop import wiring
 
     monkeypatch.setattr(
@@ -480,11 +481,32 @@ async def test_an_undeclared_pick_falls_back_to_the_mode_or_configured_word(tmp_
     loop._live_config = _live_with_effort(tmp_path, "medium")
     assert loop.session_reasoning_effort("cli:c", "minimal") == "medium"
     loop.set_session_policy("cli:c", reasoning_effort="high")
-    assert loop.session_reasoning_effort("cli:c", "minimal") == "high"
+    assert loop.session_reasoning_effort("cli:c", "minimal") == "medium"
     # A pick the model stops short of still outranks both: it runs at the
     # highest rung the model declares below it, not at the mode's word.
     loop.set_session_policy("cli:c", reasoning_effort="medium")
     assert loop.session_reasoning_effort("cli:c", "max") == "high"
+
+
+async def test_minimal_runs_at_low_on_a_model_whose_ladder_starts_at_low(tmp_path, monkeypatch):
+    from raven.agent.loop import wiring
+
+    monkeypatch.setattr(
+        wiring.effort_levels,
+        "levels_for",
+        lambda model, declared=(), *, provider=None, refresh=False: ("low", "medium", "high", "xhigh", "max"),
+    )
+    provider = _ScriptedProvider([_text("ok"), _text("ok")])
+    loop = _loop(tmp_path, provider)
+    loop._live_config = _live_with_effort(tmp_path, "minimal")
+
+    await loop._process_message(_req())
+    assert provider.calls[0]["reasoning_effort"] == "low"
+
+    session = loop.sessions.get_or_create("cli:c")
+    session.metadata["reasoning_effort"] = "minimal"
+    await loop._process_message(_req())
+    assert provider.calls[1]["reasoning_effort"] == "low"
 
 
 async def test_a_routed_model_bounds_the_effort_the_turn_sends(tmp_path, monkeypatch):
