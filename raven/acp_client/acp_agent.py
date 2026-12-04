@@ -49,6 +49,7 @@ from raven.acp_client.ask_user import AskUserResponder, clarify_responder
 from raven.acp_client.background_settle import RAW_MESSAGE_METHOD, BackgroundSettle, wake_marker
 from raven.acp_client.capabilities import (
     CapabilitySnapshot,
+    close_offered,
     read_session_current_mode,
     read_session_current_model,
     read_session_effort,
@@ -57,6 +58,7 @@ from raven.acp_client.capabilities import (
     report_now_offered,
     steer_offered,
 )
+from raven.acp_client.client import is_draining
 from raven.acp_client.elicitor import Elicitor
 from raven.acp_client.leftovers import process_identity
 from raven.acp_client.permissions import PERMISSION_METHOD
@@ -115,6 +117,15 @@ if TYPE_CHECKING:
 # its call is pending or in progress is passed over for the same reason.
 _BREAKING_UPDATES = ("tool_call", "tool_call_update")
 _MESSAGE_BREAK = "\n\n"
+
+_SESSION_CLOSE_S = 10.0
+"""How long ``session/close`` may take while a cancelled turn is stopped.
+
+A ceiling, not an expectation: the release cancels and drains the session and
+answers ``{}``. Kept apart from the cancel budget because it is a different
+operation -- ``session/cancel`` ends the turn, ``session/close`` releases the
+session and the work it owns.
+"""
 
 
 def _uploads_root() -> Path | None:
@@ -2824,6 +2835,9 @@ class AcpAgentBackend:
                             # just interrupted, which is the one moment they are
                             # certain it happened.
                             await self._registry.commit(skey, self.name, handle, session_id, kind="acp")
+                        await self._close_stopped_session(
+                            client, connection, session_id, prompt_out=prompt_out, tracker=tracker
+                        )
                         # The frames of a turn that was cut short are the ones worth
                         # having, and this path returns no result to hang them off:
                         # published here or the record of a timed-out call points at
@@ -3026,6 +3040,42 @@ class AcpAgentBackend:
                         await on_delta(notice)
                     reply += notice
                 return reply
+
+    async def _close_stopped_session(
+        self,
+        client: Any,
+        connection: Any,
+        session_id: str,
+        *,
+        prompt_out: Sequence[int],
+        tracker: Any,
+    ) -> None:
+        """Release a cancelled session, and the work it owns, when the agent serves it.
+
+        ``session/cancel`` ends the turn, not the work the agent started for it:
+        DeepSeek Harness keeps a background command running and wakes a new turn
+        when it finishes. The ACP resource release is ``session/close``, and an
+        agent that advertises it ends the session's work there. Closing frees
+        the live session too, so this connection stops counting it as one it
+        holds -- that set is what makes the next dispatch skip the reopen and
+        prompt an id the agent no longer has.
+        """
+        endpoint = getattr(client, "endpoint", None)
+        if (
+            not prompt_out
+            or not close_offered(connection.initialize)
+            or (tracker is not None and remote.leaving())
+            or is_draining()
+            or getattr(endpoint, "offline", False)
+            or getattr(endpoint, "stays", False)
+        ):
+            return
+        try:
+            await client.request("session/close", {"sessionId": session_id}, timeout=_SESSION_CLOSE_S)
+        except Exception as exc:  # noqa: BLE001 - the cancel is what this path raises
+            logger.warning("acp agent {!r}: session/close for {} failed: {}", self.name, session_id, exc)
+            return
+        connection.router.seen.discard(session_id)
 
     async def _settle(
         self,

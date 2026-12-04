@@ -801,6 +801,7 @@ class _Handshake:
     can_fork: bool = False
     can_load: bool = False
     can_delete: bool = False
+    can_close: bool = False
     can_steer: bool = False
     reports_resident_work: bool = False
     """The agent answers ``_raven/residentWork``, so it can be asked before it is closed for idleness."""
@@ -848,6 +849,7 @@ def _read_initialize(result: Any) -> _Handshake:
         can_fork="fork" in session_caps,
         can_load=bool(caps.get("loadSession")),
         can_delete="delete" in session_caps,
+        can_close="close" in session_caps,
         # The one extension raven itself serves, announced in the schema's
         # extension carrier; a client that did not read it must not call it.
         can_steer=STEER_CAPABILITY in _dict(caps.get("_meta")),
@@ -865,6 +867,17 @@ def _read_initialize(result: Any) -> _Handshake:
 def handshake_of(result: Any) -> _Handshake:
     """The parsed capabilities one ``initialize`` answer carries."""
     return _read_initialize(result)
+
+
+def close_offered(initialize: Any) -> bool:
+    """Whether the live ACP process serves ``session/close``.
+
+    Read from the live handshake rather than the stored snapshot, for the reason
+    :func:`steer_offered` is: the snapshot was measured on some earlier connect
+    and may predate the agent gaining the method, while this is the process
+    whose sessions this host is about to stop.
+    """
+    return _read_initialize(initialize).can_close
 
 
 def steer_offered(initialize: Any) -> bool:

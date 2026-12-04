@@ -71,11 +71,13 @@ from tests._windows_dirs import scratch_root, windows_removal
 _STUB = Path(__file__).with_name("acp_stub_server.py")
 
 
-def stub_config(name: str = "stub", *, mode: str = "ok", **kw: Any) -> ThirdPartyAcpSubagentConfig:
+def stub_config(
+    name: str = "stub", *, mode: str = "ok", env: dict[str, str] | None = None, **kw: Any
+) -> ThirdPartyAcpSubagentConfig:
     return ThirdPartyAcpSubagentConfig(
         name=name,
         command=f"{command_quote(sys.executable)} {command_quote(str(_STUB))}",
-        env={"ACP_STUB_MODE": mode},
+        env={"ACP_STUB_MODE": mode, **(env or {})},
         ready_timeout_ms=kw.pop("ready_timeout_ms", 15000),
         **kw,
     )
@@ -4508,6 +4510,145 @@ async def test_an_unsettled_cancel_still_drops_the_binding(tmp_path: Path) -> No
     assert await registry.lookup("s", "a", "work", kind="acp") is None
     # The instance itself stays on the strip; only the stale id went.
     assert [(r["agent"], r["handle"]) for r in registry.list_instances("s")] == [("a", "work")]
+
+
+async def _wait_for_pid(path: Path, timeout: float = 5.0) -> int:
+    """The pid the stub wrote once its first turn started background work."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return int(text)
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"the stub never started its background work ({path})")
+
+
+async def _wait_gone(pid: int, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+async def test_an_interrupt_closes_the_session_and_its_background_work(tmp_path: Path) -> None:
+    """Stopping a turn must stop the work the agent started with it.
+
+    ``session/cancel`` ends the turn; it does not end the command an agent's own
+    shell tool left running. DeepSeek Harness keeps that command alive and, when
+    it finishes, wakes a new turn -- a stopped instance that goes on working.
+    The ACP resource release is ``session/close``, and an agent that serves it
+    ends the session's background work too.
+    """
+    from raven.acp_client.pool import get_pool
+
+    pid_file = tmp_path / "job.pid"
+    cfg = stub_config("a", mode="cancel_close", env={"ACP_STUB_JOB_PID_FILE": str(pid_file)})
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    backend = AcpAgentBackend(
+        name="a",
+        command=cfg.command,
+        env=dict(cfg.env),
+        snapshot=_snapshot("a", cfg, can_resume=True, can_load=True),
+        registry=registry,
+    )
+
+    task = asyncio.create_task(
+        backend.run("work on", task_id="t1", workspace=tmp_path, session_key="s", instance="work", executor=None)
+    )
+    pid = await _wait_for_pid(pid_file)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert await _wait_gone(pid), "the interrupted run left its background work running"
+    stderr = "".join(connection.client.stderr_tail() for connection in get_pool().live("a"))
+    assert "stub: session/close stub-session-1" in stderr
+
+
+async def test_a_closed_session_is_reopened_by_the_next_dispatch(tmp_path: Path) -> None:
+    """Closing frees the live session; the next dispatch must reopen it.
+
+    The resume-only shape is the one this protects: while the connection still
+    lists the session as live, the next turn skips ``session/resume`` and
+    prompts an id the agent no longer holds.
+    """
+    from raven.acp_client.pool import get_pool
+
+    pid_file = tmp_path / "job.pid"
+    cfg = stub_config("a", mode="cancel_close_resume", env={"ACP_STUB_JOB_PID_FILE": str(pid_file)})
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    backend = AcpAgentBackend(
+        name="a",
+        command=cfg.command,
+        env=dict(cfg.env),
+        snapshot=_snapshot("a", cfg, can_resume=True, can_load=False),
+        registry=registry,
+    )
+
+    first = asyncio.create_task(
+        backend.run("work on", task_id="t1", workspace=tmp_path, session_key="s", instance="work", executor=None)
+    )
+    pid = await _wait_for_pid(pid_file)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert await _wait_gone(pid)
+
+    out = await backend.run("again", task_id="t2", workspace=tmp_path, session_key="s", instance="work", executor=None)
+    assert out == "pong"
+    stderr = "".join(connection.client.stderr_tail() for connection in get_pool().live("a"))
+    assert "stub: session/resume stub-session-1" in stderr
+
+
+async def test_a_cancel_does_not_close_a_session_the_agent_did_not_advertise(tmp_path: Path) -> None:
+    """Only a close the handshake advertised may be sent.
+
+    An unadvertised call buys a method-not-found round trip and, on an agent
+    whose stop is already enough, changes nothing. The background work is left
+    alone here on purpose: it is the visible proof the close was not sent.
+    """
+    from raven.acp_client.pool import get_pool
+
+    pid_file = tmp_path / "job.pid"
+    cfg = stub_config(
+        "a",
+        mode="cancel_close",
+        env={"ACP_STUB_JOB_PID_FILE": str(pid_file), "ACP_STUB_NO_CLOSE": "1"},
+    )
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    backend = AcpAgentBackend(
+        name="a",
+        command=cfg.command,
+        env=dict(cfg.env),
+        snapshot=_snapshot("a", cfg, can_resume=True, can_load=True),
+        registry=registry,
+    )
+
+    task = asyncio.create_task(
+        backend.run("work on", task_id="t1", workspace=tmp_path, session_key="s", instance="work", executor=None)
+    )
+    pid = await _wait_for_pid(pid_file)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    await asyncio.sleep(0.2)
+    assert _alive(pid), "the run sent a close the agent never advertised"
+    stderr = "".join(connection.client.stderr_tail() for connection in get_pool().live("a"))
+    assert "stub: session/close" not in stderr
 
 
 async def test_a_pruned_session_falls_back_to_a_fresh_one(tmp_path: Path) -> None:
