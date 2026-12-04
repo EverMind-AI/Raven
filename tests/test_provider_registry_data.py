@@ -130,6 +130,8 @@ def test_minimax_flash_curated_entry_resolves_metadata(
     assert row.rank == 7
     assert row.max_output_tokens == 524_288
     assert row.cost == cost
+    assert row.capabilities == ("function-call", "reasoning", "image-recognition")
+    assert row.input_modalities == ("text", "image")
 
     monkeypatch.setattr(
         rates,
@@ -376,12 +378,18 @@ def test_regenerating_would_not_rewrite_the_curated_layer() -> None:
 
     payload = json.loads(PROVIDER_MODELS_FILE.read_text(encoding="utf-8"))
     assert payload["curated"], "the shortlist is the curated layer; an empty one is a lost file"
-    generated_keys = {(row["providerId"], row["apiModelId"]) for row in payload["overrides"]}
+    generated = {(row["providerId"], row["apiModelId"]): row for row in payload["overrides"]}
+    models = registry_data._models()
     for row in payload["curated"]:
         assert "rank" in row or "modelId" in row, row
-        # A curated row for a pairing upstream does carry states only the extra.
-        if (row["providerId"], row["apiModelId"]) in generated_keys:
-            assert not {"capabilities", "inputModalities", "outputModalities"} & set(row), row
+        generated_row = generated.get((row["providerId"], row["apiModelId"]))
+        if generated_row is None:
+            continue
+        # A curated row may narrow reseller-wide display tags, never invent them.
+        base = {**models.get(generated_row.get("modelId"), {}), **generated_row}
+        restated = {"capabilities", "inputModalities", "outputModalities"} & set(row)
+        for field in restated:
+            assert set(row[field]) <= set(base.get(field) or ()), row
 
 
 def test_an_embedding_model_is_recognised_from_its_name_when_nothing_publishes_it() -> None:
