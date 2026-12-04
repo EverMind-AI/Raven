@@ -769,15 +769,26 @@ def _lookup_openrouter_entry(
     # need not. Raven's own shortlist stores ``minimax/MiniMax-M3``, which is
     # the row keyed ``minimax/minimax-m3`` -- an exact match on the string as
     # typed missed it and left a built-in route on the fallback window.
-    key = model.removeprefix("openrouter/").lower()
+    keys = [model.removeprefix("openrouter/").lower()]
+    if by_vendor and not own:
+        # A regional or subscription route names the vendor its own way, while
+        # the catalogue files the model under the vendor's own spelling, as
+        # LiteLLM does. ``minimax-cn-api/MiniMax-M3.1-Flash`` missed the row
+        # keyed ``minimax/minimax-m3.1-flash`` and the CN route stayed on the
+        # fallback window while the global one resolved.
+        from raven.providers.registry import metadata_model_id
+
+        if filed_as := metadata_model_id(model):
+            keys.append(filed_as.lower())
     if table is None:
         table = _fetch_openrouter_models() if allow_fetch and own else _cache_only_openrouter_models()
-    for candidate in (key, *_dotted_version_variants(key)):
-        entry = table.get(candidate)
-        if entry is None and own and "/" in candidate:
-            entry = table.get(candidate.split("/", 1)[1])
-        if entry is not None:
-            return entry
+    for key in keys:
+        for candidate in (key, *_dotted_version_variants(key)):
+            entry = table.get(candidate)
+            if entry is None and own and "/" in candidate:
+                entry = table.get(candidate.split("/", 1)[1])
+            if entry is not None:
+                return entry
     return None
 
 
