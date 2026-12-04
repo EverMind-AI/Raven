@@ -27,6 +27,8 @@ Three architectural invariants worth re-stating:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import math
 import re
@@ -152,8 +154,88 @@ def _jsonify(obj: Any) -> Any:
     return obj
 
 
+def _format_exc(exc: BaseException) -> str:
+    msg = str(exc)
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
 _DEFAULT_HTTP_TIMEOUT_S: float = 60.0
 _MEMORIZE_TIMEOUT_S: float = 360.0
+# The server's own cap on one add (``MemorizeAddRequest.messages``,
+# ``max_length=500``): a request over it is refused with a 422 and nothing in
+# it is stored, so a larger payload has to be split here.
+_MAX_ADD_MESSAGES: int = 500
+
+# What everos folds into a message id besides the session and the timestamp
+# (``everos.memory.extract.ingest.id_gen``). Two rows that agree on all five
+# in one millisecond are the same message to the server, told apart only by a
+# count of how many identical ones came before them *in the same request*.
+_ID_FIELDS: tuple[str, ...] = ("sender_id", "role", "content", "tool_call_id", "tool_calls")
+
+
+def _identity_digest(message: dict[str, Any]) -> str:
+    """The part of an everos ``message_id`` that is not session or timestamp.
+
+    ``id_gen.message_ids`` builds ``m_<session>_<timestamp_ms>_<8 hex>`` from
+    a SHA-256 over these five fields. Reproduced here, not imported: this is
+    the server's rule, mirrored only far enough to see which rows it would
+    treat as one message. A field the wire shape gains later makes this
+    mirror say "different" where the server says "same" -- which leaves the
+    payload exactly as it is today, never worse.
+    """
+    basis = [message.get(field) for field in _ID_FIELDS]
+    raw = json.dumps(basis, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+
+
+def _disambiguate_repeats(payload_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give a row that repeats verbatim in one millisecond a later millisecond.
+
+    everos tells two copies of one message apart by how many identical ones
+    came before them in the same request, and that count restarts at zero in
+    every request the split makes. So two copies of a row that straddle a
+    batch boundary are handed the same id by their two requests, and
+    ``merge_dedupe_sort`` keeps the first and silently drops the rest: 501
+    identical rows measured 501 ids sent whole and 500 sent 500 + 1. The cap
+    that forces the split is the server's, so staying inside one request is not
+    always possible; the timestamp is the only field left that can be made
+    distinct without inventing content.
+
+    Every identity gets strictly increasing milliseconds, so each id in the
+    payload is unique on its own and no boundary can collide. The assignment is
+    derived from the payload alone, so a retry of the same slice disambiguates
+    the same way and its resends still carry the ids that landed. Timestamps
+    are untouched unless the payload holds a repeat: a row is moved only when
+    it is already byte-identical to an earlier one at the same millisecond, and
+    order between two copies of one message carries no information. The price
+    is that a moved copy can land after a *different* row it used to precede
+    -- a millisecond later, once per repeat -- and one row silently missing is
+    the worse of the two.
+    """
+    last: dict[str, int] = {}
+    out: list[dict[str, Any]] = []
+    for message in payload_messages:
+        timestamp = int(message["timestamp"])
+        identity = _identity_digest(message)
+        previous = last.get(identity)
+        assigned = timestamp if previous is None or timestamp > previous else previous + 1
+        last[identity] = assigned
+        out.append(message if assigned == timestamp else {**message, "timestamp": assigned})
+    return out
+
+
+def _add_batches(payload_messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The payload cut into requests the server will accept.
+
+    A payload that fits in one add is handed back as it is: within one request
+    the server's own repeat count keeps its ids apart, so nothing needs
+    touching. Only a payload that has to be split is disambiguated first.
+    """
+    if len(payload_messages) <= _MAX_ADD_MESSAGES:
+        return [payload_messages]
+    distinct = _disambiguate_repeats(payload_messages)
+    return [distinct[start : start + _MAX_ADD_MESSAGES] for start in range(0, len(distinct), _MAX_ADD_MESSAGES)]
+
 
 # Per-operation budgets. One flat 60s covered both reads and writes, which made
 # every turn hostage to a service that answers slowly or not at all. These are
@@ -193,8 +275,41 @@ _SESSION_ARRAY: dict[str, str] = {"episode": "episodes", "agent_case": "agent_ca
 
 
 def _store_budget(message_count: int) -> float:
-    """What one non-final append may take, for a slice of this size."""
-    return _STORE_TIMEOUT_S + _STORE_TIMEOUT_PER_MESSAGE_S * max(0, message_count)
+    """What one non-final append may take, for a slice of this size.
+
+    Capped at the extraction budget. The per-message estimate grows without
+    bound, and chunking made the far end of it reachable: a slice over
+    ``_MAX_ADD_MESSAGES`` now goes out as several adds inside a single call, so
+    the estimate follows the whole slice -- ten thousand messages came to
+    eighty-three minutes, spent inside one ``await``. Delivery for a session is
+    serialised, so that is eighty-three minutes of that session's queue held by
+    one write. Six minutes is already the longest budget anything gets here (a
+    flush, a bulk import); a non-final append has no claim past it, and a slice
+    that cannot finish inside it is better reported unindexed -- which is what
+    times out, and what tells the caller to retry -- than left swallowing the
+    queue behind it. StorePipeline may reduce this further so retries share
+    one record-level deadline.
+    """
+    return min(
+        _MEMORIZE_TIMEOUT_S,
+        _STORE_TIMEOUT_S + _STORE_TIMEOUT_PER_MESSAGE_S * max(0, message_count),
+    )
+
+
+def _not_indexed(message_count: int) -> str:
+    """What a failed store says about the turn it carried.
+
+    A slice over ``_MAX_ADD_MESSAGES`` goes out as several adds, and the ones
+    sent before the failure were already accepted, so "not indexed" is only
+    true of a slice that fit in one.
+    """
+    if message_count <= _MAX_ADD_MESSAGES:
+        return "this turn was not indexed"
+    batches = -(-message_count // _MAX_ADD_MESSAGES)
+    return (
+        f"this turn was not fully indexed: it was split into {batches} batches, "
+        "and any that landed before the failure stay with EverOS"
+    )
 
 
 class ServiceState(Enum):
@@ -349,7 +464,7 @@ class _HttpEverosAdapter:
             r.raise_for_status()
             payload = r.json()
         except Exception as exc:
-            logger.warning("everos health probe failed (%s); leaving search parameters untouched", exc)
+            logger.warning("everos health probe failed (%s); leaving search parameters untouched", _format_exc(exc))
             return {}
         return parse_capabilities(payload)
 
@@ -423,17 +538,19 @@ class _HttpEverosAdapter:
         project_id: str | None = None,
     ) -> None:
         if payload_messages:
-            body: dict[str, Any] = {
-                "session_id": session_id,
-                "messages": payload_messages,
-            }
-            if app_id is not None:
-                body["app_id"] = app_id
-            if project_id is not None:
-                body["project_id"] = project_id
             url = f"{self._base_url}/api/v2/memory/add"
-            r = await self._client.post(url, json=body, headers=self._headers(), timeout=_MEMORIZE_TIMEOUT_S)
-            r.raise_for_status()
+            headers = self._headers()
+            for batch in _add_batches(payload_messages):
+                body: dict[str, Any] = {
+                    "session_id": session_id,
+                    "messages": batch,
+                }
+                if app_id is not None:
+                    body["app_id"] = app_id
+                if project_id is not None:
+                    body["project_id"] = project_id
+                r = await self._client.post(url, json=body, headers=headers, timeout=_MEMORIZE_TIMEOUT_S)
+                r.raise_for_status()
         elif not is_final:
             return
         # An empty slice with is_final is a flush-only call: everos rejects an
@@ -590,6 +707,13 @@ class EverosBackend:
         # fresh turn never reached, or a flush's 360s budget could be handed
         # to an attempt that was never meant to get it.
         self._last_is_final: dict[str, bool] = {}
+        # The clock reading ``convert_messages`` stamps a row that carries no
+        # timestamp with, frozen at the record's first attempt. everos builds a
+        # message id out of that timestamp, so a retry that read the clock again
+        # would give every unstamped row a new id, and the rows that already
+        # landed would be stored a second time instead of being recognised as a
+        # resend. One int per session, and only for sessions that need it.
+        self._fallback_ms: dict[str, int] = {}
         # Sessions whose buffer on the server may hold content no flush has
         # confirmed. Marked before the request goes out and cleared only when a
         # flush returns, so a call that is cancelled or times out -- which is
@@ -761,7 +885,7 @@ class EverosBackend:
         except Exception as e:  # noqa: BLE001 - the state machine keeps probing
             self._state = self._state_from_child()
             self._logger.warning(
-                "EverosBackend: could not restart the memory service (%s); state=%s", e, self._state.value
+                "EverosBackend: could not restart the memory service (%s); state=%s", _format_exc(e), self._state.value
             )
             return
         self._state = ServiceState.READY
@@ -1041,7 +1165,7 @@ class EverosBackend:
                 self._state = self._state_from_child()
                 self._logger.error(
                     "EverosBackend: failed to start EverOS server (%s); state=%s",
-                    e,
+                    _format_exc(e),
                     self._state.value,
                 )
                 self.notify(
@@ -1180,7 +1304,7 @@ class EverosBackend:
             except Exception as e:
                 self._logger.warning(
                     "EverosBackend: adapter.aclose failed: %s",
-                    e,
+                    _format_exc(e),
                 )
 
     async def health(self) -> BackendHealth:
@@ -1316,7 +1440,7 @@ class EverosBackend:
                     self._logger.warning(
                         "EverosBackend.stop: final flush failed for session %s: %s",
                         session_id,
-                        e,
+                        _format_exc(e),
                     )
                 pending.pop(0)
 
@@ -1383,7 +1507,7 @@ class EverosBackend:
             self._demote_from_exception(e)
             self._logger.warning(
                 "EverosBackend.recall failed (%s); state=%s; returning empty",
-                e,
+                _format_exc(e),
                 self._state.value,
             )
             return []
@@ -1392,6 +1516,26 @@ class EverosBackend:
         # The profile row rides outside the server's top_k; the contract bound
         # applies to the whole list, after sorting.
         return self._search_data_to_memories(data, owner_type)[:top_k]
+
+    def _fallback_timestamp(self, session_id: str, attempt: int) -> int:
+        """The clock reading a row with no timestamp is stamped with.
+
+        Frozen at the record's first attempt and handed to every retry of it.
+        everos builds a message id out of the timestamp, so a retry that read
+        the clock again would give each unstamped row a new millisecond, a new
+        id, and ``merge_dedupe_sort`` would keep both the copy that already
+        landed and the copy the retry sent -- a partially failed write stored
+        twice. Measured before this: a first chunk that landed and the retry's
+        same chunk shared no id at all, 23 ms apart.
+
+        Only rows without a timestamp need it, and every row AgentLoop and the
+        importer save carries one, so this is the fallback caller's problem
+        only. An attempt that finds no frozen reading (a retry after a restart)
+        reads the clock, which is the best that is left.
+        """
+        if attempt == 0 or session_id not in self._fallback_ms:
+            self._fallback_ms[session_id] = int(time.time() * 1000)
+        return self._fallback_ms[session_id]
 
     async def store(
         self,
@@ -1420,6 +1564,11 @@ class EverosBackend:
         """
         if not messages:
             return True
+        # Which attempt this is decides two things below: whether the turn
+        # counter advances, and which clock reading a row with no timestamp is
+        # stamped with. It is the caller's count for this exact record, so it
+        # reads the same before the conversion as after.
+        attempt = int(metadata.get("attempt", 0)) if metadata else 0
         # Per-call owners when the caller named them: the host writes on
         # behalf of a sub-agent that ran elsewhere, and the content is that
         # agent's. Filing it under this backend's own identity would put it
@@ -1429,6 +1578,7 @@ class EverosBackend:
             messages,
             agent_id=_owner_override(metadata, "agent_id") or self._agent_id,
             user_id=_owner_override(metadata, "user_id") or self._user_id,
+            fallback_ts=self._fallback_timestamp(session_id, attempt),
         )
         if not payload:
             # Nothing to write is not a failed write: the conversion drops
@@ -1454,14 +1604,13 @@ class EverosBackend:
             is_final = bool(metadata["is_final"])
         else:
             # ``attempt`` is the caller's own retry count for this exact
-            # record (0 on the first try). Only the first attempt advances
-            # the turn counter and decides is_final; a retry reuses that
-            # decision instead of asking the counter to advance again --
+            # record (0 on the first try), read above. Only the first attempt
+            # advances the turn counter and decides is_final; a retry reuses
+            # that decision instead of asking the counter to advance again --
             # otherwise a record stuck retrying could cross the flush
             # boundary (or land on it) on an attempt a fresh turn never
             # would have reached, drifting the flush cadence and handing a
             # plain retry the 360s extraction budget meant for one flush.
-            attempt = int(metadata.get("attempt", 0)) if metadata else 0
             if attempt == 0 or session_id not in self._last_is_final:
                 n = self._turn_counts.get(session_id, 0) + 1
                 self._turn_counts[session_id] = n
@@ -1477,6 +1626,9 @@ class EverosBackend:
         # extracts on the add itself, so it takes the extraction budget outright.
         bulk = bool(metadata and metadata.get("bulk"))
         budget = _MEMORIZE_TIMEOUT_S if is_final or bulk else _store_budget(len(payload))
+        remaining_budget = metadata.get("timeout_s") if metadata else None
+        if remaining_budget is not None:
+            budget = min(budget, max(0.0, float(remaining_budget)))
         # Marked before the call, not after: if this is cancelled mid-flight
         # the add may already have landed, and the safe direction is one
         # redundant flush rather than content that is never extracted.
@@ -1497,8 +1649,9 @@ class EverosBackend:
             # is slow, not absent, and demoting would drop the next write too --
             # turning one slow batch into the loss of the batch behind it.
             self._logger.warning(
-                "EverosBackend.store timed out after %ss; this turn was not indexed",
+                "EverosBackend.store timed out after %ss; %s",
                 budget,
+                _not_indexed(len(payload)),
             )
             return False
         except Exception as e:
@@ -1510,15 +1663,17 @@ class EverosBackend:
                 # blame it for our exit, leaving the next session to open
                 # against a state this process invented.
                 self._logger.info(
-                    "EverosBackend.store abandoned at shutdown (%s); this turn was not indexed",
-                    type(e).__name__,
+                    "EverosBackend.store abandoned at shutdown (%s); %s",
+                    _format_exc(e),
+                    _not_indexed(len(payload)),
                 )
                 return False
             self._demote_from_exception(e)
             self._logger.warning(
-                "EverosBackend.store failed (%s); state=%s; this turn was not indexed",
-                e,
+                "EverosBackend.store failed (%s); state=%s; %s",
+                _format_exc(e),
                 self._state.value,
+                _not_indexed(len(payload)),
             )
             return False
         if is_final:
@@ -1557,7 +1712,7 @@ class EverosBackend:
             self._demote_from_exception(e)
             self._logger.warning(
                 "EverosBackend.recall_session failed (%s); state=%s; returning empty",
-                e,
+                _format_exc(e),
                 self._state.value,
             )
             return []
@@ -1609,7 +1764,12 @@ class EverosBackend:
             if kind == "agent_skill":
                 return await self._delete_agent_skill(memory_id)
         except Exception as e:  # noqa: BLE001 - a failed delete is reported, not raised at a button
-            self._logger.warning("EverosBackend.delete(%s, kind=%s) failed: %s", memory_id, kind, e)
+            self._logger.warning(
+                "EverosBackend.delete(%s, kind=%s) failed: %s",
+                memory_id,
+                kind,
+                _format_exc(e),
+            )
             return False
         return False
 
@@ -1758,8 +1918,9 @@ class EverosBackend:
         *,
         agent_id: str,
         user_id: str = "default",
+        fallback_ts: int | None = None,
     ) -> list[dict[str, Any]]:
-        return convert_messages(messages, agent_id=agent_id, user_id=user_id)
+        return convert_messages(messages, agent_id=agent_id, user_id=user_id, fallback_ts=fallback_ts)
 
 
 def as_ms_epoch(value: Any) -> int | None:
@@ -1796,6 +1957,7 @@ def convert_messages(
     *,
     agent_id: str,
     user_id: str = "default",
+    fallback_ts: int | None = None,
 ) -> list[dict[str, Any]]:
     """Adapt raven AgentLoop messages into EverOS's MessageItemDTO shape.
 
@@ -1816,11 +1978,16 @@ def convert_messages(
 
     Other conversions: drop ``system``; missing ``sender_id`` on a
     user message → ``user_id``; missing or unreadable ``timestamp`` ->
-    now (ms); an ISO 8601 string or a seconds-epoch number -> ms epoch
-    (everos's DTO takes only ms, and ``build_turn`` stamps ISO);
-    multimodal ``content`` → space-joined text; empty text → drop.
+    ``fallback_ts``, or the wall clock when the caller passes none; an ISO 8601
+    string or a seconds-epoch number -> ms epoch (everos's DTO takes only ms,
+    and ``build_turn`` stamps ISO); multimodal ``content`` → space-joined text;
+    empty text → drop.
+
+    ``fallback_ts`` exists because everos derives a message id from the
+    timestamp: a caller that retries a record must hand back the same reading,
+    or the rows it already stored come back with new ids and are stored twice.
     """
-    now_ms = int(time.time() * 1000)
+    now_ms = int(time.time() * 1000) if fallback_ts is None else int(fallback_ts)
     out: list[dict[str, Any]] = []
     for m in messages:
         role = m.get("role")

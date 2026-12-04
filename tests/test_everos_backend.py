@@ -1774,6 +1774,51 @@ class TestWriteBudgetFollowsTheCaller:
         assert seen == [mod._store_budget(100)]
         assert seen[0] > mod._STORE_TIMEOUT_S * 2
 
+    async def test_a_huge_slice_is_capped_at_the_extraction_budget(self, monkeypatch) -> None:
+        """Chunking made the far end of the estimate reachable.
+
+        A slice over ``_MAX_ADD_MESSAGES`` is sent as several adds inside one
+        call, so the estimate follows the whole slice instead of one request:
+        ten thousand messages asked for eighty-three minutes. Delivery for a
+        session is serialised, so every write behind it in that session waited
+        those eighty-three minutes too. Nothing may hold the queue longer than
+        the longest budget anyone else gets.
+        """
+        from raven_everos import backend as mod
+
+        seen: list[float] = []
+
+        async def _spy(coro, timeout=None):
+            seen.append(timeout)
+            return await coro
+
+        monkeypatch.setattr(mod.asyncio, "wait_for", _spy)
+        adapter = MagicMock()
+        adapter.memorize = AsyncMock(return_value=None)
+        b = self._backend(adapter)
+
+        huge = [{"role": "user", "content": f"m{i}"} for i in range(10_000)]
+        await b.store("s", huge, metadata={"is_final": False})
+
+        assert seen == [mod._MEMORIZE_TIMEOUT_S]
+        # The uncapped estimate is what the cap is standing in front of.
+        assert mod._store_budget(10_000) == mod._MEMORIZE_TIMEOUT_S
+        assert mod._STORE_TIMEOUT_S + mod._STORE_TIMEOUT_PER_MESSAGE_S * 10_000 > mod._MEMORIZE_TIMEOUT_S * 10
+
+    async def test_the_budget_grows_with_size_below_the_ceiling(self) -> None:
+        """The cap must bite only at the top: a turn and a hundred-message
+        import still get their per-message estimate, not the ceiling."""
+        from raven_everos import backend as mod
+
+        assert mod._store_budget(0) == mod._STORE_TIMEOUT_S
+        assert mod._store_budget(1) < mod._store_budget(100) < mod._MEMORIZE_TIMEOUT_S
+        # One message past a batch is still under the ceiling...
+        assert mod._store_budget(mod._MAX_ADD_MESSAGES + 1) < mod._MEMORIZE_TIMEOUT_S
+        # ...and every size whose estimate would pass it is held to it.
+        for n in (1_000, 2_000, 10_000, 1_000_000):
+            assert mod._STORE_TIMEOUT_S + mod._STORE_TIMEOUT_PER_MESSAGE_S * n > mod._MEMORIZE_TIMEOUT_S
+            assert mod._store_budget(n) == mod._MEMORIZE_TIMEOUT_S
+
     async def test_a_bulk_write_gets_the_extraction_budget_however_small(self, monkeypatch) -> None:
         """The importer marks its appends ``bulk``: nothing waits on them, and
         EverOS extracts on the add itself, so a per-message estimate is the
@@ -1818,6 +1863,30 @@ class TestWriteBudgetFollowsTheCaller:
 
         assert seen == [mod._MEMORIZE_TIMEOUT_S]
 
+    async def test_a_record_deadline_caps_the_call_budget(self, monkeypatch) -> None:
+        """StorePipeline shares one deadline across retries. EverOS must honor
+        the remaining time instead of taking a fresh extraction budget."""
+        seen: list[float] = []
+
+        async def _spy(coro, timeout=None):
+            seen.append(timeout)
+            return await coro
+
+        from raven_everos import backend as mod
+
+        monkeypatch.setattr(mod.asyncio, "wait_for", _spy)
+        adapter = MagicMock()
+        adapter.memorize = AsyncMock(return_value=None)
+        b = self._backend(adapter)
+
+        await b.store(
+            "s",
+            [{"role": "user", "content": "x"}],
+            metadata={"is_final": True, "timeout_s": 7.5},
+        )
+
+        assert seen == [7.5]
+
     async def test_a_slow_extraction_is_not_a_dead_service(self) -> None:
         """Demoting on a write timeout would drop the *next* write too, so one
         slow extraction would cascade into losing the batch behind it."""
@@ -1829,6 +1898,158 @@ class TestWriteBudgetFollowsTheCaller:
 
         assert await b.store("s", [{"role": "user", "content": "x"}]) is False
         assert b._state is ServiceState.READY
+
+    async def test_empty_timeout_error_logs_type_name(self) -> None:
+        adapter = MagicMock()
+        adapter.search = AsyncMock(side_effect=asyncio.TimeoutError())
+        b = self._backend(adapter)
+
+        assert await b.recall("hello", user_id="default", top_k=5) == []
+        args = b._logger.warning.call_args.args
+        formatted = args[0] % args[1:]
+        assert "(TimeoutError)" in formatted
+        assert "()" not in formatted
+
+
+class _Wordless(Exception):
+    """An exception whose ``str()`` is empty, like a bare ``TimeoutError()``."""
+
+
+async def _log_from_recall(tmp_path: Path) -> MagicMock:
+    adapter = MagicMock()
+    adapter.search = AsyncMock(side_effect=_Wordless())
+    b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+    assert await b.recall("hello", user_id="default", top_k=5) == []
+    return b._logger.warning
+
+
+async def _log_from_store(tmp_path: Path) -> MagicMock:
+    adapter = MagicMock()
+    adapter.memorize = AsyncMock(side_effect=_Wordless())
+    b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+    assert await b.store("s", [{"role": "user", "content": "x"}]) is False
+    return b._logger.warning
+
+
+async def _log_from_recall_session(tmp_path: Path) -> MagicMock:
+    adapter = MagicMock()
+    adapter.get_session = AsyncMock(side_effect=_Wordless())
+    b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+    assert await b.recall_session("s", user_id="u") == []
+    return b._logger.warning
+
+
+async def _log_from_shutdown_flush(tmp_path: Path) -> MagicMock:
+    adapter = MagicMock()
+    adapter.memorize = AsyncMock(side_effect=_Wordless())
+    b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+    b._unflushed.add("s")
+    await b._flush_unflushed_sessions()
+    return b._logger.warning
+
+
+async def _log_from_start(tmp_path: Path) -> MagicMock:
+    b = EverosBackend(_ctx(tmp_path))
+    b._logger = MagicMock()
+    with patch("raven_everos.server.ensure_everos_server", new=AsyncMock(side_effect=_Wordless())):
+        await b.start()
+    return b._logger.error
+
+
+async def _log_from_respawn(tmp_path: Path) -> MagicMock:
+    b = EverosBackend(_ctx(tmp_path))
+    b._logger = MagicMock()
+    with (
+        patch("raven_everos.server.lock_holder", return_value=None),
+        patch("raven_everos.server.ensure_everos_server", new=AsyncMock(side_effect=_Wordless())),
+    ):
+        await b._respawn("http://localhost:18791")
+    return b._logger.warning
+
+
+async def _log_from_capability_probe(tmp_path: Path) -> MagicMock:
+    import httpx
+
+    from raven_everos import backend as mod
+
+    def _raises(_request: httpx.Request) -> httpx.Response:
+        raise _Wordless()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_raises)) as client:
+        adapter = _HttpEverosAdapter("http://m", client=client)
+        with patch.object(mod, "logger") as module_logger:
+            assert await adapter._probe_capabilities() == {}
+    return module_logger.warning
+
+
+async def _log_from_delete(tmp_path: Path) -> MagicMock:
+    from raven_everos.backend import EverosBackend
+
+    b = TestWriteBudgetFollowsTheCaller._backend(MagicMock())
+    with patch.object(EverosBackend, "_deprecate_episode", new=AsyncMock(side_effect=_Wordless())):
+        assert await b.delete("mem-1", kind="episode") is False
+    return b._logger.warning
+
+
+async def _log_from_aclose(tmp_path: Path) -> MagicMock:
+    adapter = MagicMock()
+    adapter.aclose = AsyncMock(side_effect=_Wordless())
+    b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+    await b.stop()
+    return b._logger.warning
+
+
+class TestLogLinesNameTheExceptionType:
+    """An exception with no message logged through a bare ``%s`` leaves "()"
+    behind, which says something failed and nothing about what. Every site
+    that logs a caught exception in the backend goes through ``_format_exc``
+    -- all nine of them, including the two off the request path (``stop``'s
+    adapter close and ``delete``) that a first pass missed; one test per site,
+    because reverting any single one of them is the regression."""
+
+    @pytest.mark.parametrize(
+        "drive",
+        [
+            _log_from_recall,
+            _log_from_store,
+            _log_from_recall_session,
+            _log_from_shutdown_flush,
+            _log_from_start,
+            _log_from_respawn,
+            _log_from_capability_probe,
+            _log_from_delete,
+            _log_from_aclose,
+        ],
+        ids=lambda drive: drive.__name__.removeprefix("_log_from_"),
+    )
+    async def test_an_empty_exception_is_logged_by_its_class_name(self, tmp_path: Path, drive) -> None:
+        log = await drive(tmp_path)
+
+        log.assert_called_once()
+        args = log.call_args.args
+        assert "_Wordless" in args[0] % args[1:]
+
+    def test_a_message_follows_the_class_name(self) -> None:
+        from raven_everos.backend import _format_exc
+
+        assert _format_exc(TimeoutError()) == "TimeoutError"
+        assert _format_exc(ValueError("bad")) == "ValueError: bad"
+
+    async def test_a_shutdown_store_logs_the_transport_message(self) -> None:
+        import httpx
+
+        adapter = MagicMock()
+        adapter.memorize = AsyncMock(side_effect=httpx.ReadError("transport closed"))
+        b = TestWriteBudgetFollowsTheCaller._backend(adapter)
+        b._stopping = True
+
+        assert await b.store("s", [{"role": "user", "content": "x"}]) is False
+
+        b._logger.info.assert_called_once()
+        args = b._logger.info.call_args.args
+        assert args[0] % args[1:] == (
+            "EverosBackend.store abandoned at shutdown (ReadError: transport closed); this turn was not indexed"
+        )
 
 
 class TestNotReadyStoresAllReportFalseTheSameWay:
@@ -2284,6 +2505,26 @@ class TestConvertMessagesTimestamps:
         before = int(time.time() * 1000)
         out = convert_messages([{"role": "user", "content": "hi"}], agent_id="coder", user_id="liv")
         assert out[0]["timestamp"] >= before
+
+    def test_a_caller_s_reading_replaces_the_clock(self) -> None:
+        """A retry must not restamp a row: everos builds the message id out of
+        the timestamp, so a new reading is a new row."""
+        out = convert_messages(
+            [{"role": "user", "content": "hi"}, {"role": "user", "content": "there"}],
+            agent_id="coder",
+            user_id="liv",
+            fallback_ts=1_700_000_000_123,
+        )
+        assert [m["timestamp"] for m in out] == [1_700_000_000_123, 1_700_000_000_123]
+
+    def test_a_row_with_its_own_timestamp_keeps_it(self) -> None:
+        out = convert_messages(
+            [{"role": "user", "content": "hi", "timestamp": 1_700_000_000_042}],
+            agent_id="coder",
+            user_id="liv",
+            fallback_ts=1_700_000_000_123,
+        )
+        assert out[0]["timestamp"] == 1_700_000_000_042
 
     def test_nan_returns_none(self) -> None:
         assert as_ms_epoch(float("nan")) is None
@@ -2991,7 +3232,7 @@ class TestStoreConventions:
         adapter.memorize = AsyncMock(return_value=None)
         backend = self._ready(adapter)
         captured: dict = {}
-        backend._convert_messages = lambda messages, *, agent_id, user_id: (
+        backend._convert_messages = lambda messages, *, agent_id, user_id, fallback_ts=None: (
             captured.update(  # type: ignore[method-assign]
                 agent_id=agent_id, user_id=user_id
             )

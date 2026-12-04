@@ -31,6 +31,10 @@ MAX_QUEUED: int = 64
 # global in-flight cap this pipeline replaced, kept at its old value.
 MAX_TOTAL_QUEUED: int = 256
 MAX_CONCURRENCY: int = 4
+# One record gets this much wall-clock time across every attempt and backoff.
+# A backend timeout is a per-call limit, so applying it afresh on each retry
+# let five attempts hold a session's queue for more than five times as long.
+RECORD_TIMEOUT_S: float = 360.0
 # How long ``drain`` waits on workers it has already cancelled, after their own
 # budget ran out. Short because nothing is riding on it: the writes are lost
 # either way and are counted below regardless, so this only buys the tidy
@@ -40,6 +44,41 @@ _LEFTOVER_COLLECT_S: float = 1.0
 # long tail here blocks that session's later writes -- the total must stay well
 # under a conversation's natural gap.
 BACKOFF_S: tuple[float, ...] = (2.0, 5.0, 15.0, 30.0)
+
+
+class _RecordBudgetExhaustedError(Exception):
+    """The record's shared wall-clock budget was already spent by its start.
+
+    A class of its own so the handler can tell a deadline *this* module owns
+    from one a backend raised for its own per-call limit. Both arrive as
+    ``TimeoutError`` otherwise, and the second -- a third-party backend's own
+    timeout, with a traceback worth reading -- was reported as the first with
+    that traceback dropped.
+    """
+
+
+def _budget_reason() -> str:
+    """The one wording for "the record's own 360s was spent"."""
+    return f"backend.store exceeded the {RECORD_TIMEOUT_S:g}s record budget"
+
+
+def _what_happens_next(delay: float | None, remaining: float) -> str:
+    """The tail of a failure log: whether this record still has an attempt left.
+
+    The failure line is printed from inside the handler, before the loop decides
+    to retry, so it used to promise "plugin-side indexing will be retried" on
+    the last attempt too -- and the give-up warning followed it on the same
+    record, one line later, with nothing retried. A log that says both is worse
+    than either alone: the reader cannot tell which of the two happened.
+
+    ``delay`` is None on the last iteration of the attempt list, and a spent
+    record budget ends the loop even when a backoff is left, so both mean no
+    further attempt. The two branches say the same thing the give-up line does,
+    rather than a second, different account of it.
+    """
+    if delay is None or remaining <= 0:
+        return "no further attempt will be made"
+    return "plugin-side indexing will be retried"
 
 
 class _Record(NamedTuple):
@@ -246,31 +285,80 @@ class StorePipeline:
                 record = q.popleft()
                 self._active[session_key] = record
                 announced = False
+                record_deadline = asyncio.get_running_loop().time() + RECORD_TIMEOUT_S
+                # How many times this record actually reached ``store()``.
+                # Counted rather than read off ``attempt``: an iteration the
+                # budget cancelled before the call is an enumeration step but
+                # not a try, and reporting it as one told the user about a call
+                # that never happened.
+                calls = 0
                 for attempt, delay in enumerate((*BACKOFF_S, None)):
                     landed = False
                     reason = "the backend reported the write did not land"
+                    # ``asyncio.timeout`` surfaces our own deadline as the same
+                    # TimeoutError a backend raises for its own per-call limit,
+                    # so the handler asks the timer which clock fired rather
+                    # than trusting the exception type.
+                    budget: asyncio.Timeout | None = None
                     try:
-                        # The slot covers the request only. Holding it across a
-                        # backoff would let one wedged session starve every
-                        # other one out of the global budget.
-                        async with self._slots:
-                            with trace.use_context(record.trace_ctx):
-                                self._in_flight.add(session_key)
-                                try:
-                                    landed = await self._store_once(
-                                        session_key,
-                                        record.messages,
-                                        record.backend,
-                                        attempt=attempt,
-                                    )
-                                finally:
-                                    self._in_flight.discard(session_key)
+                        remaining = record_deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            raise _RecordBudgetExhaustedError
+                        async with asyncio.timeout(remaining) as budget:
+                            # The slot covers the request only. Holding it across
+                            # a backoff would let one wedged session starve every
+                            # other one out of the global budget.
+                            async with self._slots:
+                                with trace.use_context(record.trace_ctx):
+                                    self._in_flight.add(session_key)
+                                    try:
+                                        remaining = record_deadline - asyncio.get_running_loop().time()
+                                        if remaining <= 0:
+                                            raise _RecordBudgetExhaustedError
+                                        calls += 1
+                                        landed = await self._store_once(
+                                            session_key,
+                                            record.messages,
+                                            record.backend,
+                                            attempt=attempt,
+                                            timeout_s=remaining,
+                                        )
+                                    finally:
+                                        self._in_flight.discard(session_key)
+                    except _RecordBudgetExhaustedError:
+                        reason = _budget_reason()
+                    except TimeoutError:
+                        if budget is not None and budget.expired():
+                            # The record's own deadline, not the backend's: the
+                            # call was still outstanding when the 360s ran out.
+                            reason = _budget_reason()
+                        else:
+                            # The backend gave up on its own per-call limit.
+                            # That is a failure of its own with its own
+                            # traceback, and calling it the record budget hid
+                            # both.
+                            reason = (
+                                "the backend timed out on its own call limit before the "
+                                f"{RECORD_TIMEOUT_S:g}s record budget was spent"
+                            )
+                            logger.exception(
+                                "backend.store raised TimeoutError on its own limit for session "
+                                "{}; turn data preserved in session log; {}",
+                                session_key,
+                                _what_happens_next(
+                                    delay,
+                                    record_deadline - asyncio.get_running_loop().time(),
+                                ),
+                            )
                     except Exception as e:  # noqa: BLE001 - the turn must survive a failed index
                         reason = str(e)
                         logger.exception(
-                            "backend.store failed for session {}; turn data preserved in "
-                            "session log, plugin-side indexing will be retried",
+                            "backend.store failed for session {}; turn data preserved in session log; {}",
                             session_key,
+                            _what_happens_next(
+                                delay,
+                                record_deadline - asyncio.get_running_loop().time(),
+                            ),
                         )
                     if landed:
                         self._on_ok()
@@ -284,11 +372,23 @@ class StorePipeline:
                             "backend.store gave up on a turn for session {} after {} attempts; "
                             "the turn stays in the session log but is not indexed",
                             session_key,
-                            len(BACKOFF_S) + 1,
+                            calls,
+                        )
+                        break
+                    remaining = record_deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        self._dropped += 1
+                        logger.warning(
+                            "backend.store gave up on a turn for session {} after {} attempts "
+                            "because its {}s record budget was exhausted; the turn stays in the "
+                            "session log but is not indexed",
+                            session_key,
+                            calls,
+                            RECORD_TIMEOUT_S,
                         )
                         break
                     try:
-                        await asyncio.wait_for(self._stopping.wait(), timeout=delay)
+                        await asyncio.wait_for(self._stopping.wait(), timeout=min(delay, remaining))
                     except asyncio.TimeoutError:
                         continue
                     self._dropped += 1
@@ -310,6 +410,7 @@ class StorePipeline:
         backend: Any,
         *,
         attempt: int,
+        timeout_s: float,
     ) -> bool:
         """One attempt at one write, kept separate as the ``memory.store`` span
         boundary: a span per attempt, rather than one span covering a record's
@@ -319,14 +420,26 @@ class StorePipeline:
         whatever the loop serves now: a live switch must not retry an old
         turn's write against the new store.
 
-        ``attempt`` (0 on the first try) is passed through as metadata so a
-        backend that tracks its own turn-based state -- EverOS's flush cadence,
-        notably -- can advance that state once per record instead of once per
-        attempt. A backend that ignores metadata sees no difference.
+        EverOS uses ``attempt == 0`` to advance its flush cadence and stamp
+        rows without a timestamp. A retry reuses that state so the backend
+        handles it as the same record.
+
+        ``timeout_s`` is what's left after waiting for a concurrency slot and
+        any earlier calls and backoffs. A backend can cap its own call timeout
+        so it can report its own failure before the outer deadline cancels the
+        call. When time or attempts run out, the worker gives up on indexing
+        the turn and leaves it in the session log.
         """
         # Only an explicit False is a failure: a backend that returns nothing
         # never claimed the write was lost.
-        return await backend.store(session_key, messages_slice, metadata={"attempt": attempt}) is not False
+        return (
+            await backend.store(
+                session_key,
+                messages_slice,
+                metadata={"attempt": attempt, "timeout_s": timeout_s},
+            )
+            is not False
+        )
 
     async def drain(self, timeout: float) -> DrainOutcome:
         """Settle what is outstanding and report what is left behind.

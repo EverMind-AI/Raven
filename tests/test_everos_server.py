@@ -869,6 +869,94 @@ class TestEnsureEverosServer:
         start.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_speaks_our_api_distinguishes_422_404_and_timeouts(self) -> None:
+        import httpx
+
+        resp_422 = MagicMock()
+        resp_422.status_code = 422
+        with patch("httpx.post", return_value=resp_422):
+            assert everos_server._speaks_our_api("http://localhost:18791") is True
+
+        resp_404 = MagicMock()
+        resp_404.status_code = 404
+        with patch("httpx.post", return_value=resp_404):
+            assert everos_server._speaks_our_api("http://localhost:18791") is False
+
+        with patch("httpx.post", side_effect=httpx.ReadTimeout("timed out")):
+            assert everos_server._speaks_our_api("http://localhost:18791") is None
+
+        with patch("httpx.post", side_effect=httpx.ConnectTimeout("connect timed out")):
+            assert everos_server._speaks_our_api("http://localhost:18791") is None
+
+    @pytest.mark.asyncio
+    async def test_api_probe_timeout_is_not_misclassified_as_too_old(self) -> None:
+        import httpx
+
+        for exc in (httpx.ReadTimeout("slow"), httpx.ConnectTimeout("slow")):
+            with (
+                patch("raven_everos.server._probe_health", return_value=True),
+                patch("httpx.post", side_effect=exc),
+                patch("raven_everos.server._start_server_if_unlocked") as start,
+            ):
+                with pytest.raises(everos_server.EverosStillStartingError) as exc_info:
+                    await ensure_everos_server("http://localhost:18791")
+                assert "too old" not in str(exc_info.value)
+            start.assert_not_called()
+
+        resp_422 = MagicMock()
+        resp_422.status_code = 422
+        with (
+            patch("raven_everos.server._probe_health", return_value=True),
+            patch("httpx.post", return_value=resp_422),
+            patch("raven_everos.server.stale_reason", return_value=None),
+        ):
+            assert await ensure_everos_server("http://localhost:18791") is None
+
+        resp_404 = MagicMock()
+        resp_404.status_code = 404
+        with (
+            patch("raven_everos.server._probe_health", return_value=True),
+            patch("httpx.post", return_value=resp_404),
+            patch("raven_everos.server._start_server_if_unlocked") as start,
+        ):
+            with pytest.raises(RuntimeError, match="too old for this raven"):
+                await ensure_everos_server("http://localhost:18791")
+        start.assert_not_called()
+
+    def test_a_probe_that_reached_no_answer_reads_as_still_starting(self) -> None:
+        """Every transport failure, not only a timeout: /health has just
+        answered, so a refused or dropped connection on the next request is a
+        server between states, and none of them is evidence of an old one."""
+        import httpx
+
+        for exc in (httpx.ConnectError("refused"), httpx.ReadError("reset"), httpx.RemoteProtocolError("cut")):
+            with patch("httpx.post", side_effect=exc):
+                assert everos_server._speaks_our_api("http://localhost:18791") is None
+
+    @pytest.mark.asyncio
+    async def test_a_nontransport_httpx_error_surfaces_instead_of_reading_as_still_starting(self) -> None:
+        """Only the transport is allowed to mean "no answer yet".
+
+        A non-transport httpx failure is not evidence about the server's age and
+        must not be filed as a boot in progress. It propagates, rather than
+        hiding behind a notice that promises the problem will clear itself.
+        """
+        import httpx
+
+        with patch("httpx.post", side_effect=httpx.InvalidURL("bad probe")):
+            with pytest.raises(httpx.InvalidURL, match="bad probe"):
+                everos_server._speaks_our_api("http://localhost:18791")
+
+        with (
+            patch("raven_everos.server._probe_health", return_value=True),
+            patch("httpx.post", side_effect=httpx.InvalidURL("bad probe")),
+            patch("raven_everos.server._start_server_if_unlocked") as start,
+        ):
+            with pytest.raises(httpx.InvalidURL, match="bad probe"):
+                await ensure_everos_server("http://localhost:18791")
+        start.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_auto_start_on_connection_error(self, tmp_path, everos_toml) -> None:
         _pin_llm_role(everos_toml)
         call_count = 0

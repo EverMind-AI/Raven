@@ -2295,6 +2295,80 @@ def test_a_failed_start_can_be_retried_until_it_works(
     assert json.loads(tmp_env.read_text())["memory"]["backend"] == "everos"
 
 
+def test_a_non_runtime_start_failure_reaches_the_retry_menu(
+    tmp_env: Path, everos_isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A response the probe cannot decode propagates as httpx.DecodingError;
+    the wizard must offer its choices instead of ending in a traceback."""
+    import httpx
+    import questionary
+
+    attempts = []
+
+    async def _fails_once(*_a: object, **_kw: object) -> None:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise httpx.DecodingError("cannot decode response")
+
+    import raven_everos.server as everos_server
+
+    monkeypatch.setattr(everos_server, "ensure_everos_server", _fails_once)
+    monkeypatch.setattr(onboard_everos, "_config_everos_role", lambda **_: None)
+    monkeypatch.setattr(onboard_everos, "_configured", lambda: False)
+    monkeypatch.setattr(onboard_everos, "_report_everos_capabilities", lambda: None)
+
+    class _FQ:
+        def ask(self):
+            return "retry"
+
+    monkeypatch.setattr(questionary, "select", lambda *a, **kw: _FQ())
+
+    onboard_commands._step4_memory(skip=False, non_interactive=False, main_model="openai/gpt-4o-mini", warnings=[])
+
+    assert len(attempts) == 2
+    assert json.loads(tmp_env.read_text())["memory"]["backend"] == "everos"
+
+
+def test_a_print_failure_is_not_reported_as_a_failed_start(
+    tmp_env: Path, everos_isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The try guards the start call, not the success line printed after it.
+
+    A bug in the wizard's own output filed as "EverOS service failed to start"
+    would put a retry menu in front of the user for a service that is already
+    running, and send them to change the port of a working server.
+    """
+    import questionary
+
+    async def _starts(*_a: object, **_kw: object) -> None:
+        return None
+
+    import raven_everos.server as everos_server
+
+    monkeypatch.setattr(everos_server, "ensure_everos_server", _starts)
+    monkeypatch.setattr(onboard_everos, "_config_everos_role", lambda **_: None)
+    monkeypatch.setattr(onboard_everos, "_configured", lambda: False)
+    monkeypatch.setattr(onboard_everos, "_report_everos_capabilities", lambda: None)
+
+    class _FQ:
+        def ask(self):
+            return "disable"
+
+    monkeypatch.setattr(questionary, "select", lambda *a, **kw: _FQ())
+
+    real_print = onboard_everos._UI.console.print
+
+    def _print(*args, **kwargs):
+        if args and "is running" in str(args[0]):
+            raise RuntimeError("print broke")
+        return real_print(*args, **kwargs)
+
+    monkeypatch.setattr(onboard_everos._UI.console, "print", _print)
+
+    with pytest.raises(RuntimeError, match="print broke"):
+        onboard_commands._step4_memory(skip=False, non_interactive=False, main_model="openai/gpt-4o-mini", warnings=[])
+
+
 def test_a_failed_start_can_switch_port(tmp_env: Path, everos_isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The start menu offers a different port, for the race the pre-check
     cannot see: free at the check, taken by the time the server binds."""

@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
+from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -20,12 +25,46 @@ from raven_everos.backend import (
 # Mock-transport helpers
 # ---------------------------------------------------------------------------
 
+# ``everos.memory.extract.ingest.id_gen`` builds ``m_<session>_<ts_ms>_<digest>``
+# from these fields, and adds a repeat count only for the second and later copy
+# of one id *inside a single request*. That per-request count is the whole
+# reason a batch boundary matters: it starts at zero again in the next request,
+# so two copies of one row that straddle the boundary are handed the same id.
+_ID_FIELDS = ("sender_id", "role", "content", "tool_call_id", "tool_calls")
+
+
+def _digest(message: dict[str, Any], repeat: int) -> str:
+    basis = [message.get(field) for field in _ID_FIELDS]
+    if repeat:
+        basis.append(repeat)
+    raw = json.dumps(basis, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+
+
+def _everos_ids(session_id: str, messages: list[dict[str, Any]]) -> list[str]:
+    """The ids one add request would produce, by the server's own rule."""
+    seen: Counter[str] = Counter()
+    ids: list[str] = []
+    for message in messages:
+        first = f"m_{session_id}_{int(message['timestamp'])}_{_digest(message, 0)}"
+        ids.append(
+            first if not seen[first] else f"m_{session_id}_{int(message['timestamp'])}_{_digest(message, seen[first])}"
+        )
+        seen[first] += 1
+    return ids
+
 
 class _MockEverOS:
     """Records requests + emits canned responses for tests."""
 
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
+        # What the server would hold afterwards: every accepted row, keyed by
+        # the message id it derives. An id it already holds is not stored
+        # twice, which is what ``merge_dedupe_sort`` does with the resend of a
+        # row that landed -- and what silently swallows a row whose id a
+        # different request already claimed.
+        self.stored: dict[str, dict[str, dict[str, Any]]] = {}
         self.search_response: dict = {
             "request_id": "test-req",
             "data": {
@@ -40,6 +79,10 @@ class _MockEverOS:
             "data": {"message_count": 0, "status": "accumulated"},
         }
         self.status_for_path: dict[str, int] = {}
+        # Statuses for successive /memory/add calls, consumed in order; once it
+        # runs out the path's status applies. One batch of a chunked add can
+        # fail while the ones around it land.
+        self.add_statuses: list[int] = []
         # Mirrors a real everos >=1.2.1 /health. `rerank` is what decides
         # whether agent-track search has to ask for the LLM rerank lane, so
         # tests set it directly; None drops `capabilities` entirely, which is
@@ -54,6 +97,17 @@ class _MockEverOS:
         if path.endswith("/memory/search"):
             return httpx.Response(status, json=self.search_response)
         if path.endswith("/memory/add"):
+            if self.add_statuses:
+                status = self.add_statuses.pop(0)
+            if status == 200:
+                body = json.loads(request.content.decode())
+                kept = self.stored.setdefault(body["session_id"], {})
+                for message_id, message in zip(
+                    _everos_ids(body["session_id"], body["messages"]),
+                    body["messages"],
+                    strict=True,
+                ):
+                    kept.setdefault(message_id, message)
             return httpx.Response(status, json=self.add_response)
         if path == "/health":
             payload: dict = {"status": "ok"}
@@ -397,6 +451,134 @@ class TestHttpAdapterMemorize:
                 ],
             )
 
+    async def test_chunks_over_500_messages_then_flushes(self, mock, http_client) -> None:
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        msgs = [{"sender_id": "alice", "role": "user", "timestamp": i, "content": f"m{i}"} for i in range(651)]
+        await adapter.memorize("session-big", msgs, is_final=True, app_id="app-1", project_id="proj-1")
+
+        paths = [r.url.path for r in mock.requests]
+        assert paths == [
+            "/api/v2/memory/add",
+            "/api/v2/memory/add",
+            "/api/v2/memory/flush",
+        ]
+        chunk1 = json.loads(mock.requests[0].content.decode())
+        chunk2 = json.loads(mock.requests[1].content.decode())
+        flush = json.loads(mock.requests[2].content.decode())
+        assert len(chunk1["messages"]) == 500
+        assert len(chunk2["messages"]) == 151
+        assert chunk1["messages"] + chunk2["messages"] == msgs
+        assert chunk1["session_id"] == chunk2["session_id"] == flush["session_id"] == "session-big"
+        assert chunk1["app_id"] == chunk2["app_id"] == flush["app_id"] == "app-1"
+        assert chunk1["project_id"] == chunk2["project_id"] == flush["project_id"] == "proj-1"
+
+    async def test_500_messages_stays_single_add_request(self, mock, http_client) -> None:
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        msgs = [{"sender_id": "alice", "role": "user", "timestamp": i, "content": f"m{i}"} for i in range(500)]
+        await adapter.memorize("session-500", msgs)
+
+        assert [r.url.path for r in mock.requests] == ["/api/v2/memory/add"]
+        body = json.loads(mock.requests[0].content.decode())
+        assert len(body["messages"]) == 500
+        assert body["messages"] == msgs
+
+    async def test_a_failed_batch_stops_the_batches_behind_it_and_the_flush(self, mock, http_client) -> None:
+        """Each batch is checked before the next one goes out. Checking only the
+        last response would send the rest after a failure and then flush, and
+        EverOS would extract a turn with a hole in its middle while the caller
+        was told the write landed."""
+        mock.add_statuses = [200, 500, 200]
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        msgs = [{"sender_id": "alice", "role": "user", "timestamp": i, "content": f"m{i}"} for i in range(1001)]
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await adapter.memorize("session-big", msgs, is_final=True)
+
+        assert [r.url.path for r in mock.requests] == ["/api/v2/memory/add", "/api/v2/memory/add"]
+        sent = [json.loads(r.content.decode())["messages"] for r in mock.requests]
+        assert sent == [msgs[:500], msgs[500:1000]]
+
+
+class TestRepeatsAcrossABatchBoundary:
+    """The split is the server's cap, so it cannot be avoided; the ids it makes
+    must not collide. everos tells two copies of a row in one millisecond apart
+    by a repeat count kept *per request*, so the copies of a row that land in
+    different requests all get that request's first id and ``merge_dedupe_sort``
+    keeps one. Measured on a real server: 501 identical rows sent whole came to
+    501 ids, sent as 500 + 1 to 500."""
+
+    @staticmethod
+    def _identical(count: int, timestamp: int = 1_766_000_000_000) -> list[dict[str, Any]]:
+        return [
+            {"sender_id": "alice", "role": "user", "timestamp": timestamp, "content": "same words"}
+            for _ in range(count)
+        ]
+
+    async def test_501_identical_rows_are_all_stored(self, mock, http_client) -> None:
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        msgs = self._identical(501)
+
+        await adapter.memorize("session-dup", msgs, is_final=True)
+
+        adds = [json.loads(r.content.decode()) for r in mock.requests if r.url.path.endswith("/memory/add")]
+        assert [len(a["messages"]) for a in adds] == [500, 1]
+        # Every row handed over is still handed over -- nothing is dropped or
+        # duplicated by the disambiguation -- and the server ends up holding
+        # all 501 of them.
+        sent = [m for a in adds for m in a["messages"]]
+        assert len(sent) == 501
+        assert all(m["content"] == "same words" for m in sent)
+        assert len(mock.stored["session-dup"]) == 501
+
+    async def test_a_repeat_split_across_the_boundary_is_told_apart(self, mock, http_client) -> None:
+        """Two copies of one row 400 rows apart still share a millisecond, and
+        only one id would come back from the two requests that carry them."""
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        dup = {"sender_id": "alice", "role": "user", "timestamp": 1_766_000_000_000, "content": "twice"}
+        msgs = [
+            {"sender_id": "alice", "role": "user", "timestamp": 1_766_000_000_000 + i, "content": f"m{i}"}
+            for i in range(400)
+        ]
+        msgs += [dup]
+        msgs += [
+            {"sender_id": "alice", "role": "user", "timestamp": 1_766_000_001_000 + i, "content": f"n{i}"}
+            for i in range(200)
+        ]
+        msgs += [dict(dup)]
+
+        await adapter.memorize("session-dup", msgs, is_final=True)
+
+        assert len(msgs) == 602
+        assert len(mock.stored["session-dup"]) == 602
+
+    async def test_a_payload_with_no_repeat_is_sent_untouched(self, mock, http_client) -> None:
+        """Nothing to disambiguate means nothing to change: the rows go out
+        exactly as the caller built them, down to the millisecond."""
+        adapter = _HttpEverosAdapter("http://mem.test", client=http_client)
+        msgs = [
+            {"sender_id": "alice", "role": "user", "timestamp": 1_766_000_000_000, "content": f"m{i}"}
+            for i in range(651)
+        ]
+
+        await adapter.memorize("session-plain", msgs, is_final=True)
+
+        adds = [json.loads(r.content.decode()) for r in mock.requests if r.url.path.endswith("/memory/add")]
+        assert [m for a in adds for m in a["messages"]] == msgs
+        assert len(mock.stored["session-plain"]) == 651
+
+    def test_the_disambiguation_is_derived_from_the_payload(self) -> None:
+        """A retry resends the same slice, and the ids it makes have to match
+        the ones that already landed -- so the assignment may not read a clock,
+        a counter or anything else that moves between calls."""
+        from raven_everos.backend import _add_batches
+
+        msgs = self._identical(501)
+
+        first = _add_batches(list(msgs))
+        again = _add_batches(list(msgs))
+
+        assert first == again
+
 
 class TestHttpAdapterLifecycle:
     async def test_aclose_idempotent(self) -> None:
@@ -535,3 +717,173 @@ class TestBackendHttpMode:
         await b.stop()
         # Second stop should not raise even though client is closed
         await b.stop()
+
+
+class TestARetryKeepsTheRowsThatCarryNoTimestamp:
+    """A row with no timestamp is stamped with the conversion time, and everos
+    builds the message id out of that stamp. A retry used to convert again, so
+    every unstamped row moved 23 ms on, got a new id, and the chunk that had
+    already landed came back as new rows instead of a resend: measured, the
+    first chunk and the retry's first chunk shared no id at all. Rows AgentLoop
+    and the importer save carry their own stamp; this is the fallback caller's
+    loss, and the reason the reading is frozen at the record's first attempt."""
+
+    async def test_the_retry_sends_the_first_attempt_s_rows(self, tmp_path: Path, monkeypatch) -> None:
+        from raven_everos import backend as mod
+
+        ticks = iter([1_766_000_000.0, 1_766_000_100.0, 1_766_000_200.0, 1_766_000_300.0])
+        monkeypatch.setattr(
+            mod,
+            "time",
+            type("_Clock", (), {"time": staticmethod(lambda: next(ticks)), "monotonic": staticmethod(lambda: 0.0)}),
+        )
+        mock = _MockEverOS()
+        mock.add_statuses = [200, 500]
+        rows = [{"role": "user", "content": f"m{i}"} for i in range(651)]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock.handler)) as client:
+            b = EverosBackend(_ctx(tmp_path), adapter=_HttpEverosAdapter("http://m", client=client))
+            b._logger = MagicMock()
+
+            assert await b.store("s", rows, metadata={"is_final": True}) is False
+            landed = [r.content for r in mock.requests]
+            mock.requests.clear()
+
+            assert await b.store("s", rows, metadata={"is_final": True, "attempt": 1}) is True
+
+        assert [r.content for r in mock.requests[:2]] == landed
+        # Stamped from the frozen reading, not from the retry's clock.
+        first = json.loads(landed[0].decode())["messages"]
+        assert {m["timestamp"] for m in first} == {1_766_000_000_000}
+
+    async def test_a_fresh_record_still_reads_the_clock(self, tmp_path: Path, monkeypatch) -> None:
+        """Freezing is per record, not per session: the next turn of the same
+        session must not inherit the previous turn's millisecond.
+
+        The clock is frozen here, because a real one hides exactly the bug this
+        guards: both turns read it inside the same millisecond often enough that
+        a test asserting ``second >= first`` still passed with the per-record
+        reset deleted, and a stale frozen reading is never greater than itself.
+        So each reading is a fixed, obviously different second, and both stamps
+        are pinned to the exact millisecond they came from.
+        """
+        from raven_everos import backend as mod
+
+        readings = iter([1_766_000_000.0, 1_766_000_100.0, 1_766_000_200.0])
+        monkeypatch.setattr(
+            mod,
+            "time",
+            type(
+                "_Clock",
+                (),
+                {"time": staticmethod(lambda: next(readings)), "monotonic": staticmethod(lambda: 0.0)},
+            ),
+        )
+        adapter = MagicMock()
+        adapter.memorize = AsyncMock(return_value=None)
+        b = EverosBackend(_ctx(tmp_path), adapter=adapter)
+
+        assert await b.store("s", [{"role": "user", "content": "first"}], metadata={"is_final": False}) is True
+        first = adapter.memorize.call_args.args[1][0]["timestamp"]
+        assert await b.store("s", [{"role": "user", "content": "second"}], metadata={"is_final": False}) is True
+        second = adapter.memorize.call_args.args[1][0]["timestamp"]
+
+        # The second record's own clock reading, not the first one's: a record
+        # that inherited the frozen reading would be 100_000 ms behind, and the
+        # exactness is what makes that a failure rather than a coincidence.
+        assert first == 1_766_000_000_000
+        assert second == 1_766_000_100_000
+
+
+class TestAChunkedStoreThatFailsPartway:
+    """A slice over the add cap goes out as several adds, so a failure can land
+    after some of them were accepted. The write still reports False, which is
+    what makes the caller retry, but the log must not claim nothing landed."""
+
+    @staticmethod
+    def _turn(count: int) -> list[dict[str, Any]]:
+        # Stamped the way AgentLoop stamps every row it saves; a row without a
+        # timestamp is given the conversion time, which differs on a retry.
+        start = datetime(2026, 12, 3, 8, 0, 0)
+        return [
+            {"role": "user", "content": f"m{i}", "timestamp": (start + timedelta(milliseconds=i)).isoformat()}
+            for i in range(count)
+        ]
+
+    @staticmethod
+    def _logged(b: EverosBackend) -> str:
+        args = b._logger.warning.call_args.args
+        return args[0] % args[1:]
+
+    async def test_the_log_says_part_of_the_turn_may_have_landed(self, tmp_path: Path) -> None:
+        mock = _MockEverOS()
+        mock.add_statuses = [200, 500]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock.handler)) as client:
+            b = EverosBackend(_ctx(tmp_path), adapter=_HttpEverosAdapter("http://m", client=client))
+            b._logger = MagicMock()
+
+            assert await b.store("s", self._turn(651), metadata={"is_final": True}) is False
+
+        assert [len(json.loads(r.content.decode())["messages"]) for r in mock.requests] == [500, 151]
+        line = self._logged(b)
+        assert "not fully indexed" in line and "split into 2 batches" in line
+        # Still owed a flush: the first batch is with EverOS, and only a flush
+        # makes it extract, so the shutdown sweep has to reach this session.
+        assert "s" in b._unflushed
+
+    @pytest.mark.parametrize(
+        ("raised", "stopping", "level"),
+        [
+            (asyncio.TimeoutError(), False, "warning"),
+            (httpx.ReadError("transport closed"), True, "info"),
+        ],
+        ids=["timed-out", "abandoned-at-shutdown"],
+    )
+    async def test_the_other_failure_lines_say_it_too(self, tmp_path: Path, raised, stopping, level) -> None:
+        """A timeout can fire between batches and teardown can close the
+        transport between them, so both lines carry the same caveat."""
+        adapter = MagicMock()
+        adapter.memorize = AsyncMock(side_effect=raised)
+        b = EverosBackend(_ctx(tmp_path), adapter=adapter)
+        b._logger = MagicMock()
+        b._stopping = stopping
+
+        assert await b.store("s", self._turn(1001), metadata={"is_final": True}) is False
+
+        args = getattr(b._logger, level).call_args.args
+        assert "not fully indexed" in args[0] % args[1:] and "split into 3 batches" in args[0] % args[1:]
+
+    async def test_a_single_add_that_fails_still_reads_as_not_indexed(self, tmp_path: Path) -> None:
+        mock = _MockEverOS()
+        mock.add_statuses = [500]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock.handler)) as client:
+            b = EverosBackend(_ctx(tmp_path), adapter=_HttpEverosAdapter("http://m", client=client))
+            b._logger = MagicMock()
+
+            assert await b.store("s", self._turn(500), metadata={"is_final": True}) is False
+
+        line = self._logged(b)
+        assert "this turn was not indexed" in line and "fully" not in line
+
+    async def test_a_retry_resends_the_rows_that_already_landed_unchanged(self, tmp_path: Path) -> None:
+        """The batch that landed goes out again on the retry. That is safe
+        because it is the same rows byte for byte: EverOS derives each message
+        id from session, timestamp and content, and drops an id it holds."""
+        mock = _MockEverOS()
+        mock.add_statuses = [200, 500]
+        turn = self._turn(651)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock.handler)) as client:
+            b = EverosBackend(_ctx(tmp_path), adapter=_HttpEverosAdapter("http://m", client=client))
+            b._logger = MagicMock()
+            assert await b.store("s", turn, metadata={"is_final": True}) is False
+            first = [r.content for r in mock.requests]
+            mock.requests.clear()
+
+            assert await b.store("s", turn, metadata={"is_final": True, "attempt": 1}) is True
+
+        assert [r.url.path for r in mock.requests] == [
+            "/api/v2/memory/add",
+            "/api/v2/memory/add",
+            "/api/v2/memory/flush",
+        ]
+        assert [r.content for r in mock.requests[:2]] == first
+        assert "s" not in b._unflushed

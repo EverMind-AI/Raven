@@ -205,13 +205,12 @@ class MemoryBackend(Protocol):
         produces, so adapters don't need a conversion step. Backends
         that want to chunk / deduplicate / extract are free to.
 
-        ``metadata`` is an optional dict for caller-supplied context
-        that does not fit the message list.  Callers may pass
-        backend-specific fields such as ``app_id``, ``project_id``,
-        or ``is_final``; normal AgentLoop turns leave it ``None``.
-        Backends that do not consume metadata ignore it silently.
+        ``metadata`` carries optional caller context such as ``app_id``,
+        ``project_id`` or ``is_final``. Backends may ignore it. AgentLoop's
+        ``StorePipeline`` always supplies ``attempt`` and ``timeout_s``.
+        Direct callers such as bulk imports may omit both.
 
-        Two keys are conventions every backend should honour if it can:
+        Backends should honour these conventions where supported:
 
         ``flush``
             ``True`` means extract from this slice now rather than when the
@@ -230,18 +229,18 @@ class MemoryBackend(Protocol):
             it is an explicit per-call override and nothing reads it as a
             default.
 
-        Does not raise on transport / auth errors; it reports them.
-        Both known callers act on the return value: the AgentLoop
-        retries a turn's write with backoff and gives up after a fixed
-        number of attempts, still counting the turn as unindexed if
-        every attempt fails; a bulk import marks a source done in its
-        resume state, so a write silently treated as landed would erase
-        the only record that the source is still pending.
+        ``attempt``
+            Zero on the first try of each record, incremented on each retry.
+            When supplied, use ``attempt == 0`` to advance per-turn state.
 
-        Only an explicit ``False`` means the write failed. A backend
-        that returns ``None`` (or anything else falsy-but-not-``False``)
-        has not claimed the write was lost, so callers treat it as
-        landed.
+        ``timeout_s``
+            Seconds left on the record's deadline, shared across attempts
+            and backoff. Use it to cap the backend's call timeout. The caller
+            cancels an outstanding call when the budget expires.
+
+        Report transport or auth errors by returning ``False``. Callers
+        may retry an explicit ``False`` and treat any other return, including
+        ``None``, as landed.
         """
         ...
 

@@ -348,6 +348,205 @@ class TestTheTurnNeverWaitsOnIndexing:
 
         assert b.attempts == [0, 1, 2, 3, 4]
 
+    async def test_five_attempts_share_one_wall_clock_budget(self, tmp_path: Path, monkeypatch) -> None:
+        """A retry must not get a fresh extraction timeout.
+
+        The fifth attempt stalls after four quick failures. The record still
+        has to finish inside the one budget it started with rather than adding
+        another full backend timeout.
+        """
+        import asyncio
+
+        from raven.memory_engine import store_pipeline
+
+        record_timeout = 0.3
+        monkeypatch.setattr(store_pipeline, "RECORD_TIMEOUT_S", record_timeout)
+        monkeypatch.setattr(store_pipeline, "BACKOFF_S", (0.02, 0.02, 0.02, 0.02))
+
+        class _LastAttemptStalls:
+            def __init__(self) -> None:
+                self.attempts = 0
+                self.timeouts: list[float] = []
+
+            async def store(self, session_id, messages, *, metadata=None):
+                self.attempts += 1
+                self.timeouts.append(metadata.get("timeout_s"))
+                if self.attempts < 5:
+                    await asyncio.sleep(0.01)
+                    return False
+                await asyncio.sleep(10)
+
+        b = _LastAttemptStalls()
+        agent = _make_loop(tmp_path, backend=b)
+        agent._dispatch_backend_store("s", [{"role": "user", "content": "x"}])
+
+        started = asyncio.get_running_loop().time()
+        await asyncio.wait_for(agent._store_pipeline._workers["s"], timeout=1.0)
+        elapsed = asyncio.get_running_loop().time() - started
+
+        assert b.attempts == 5
+        assert elapsed < record_timeout + 0.1
+        assert b.timeouts == sorted(b.timeouts, reverse=True)
+        assert b.timeouts[-1] < b.timeouts[0]
+
+    async def test_a_backends_own_timeout_is_not_reported_as_the_record_budget(self, monkeypatch) -> None:
+        """A backend's own TimeoutError is its failure, not this loop's clock.
+
+        ``except TimeoutError`` sat above ``except Exception``, so a backend
+        that gave up on its own per-call limit was reported to the user as the
+        record's 360s budget and its traceback was never logged: the reader was
+        told the host's deadline ran out when the backend's did, and the only
+        evidence of what actually failed was dropped.
+        """
+        from raven.memory_engine import store_pipeline
+
+        monkeypatch.setattr(store_pipeline, "BACKOFF_S", (0.01,))
+
+        class _OwnTimeout:
+            async def store(self, session_id, messages, **kw):
+                raise TimeoutError("everos: read timed out after 30s")
+
+        class _Recorder:
+            def __init__(self) -> None:
+                self.exceptions: list[str] = []
+                self.warnings: list[str] = []
+
+            def exception(self, msg: str, *args: Any) -> None:
+                self.exceptions.append(msg.format(*args))
+
+            def warning(self, msg: str, *args: Any) -> None:
+                self.warnings.append(msg.format(*args))
+
+        log = _Recorder()
+        monkeypatch.setattr(store_pipeline, "logger", log)
+        reasons: list[str] = []
+        pipe = store_pipeline.StorePipeline(lambda: _OwnTimeout(), on_ok=lambda: None, on_failure=reasons.append)
+        pipe.enqueue("s", [{"role": "user", "content": "x"}])
+        await pipe._workers["s"]
+
+        assert len(reasons) == 1, "one record is one health signal"
+        reason = reasons[0]
+        assert "own call limit" in reason
+        assert "exceeded the 360s record budget" not in reason, "the host's budget was not spent"
+        # ``logger.exception`` is what carries the traceback; the branch that
+        # claimed the budget never reached it.
+        assert [m for m in log.exceptions if "raised TimeoutError on its own limit" in m]
+
+    async def test_the_last_attempt_does_not_say_it_will_be_retried(self, monkeypatch) -> None:
+        """The failure line was printed from inside the handler, before the loop
+        knew it had no attempt left, so the final one promised "plugin-side
+        indexing will be retried" and the give-up warning followed it on the
+        same record -- the log said both things and the reader could not tell
+        which happened."""
+        from raven.memory_engine import store_pipeline
+
+        monkeypatch.setattr(store_pipeline, "BACKOFF_S", (0.01, 0.01))
+
+        class _AlwaysRaises:
+            async def store(self, session_id, messages, **kw):
+                raise RuntimeError("everos said no")
+
+        class _Recorder:
+            def __init__(self) -> None:
+                self.exceptions: list[str] = []
+                self.warnings: list[str] = []
+
+            def exception(self, msg: str, *args: Any) -> None:
+                self.exceptions.append(msg.format(*args))
+
+            def warning(self, msg: str, *args: Any) -> None:
+                self.warnings.append(msg.format(*args))
+
+        log = _Recorder()
+        monkeypatch.setattr(store_pipeline, "logger", log)
+        pipe = store_pipeline.StorePipeline(lambda: _AlwaysRaises(), on_ok=lambda: None, on_failure=lambda reason: None)
+        pipe.enqueue("s", [{"role": "user", "content": "x"}])
+        await pipe._workers["s"]
+
+        # Three attempts fit: the two that have a backoff behind them promise a
+        # retry, and the third -- the one the give-up line follows -- does not.
+        assert len(log.exceptions) == 3
+        assert [("will be retried" in m) for m in log.exceptions] == [True, True, False]
+        assert "no further attempt will be made" in log.exceptions[-1]
+        assert len([w for w in log.warnings if "gave up on a turn" in w]) == 1
+
+    async def test_the_records_own_deadline_is_still_reported_as_the_budget(self, monkeypatch) -> None:
+        """The other half of the split, so the fix cannot pass by simply
+        relabelling every timeout: when *our* deadline cancels the call, the
+        record budget is the true account and no backend traceback exists."""
+        import asyncio
+
+        from raven.memory_engine import store_pipeline
+
+        monkeypatch.setattr(store_pipeline, "RECORD_TIMEOUT_S", 0.15)
+        monkeypatch.setattr(store_pipeline, "BACKOFF_S", (0.01,))
+
+        class _Stalls:
+            async def store(self, session_id, messages, **kw):
+                await asyncio.sleep(10)
+
+        class _Recorder:
+            def __init__(self) -> None:
+                self.exceptions: list[str] = []
+
+            def exception(self, msg: str, *args: Any) -> None:
+                self.exceptions.append(msg.format(*args))
+
+            def warning(self, msg: str, *args: Any) -> None:
+                pass
+
+        log = _Recorder()
+        monkeypatch.setattr(store_pipeline, "logger", log)
+        reasons: list[str] = []
+        pipe = store_pipeline.StorePipeline(lambda: _Stalls(), on_ok=lambda: None, on_failure=reasons.append)
+        pipe.enqueue("s", [{"role": "user", "content": "x"}])
+        await asyncio.wait_for(pipe._workers["s"], timeout=5.0)
+
+        assert reasons == ["backend.store exceeded the 0.15s record budget"]
+        assert log.exceptions == []
+
+    async def test_the_give_up_message_counts_store_calls_not_enumeration_steps(self, monkeypatch) -> None:
+        """The budget line said ``attempt + 1``, and ``attempt`` advances even
+        on an iteration the budget cancelled before ``store()`` was reached --
+        so it told the user about a call the backend never received."""
+        from raven.memory_engine import store_pipeline
+
+        record_timeout = 0.3
+        monkeypatch.setattr(store_pipeline, "RECORD_TIMEOUT_S", record_timeout)
+        monkeypatch.setattr(store_pipeline, "BACKOFF_S", (0.2, 0.2, 0.2, 0.2))
+
+        class _AlwaysFails:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def store(self, session_id, messages, **kw):
+                self.calls += 1
+                return False
+
+        class _Recorder:
+            def __init__(self) -> None:
+                self.warnings: list[str] = []
+
+            def exception(self, msg: str, *args: Any) -> None:
+                pass
+
+            def warning(self, msg: str, *args: Any) -> None:
+                self.warnings.append(msg.format(*args))
+
+        b = _AlwaysFails()
+        log = _Recorder()
+        monkeypatch.setattr(store_pipeline, "logger", log)
+        pipe = store_pipeline.StorePipeline(lambda: b, on_ok=lambda: None, on_failure=lambda reason: None)
+        pipe.enqueue("s", [{"role": "user", "content": "x"}])
+        await pipe._workers["s"]
+
+        gave_up = [w for w in log.warnings if "gave up on a turn" in w]
+        assert len(gave_up) == 1
+        # Two calls fit in the budget; the third iteration found none left and
+        # never reached the backend, so it is not an attempt to report.
+        assert b.calls == 2
+        assert "after 2 attempts" in gave_up[0]
+
     async def test_a_backend_that_reports_nothing_is_not_retried(self, tmp_path: Path) -> None:
         """Only an explicit ``False`` means the write failed. A backend that
         returns ``None`` never claimed failure, so retrying it would invent one."""
