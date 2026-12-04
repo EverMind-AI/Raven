@@ -89,6 +89,7 @@ from raven.agent.subagent.backends.observability import (
     record_session,
 )
 from raven.agent.subagent.instances import InstanceRegistry, get_registry
+from raven.agent.subagent.live_control import stop_requested
 from raven.agent.subagent.mcp_grant import McpDispatchError, McpGrant, McpSource, acp_target, resolve_grant
 from raven.agent.subagent.mirasim_presets import MIRASIM_SHIM_PRESETS
 from raven.agent.tools.removals import RemovalWatch
@@ -2812,11 +2813,9 @@ class AcpAgentBackend:
                                 )
                         unsettled = client.take_unsettled_cancel(session_id)
                         closed = (
-                            control is not None
-                            and control.interrupt_requested
-                            and await self._close_stopped_session(
-                                client, connection, session_id, prompt_out=prompt_out, tracker=tracker
-                            )
+                            stop_requested() or (control is not None and control.interrupt_requested)
+                        ) and await self._close_stopped_session(
+                            client, connection, session_id, prompt_out=prompt_out, tracker=tracker
                         )
                         if not self.is_stateful:
                             _forget_session(client, session_id)

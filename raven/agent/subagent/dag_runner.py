@@ -65,7 +65,7 @@ from raven.agent.subagent.dag_store import (
 from raven.agent.subagent.dag_verdict import RouteUndeterminedError, Verdict
 from raven.agent.subagent.instance_log import message_rows
 from raven.agent.subagent.instances import get_registry, hold_handle
-from raven.agent.subagent.live_control import LiveDelegation, controlling
+from raven.agent.subagent.live_control import LiveDelegation, cancel_execution, controlling, stop_requested
 from raven.agent.subagent.prompt_errors import DagValidationError
 from raven.agent.subagent.run_ending import RunEnding, classify_ending
 from raven.agent.subagent_memory import (
@@ -1151,7 +1151,7 @@ async def run_dag(
         # that would have cancelled them returned them instead, so between that
         # return and the next round's await nothing else owns them. Before
         # `_mark_stopped`, so what it records as cancelled has been cancelled.
-        await _reap_carried(carried)
+        await _reap_carried(carried, stop=stop_requested() or (cancel is not None and cancel.is_set()))
         state.release_moves()
         _mark_stopped(status)
         # The run's own nodes only: after a replan the tables also hold the
@@ -1177,7 +1177,7 @@ async def run_dag(
             desk.reject_pending(_RUN_ENDED, still_waiting=False)
 
 
-async def _reap_carried(carried: Iterable[asyncio.Future]) -> None:
+async def _reap_carried(carried: Iterable[asyncio.Future], *, stop: bool = False) -> None:
     """Cancel and await node tasks a `resume` handed back.
 
     Their round returned them instead of reaping them, so every path that ends
@@ -1198,8 +1198,7 @@ async def _reap_carried(carried: Iterable[asyncio.Future]) -> None:
     if not tasks:
         return
     for task in tasks:
-        if not task.done():
-            task.cancel()
+        cancel_execution(task, stop=stop)
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
@@ -1278,9 +1277,9 @@ async def _run_ready_groups(
             if not signal.done():
                 signal.cancel()
         reaped = [t for t in tasks if t not in handed_on]
+        stop = stop_requested() or (cancel is not None and cancel.is_set())
         for task in reaped:
-            if not task.done():
-                task.cancel()
+            cancel_execution(task, stop=stop)
         await asyncio.gather(*signals, *reaped, return_exceptions=True)
     return handed_on
 
