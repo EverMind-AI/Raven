@@ -43,7 +43,6 @@ def default_harness_modules(
     context_window_tokens: Callable[[], int],
     system_prompt: Callable[[list[Any] | None], str],
     compaction: Callable[[], Any],
-    output_ceiling: Callable[[str | None], int],
     headroom: Callable[[], Any] | None = None,
 ) -> HarnessModules:
     """Assemble the default four around this generation's own organs."""
@@ -55,7 +54,6 @@ def default_harness_modules(
         tool_definitions=lambda: registry_provider().get_definitions(),
         system_prompt=system_prompt,
         compaction=compaction,
-        output_ceiling=output_ceiling,
         headroom=headroom,
     )
     return HarnessModules(
