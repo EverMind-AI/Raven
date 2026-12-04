@@ -121,6 +121,7 @@ RAVEN_MODEL_ROWS: dict[str, dict] = {
         "supports_function_calling": True,
         "supports_vision": True,
         "supports_reasoning": True,
+        "supports_minimal_reasoning_effort": False,
         "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"],
         "source": "https://platform.minimax.io/docs/pricing/overview",
     },
