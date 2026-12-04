@@ -885,14 +885,20 @@ def test_stored_key_answers_nothing_for_a_section_that_keeps_keys_on_endpoints(f
 
 
 async def test_an_endpoint_keyed_section_answers_no_key_to_both_questions(fake_home: Path) -> None:
-    """`model.options` and the kept-key lookup must answer the same question.
+    """Both questions answer "no key to keep" for a section keyed by endpoints.
 
     `has_key` is what lets the picker send an address with an empty key field,
-    and the save keeps a key only from the sources `_stored_key` reads: it
-    answers `""` for a section whose keys live on `endpoints`. Reading the
-    reader's precedence in `model.options` instead said `has_key: true` here,
-    so the picker invited a submission the handler then refused on
-    `field=api_key` -- a front end that promises more than the server does.
+    and the save keeps a key only from the sources `_stored_key` reads. Here
+    the section has no flat, list or env key, so both answer no: the picker
+    reports `has_key` false, and an address-only save is refused on
+    `field=api_key` -- one answer, not a front end promising more than the
+    server does.
+
+    Having no key source also means the endpoint guard does not decide either
+    answer here, so this test cannot tell it apart. The guard is pinned where a
+    flat residue could otherwise count, in
+    `test_stored_key_answers_nothing_for_a_section_that_keeps_keys_on_endpoints`
+    and `test_list_flat_key_residue_does_not_paper_over_keyless_endpoints`.
 
     Azure with `endpoints` is a shape `make_provider` rejects, so this pins the
     pair rather than a reachable state: whichever way the pair is answered,
