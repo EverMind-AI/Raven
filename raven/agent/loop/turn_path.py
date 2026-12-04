@@ -1106,14 +1106,16 @@ def _record_turn_end(outcome: LoopOutcome) -> None:
 def _is_model_call_fault(exc: BaseException) -> bool:
     """Whether ``exc`` was marked by this turn's model call.
 
-    The mark and this read both bypass the exception's own attribute hooks:
-    a caller-defined subclass may refuse writes or hide attributes, and that
-    must not turn the fault into a different exception or into cleanup.
+    The mark lives in the instance ``__dict__`` and is read from there
+    directly. Reading through the type would take a class-level
+    ``_model_call_fault`` attribute -- or a property of that name -- for this
+    turn's mark, and a caller-defined subclass owns either.
     """
     try:
-        return bool(object.__getattribute__(exc, "_model_call_fault"))
+        state = object.__getattribute__(exc, "__dict__")
     except AttributeError:
         return False
+    return state.get("_model_call_fault", False) is True
 
 
 class TurnPathMixin:
@@ -1350,10 +1352,10 @@ class TurnPathMixin:
             # frame, a delta callback this turn wired, a local bug in the
             # accumulation -- and none of it is evidence about the sandbox. The
             # executor and the stdio servers it holds are not the suspect, so
-            # ``run_turn`` keeps them. Assign through ``object`` so an
-            # exception subclass's own ``__setattr__`` cannot raise in place of
-            # the fault being marked.
-            object.__setattr__(exc, "_model_call_fault", True)
+            # ``run_turn`` keeps them. Assign into the instance ``__dict__`` so
+            # neither a subclass's own ``__setattr__`` nor a data descriptor of
+            # the same name can raise in place of the fault being marked.
+            object.__getattribute__(exc, "__dict__")["_model_call_fault"] = True
             raise
 
     async def _synthesize_final_on_exhaustion(
