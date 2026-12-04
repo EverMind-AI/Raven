@@ -89,3 +89,9 @@ def test_bold_leaves_crlf_fenced_code_alone():
 @pytest.mark.parametrize("name", ["1.1 overview", "1.1\u6982\u89c8"])
 def test_bold_numbered_subheading_admits_lowercase_and_cjk(name):
     assert _subheaded(Block("paragraph", f"**{name}**")) == [Block("heading", name, level=3)]
+
+
+@pytest.mark.parametrize("unit", ["s", "ms", "kg", "GHz", "km/h"])
+def test_bold_decimal_figure_with_unit_stays_in_paragraph(unit):
+    block = Block("paragraph", f"**1.5 {unit}** was measured.")
+    assert _subheaded(block) == [block]
