@@ -119,12 +119,12 @@ describe('the context ring', () => {
 
 describe('the window the popover reads', () => {
   it('carries the parts a turn divided it into', () => {
-    set(175_600, 200_000, { system: 4_200, tools: 12_800, tool_calls: 900, tool_output: 40_000, conversation: 108_600 })
+    set(175_600, 200_000, { system: 4_200, reasoning: 3_000, tools: 12_800, tool_calls: 40_900, conversation: 108_600 })
     expect(get().parts).toEqual({
       system: 4_200,
+      reasoning: 3_000,
       tools: 12_800,
-      tool_calls: 900,
-      tool_output: 40_000,
+      tool_calls: 40_900,
       conversation: 108_600,
       files: 0,
       memory: 0,
@@ -144,9 +144,9 @@ describe('the window the popover reads', () => {
     set(180_000, 200_000)
     expect(get().parts).toEqual({
       system: 4_200,
+      reasoning: 0,
       tools: 12_800,
       tool_calls: 0,
-      tool_output: 0,
       conversation: 108_600,
       files: 0,
       memory: 0,

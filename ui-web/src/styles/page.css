@@ -41,14 +41,21 @@
      bronze and gold for what this turn recalled -- the memory and the skills,
      which are what Raven itself added. The tool traffic stays in the tools
      silver: the calls and the answers are one group, told apart by the row
-     names and not by hue. Neighbours alternate in lightness, so two parts
-     side by side never rest on hue alone. */
+     names and not by hue. The reasoning takes moss, the seventh hue the palette
+     leaves free. Neighbours alternate in lightness, so two parts side by side
+     never rest on hue alone. */
   --ctx-system: #4f5a63;
   --ctx-tools: #c4cace;
   --ctx-skills: #e8c870;
   --ctx-conversation: #8fa9ab;
   --ctx-files: #5f7595;
   --ctx-memory: #9c7a38;
+  /* The reasoning takes the palette's moss: the one hue the six above leave
+     free, and the furthest from them -- clay would sit beside the bronze and
+     the gold, and the sky beside the files' dusty blue. Moss also separates
+     well from the mist teal the conversation wears, being both greener and
+     darker. */
+  --ctx-reasoning: #3f7d2c;
   /* The popover's one warm accent, in the palette's ink gold: the percentage
      badge and the room left. Its secondary text and model chip lean to the
      same slate as the parts rather than to the page's plain grey. */
@@ -428,6 +435,7 @@
     --ctx-conversation: #5e7678;
     --ctx-files: #8fa8c9;
     --ctx-memory: #e8c870;
+    --ctx-reasoning: #7fbf6a;
     --ctx-ink: #e8c870;
     --ctx-ink-bg: #4a4538;
     --ctx-muted: #cdd6dc;
@@ -564,6 +572,7 @@
   --ctx-conversation: #5e7678;
   --ctx-files: #8fa8c9;
   --ctx-memory: #e8c870;
+  --ctx-reasoning: #7fbf6a;
   --ctx-ink: #e8c870;
   --ctx-ink-bg: #4a4538;
   --ctx-muted: #cdd6dc;
@@ -680,6 +689,7 @@
   --ctx-system: #4f5a63; --ctx-tools: #c4cace;
   --ctx-skills: #e8c870;
   --ctx-conversation: #8fa9ab; --ctx-files: #5f7595; --ctx-memory: #9c7a38;
+  --ctx-reasoning: #3f7d2c;
   --ctx-ink: #6c551e; --ctx-ink-bg: #e8dfb0; --ctx-muted: #4f5a63; --ctx-chip: #eef1f3;
   /* The page's glass, same as the base block's. */
   --ink-on-amber: #fff; --ink-on-badge: #1c1814;
@@ -1554,6 +1564,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 .chrome-ctx-cell[data-swatch="conversation"] { background: var(--ctx-conversation); }
 .chrome-ctx-cell[data-swatch="files"] { background: var(--ctx-files); }
 .chrome-ctx-cell[data-swatch="memory"] { background: var(--ctx-memory); }
+.chrome-ctx-cell[data-swatch="reasoning"] { background: var(--ctx-reasoning); }
 .chrome-ctx-rows { list-style: none; margin: 0; padding: 0; }
 .chrome-ctx-row { display: flex; align-items: center; gap: 9px; padding: 4px 0; font-size: 13px; }
 /* The Tools total and its three rows wear one swatch and are told apart by
@@ -1570,6 +1581,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 .chrome-ctx-dot[data-swatch="conversation"] { background: var(--ctx-conversation); }
 .chrome-ctx-dot[data-swatch="files"] { background: var(--ctx-files); }
 .chrome-ctx-dot[data-swatch="memory"] { background: var(--ctx-memory); }
+.chrome-ctx-dot[data-swatch="reasoning"] { background: var(--ctx-reasoning); }
 .chrome-ctx-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chrome-ctx-num { font-family: var(--mono); font-size: 11.5px; color: var(--ctx-muted); font-variant-numeric: tabular-nums; }
 /* The rows are the loop's own estimate, not the provider's count the headline

@@ -42,7 +42,7 @@ describe('a usage report on the context ring', () => {
   })
 
   /* The third field the wire carries, through the one path that puts a report
-     on the store: without this the popover's five rows are only ever tested by
+     on the store: without this the popover's rows are only ever tested by
      calling `set` directly, so dropping the argument from `applyUsage` leaves
      every suite green and the browser's card empty. */
   it('carries the window divided onto the popover', () => {
@@ -51,9 +51,9 @@ describe('a usage report on the context ring', () => {
       context_max: 200_000,
       context_parts: {
         system: 4_200,
+        reasoning: 3_000,
         tools: 12_800,
-        tool_calls: 900,
-        tool_output: 40_000,
+        tool_calls: 40_900,
         conversation: 108_600,
         files: 1_500,
         memory: 2_100,
@@ -62,9 +62,9 @@ describe('a usage report on the context ring', () => {
     })
     expect(get().parts).toEqual({
       system: 4_200,
+      reasoning: 3_000,
       tools: 12_800,
-      tool_calls: 900,
-      tool_output: 40_000,
+      tool_calls: 40_900,
       conversation: 108_600,
       files: 1_500,
       memory: 2_100,

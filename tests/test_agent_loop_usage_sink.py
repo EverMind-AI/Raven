@@ -177,9 +177,9 @@ async def test_usage_sink_carries_the_window_divided(workspace):
     parts = sink["context_parts"]
     assert set(parts) == {
         "system",
+        "reasoning",
         "tools",
         "tool_calls",
-        "tool_output",
         "conversation",
         "files",
         "memory",
@@ -1020,9 +1020,9 @@ async def test_each_reply_is_stored_with_the_breakdown_its_call_measured(workspa
     replies = _stored_replies(workspace, "tui:c1")
     keys = {
         "system",
+        "reasoning",
         "tools",
         "tool_calls",
-        "tool_output",
         "conversation",
         "files",
         "memory",

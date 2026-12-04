@@ -10,18 +10,18 @@
  * squares that would have to be read as "empty of context" rather than "empty
  * of window".
  *
- * The parts are the leaves, and the card lists them under six top-level rows:
- * the three tool parts are one group (ROWS), whose total is their sum. The
- * grid still sizes each part's cells by that part's own tokens -- a call and
- * its answer take very different shares -- but all three wear the Tools
- * swatch: the group is one subject, and the rows tell its parts apart by name.
+ * The parts are the leaves, and the card lists them under seven top-level rows:
+ * the two tool parts are one group (ROWS), whose total is their sum. The grid
+ * still sizes each part's cells by that part's own tokens -- the schemas and
+ * the traffic take very different shares -- but both wear the Tools swatch: the
+ * group is one subject, and the rows tell its parts apart by name.
  */
 
 export type CtxPart =
   | 'system'
+  | 'reasoning'
   | 'tools'
   | 'tool_calls'
-  | 'tool_output'
   | 'conversation'
   | 'files'
   | 'memory'
@@ -29,11 +29,13 @@ export type CtxPart =
 
 export interface CtxParts {
   readonly system: number
+  /** The model's own thinking, cut out of the conversation. */
+  readonly reasoning: number
   /** The tool prompt: the schemas sent beside the messages. The wire key is
       still `tools`, the name the row had before the card renamed it. */
   readonly tools: number
+  /** The tool traffic: the calls the model made and the answers they got. */
   readonly tool_calls: number
-  readonly tool_output: number
   readonly conversation: number
   readonly files: number
   readonly memory: number
@@ -48,35 +50,35 @@ export interface CtxCell {
   readonly swatch: CtxPart | null
 }
 
-/** The parts, in the order they fill the window: what is fixed first, then the
-    tool traffic of the turn, then the conversation with the files riding in
-    it, and last what this turn recalled on top of it. */
+/** The parts, in the order they fill the window: what is fixed first, then what
+    the model thought, the tools it was offered and their traffic, then the
+    conversation with the files riding in it, and last what this turn recalled
+    on top of it. */
 export const PARTS: readonly CtxPart[] = [
   'system',
+  'reasoning',
   'tools',
   'tool_calls',
-  'tool_output',
   'conversation',
   'files',
   'memory',
   'skills',
 ]
 
-/** The three rows under the Tools parent, in the order they fill: the schemas
-    the request sent, the calls the model made with them, and the answers the
-    tools returned. */
-export const TOOL_PARTS: readonly CtxPart[] = ['tools', 'tool_calls', 'tool_output']
+/** The two rows under the Tools parent, in the order they fill: the schemas
+    the request sent, and the traffic the turn spent using them. */
+export const TOOL_PARTS: readonly CtxPart[] = ['tools', 'tool_calls']
 
 /** The colour each part wears in the grid and in the rows.
  *
- * The three tool parts share the Tools swatch: the group is one subject, and
- * the rows tell its parts apart by their names, not by their colours. The
- * cells the traffic is made of are still sized by each part's own tokens. */
+ * The two tool parts share the Tools swatch: the group is one subject, and the
+ * rows tell its parts apart by their names, not by their colours. The cells the
+ * traffic is made of are still sized by each part's own tokens. */
 export const SWATCH: Record<CtxPart, CtxPart> = {
   system: 'system',
+  reasoning: 'reasoning',
   tools: 'tools',
   tool_calls: 'tools',
-  tool_output: 'tools',
   conversation: 'conversation',
   files: 'files',
   memory: 'memory',
@@ -90,11 +92,12 @@ export interface CtxRow {
   readonly group?: readonly CtxPart[]
 }
 
-/** The rows the card lists: six top-level, with the three tool parts nested
+/** The rows the card lists: seven top-level, with the two tool parts nested
     under the Tools parent. The parent's `part` only names the row; its swatch
-    wears its children's three colours, and its count is their sum. */
+    wears its children's colour, and its count is their sum. */
 export const ROWS: readonly CtxRow[] = [
   { part: 'system' },
+  { part: 'reasoning' },
   { part: 'tools', group: TOOL_PARTS },
   { part: 'conversation' },
   { part: 'files' },
@@ -104,9 +107,11 @@ export const ROWS: readonly CtxRow[] = [
 
 /** A parent row's value: the sum of the parts under it.
  *
- * A breakdown stored before the traffic was split carries no `tool_calls` or
- * `tool_output`, and counts zero for them: the parent is then the tool prompt
- * alone, which is what that window held. */
+ * A breakdown stored before the traffic was split carries no `tool_calls` and
+ * counts zero for it: the parent is then the tool prompt alone, which is what
+ * that window held. A breakdown stored while the calls and the answers were two
+ * keys is folded onto `tool_calls` on the way out of the session, so the parent
+ * is the same number either way. */
 export function groupTotal(parts: CtxParts, group: readonly CtxPart[]): number {
   return group.reduce((sum, part) => sum + (parts[part] ?? 0), 0)
 }

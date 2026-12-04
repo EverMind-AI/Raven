@@ -4,8 +4,8 @@
  * thinking about -- and this answers the next one: what is in it. The headline
  * is the same number the ring draws, so the two can never disagree; the grid
  * below it is the fill as cells, coloured by the part each cell belongs to,
- * and the rows under the grid are those parts with their own counts, the
- * three tool parts nested under one Tools total.
+ * and the rows under the grid are those parts with their own counts, the two
+ * tool parts nested under one Tools total.
  *
  * The headline and the rows are two different measurements, and the card says
  * so rather than leaving the reader to add them up: the loop measures the
@@ -42,19 +42,19 @@ const fmt = (n: number): string => {
     cannot be left out of here: the compiler says so first. */
 const LABEL: Record<CtxPart, string> = {
   system: 'gui.ctx.part.system',
+  reasoning: 'gui.ctx.part.reasoning',
   /* The leaf keeps the wire key `tools`; the row it names is the schemas the
      request offered, not the traffic that used them. */
   tools: 'gui.ctx.part.tool_prompt',
   tool_calls: 'gui.ctx.part.tool_calls',
-  tool_output: 'gui.ctx.part.tool_output',
   conversation: 'gui.ctx.part.conversation',
   files: 'gui.ctx.part.files',
   memory: 'gui.ctx.part.memory',
   skills: 'gui.ctx.part.skills',
 }
 
-/** The Tools parent's name. Its own key, so the group the three tool rows
-    hang under is not one of them. */
+/** The Tools parent's name. Its own key, so the group the tool rows hang
+    under is not one of them. */
 const GROUP_LABEL = 'gui.ctx.part.tools'
 
 export function CtxPopover(): JSX.Element {

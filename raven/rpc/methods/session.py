@@ -860,14 +860,23 @@ _READING_CEILING = 1_000_000_000
 # key outside this set is not part of the contract and is not passed on.
 _PART_KEYS = (
     "system",
+    "reasoning",
     "tools",
     "tool_calls",
-    "tool_output",
     "conversation",
     "files",
     "memory",
     "skills",
 )
+
+_LEGACY_PART_KEYS = {"tool_output": "tool_calls"}
+"""The keys an older breakdown may carry, folded onto the part that holds them now.
+
+The tool calls and the tool output were two rows before they were one, so a
+session stored then has the answers under ``tool_output``. Dropping the key
+would silently lose that half of the traffic; adding it to ``tool_calls`` reads
+the same window back with the row the card now draws.
+"""
 
 
 def _last_window_reading(messages: list[Any]) -> tuple[int, dict[str, int] | None]:
@@ -886,15 +895,23 @@ def _stored_parts(value: Any) -> dict[str, int] | None:
     bool (an ``int`` to Python), a negative count or one past any window is
     dropped rather than reaching the card. A partly valid record keeps its
     valid counts.
+
+    A record stored before the tool traffic was merged carries ``tool_output``
+    beside ``tool_calls``; the two are added under ``tool_calls`` so neither
+    half of the traffic is lost on the way to the card.
     """
     if not isinstance(value, dict):
         return None
-    parts = {
-        key: count
-        for key in _PART_KEYS
-        if isinstance(count := value.get(key), int) and not isinstance(count, bool) and 0 <= count <= _READING_CEILING
-    }
+    parts = {key: count for key in _PART_KEYS if _is_part_count(count := value.get(key))}
+    for legacy, part in _LEGACY_PART_KEYS.items():
+        if _is_part_count(count := value.get(legacy)):
+            parts[part] = parts.get(part, 0) + count
     return parts or None
+
+
+def _is_part_count(count: Any) -> bool:
+    """Whether ``count`` is a token count a breakdown may carry."""
+    return isinstance(count, int) and not isinstance(count, bool) and 0 <= count <= _READING_CEILING
 
 
 def _session_to_list_item(info: dict[str, Any]) -> dict[str, Any]:

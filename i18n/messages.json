@@ -1941,6 +1941,10 @@
       "en": "Memory",
       "zh": "记忆"
     },
+    "gui.ctx.part.reasoning": {
+      "en": "Reasoning",
+      "zh": "推理"
+    },
     "gui.ctx.part.skills": {
       "en": "Skills",
       "zh": "技能"
@@ -1960,10 +1964,6 @@
     "gui.ctx.part.tool_calls": {
       "en": "Tool calls",
       "zh": "工具调用"
-    },
-    "gui.ctx.part.tool_output": {
-      "en": "Tool output",
-      "zh": "工具输出"
     },
     "gui.ctx.tip": {
       "en": "Context {used}/{max} {pct}%",

@@ -10,15 +10,22 @@ import { CELLS, ctxCells, groupTotal, ROWS, SWATCH, TOOL_PARTS } from './ctxGrid
 const parts = (
   over: Partial<
     Record<
-      'system' | 'tools' | 'tool_calls' | 'tool_output' | 'conversation' | 'files' | 'memory' | 'skills',
+      | 'system'
+      | 'reasoning'
+      | 'tools'
+      | 'tool_calls'
+      | 'conversation'
+      | 'files'
+      | 'memory'
+      | 'skills',
       number
     >
   >,
 ) => ({
   system: 0,
+  reasoning: 0,
   tools: 0,
   tool_calls: 0,
-  tool_output: 0,
   conversation: 0,
   files: 0,
   memory: 0,
@@ -46,7 +53,7 @@ describe('the context grid', () => {
     expect(ctxCells(null, 100_000, 200_000).every((c) => c.part === null)).toBe(true)
   })
 
-  it('colours the cells by the part they belong to', () => {
+  it('colours the cells by the part they belong to, in the order they fill', () => {
     const cells = ctxCells(parts({ system: 25_000, tools: 25_000, conversation: 150_000 }), 200_000, 200_000)
     expect(cells.filter((c) => c.part === 'system')).toHaveLength(14)
     expect(cells.filter((c) => c.part === 'tools')).toHaveLength(14)
@@ -93,32 +100,23 @@ describe('the context grid', () => {
     expect(cells).toHaveLength(112)
   })
 
-  it('gives the tool calls and the tool output their own cells', () => {
+  it('gives the reasoning its own cells between the prompt and the tools', () => {
     const cells = ctxCells(
-      parts({
-        system: 25_000,
-        tools: 25_000,
-        tool_calls: 2_000,
-        tool_output: 48_000,
-        conversation: 60_000,
-        memory: 20_000,
-        skills: 20_000,
-      }),
+      parts({ system: 25_000, reasoning: 25_000, tools: 25_000, tool_calls: 25_000, conversation: 100_000 }),
       200_000,
       200_000,
     )
-    expect(cells.filter((c) => c.part === 'tool_calls')).toHaveLength(1)
-    expect(cells.filter((c) => c.part === 'tool_output')).toHaveLength(27)
+    expect(cells.filter((c) => c.part === 'reasoning')).toHaveLength(14)
+    expect(cells.filter((c) => c.part === 'tool_calls')).toHaveLength(14)
     expect(cells).toHaveLength(112)
-    /* And in the order the parts fill the window: the traffic sits between
-       the schemas and the talk. */
-    expect(cells[28]!.part).toBe('tool_calls')
-    expect(cells[29]!.part).toBe('tool_output')
-    /* The counts are the tokens' own, but the colour is the group's: the call
-       and its answer are not painted apart. */
-    expect(cells.filter((c) => c.swatch === 'tools')).toHaveLength(42)
-    expect(cells[28]!.swatch).toBe('tools')
-    expect(cells[29]!.swatch).toBe('tools')
+    /* The thought sits after the prompt and before the tools. */
+    expect(cells[14]!.part).toBe('reasoning')
+    expect(cells[28]!.part).toBe('tools')
+    expect(cells[42]!.part).toBe('tool_calls')
+    expect(cells[56]!.part).toBe('conversation')
+    /* And the traffic is painted as one group, the reasoning as its own. */
+    expect(cells.filter((c) => c.swatch === 'tools')).toHaveLength(28)
+    expect(cells.filter((c) => c.swatch === 'reasoning')).toHaveLength(14)
   })
 })
 
@@ -126,10 +124,11 @@ describe('the swatches', () => {
   it('wears the tools colour for the whole Tools group', () => {
     expect(SWATCH.tools).toBe('tools')
     expect(SWATCH.tool_calls).toBe('tools')
-    expect(SWATCH.tool_output).toBe('tools')
     expect(new Set(TOOL_PARTS.map((p) => SWATCH[p]))).toEqual(new Set(['tools']))
-    /* The other five top-level rows keep a swatch of their own. */
+    /* The other top-level rows keep a swatch of their own, reasoning
+       included: it is a row, not a tool. */
     expect(SWATCH.system).toBe('system')
+    expect(SWATCH.reasoning).toBe('reasoning')
     expect(SWATCH.conversation).toBe('conversation')
     expect(SWATCH.files).toBe('files')
     expect(SWATCH.memory).toBe('memory')
@@ -138,50 +137,62 @@ describe('the swatches', () => {
 
   it('keeps the traffic cells sized by each part rather than by the group', () => {
     const cells = ctxCells(
-      parts({ tools: 12_800, tool_calls: 900, tool_output: 40_000, conversation: 146_300 }),
+      parts({ tools: 12_500, tool_calls: 37_500, conversation: 150_000 }),
       200_000,
       200_000,
     )
-    /* The group is 53 700 of 200 000: 30 cells, and the call's share is the
-       one cell it can hold. Merging the colours does not merge the counts. */
-    expect(cells.filter((c) => c.part === 'tool_calls')).toHaveLength(1)
-    expect(cells.filter((c) => c.part === 'tool_output')).toHaveLength(22)
+    /* The group is 50 000 of 200 000: 28 cells, split 7 and 21 by each part's
+       own tokens. Merging the colours does not merge the counts. */
+    expect(cells.filter((c) => c.part === 'tool_calls')).toHaveLength(21)
     expect(cells.filter((c) => c.part === 'tools')).toHaveLength(7)
-    expect(cells.filter((c) => c.swatch === 'tools')).toHaveLength(30)
+    expect(cells.filter((c) => c.swatch === 'tools')).toHaveLength(28)
+    expect(cells.every((c) => c.swatch !== 'tool_calls')).toBe(true)
   })
 })
 
 describe('the context rows', () => {
-  it('lists six top-level rows with the three tool parts under one Tools parent', () => {
-    expect(ROWS.map((r) => r.part)).toEqual(['system', 'tools', 'conversation', 'files', 'memory', 'skills'])
+  it('lists seven top-level rows with the two tool parts under one Tools parent', () => {
+    expect(ROWS.map((r) => r.part)).toEqual([
+      'system',
+      'reasoning',
+      'tools',
+      'conversation',
+      'files',
+      'memory',
+      'skills',
+    ])
     expect(ROWS.filter((r) => r.group).map((r) => r.part)).toEqual(['tools'])
     expect(ROWS.find((r) => r.group)?.group).toEqual(TOOL_PARTS)
-    expect(TOOL_PARTS).toEqual(['tools', 'tool_calls', 'tool_output'])
+    expect(TOOL_PARTS).toEqual(['tools', 'tool_calls'])
   })
 
-  it('gives the Tools parent the sum of its three parts', () => {
+  it('gives the Tools parent the sum of its two parts', () => {
     const p = parts({
       system: 4_200,
+      reasoning: 3_000,
       tools: 12_800,
-      tool_calls: 900,
-      tool_output: 40_000,
+      tool_calls: 40_900,
       conversation: 108_600,
       memory: 2_100,
       skills: 3_300,
     })
     expect(groupTotal(p, TOOL_PARTS)).toBe(53_700)
+    expect(groupTotal(p, TOOL_PARTS)).toBe(p.tools + p.tool_calls)
   })
 
   it('reads a breakdown stored before the split with the parent equal to the tool prompt', () => {
-    /* Six keys: the traffic rows are not in the record at all, and the group
-       must be the tool prompt alone rather than a measured fourth row. */
+    /* Six keys: no traffic row and no reasoning in the record at all, and the
+       group must be the tool prompt alone rather than a measured third row. */
     const stored = { system: 1_000, tools: 2_000, conversation: 3_000, files: 4_000, memory: 5_000, skills: 6_000 }
     expect(groupTotal(parts(stored), TOOL_PARTS)).toBe(2_000)
+    expect(parts(stored).reasoning).toBe(0)
   })
 
-  it('draws no traffic cells for a breakdown stored before the split', () => {
+  it('draws no traffic or reasoning cells for a breakdown stored before the split', () => {
     const cells = ctxCells(parts({ system: 25_000, tools: 25_000, conversation: 150_000 }), 200_000, 200_000)
     expect(cells).toHaveLength(CELLS)
-    expect(cells.filter((c) => c.part === 'tool_calls' || c.part === 'tool_output')).toHaveLength(0)
+    expect(
+      cells.filter((c) => c.part === 'tool_calls' || c.part === 'reasoning'),
+    ).toHaveLength(0)
   })
 })

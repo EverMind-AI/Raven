@@ -15,9 +15,9 @@ export interface UsageReport {
   context_max?: number
   context_parts?: {
     system?: number
+    reasoning?: number
     tools?: number
     tool_calls?: number
-    tool_output?: number
     conversation?: number
     files?: number
     memory?: number

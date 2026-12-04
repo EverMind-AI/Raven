@@ -2,11 +2,12 @@
 
 The parts are what a reader is told when they ask what is filling the context
 window, so the split has to be the one the request actually had: the system
-prompt is the request's system message, the tool prompt is the schemas sent beside
-it, the memory is the recalled segment, the skills are every byte the skill
-subsystem put in the prompt (a resident digest, a routed segment, a pull menu,
-a skill tool's result), and the conversation is what the rest of the prompt
-is.
+prompt is the request's system message, the reasoning is what the model thought
+before it spoke, the tool prompt is the schemas sent beside it, the tool traffic
+is the calls it made together with the answers they got, the memory is the
+recalled segment, the skills are every byte the skill subsystem put in the
+prompt (a resident digest, a routed segment, a pull menu, a skill tool's
+result), and the conversation is what the rest of the prompt is.
 """
 
 from __future__ import annotations
@@ -21,10 +22,10 @@ from raven.agent.window.parts import (
     FILES,
     MEMORY,
     PARTS,
+    REASONING,
     SKILLS,
     SYSTEM,
     TOOL_CALLS,
-    TOOL_OUTPUT,
     TOOL_PARTS,
     TOOL_PROMPT,
     measure_parts,
@@ -77,9 +78,8 @@ def test_the_conversation_is_the_talk_and_not_the_tool_traffic() -> None:
     assert parts[SYSTEM] > 0
     assert parts[CONVERSATION] > 0
     assert parts[TOOL_PROMPT] == 0
-    assert parts[TOOL_CALLS] == 0
-    # The tool's answer is the tool output's, not the talk's.
-    assert parts[TOOL_OUTPUT] > 0
+    # The tool's answer is the traffic's, not the talk's.
+    assert parts[TOOL_CALLS] > 0
 
 
 def _envelope(question: str, scratch_parts: list[list[str]]) -> dict:
@@ -213,9 +213,9 @@ def test_the_recalled_text_is_taken_out_of_a_message_sent_as_blocks() -> None:
 
 
 def test_the_parts_add_up_to_the_prompt() -> None:
-    """Each part is measured on its own, so the six top-level rows come to the
+    """Each part is measured on its own, so the seven top-level rows come to the
     whole within a few tokens -- the estimator's own boundaries, not a hole in
-    the account. The Tools row is its three parts' sum, counted once."""
+    the account. The Tools row is its two parts' sum, counted once."""
     messages = [
         {"role": "system", "content": "you are raven"},
         {"role": "user", "content": "hello there"},
@@ -237,12 +237,12 @@ def test_the_parts_add_up_to_the_prompt() -> None:
     assert abs(top_level - whole) <= 20
 
 
-def test_the_tools_group_is_the_sum_of_its_three_parts() -> None:
-    """The card's Tools row is a sum, not a fourth measurement.
+def test_the_tools_group_is_the_sum_of_its_two_parts() -> None:
+    """The card's Tools row is a sum, not a third measurement.
 
-    The schemas, the calls and the answers are returned apart so the card can
-    add them; measuring the group here as well would count the same tokens
-    twice and the account would stop closing.
+    The schemas and the traffic are returned apart so the card can add them;
+    measuring the group here as well would count the same tokens twice and the
+    account would stop closing.
     """
     messages = [
         {"role": "system", "content": "you are raven"},
@@ -254,19 +254,18 @@ def test_the_tools_group_is_the_sum_of_its_three_parts() -> None:
     parts = measure_parts(messages, tools)
 
     group = sum(parts[part] for part in TOOL_PARTS)
-    assert group == parts[TOOL_PROMPT] + parts[TOOL_CALLS] + parts[TOOL_OUTPUT]
+    assert group == parts[TOOL_PROMPT] + parts[TOOL_CALLS]
     assert parts[TOOL_PROMPT] > 0
     assert parts[TOOL_CALLS] > 0
-    assert parts[TOOL_OUTPUT] > 0
     assert group < sum(parts.values())
 
 
 def test_an_empty_prompt_has_no_parts() -> None:
     assert measure_parts([]) == {
         SYSTEM: 0,
+        REASONING: 0,
         TOOL_PROMPT: 0,
         TOOL_CALLS: 0,
-        TOOL_OUTPUT: 0,
         CONVERSATION: 0,
         FILES: 0,
         MEMORY: 0,
@@ -333,8 +332,8 @@ def test_a_skill_tool_result_is_skill_bytes(tool: str) -> None:
 
     assert as_talk[SKILLS] == 0
     assert parts[SKILLS] > 0
-    assert parts[TOOL_OUTPUT] == 0
-    assert as_talk[TOOL_OUTPUT] > 0
+    assert parts[TOOL_CALLS] == 0
+    assert as_talk[TOOL_CALLS] > 0
 
 
 def test_a_tool_result_that_is_not_a_skill_stays_conversation() -> None:
@@ -346,9 +345,9 @@ def test_a_tool_result_that_is_not_a_skill_stays_conversation() -> None:
     assert measure_parts(messages)[SKILLS] == 0
 
 
-# The tool traffic is two things, and they are counted apart: what the model
-# asked for and what the tool answered. The answers are the ones that fill a
-# window, so one row for both would say "tools" about a bill nobody can act on.
+# The tool traffic is one row: the ask and the receipt of one transaction. The
+# answers are the ones that fill a window, and they are in the same number as
+# the calls that produced them.
 
 TOOL_CALL = {
     "id": "call_1",
@@ -363,8 +362,12 @@ TOOL_RESULT = {
 }
 
 
-def test_a_tool_call_and_its_output_are_counted_apart() -> None:
-    """One call and one long answer: two numbers, and each is its own."""
+def test_the_tool_row_carries_the_call_and_the_answer() -> None:
+    """One call and one long answer: one number, and it is both of them.
+
+    The row is not the calls alone: the ``role: "tool"`` rows are in it, which
+    is where a window's tool tokens actually go.
+    """
     messages = [
         {"role": "user", "content": "what is in the log?"},
         {"role": "assistant", "content": None, "tool_calls": [TOOL_CALL]},
@@ -372,15 +375,14 @@ def test_a_tool_call_and_its_output_are_counted_apart() -> None:
     ]
     parts = measure_parts(messages)
 
-    assert parts[TOOL_CALLS] == estimate_prompt_tokens([{"role": "assistant", "tool_calls": [TOOL_CALL]}])
-    assert parts[TOOL_OUTPUT] == estimate_prompt_tokens([TOOL_RESULT])
-    assert parts[TOOL_CALLS] > 0
-    assert parts[TOOL_OUTPUT] > 0
+    call_tokens = estimate_prompt_tokens([{"role": "assistant", "tool_calls": [TOOL_CALL]}])
+    assert parts[TOOL_CALLS] == call_tokens + estimate_prompt_tokens([TOOL_RESULT])
+    assert parts[TOOL_CALLS] > call_tokens
 
 
-def test_the_tool_output_is_the_bigger_half_of_the_traffic() -> None:
-    """The answer is orders of magnitude bigger than the ask -- which is the
-    whole reason the two are worth a row each."""
+def test_the_answers_dominate_the_tool_row() -> None:
+    """The answer is orders of magnitude bigger than the ask, so a row that
+    dropped the answer would report a fraction of the traffic."""
     messages = [
         {"role": "user", "content": "what is in the log?"},
         {"role": "assistant", "content": None, "tool_calls": [TOOL_CALL]},
@@ -388,7 +390,8 @@ def test_the_tool_output_is_the_bigger_half_of_the_traffic() -> None:
     ]
     parts = measure_parts(messages)
 
-    assert parts[TOOL_OUTPUT] > parts[TOOL_CALLS] * 5
+    call_tokens = estimate_prompt_tokens([{"role": "assistant", "tool_calls": [TOOL_CALL]}])
+    assert parts[TOOL_CALLS] > call_tokens * 5
 
 
 def test_the_tool_traffic_is_not_the_conversation() -> None:
@@ -422,7 +425,6 @@ def test_a_call_with_no_answer_still_counts_as_a_call() -> None:
     parts = measure_parts(messages)
 
     assert parts[TOOL_CALLS] > 0
-    assert parts[TOOL_OUTPUT] == 0
 
 
 def test_an_empty_tool_call_list_is_no_call() -> None:
@@ -433,6 +435,83 @@ def test_an_empty_tool_call_list_is_no_call() -> None:
 
     assert parts[TOOL_CALLS] == 0
     assert parts[CONVERSATION] == estimate_prompt_tokens([{"role": "assistant", "content": "done"}])
+
+
+# The reasoning a model may record before it speaks: it reaches the request on
+# the assistant row, beside the words and the calls, and is a part of its own.
+REASONING_TEXT = "The reader wants the log. I should read it before answering."
+
+
+def test_the_reasoning_is_cut_out_of_the_conversation() -> None:
+    """A row that thinks and then speaks is two parts, and the thought is not
+    also the words."""
+    with_thought = measure_parts(
+        [{"role": "assistant", "content": "the log is fine", "reasoning_content": REASONING_TEXT}]
+    )
+    without = measure_parts([{"role": "assistant", "content": "the log is fine"}])
+
+    assert with_thought[REASONING] == estimate_prompt_tokens(
+        [{"role": "assistant", "reasoning_content": REASONING_TEXT}]
+    )
+    assert with_thought[CONVERSATION] == without[CONVERSATION]
+
+
+def test_a_row_that_thinks_talks_and_calls_fills_three_parts_apart() -> None:
+    """Reasoning, words and calls on one row: each in its own part, and no byte
+    in two of them."""
+    messages = [
+        {
+            "role": "assistant",
+            "content": "let me look",
+            "reasoning_content": REASONING_TEXT,
+            "tool_calls": [TOOL_CALL],
+        }
+    ]
+    parts = measure_parts(messages)
+
+    assert parts[REASONING] == estimate_prompt_tokens([{"role": "assistant", "reasoning_content": REASONING_TEXT}])
+    assert parts[CONVERSATION] == estimate_prompt_tokens([{"role": "assistant", "content": "let me look"}])
+    assert parts[TOOL_CALLS] == estimate_prompt_tokens([{"role": "assistant", "tool_calls": [TOOL_CALL]}])
+
+
+def test_thinking_blocks_are_reasoning_too() -> None:
+    """Anthropic's thoughts arrive as blocks rather than as a string, and the
+    estimator counts them, so the row must carry both spellings."""
+    blocks = [{"type": "thinking", "thinking": "the reader wants the log", "signature": "sig"}]
+    parts = measure_parts([{"role": "assistant", "content": "ok", "thinking_blocks": blocks}])
+
+    assert parts[REASONING] == estimate_prompt_tokens([{"role": "assistant", "thinking_blocks": blocks}])
+    assert parts[CONVERSATION] == estimate_prompt_tokens([{"role": "assistant", "content": "ok"}])
+
+
+@pytest.mark.parametrize("blank", ["", "   ", None], ids=["empty", "whitespace", "absent"])
+def test_a_blank_reasoning_counts_nothing(blank) -> None:
+    """A model with nothing to think about gets no reasoning row: a charged
+    token for whitespace would invent a part the request did not have."""
+    parts = measure_parts([{"role": "assistant", "content": "hi", "reasoning_content": blank}])
+
+    assert parts[REASONING] == 0
+
+
+def test_the_parts_still_add_up_when_the_model_thinks() -> None:
+    """The reasoning came out of the conversation, so the account still closes
+    on one that carries thoughts, words and traffic together."""
+    messages = [
+        {"role": "system", "content": "you are raven"},
+        {"role": "user", "content": "what is in the log?"},
+        {
+            "role": "assistant",
+            "content": "let me look",
+            "reasoning_content": REASONING_TEXT,
+            "tool_calls": [TOOL_CALL],
+        },
+        TOOL_RESULT,
+        {"role": "assistant", "content": "the log is fine", "reasoning_content": REASONING_TEXT},
+    ]
+    parts = measure_parts(messages)
+
+    whole = estimate_prompt_tokens(messages)
+    assert abs(sum(parts.values()) - whole) <= 5
 
 
 def test_the_parts_still_add_up_when_the_prompt_carries_tool_traffic() -> None:

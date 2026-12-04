@@ -84,9 +84,9 @@ describe('the context panel', () => {
     act(() => {
       ctx.set(175_600, 200_000, {
         system: 4_200,
+        reasoning: 3_000,
         tools: 12_800,
-        tool_calls: 900,
-        tool_output: 40_000,
+        tool_calls: 40_900,
         conversation: 108_600,
         files: 0,
         memory: 2_100,
@@ -96,41 +96,43 @@ describe('the context panel', () => {
     const rows = Array.from(panel().querySelectorAll('.chrome-ctx-row'))
     expect(rows.map((r) => r.querySelector('.chrome-ctx-name')?.textContent)).toEqual([
       'System prompt',
+      'Reasoning',
       'Tools',
       'Tool prompt',
       'Tool calls',
-      'Tool output',
       'Messages',
       'Files',
       'Memory',
       'Skills',
     ])
-    /* The parent is the three children's sum (12.8K + 900 + 40K), not a
-       fourth measurement: the rows still add up to the window. */
+    /* The parent is the two children's sum (12.8K + 40.9K), not a third
+       measurement: the rows still add up to the window. */
     expect(rows.map((r) => r.querySelector('.chrome-ctx-num')?.textContent)).toEqual([
       '4.2K',
+      '3K',
       '53.7K',
       '12.8K',
-      '900',
-      '40K',
+      '40.9K',
       '108.6K',
       '0',
       '2.1K',
       '3.3K',
     ])
-    /* Six top-level rows, the three tool rows indented under the second. */
+    /* Seven top-level rows, the two tool rows indented under the third. */
     expect(panel().querySelectorAll('.chrome-ctx-row-group')).toHaveLength(1)
-    expect(rows[1]!.classList.contains('chrome-ctx-row-group')).toBe(true)
-    expect(panel().querySelectorAll('.chrome-ctx-row-sub')).toHaveLength(3)
-    expect(rows.slice(2, 5).every((r) => r.classList.contains('chrome-ctx-row-sub'))).toBe(true)
-    /* One colour for the whole group: the parent and its three children all
+    expect(rows[2]!.classList.contains('chrome-ctx-row-group')).toBe(true)
+    expect(panel().querySelectorAll('.chrome-ctx-row-sub')).toHaveLength(2)
+    expect(rows.slice(3, 5).every((r) => r.classList.contains('chrome-ctx-row-sub'))).toBe(true)
+    /* One colour for the whole group: the parent and its two children all
        wear the tools swatch, and no child is given a hue of its own. */
     const dots = Array.from(panel().querySelectorAll('.chrome-ctx-dot'))
     const toolsDots = dots.filter((d) => d.getAttribute('data-swatch') === 'tools')
-    expect(toolsDots).toHaveLength(4)
+    expect(toolsDots).toHaveLength(3)
     expect(toolsDots.some((d) => d.getAttribute('data-group') !== null)).toBe(false)
-    expect(rows[1]!.querySelector('.chrome-ctx-dot')?.getAttribute('data-part')).toBe(null)
-    expect(rows[2]!.querySelector('.chrome-ctx-dot')?.getAttribute('data-part')).toBe('tools')
+    expect(rows[2]!.querySelector('.chrome-ctx-dot')?.getAttribute('data-part')).toBe(null)
+    expect(rows[3]!.querySelector('.chrome-ctx-dot')?.getAttribute('data-part')).toBe('tools')
+    /* The reasoning is a top-level row with a swatch of its own. */
+    expect(rows[1]!.querySelector('.chrome-ctx-dot')?.getAttribute('data-swatch')).toBe('reasoning')
     /* The rows are the loop's local estimate, not the headline's provider
        count: the card has to say so where the rows are. */
     expect(text('.chrome-ctx-note')).toBe(t('gui.ctx.estimate'))
@@ -151,22 +153,22 @@ describe('the context panel', () => {
     const rows = Array.from(panel().querySelectorAll('.chrome-ctx-row'))
     expect(rows.map((r) => r.querySelector('.chrome-ctx-name')?.textContent)).toEqual([
       'System prompt',
+      'Reasoning',
       'Tools',
       'Tool prompt',
       'Tool calls',
-      'Tool output',
       'Messages',
       'Files',
       'Memory',
       'Skills',
     ])
-    /* The two traffic rows were not in the record, so the parent is the tool
-       prompt alone and the children read zero. */
+    /* Neither the traffic row nor the reasoning was in the record, so the
+       parent is the tool prompt alone and those rows read zero. */
     expect(rows.map((r) => r.querySelector('.chrome-ctx-num')?.textContent)).toEqual([
       '10K',
-      '30K',
-      '30K',
       '0',
+      '30K',
+      '30K',
       '0',
       '40K',
       '4K',
@@ -181,19 +183,26 @@ describe('the context panel', () => {
     const set = (): void => {
       act(() => { ctx.set(100_000, 200_000, { system: 10_000, tools: 30_000, conversation: 40_000 }) })
     }
-    const en = { parent: t('gui.ctx.part.tools'), prompt: t('gui.ctx.part.tool_prompt') }
+    const en = {
+      parent: t('gui.ctx.part.tools'),
+      prompt: t('gui.ctx.part.tool_prompt'),
+      reasoning: t('gui.ctx.part.reasoning'),
+    }
     mount()
     set()
-    expect(names()[1]).toBe(en.parent)
-    expect(names()[2]).toBe(en.prompt)
+    expect(names()[1]).toBe(en.reasoning)
+    expect(names()[2]).toBe(en.parent)
+    expect(names()[3]).toBe(en.prompt)
     cleanup()
     setCode('zh')
     mount()
     set()
-    expect(names()[1]).toBe(t('gui.ctx.part.tools'))
-    expect(names()[2]).toBe(t('gui.ctx.part.tool_prompt'))
-    expect(names()[1]).not.toBe(en.parent)
-    expect(names()[2]).not.toBe(en.prompt)
+    expect(names()[1]).toBe(t('gui.ctx.part.reasoning'))
+    expect(names()[2]).toBe(t('gui.ctx.part.tools'))
+    expect(names()[3]).toBe(t('gui.ctx.part.tool_prompt'))
+    expect(names()[1]).not.toBe(en.reasoning)
+    expect(names()[2]).not.toBe(en.parent)
+    expect(names()[3]).not.toBe(en.prompt)
   })
 
   it('says the rows are an estimate in the page\'s language', () => {
@@ -249,23 +258,18 @@ describe('the context panel', () => {
     mount()
     act(() => {
       ctx.set(200_000, 200_000, {
-        system: 25_000,
-        tools: 25_000,
-        tool_calls: 2_000,
-        tool_output: 48_000,
-        conversation: 60_000,
-        memory: 20_000,
-        skills: 20_000,
+        tools: 12_500,
+        tool_calls: 37_500,
+        conversation: 150_000,
       })
     })
     const cells = Array.from(panel().querySelectorAll('.chrome-ctx-cell'))
-    /* The call and its answer keep their own cell counts (1 and 27): the
+    /* The schemas and the traffic keep their own cell counts (7 and 21): the
        proportions are still the tokens', only the colour is the group's. */
-    expect(cells.filter((c) => c.getAttribute('data-part') === 'tool_calls')).toHaveLength(1)
-    expect(cells.filter((c) => c.getAttribute('data-part') === 'tool_output')).toHaveLength(27)
-    expect(cells.filter((c) => c.getAttribute('data-swatch') === 'tools')).toHaveLength(42)
+    expect(cells.filter((c) => c.getAttribute('data-part') === 'tools')).toHaveLength(7)
+    expect(cells.filter((c) => c.getAttribute('data-part') === 'tool_calls')).toHaveLength(21)
+    expect(cells.filter((c) => c.getAttribute('data-swatch') === 'tools')).toHaveLength(28)
     expect(cells.every((c) => c.getAttribute('data-swatch') !== 'tool_calls')).toBe(true)
-    expect(cells.every((c) => c.getAttribute('data-swatch') !== 'tool_output')).toBe(true)
   })
 
   /* The swatch is a flat colour, not the tri-colour gradient: the stylesheet
@@ -274,7 +278,7 @@ describe('the context panel', () => {
   it('gives the Tools group one flat swatch in the stylesheet', () => {
     mount()
     act(() => {
-      ctx.set(175_600, 200_000, { system: 4_200, tools: 12_800, tool_calls: 900, tool_output: 40_000 })
+      ctx.set(175_600, 200_000, { system: 4_200, tools: 12_800, tool_calls: 40_900 })
     })
     const sheet = document.createElement('style')
     sheet.textContent = readFileSync('src/styles/page.css', 'utf8') as string
@@ -282,7 +286,7 @@ describe('the context panel', () => {
     try {
       const dots = Array.from(panel().querySelectorAll('.chrome-ctx-dot'))
         .filter((d) => d.getAttribute('data-swatch') === 'tools')
-      expect(dots).toHaveLength(4)
+      expect(dots).toHaveLength(3)
       expect(new Set(dots.map((d) => getComputedStyle(d).backgroundColor)).size).toBe(1)
       expect(getComputedStyle(dots[0] as Element).backgroundImage).not.toMatch(/gradient/)
     } finally {
