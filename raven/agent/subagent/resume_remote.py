@@ -28,9 +28,11 @@ from loguru import logger
 from raven.acp_client import remote, remote_resume, remote_runs
 from raven.acp_client.acp_agent import AcpAgentBackend
 from raven.agent.subagent.backends.cli_agent import CliAgentBackend
+from raven.agent.subagent.direct_chat import DirectChatRecord, direct_root
 from raven.agent.subagent.history import SpawnRecord, nodes_root
 from raven.agent.subagent.instances import get_registry
 from raven.agent.subagent.run_ending import picked_up_ending
+from raven.utils.paths import safe_path_segment
 
 #: How long after start the pick-up begins: the channels and the page are up by then, so an announce has a reader.
 START_DELAY_S = 2.0
@@ -153,13 +155,22 @@ async def _conclude(manager: Any, run: remote_runs.RemoteRun, status: str, reply
     """
     ok = status == "ok"
     session_dir = Path(manager.session_dir_for(run.session_key))
-    record, meta = _spawn_record(session_dir, run)
-    if record is not None:
+    direct, direct_found = _direct_record(session_dir, run)
+    record, meta = (None, {}) if direct_found else _spawn_record(session_dir, run)
+    record_path = None
+    if direct is not None:
+        if ok:
+            direct.finish(status="completed", output=reply, ending=picked_up_ending(ok, reply))
+        else:
+            direct.finish(status="failed", error=f"Error: {reply}", ending=picked_up_ending(ok, reply))
+        record_path = str(direct.dir / ("out.md" if ok else "error.md"))
+    elif record is not None:
         if ok:
             record.finish(status="completed", output=reply, ending=picked_up_ending(True, reply))
         else:
             record.finish(status="failed", error=f"Error: {reply}", ending=picked_up_ending(False, reply))
         await manager._finalize_node_claim(run.session_key, record)
+        record_path = str(record.file("out.md"))
     try:
         if ok and run.stateful and run.session_id:
             # Where nothing is bound yet: a dispatch to the same named
@@ -188,7 +199,7 @@ async def _conclude(manager: Any, run: remote_runs.RemoteRun, status: str, reply
         reply if ok else f"Error: {reply}",
         origin,
         "ok" if ok else "error",
-        record_path=str(record.file("out.md")) if record is not None else None,
+        record_path=record_path,
     )
     return taken is not False
 
@@ -214,6 +225,37 @@ def _origin_of(
         origin.setdefault("authored_task", run.authored_task)
     origin.update({"channel": channel, "chat_id": chat_id, "session_key": run.session_key})
     return origin
+
+
+def _direct_record(session_dir: Path, run: remote_runs.RemoteRun) -> tuple[DirectChatRecord | None, bool]:
+    """Find the direct turn by its dispatch id, including one already concluded on a prior pickup."""
+    if not run.task_id:
+        return None, False
+    root = direct_root(session_dir, run.agent, run.handle)
+    try:
+        paths = list(root.iterdir())
+    except OSError:
+        return None, False
+    suffix = f"-{safe_path_segment(run.task_id)}"
+    for path in paths:
+        if not path.name.endswith(suffix):
+            continue
+        try:
+            meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or meta.get("agent") != run.agent or meta.get("handle") != run.handle:
+            continue
+        if meta.get("status") != "running":
+            return None, True
+        try:
+            prompt = (path / "prompt.md").read_text(encoding="utf-8")
+        except OSError:
+            prompt = ""
+        return DirectChatRecord(
+            path, agent=run.agent, handle=run.handle, started_at_ms=0, session_dir=session_dir, task=prompt
+        ), True
+    return None, False
 
 
 def _spawn_record(session_dir: Path, run: remote_runs.RemoteRun) -> tuple[SpawnRecord | None, dict[str, Any]]:

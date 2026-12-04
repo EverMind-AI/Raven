@@ -14,6 +14,7 @@ import pytest
 from raven.acp_client import remote_resume, remote_runs
 from raven.acp_client.acp_agent import AcpAgentBackend
 from raven.agent.subagent import resume_remote
+from raven.agent.subagent.direct_chat import DirectChatRecord
 from raven.agent.subagent.history import SpawnRecord, nodes_root
 
 
@@ -120,6 +121,103 @@ def _run(**kw) -> remote_runs.RemoteRun:
 def _open_record(session_dir: Path, *, agent: str = "stub@box", handle: str = "t1", node_id: str = "n1") -> SpawnRecord:
     meta = {"call_id": node_id, "session_key": "tui:s1", "agent": agent, "handle": handle, "task_summary": "say hi"}
     return SpawnRecord.open(session_dir, task_id="t1", task="say hi to the machine", meta=meta, node_id=node_id)
+
+
+@pytest.mark.parametrize(
+    ("status", "expected", "filename", "ending"),
+    [
+        ("ok", "completed", "out.md", {"kind": "answered", "cause": "picked_up", "delivered": True}),
+        (
+            "error",
+            "failed",
+            "error.md",
+            {"kind": "failed", "cause": "picked_up", "delivered": True, "detail": "recovered"},
+        ),
+    ],
+)
+async def test_pickup_finishes_the_matching_direct_chat_without_touching_other_records(
+    tmp_path, monkeypatch, status, expected, filename, ending
+):
+    session_dir = tmp_path / "s1"
+    manager = _Manager(_backend(), session_dir)
+    registry = _Registry()
+    monkeypatch.setattr(resume_remote, "get_registry", lambda: registry)
+    direct = DirectChatRecord.open(session_dir, agent="stub@box", handle="t1", task_id="direct1", task="hello")
+    other = DirectChatRecord.open(session_dir, agent="stub@box", handle="t1", task_id="direct2", task="later")
+    spawn = _open_record(session_dir)
+    run = _run(task_id="direct1")
+
+    async def picked(got_run, backend, *, pool=None):
+        return remote_resume.PickedUp(status, "recovered")
+
+    monkeypatch.setattr(remote_resume, "pick_up", picked)
+    assert await resume_remote.resume_remote_runs(manager) == 1
+    direct_meta = json.loads((direct.dir / "meta.json").read_text())
+    assert direct_meta["status"] == expected
+    assert direct_meta["ending"] == ending
+    assert (direct.dir / filename).read_text() == ("recovered" if status == "ok" else "Error: recovered")
+    assert json.loads((other.dir / "meta.json").read_text())["status"] == "running"
+    assert json.loads(spawn.file("meta.json").read_text())["status"] == "running"
+    assert manager.finalized == []
+    assert manager.announced[0]["record"] == str(direct.dir / filename)
+    assert remote_runs.pending() == []
+
+    assert await resume_remote._conclude(manager, run, status, "recovered again")
+    assert (direct.dir / filename).read_text() == ("recovered" if status == "ok" else "Error: recovered")
+    assert json.loads(spawn.file("meta.json").read_text())["status"] == "running"
+    assert manager.finalized == []
+
+    second_run = _run(task_id="direct2", task="stub@box-second")
+    assert await resume_remote._conclude(manager, second_run, "ok", "second reply")
+    assert json.loads((direct.dir / "meta.json").read_text())["status"] == expected
+    assert json.loads((other.dir / "meta.json").read_text())["status"] == "completed"
+    assert (other.dir / "out.md").read_text(encoding="utf-8") == "second reply"
+    assert json.loads(spawn.file("meta.json").read_text())["status"] == "running"
+
+
+async def test_a_spawn_run_and_unreadable_direct_metadata_fall_back_to_the_spawn_record(tmp_path, monkeypatch):
+    session_dir = tmp_path / "s1"
+    manager = _Manager(_backend(), session_dir)
+    monkeypatch.setattr(resume_remote, "get_registry", lambda: _Registry())
+    direct = DirectChatRecord.open(session_dir, agent="stub@box", handle="t1", task_id="direct1", task="hello")
+    spawn = _open_record(session_dir)
+    (direct.dir / "meta.json").write_text("not json", encoding="utf-8")
+    (direct.dir / "prompt.md").unlink()
+    run = _run(task_id="direct1")
+    monkeypatch.setattr(remote_runs, "pending", lambda: [])
+
+    assert await resume_remote._conclude(manager, run, "ok", "pong")
+    assert json.loads(spawn.file("meta.json").read_text())["status"] == "completed"
+    assert manager.finalized == ["n1"]
+
+
+async def test_direct_record_lookup_ignores_incomplete_metadata_and_matches_the_dispatch(tmp_path):
+    from raven.agent.subagent.direct_chat import direct_root
+
+    session_dir = tmp_path / "s1"
+    direct = DirectChatRecord.open(session_dir, agent="stub@box", handle="t1", task_id="direct1", task="hello")
+    root = direct_root(session_dir, "stub@box", "t1")
+    wrong = root / "20000101T000000000000Z-wrong"
+    wrong.mkdir()
+    (wrong / "meta.json").write_text(
+        json.dumps({"agent": "other", "handle": "t1", "status": "running"}), encoding="utf-8"
+    )
+    run = _run(task_id="direct1")
+    run.task_id = ""
+    assert resume_remote._direct_record(session_dir, run) == (None, False)
+    run.task_id = "direct1"
+    found, matched = resume_remote._direct_record(session_dir, run)
+    assert matched and found is not None and found.dir == direct.dir
+    assert found.task == "hello"
+
+    (direct.dir / "meta.json").unlink()
+    assert resume_remote._direct_record(session_dir, run) == (None, False)
+    (direct.dir / "meta.json").write_text(
+        json.dumps({"agent": "stub@box", "handle": "t1", "status": "running"}), encoding="utf-8"
+    )
+    (direct.dir / "prompt.md").unlink()
+    found, matched = resume_remote._direct_record(session_dir, run)
+    assert matched and found is not None and found.task == ""
 
 
 async def test_a_picked_up_reply_finishes_the_dispatch_s_record_and_is_announced_to_its_conversation(
