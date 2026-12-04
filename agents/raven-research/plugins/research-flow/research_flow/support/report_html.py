@@ -121,7 +121,7 @@ _SUBHEAD_LEAD_RE = re.compile(
     r"\*\*(?P<name>(?:\uff08[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341]{1,3}\uff09"
     r"|\([0-9]{1,2}\)|[0-9]{1,2}\.[0-9]{1,2}(?:\."
     r"|(?=[ \t]+(?:[A-Z]|[a-z]{2}|[^\x00-\x7f])|[\u3400-\u4dbf\u4e00-\u9fff])))[^*\n]{1,78}?)\*\*"
-    r"[ \t]*(?:[:\uff1a][ \t]*)?(?P<rest>.*)\Z",
+    r"[ \t]*(?:(?P<colon>[:\uff1a])[ \t]*)?(?P<rest>.*)\Z",
     re.DOTALL,
 )
 # Common unit symbols can also start a decimal figure in bold, including compound units.
@@ -132,6 +132,8 @@ _DECIMAL_UNIT_RE = re.compile(
     r"(?=$|[ \t/·^²³])"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
+_DECIMAL_LEAD_RE = re.compile(r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+")
+_PROSE_PREDICATE_RE = re.compile(r"(?:is|are|was|were|has|have|had)\b")
 #: A run of paragraphs that each open with a name is set as numbered points from this many on.
 _POINTS_FROM = 3
 #: A bold lead that is a whole sentence: it ends where the sentence does, a closing quote or bracket allowed after.
@@ -1164,6 +1166,8 @@ def _subheaded(block: Block) -> list[Block]:
     if _DECIMAL_UNIT_RE.match(lead):
         return [block]
     name = _SUBHEAD_END_RE.sub("", lead)
+    if not hit.group("colon") and name == lead and _DECIMAL_LEAD_RE.match(lead) and _PROSE_PREDICATE_RE.match(rest):
+        return [block]
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])
 
 

@@ -115,6 +115,8 @@ def test_bold_decimal_quantity_with_a_single_unit_stays_in_paragraph(lead):
         ("1.5 rpm at idle", "was the reported reading."),
         ("1.5 knots at low throttle", "was the reported speed."),
         ("1.5 fps under load", "was the reported frame rate."),
+        ("1.5 miles from shore", "was the reported distance."),
+        ("1.5 mmol of glucose", "was measured."),
     ],
 )
 def test_bold_decimal_quantity_with_qualifier_stays_in_paragraph(figure, rest):
@@ -137,4 +139,13 @@ def test_bold_lowercase_subheading_with_body_text(text, name):
     assert _subheaded(Block("paragraph", text)) == [
         Block("heading", name, level=3),
         Block("paragraph", "Details."),
+    ]
+
+
+@pytest.mark.parametrize("separator", ["**:", ":**"])
+def test_explicit_subheading_can_precede_a_question(separator):
+    block = Block("paragraph", f"**1.1 overview{separator} is the current design sufficient?")
+    assert _subheaded(block) == [
+        Block("heading", "1.1 overview", level=3),
+        Block("paragraph", "is the current design sufficient?"),
     ]
