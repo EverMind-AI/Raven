@@ -4840,8 +4840,8 @@ async def test_the_reported_pick_is_bounded_by_the_model(tmp_path, monkeypatch, 
     """A pick the model stopped declaring reads as the word the turn runs it
     at -- the highest the model declares below it, or its lowest declared level
     when the word sits below the whole ladder. Only a model that declares no
-    level reports no pick, with the default the turn then falls back to
-    reported as it stands."""
+    level reports no pick, with the default the turn then falls back to bounded
+    the same way."""
     _configured_effort(monkeypatch, "low")
     levels(["medium", "high", "xhigh"])
     loop = _EffortLoop(tmp_path)
@@ -4852,18 +4852,18 @@ async def test_the_reported_pick_is_bounded_by_the_model(tmp_path, monkeypatch, 
     assert result["effort"] == "medium" and result["options"] == ["medium"]
     levels(["xhigh"])
     result = await session_module.session_set_effort({"session_key": "tui:1"}, agent_loop_factory=lambda: loop)
-    assert result["effort"] == "xhigh" and result["default"] == "low"
+    assert result["effort"] == "xhigh" and result["default"] == "xhigh"
     assert loop.sessions.peek("tui:1").metadata["reasoning_effort"] == "high"
 
 
-async def test_the_default_is_not_narrowed_by_the_model(tmp_path, monkeypatch, levels):
-    """The mode's word and the configured default are sent as they stand; only
-    a pick is bounded by what the model declares."""
+async def test_the_default_is_narrowed_by_the_model(tmp_path, monkeypatch, levels):
+    """The reported default is the word the next turn sends: bounded by the
+    model's ladder the way a pick is."""
     _configured_effort(monkeypatch, "xhigh")
     levels(["low", "medium"])
     loop = _EffortLoop(tmp_path)
     result = await session_module.session_set_effort({"session_key": "tui:1"}, agent_loop_factory=lambda: loop)
-    assert result["default"] == "xhigh"
+    assert result["default"] == "medium"
     assert result["options"] == ["low", "medium"]
 
 
