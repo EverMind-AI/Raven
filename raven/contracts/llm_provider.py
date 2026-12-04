@@ -249,6 +249,7 @@ class ChatDelta:
     # headers and the serving backend are known once the stream opens, and the
     # accumulator has no other way to reach the wrapper they sit on.
     call_record: CallRecord | None = None
+    max_tokens: int | None = None
 
 
 @dataclass(frozen=True)

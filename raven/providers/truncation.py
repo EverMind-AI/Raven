@@ -1,7 +1,7 @@
 """Was this turn cut off, and which call did it cut.
 
 Lives beside the provider rather than in the agent loop: everything it reads --
-tool calls, generation settings, the model catalogue -- belongs to this layer,
+tool calls, the request limit and the finish reason -- belongs to this layer,
 and the non-streaming caller has to reach it *before* returning, while its
 tracing span is still open and while it still knows which model in a fallback
 chain actually answered.

@@ -232,7 +232,7 @@ async def test_a_turn_streams_through_the_host(served) -> None:
 async def test_a_relayed_call_is_sized_under_the_agents_turn(served) -> None:
     """The output ceiling is the running turn's: the host sees the agent's window, as the agent's own call would.
 
-    ``send_max_tokens`` reads the window from the active binding, so a relayed
+    Context metadata reads the window from the active binding, so a relayed
     stream sized under the host's context would carry a different number than
     the one the agent's loop reserved.
     """

@@ -218,8 +218,7 @@ def _bind_synth(
         provider=provider,
         max_iterations=max_iterations,
         _strip_think=AgentLoop._strip_think,
-        # Room for the whole ceiling: the wrap-up goes out unsized, as it did.
-        _reply_room=lambda messages, tools, model: reply_room,
+        context_window_tokens=200_000 if reply_room is None else reply_room,
         # The live file the turn reads its provider overlays out of.
         _live_config={"providers": providers or {}},
     )
@@ -293,14 +292,14 @@ async def test_a_product_sets_the_wrap_ups_effort_and_caps_its_room():
     shipped the static apology; the product names the wrap-up's own effort and cap."""
     provider = _RecordingProvider(response=LLMResponse(content="wrapped up", finish_reason="stop"))
     synth = _bind_synth(provider)
-    synth.__self__._reply_room = lambda messages, tools, model: 32768
     policy = TurnSynthesisPolicy(guidance="g", reasoning_effort="low", max_tokens=16384)
 
     await synth([], "m", None, reasoning_effort="high", synthesis_policy=policy)
     await synth([], "m", None, reasoning_effort="high", synthesis_policy=TurnSynthesisPolicy(guidance="g"))
 
     assert (provider.calls[0]["reasoning_effort"], provider.calls[0]["max_tokens"]) == ("low", 16384)
-    assert (provider.calls[1]["reasoning_effort"], provider.calls[1]["max_tokens"]) == ("high", 32768)
+    assert provider.calls[1]["reasoning_effort"] == "high"
+    assert "max_tokens" not in provider.calls[1]
 
 
 @pytest.mark.asyncio
@@ -401,7 +400,7 @@ async def test_synthesis_steps_one_rung_down_when_reply_room_is_tight(effort, ex
 
     assert result == "concise wrap-up"
     assert len(provider.calls) == 1
-    assert provider.calls[0]["max_tokens"] == 4096
+    assert "max_tokens" not in provider.calls[0]
     assert provider.calls[0]["reasoning_effort"] == expected
 
 
@@ -409,9 +408,10 @@ async def test_synthesis_steps_one_rung_down_when_reply_room_is_tight(effort, ex
 @pytest.mark.parametrize(("room", "expected"), [(8_191, "low"), (8_192, "low"), (8_193, "high")])
 async def test_synthesis_tight_room_boundary_is_pinned(room, expected):
     provider = _RecordingProvider(response=LLMResponse(content="wrapped up", finish_reason="stop"))
-    synth = _bind_synth(provider, reply_room=room)
+    synth = _bind_synth(provider)
+    policy = TurnSynthesisPolicy(guidance="g", max_tokens=room)
 
-    await synth([], "m", None, reasoning_effort="high")
+    await synth([], "m", None, reasoning_effort="high", synthesis_policy=policy)
 
     assert provider.calls[0]["max_tokens"] == room
     assert provider.calls[0]["reasoning_effort"] == expected
@@ -432,8 +432,8 @@ async def test_synthesis_steps_down_one_rung_on_empty_length():
     assert result == "recovered summary"
     assert [call["reasoning_effort"] for call in provider.calls] == ["high", "low"]
     assert len(provider.calls) == 2
-    assert provider.calls[0]["max_tokens"] == 12000
-    assert provider.calls[1]["max_tokens"] == 12000
+    assert "max_tokens" not in provider.calls[0]
+    assert "max_tokens" not in provider.calls[1]
 
 
 @pytest.mark.asyncio
@@ -542,7 +542,7 @@ async def test_synthesis_keeps_reasoning_effort_when_reply_room_exceeds_8192():
 
     assert result == "full wrap-up"
     assert len(provider.calls) == 1
-    assert provider.calls[0]["max_tokens"] == 12000
+    assert "max_tokens" not in provider.calls[0]
     assert provider.calls[0]["reasoning_effort"] == "high"
 
 
@@ -669,7 +669,7 @@ async def test_synthesis_stream_steps_down_and_does_not_replay_reasoning():
         provider=_RecordingProvider(),
         max_iterations=40,
         _strip_think=AgentLoop._strip_think,
-        _reply_room=lambda messages, tools, model: 12000,
+        context_window_tokens=12_000,
         _llm_call_stream=fake_stream,
         _live_config={"providers": {}},
     )
