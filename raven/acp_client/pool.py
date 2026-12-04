@@ -871,11 +871,15 @@ class AcpConnectionPool:
             self._watch_idle()
             return connection, True
 
-    async def drop(self, name: str) -> None:
-        """Close and forget one agent's connections, if any."""
+    async def drop(self, name: str, *, client: AcpClient | None = None) -> None:
+        """Close an agent's connections, or only the slot still holding the given client."""
         async with self._lock_for(name):
             with self._registry_lock:
-                connections = list((self._connections.pop(name, None) or {}).values())
+                held = self._connections.get(name, {})
+                slots = [slot for slot, connection in held.items() if client is None or connection.client is client]
+                connections = [held.pop(slot) for slot in slots]
+                if not held:
+                    self._connections.pop(name, None)
         if not connections:
             return
         # Started together, not one after another: a close handed to another
