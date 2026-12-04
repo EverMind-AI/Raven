@@ -62,6 +62,25 @@ def _budget_reason() -> str:
     return f"backend.store exceeded the {RECORD_TIMEOUT_S:g}s record budget"
 
 
+def _what_happens_next(delay: float | None, remaining: float) -> str:
+    """The tail of a failure log: whether this record still has an attempt left.
+
+    The failure line is printed from inside the handler, before the loop decides
+    to retry, so it used to promise "plugin-side indexing will be retried" on
+    the last attempt too -- and the give-up warning followed it on the same
+    record, one line later, with nothing retried. A log that says both is worse
+    than either alone: the reader cannot tell which of the two happened.
+
+    ``delay`` is None on the last iteration of the attempt list, and a spent
+    record budget ends the loop even when a backoff is left, so both mean no
+    further attempt. The two branches say the same thing the give-up line does,
+    rather than a second, different account of it.
+    """
+    if delay is None or remaining <= 0:
+        return "no further attempt will be made"
+    return "plugin-side indexing will be retried"
+
+
 class _Record(NamedTuple):
     """One queued turn plus the trace context it was enqueued under.
 
@@ -324,16 +343,22 @@ class StorePipeline:
                             )
                             logger.exception(
                                 "backend.store raised TimeoutError on its own limit for session "
-                                "{}; turn data preserved in session log, plugin-side indexing will "
-                                "be retried",
+                                "{}; turn data preserved in session log; {}",
                                 session_key,
+                                _what_happens_next(
+                                    delay,
+                                    record_deadline - asyncio.get_running_loop().time(),
+                                ),
                             )
                     except Exception as e:  # noqa: BLE001 - the turn must survive a failed index
                         reason = str(e)
                         logger.exception(
-                            "backend.store failed for session {}; turn data preserved in "
-                            "session log, plugin-side indexing will be retried",
+                            "backend.store failed for session {}; turn data preserved in session log; {}",
                             session_key,
+                            _what_happens_next(
+                                delay,
+                                record_deadline - asyncio.get_running_loop().time(),
+                            ),
                         )
                     if landed:
                         self._on_ok()

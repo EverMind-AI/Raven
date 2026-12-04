@@ -432,7 +432,44 @@ class TestTheTurnNeverWaitsOnIndexing:
         # claimed the budget never reached it.
         assert [m for m in log.exceptions if "raised TimeoutError on its own limit" in m]
 
-    async def test_the_records_own_deadline_is_still_reported_as_the_budget(self, monkeypatch) -> None:
+    async def test_the_last_attempt_does_not_say_it_will_be_retried(self, monkeypatch) -> None:
+        """The failure line was printed from inside the handler, before the loop
+        knew it had no attempt left, so the final one promised "plugin-side
+        indexing will be retried" and the give-up warning followed it on the
+        same record -- the log said both things and the reader could not tell
+        which happened."""
+        from raven.memory_engine import store_pipeline
+
+        monkeypatch.setattr(store_pipeline, "BACKOFF_S", (0.01, 0.01))
+
+        class _AlwaysRaises:
+            async def store(self, session_id, messages, **kw):
+                raise RuntimeError("everos said no")
+
+        class _Recorder:
+            def __init__(self) -> None:
+                self.exceptions: list[str] = []
+                self.warnings: list[str] = []
+
+            def exception(self, msg: str, *args: Any) -> None:
+                self.exceptions.append(msg.format(*args))
+
+            def warning(self, msg: str, *args: Any) -> None:
+                self.warnings.append(msg.format(*args))
+
+        log = _Recorder()
+        monkeypatch.setattr(store_pipeline, "logger", log)
+        pipe = store_pipeline.StorePipeline(lambda: _AlwaysRaises(), on_ok=lambda: None, on_failure=lambda reason: None)
+        pipe.enqueue("s", [{"role": "user", "content": "x"}])
+        await pipe._workers["s"]
+
+        # Three attempts fit: the two that have a backoff behind them promise a
+        # retry, and the third -- the one the give-up line follows -- does not.
+        assert len(log.exceptions) == 3
+        assert [("will be retried" in m) for m in log.exceptions] == [True, True, False]
+        assert "no further attempt will be made" in log.exceptions[-1]
+        assert len([w for w in log.warnings if "gave up on a turn" in w]) == 1
+
         """The other half of the split, so the fix cannot pass by simply
         relabelling every timeout: when *our* deadline cancels the call, the
         record budget is the true account and no backend traceback exists."""
