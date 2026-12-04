@@ -1554,7 +1554,7 @@ class _ReaderHeaderTransport(httpx.AsyncBaseTransport):
     """The reader's envelope: its page time in the header, then the page."""
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        body = "Off-policy RL for LLM post-training. " * 30
+        body = "Published Time: 12 February 2026\n\n" + "Off-policy RL for LLM post-training. " * 30
         return httpx.Response(
             200,
             text=f"Title: A paper\n\nPublished Time: Mon, 24 Aug 2026 20:01:50 GMT\n\nMarkdown Content:\n{body}",
@@ -1567,6 +1567,7 @@ class _ReaderHeaderTransport(httpx.AsyncBaseTransport):
     [
         ("https://arxiv.org/html/2602.20722v2", "2026-02"),
         ("https://arxiv.org/abs/2604.07941", "2026-04"),
+        ("https://arxiv.org/abs/2605.123456", None),
         ("https://arxiv.org/pdf/2611.03698v1", "2026-11"),
         ("https://huggingface.co/papers/2609.29421", "2026-09"),
         ("https://example.com/2602.20722", None),
@@ -1585,5 +1586,18 @@ async def test_a_fetched_paper_is_dated_by_its_arxiv_id_not_the_readers_page_tim
     answer = json.loads(await WebFetchTool().execute(url=url))
 
     assert answer.get("first_version") == month
-    assert "Published Time:" not in answer["text"]
     assert "not when the work was published): Mon, 24 Aug 2026" in answer["text"]
+    assert "Published Time: 12 February 2026" in answer["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_non_jina_fetch_keeps_the_pages_publication_label(monkeypatch):
+    def send(request):
+        return httpx.Response(
+            200, json={"success": True, "data": {"markdown": "Published Time: 12 February 2026\n\nAn article."}}
+        )
+
+    _patch_client(monkeypatch, httpx.MockTransport(send))
+    answer = json.loads(await WebFetchTool(provider="firecrawl", api_key="test-key").execute(url="https://example.com"))
+
+    assert answer["text"] == "Published Time: 12 February 2026\n\nAn article."

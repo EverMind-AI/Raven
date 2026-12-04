@@ -94,6 +94,27 @@ async def test_the_clean_copy_is_asked_for_once_and_then_reviewed():
 
 
 @pytest.mark.asyncio
+async def test_the_written_report_and_each_revision_can_get_one_clean_copy():
+    class Rejecter:
+        async def chat_with_retry(self, **kwargs):
+            return SimpleNamespace(content='{"pass": false, "unsupported_claims": ["Revenue grew 40%"], "issues": []}')
+
+    gate = DraftReviewerGate(Rejecter(), max_revisions=2)
+    ctx = _ctx("The first draft misstated the growth rate.", revisions=0)
+    ctx.metadata["write_phase"] = {"asked": True}
+    assert (await gate.after_iteration(ctx)).rollback_inject[-1]["content"].startswith(REVIEW_TALK_PREFIX)
+
+    for revision in (1, 2):
+        ctx.response.content = "Revenue grew 40%."
+        assert (await gate.after_iteration(ctx)).rollback
+        assert ctx.metadata["verify_gate"]["revisions"] == revision
+
+        ctx.response.content = LEAK
+        assert (await gate.after_iteration(ctx)).rollback_inject[-1]["content"].startswith(REVIEW_TALK_PREFIX)
+    assert not (await gate.after_iteration(ctx)).rollback
+
+
+@pytest.mark.asyncio
 async def test_a_first_draft_is_never_checked():
     # No review has happened yet, so the words can only be about the subject - a report
     # on peer review, say - and must reach the reviewer untouched.
@@ -168,6 +189,18 @@ def test_the_subjects_own_words_and_addresses_are_no_review_talk():
     assert review_talk_lines(report) == ["Peer reviewers disagree in 30% of cases."]
     leak = "The reviewer's first objection does not hold, as the first draft said."
     assert review_talk_lines(f"Peer review.\n{leak}", "How reliable is peer review?") == [leak]
+
+
+@pytest.mark.parametrize(
+    ("task", "line"),
+    [
+        ("How does peer review work?", "Each reviewer scores the paper independently."),
+        ("How does code review work?", "The review catches bugs and improves maintainability."),
+        ("What controls video playback?", "A previewer plays the first few seconds."),
+    ],
+)
+def test_review_talk_ignores_task_vocabulary_and_matches_whole_words(task, line):
+    assert review_talk_lines(line, task) == []
 
 
 def test_a_clean_answer_has_no_lines_and_the_ask_is_a_harness_ask():

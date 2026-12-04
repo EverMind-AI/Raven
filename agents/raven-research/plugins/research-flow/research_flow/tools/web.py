@@ -1502,7 +1502,7 @@ _PAGE_TIME_RE = re.compile(r"^Published Time:[ \t]*(.+)$", re.M)
 _PAGE_TIME_LABEL = "Page timestamp (when the page was crawled or rendered, not when the work was published): "
 _ARXIV_ID_RE = re.compile(
     r"^https?://(?:www\.)?(?:arxiv\.org|alphaxiv\.org|huggingface\.co/papers)/"
-    r"(?:(?:abs|pdf|html|overview)/)?(\d{2})(0[1-9]|1[0-2])\.\d{4,5}",
+    r"(?:(?:abs|pdf|html|overview)/)?(\d{2})(0[1-9]|1[0-2])\.\d{4,5}(?!\d)",
     re.I,
 )
 
@@ -1513,9 +1513,12 @@ def first_version(url: str) -> str | None:
     return f"20{m.group(1)}-{m.group(2)}" if m else None
 
 
-def _dated(url: str, text: str) -> tuple[str, dict[str, str]]:
-    """``text`` with the reader's page time named for what it is, and the arXiv month as a result field."""
-    text = _PAGE_TIME_RE.sub(lambda m: _PAGE_TIME_LABEL + m.group(1), text)
+def _dated(url: str, text: str, *, jina: bool) -> tuple[str, dict[str, str]]:
+    """Label the Jina header's page time and report the arXiv month."""
+    if jina:
+        header, separator, body = text.partition("\nMarkdown Content:")
+        if separator:
+            text = _PAGE_TIME_RE.sub(lambda m: _PAGE_TIME_LABEL + m.group(1), header) + separator + body
     month = first_version(url)
     return text, ({"first_version": month} if month else {})
 
@@ -2031,7 +2034,7 @@ class WebFetchTool(Tool):
         encoding_lost = _encoding_lost(text)
         source_chars = len(text)
         self._record_source(url, text, self.spec.extractor)
-        text, dated = _dated(url, text)
+        text, dated = _dated(url, text, jina=self.provider == "jina")
 
         recovery: dict[str, Any] = {}
         target_status, blocked = self._target_verdict(text)

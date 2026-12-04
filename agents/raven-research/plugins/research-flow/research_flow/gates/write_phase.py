@@ -61,10 +61,12 @@ class WritePhaseGate(Gate):
 
     async def after_iteration(self, ctx: GateCtx) -> HookDecision:
         state = ctx.metadata.setdefault(_STATE, {})
+        if getattr(ctx.response, "has_tool_calls", False):
+            return HookDecision()
         if state.pop("writing", False):
             state["written_chars"] = len(getattr(ctx.response, "content", None) or "")
             return HookDecision(notes=["write_phase: report written"])
-        if state.get("asked") or getattr(ctx.response, "has_tool_calls", False):
+        if state.get("asked"):
             return HookDecision()
         draft = self._visible(ctx)
         if not draft:
@@ -91,7 +93,10 @@ class WritePhaseGate(Gate):
         return HookDecision(
             rollback=True,
             # Synthetic: the persisted turn keeps the report, not the brief that asked for it.
-            rollback_inject=[{"role": "user", "content": self._brief, "_recovery_synthetic": True}],
+            rollback_inject=[
+                {"role": "assistant", "content": "(empty)", "_recovery_synthetic": True},
+                {"role": "user", "content": self._brief, "_recovery_synthetic": True},
+            ],
             notes=["write_phase: draft set aside, report asked for"],
         )
 
