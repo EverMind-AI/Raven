@@ -27,6 +27,7 @@ PLUGIN_DIR = REPO / "agents" / "raven-research" / "plugins" / "research-flow"
 sys.path.insert(0, str(PLUGIN_DIR))
 
 from research_flow.gates.budget_note import BudgetNoteObserver  # noqa: E402
+from research_flow.support.budget import usage_tokens  # noqa: E402
 
 from raven.contracts.loop_hooks import AgentHookContext  # noqa: E402
 
@@ -80,6 +81,28 @@ def test_budget_warning_counts_separately_reported_prompt_cache():
 
     note = _note_for(100_000, 82_000, completion_tokens=1_000, cache_read_input_tokens=55_000)
     assert _pct(note) == 83
+
+
+def test_prompt_cache_already_in_prompt_tokens_is_not_added_again():
+    usage = {
+        "prompt_tokens": 83_000,
+        "completion_tokens": 1_000,
+        "cache_read_input_tokens": 55_000,
+        "cache_creation_input_tokens": 17_000,
+        "prompt_tokens_include_cache": True,
+    }
+    assert usage_tokens({"usage": usage}) == 84_000
+
+
+def test_separately_reported_cache_accepts_numeric_string_counters():
+    usage = {
+        "prompt_tokens": "10000",
+        "completion_tokens": "1000",
+        "cache_read_input_tokens": "55000",
+        "cache_creation_input_tokens": "17000",
+        "prompt_tokens_include_cache": False,
+    }
+    assert usage_tokens({"usage": usage}) == 83_000
 
 
 def test_the_note_text_is_what_actually_changes():
