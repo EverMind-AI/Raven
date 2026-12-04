@@ -420,12 +420,15 @@ class StorePipeline:
         whatever the loop serves now: a live switch must not retry an old
         turn's write against the new store.
 
-        ``attempt`` (0 on the first try) is passed through as metadata so a
-        backend that tracks its own turn-based state -- EverOS's flush cadence,
-        notably -- can advance that state once per record instead of once per
-        attempt. ``timeout_s`` is the time left in the record's shared budget;
-        a backend that honors metadata can make its own per-call timeout agree
-        with the outer deadline before cancellation is needed.
+        EverOS uses ``attempt == 0`` to advance its flush cadence and stamp
+        rows without a timestamp. A retry reuses that state so the backend
+        handles it as the same record.
+
+        ``timeout_s`` is what's left after waiting for a concurrency slot and
+        any earlier calls and backoffs. A backend can cap its own call timeout
+        so it can report its own failure before the outer deadline cancels the
+        call. When time or attempts run out, the worker gives up on indexing
+        the turn and leaves it in the session log.
         """
         # Only an explicit False is a failure: a backend that returns nothing
         # never claimed the write was lost.

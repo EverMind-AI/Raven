@@ -205,20 +205,12 @@ class MemoryBackend(Protocol):
         produces, so adapters don't need a conversion step. Backends
         that want to chunk / deduplicate / extract are free to.
 
-        ``metadata`` is an optional dict for caller-supplied context
-        that does not fit the message list.  Callers may pass
-        backend-specific fields such as ``app_id``, ``project_id``,
-        or ``is_final``.  Backends that do not consume metadata ignore
-        it silently.
+        ``metadata`` carries optional caller context such as ``app_id``,
+        ``project_id`` or ``is_final``. Backends may ignore it. AgentLoop's
+        ``StorePipeline`` always supplies ``attempt`` and ``timeout_s``.
+        Direct callers such as bulk imports may omit both.
 
-        Optional to the backend, not to an ordinary AgentLoop turn: the
-        host stores every turn through ``StorePipeline``, which always
-        passes ``attempt`` and ``timeout_s`` alongside whatever else the
-        caller supplied, so a backend may rely on both keys being there
-        on that path.  A caller that keeps no such budget does not go
-        through ``StorePipeline`` and sends neither of them.
-
-        These keys are conventions every backend should honour if it can:
+        Backends should honour these conventions where supported:
 
         ``flush``
             ``True`` means extract from this slice now rather than when the
@@ -238,35 +230,17 @@ class MemoryBackend(Protocol):
             default.
 
         ``attempt``
-            ``0`` on a record's first try, one more on each retry of that same
-            record, and never reused for a different turn. A backend that
-            advances its own state on "a new turn arrived" -- a turn-based
-            flush cadence, a generated timestamp -- advances it on
-            ``attempt == 0`` only, so a retry cannot look like fresh content.
+            Zero on the first try of each record, incremented on each retry.
+            When supplied, use ``attempt == 0`` to advance per-turn state.
 
         ``timeout_s``
-            The time left, in seconds, before the caller gives up on this
-            record altogether. It is the *record's* remaining budget, not a
-            fresh per-call limit: a retry receives a smaller number than the
-            attempt before it, and an attempt still running when it reaches
-            zero is cancelled and counted as unindexed. A backend that honours
-            it builds its own request timeout from it, so the caller sees the
-            backend's own retryable error rather than a cancellation it cannot
-            attribute. Absent from a caller that keeps no such budget -- a bulk
-            import has nothing waiting on it.
+            Seconds left on the record's deadline, shared across attempts
+            and backoff. Use it to cap the backend's call timeout. The caller
+            cancels an outstanding call when the budget expires.
 
-        Does not raise on transport / auth errors; it reports them.
-        Both known callers act on the return value: the AgentLoop
-        retries a turn's write with backoff and gives up after a fixed
-        number of attempts, still counting the turn as unindexed if
-        every attempt fails; a bulk import marks a source done in its
-        resume state, so a write silently treated as landed would erase
-        the only record that the source is still pending.
-
-        Only an explicit ``False`` means the write failed. A backend
-        that returns ``None`` (or anything else falsy-but-not-``False``)
-        has not claimed the write was lost, so callers treat it as
-        landed.
+        Report transport or auth errors by returning ``False``. Callers
+        may retry an explicit ``False`` and treat any other return, including
+        ``None``, as landed.
         """
         ...
 
