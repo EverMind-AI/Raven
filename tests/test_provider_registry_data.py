@@ -139,11 +139,11 @@ def test_minimax_flash_curated_entry_resolves_its_window(
         raising=False,
     )
     monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
-    # The pinned LiteLLM has no row for this model, so the catalogue tier is the
-    # one under test and stubbing the first tier keeps it that way on any pin.
+    # The gateway row above is the control: it says 1,048,576 (1 MiB), where
+    # MiniMax's global and CN guides both state 1,000,000 for its own route.
     monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None, raising=False)
 
-    assert rates.resolve_context_window(picker_id, allow_fetch=False) == 1_048_576
+    assert rates.resolve_context_window(picker_id, allow_fetch=False) == 1_000_000
 
 
 @pytest.mark.parametrize("provider", ["minimax", "minimax_cn_api"])

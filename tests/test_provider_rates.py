@@ -1362,6 +1362,20 @@ def test_a_vendors_own_id_matches_the_row_whatever_case_it_is_spelled_in(monkeyp
     assert rates.resolve_context_window("openrouter/MiniMax/MiniMax-M3", allow_fetch=False) == 1_048_576
 
 
+def test_a_direct_route_reads_the_window_its_vendor_documents(monkeypatch):
+    """MiniMax's global and CN guides state 1,000,000 for Flash, where
+    OpenRouter files the same model at 1,048,576 (1 MiB) -- the gateway's own
+    context length. A request sent to MiniMax is sized by MiniMax's figure; the
+    ``openrouter/`` spelling keeps the gateway's.
+    """
+    _patch_litellm_blind(monkeypatch)
+    _seed_catalog(monkeypatch, {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}})
+
+    assert rates.resolve_context_window("minimax/MiniMax-M3.1-Flash", allow_fetch=False) == 1_000_000
+    assert rates.resolve_context_window("minimax-cn-api/MiniMax-M3.1-Flash", allow_fetch=False) == 1_000_000
+    assert rates.resolve_context_window("openrouter/minimax/minimax-m3.1-flash", allow_fetch=False) == 1_048_576
+
+
 def test_a_deployment_named_after_somebody_elses_model_still_reads_nothing(monkeypatch):
     """Why the door was shut in the first place, and why matching the vendor
     half rather than dropping it is what reopens it safely: a self-hosted
