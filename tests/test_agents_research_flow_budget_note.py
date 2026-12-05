@@ -27,6 +27,7 @@ PLUGIN_DIR = REPO / "agents" / "raven-research" / "plugins" / "research-flow"
 sys.path.insert(0, str(PLUGIN_DIR))
 
 from research_flow.gates.budget_note import BudgetNoteObserver  # noqa: E402
+from research_flow.support.budget import usage_tokens  # noqa: E402
 
 from raven.contracts.loop_hooks import AgentHookContext  # noqa: E402
 
@@ -44,14 +45,16 @@ class _Response:
         self.usage = {"prompt_tokens": prompt_tokens, "completion_tokens": 0}
 
 
-def _note_for(window: int, used_tokens: int) -> str:
+def _note_for(window: int, used_tokens: int, **usage: int | bool) -> str:
     obs = BudgetNoteObserver(max_iterations=40, context_window_tokens=window)
     messages = [{"role": "tool", "content": "body"}]
+    response = _Response(used_tokens)
+    response.usage.update(usage)
     ctx = AgentHookContext(
         session_key="t",
         iteration=3,
         messages=messages,
-        response=_Response(used_tokens),
+        response=response,
         metadata={},
     )
     decision = asyncio.run(obs.after_iteration(ctx))
@@ -62,6 +65,80 @@ def _note_for(window: int, used_tokens: int) -> str:
 def _pct(note: str) -> int | None:
     m = re.search(r"context ~(\d+)%", note)
     return int(m.group(1)) if m else None
+
+
+def test_budget_warning_counts_separately_reported_prompt_cache():
+    note = _note_for(
+        100_000,
+        10_000,
+        completion_tokens=1_000,
+        cache_read_input_tokens=55_000,
+        cache_creation_input_tokens=17_000,
+        prompt_tokens_include_cache=False,
+    )
+    assert _pct(note) == 83
+    assert "budget warning" in note
+
+    note = _note_for(100_000, 82_000, completion_tokens=1_000, cache_read_input_tokens=55_000)
+    assert _pct(note) == 83
+
+
+def test_prompt_cache_already_in_prompt_tokens_is_not_added_again():
+    usage = {
+        "prompt_tokens": 83_000,
+        "completion_tokens": 1_000,
+        "cache_read_input_tokens": 55_000,
+        "cache_creation_input_tokens": 17_000,
+        "prompt_tokens_include_cache": True,
+    }
+    assert usage_tokens({"usage": usage}) == 84_000
+
+
+def test_separately_reported_cache_accepts_numeric_string_counters():
+    usage = {
+        "prompt_tokens": "10000",
+        "completion_tokens": "1000",
+        "cache_read_input_tokens": "55000",
+        "cache_creation_input_tokens": "17000",
+        "prompt_tokens_include_cache": False,
+    }
+    assert usage_tokens({"usage": usage}) == 83_000
+
+
+def test_one_unreadable_cache_counter_keeps_the_readable_ones():
+    usage = {
+        "prompt_tokens": 10_000,
+        "completion_tokens": 1_000,
+        "cache_read_input_tokens": "lots",
+        "cache_creation_input_tokens": 17_000,
+        "prompt_tokens_include_cache": False,
+    }
+    assert usage_tokens({"usage": usage}) == 28_000
+
+
+def test_falsy_non_bool_flag_counts_cache_like_the_agent_loop():
+    for flag in (0, None):
+        usage = {
+            "prompt_tokens": 10_000,
+            "completion_tokens": 1_000,
+            "cache_read_input_tokens": 55_000,
+            "cache_creation_input_tokens": 17_000,
+            "prompt_tokens_include_cache": flag,
+        }
+        assert usage_tokens({"usage": usage}) == 83_000
+
+
+def test_separately_reported_cache_prefers_the_providers_own_total():
+    # The four counters sum to 83,000; a reported total wins over that sum.
+    usage = {
+        "prompt_tokens": 10_000,
+        "completion_tokens": 1_000,
+        "cache_read_input_tokens": 55_000,
+        "cache_creation_input_tokens": 17_000,
+        "total_tokens": 90_000,
+        "prompt_tokens_include_cache": False,
+    }
+    assert usage_tokens({"usage": usage}) == 90_000
 
 
 def test_the_note_text_is_what_actually_changes():
