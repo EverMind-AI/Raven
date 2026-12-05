@@ -123,6 +123,16 @@ _FALLBACK_RATES: dict[str, tuple[float, float]] = {
     "z-ai/glm-4.5-air": (0.13e-6, 0.85e-6),  # $0.13/$0.85 per 1M
 }
 
+#: Context windows the vendor documents for a model it serves itself. A gateway
+#: catalogue states its own context length for the same model: OpenRouter files
+#: MiniMax-M3.1-Flash at 1,048,576 (1 MiB) where MiniMax's global and CN guides
+#: both state 1,000,000 (decimal 1M). A route that sends the request to the
+#: vendor is sized by the vendor's figure, not by another operator's. Keyed by
+#: the metadata id, case-folded like the catalogue lookup.
+_DOCUMENTED_WINDOWS: dict[str, int] = {
+    "minimax/minimax-m3.1-flash": 1_000_000,
+}
+
 # Live OpenRouter price table, fetched lazily and cached 1h in-process.
 _OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 _OPENROUTER_CACHE_TTL = 3600
@@ -769,15 +779,26 @@ def _lookup_openrouter_entry(
     # need not. Raven's own shortlist stores ``minimax/MiniMax-M3``, which is
     # the row keyed ``minimax/minimax-m3`` -- an exact match on the string as
     # typed missed it and left a built-in route on the fallback window.
-    key = model.removeprefix("openrouter/").lower()
+    keys = [model.removeprefix("openrouter/").lower()]
+    if by_vendor and not own:
+        # A regional or subscription route names the vendor its own way, while
+        # the catalogue files the model under the vendor's own spelling, as
+        # LiteLLM does. ``minimax-cn-api/MiniMax-M3.1-Flash`` missed the row
+        # keyed ``minimax/minimax-m3.1-flash`` and the CN route stayed on the
+        # fallback window while the global one resolved.
+        from raven.providers.registry import metadata_model_id
+
+        if filed_as := metadata_model_id(model):
+            keys.append(filed_as.lower())
     if table is None:
         table = _fetch_openrouter_models() if allow_fetch and own else _cache_only_openrouter_models()
-    for candidate in (key, *_dotted_version_variants(key)):
-        entry = table.get(candidate)
-        if entry is None and own and "/" in candidate:
-            entry = table.get(candidate.split("/", 1)[1])
-        if entry is not None:
-            return entry
+    for key in keys:
+        for candidate in (key, *_dotted_version_variants(key)):
+            entry = table.get(candidate)
+            if entry is None and own and "/" in candidate:
+                entry = table.get(candidate.split("/", 1)[1])
+            if entry is not None:
+                return entry
     return None
 
 
@@ -1143,10 +1164,29 @@ def _try_litellm_context_window(model: str, *, allow_import: bool = True, allow_
     return None
 
 
+def _documented_window(model: str) -> int | None:
+    """The vendor's own window for a model it serves directly, or None.
+
+    Only a route that reaches the vendor reads this: an ``openrouter/`` id
+    names a gateway, and the gateway's row is that gateway's own context
+    length, not the vendor's.
+    """
+    key = model.lower()
+    if key in _DOCUMENTED_WINDOWS:
+        return _DOCUMENTED_WINDOWS[key]
+    if key.startswith("openrouter/"):
+        return None
+    from raven.providers.registry import metadata_model_id
+
+    filed_as = metadata_model_id(model)
+    return _DOCUMENTED_WINDOWS.get(filed_as.lower()) if filed_as else None
+
+
 def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | None:
     """Return a model's real context window in tokens, or None.
 
-    LiteLLM's static metadata first, then OpenRouter's catalogue -- for ids that
+    The vendor's documented figure for its own route first, then LiteLLM's
+    static metadata, then OpenRouter's catalogue -- for ids that
     name OpenRouter, and for vendor-qualified ids reaching the vendor directly
     (``by_vendor``). LiteLLM's table ships pinned with the dependency, so it
     knows nothing about a model released after that pin: every model this repo's
@@ -1164,6 +1204,10 @@ def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | Non
     metadata request to the model's own server, runs on this caller's behalf
     (see ``_try_litellm_context_window``).
     """
+    documented = _documented_window(model)
+    if documented:
+        return documented
+
     window = _try_litellm_context_window(model, allow_import=allow_fetch, allow_fetch=allow_fetch)
     if window:
         return window

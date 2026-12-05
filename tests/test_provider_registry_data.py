@@ -70,6 +70,58 @@ def test_the_shortlist_keeps_the_spelling_its_metadata_is_filed_under() -> None:
     assert "minimax-global/MiniMax-M3" in common_models_for("minimax_global")
 
 
+@pytest.mark.parametrize(("provider", "prefix"), [("minimax", "minimax"), ("minimax_cn_api", "minimax-cn-api")])
+def test_minimax_flash_is_offered_on_both_api_key_routes(provider: str, prefix: str) -> None:
+    from raven.providers.common_models import common_models_for
+
+    assert f"{prefix}/MiniMax-M3.1-Flash" in common_models_for(provider)
+
+
+@pytest.mark.parametrize(
+    ("provider", "picker_id", "cost"),
+    [
+        ("minimax", "minimax/MiniMax-M3.1-Flash", {"input": 0.15, "output": 0.6}),
+        ("minimax_cn_api", "minimax-cn-api/MiniMax-M3.1-Flash", {"input": 0.1494, "output": 0.5976}),
+    ],
+)
+def test_minimax_flash_curated_entry_resolves_its_window(
+    provider: str, picker_id: str, cost: dict[str, float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.providers import rates
+    from raven.providers.common_models import common_models_for
+
+    row = next(row for row in curated_for(provider) if row.api_model_id == "MiniMax-M3.1-Flash")
+
+    assert row.rank == 7
+    assert row.max_output_tokens == 524_288
+    assert row.cost == cost
+    assert row.capabilities == ("function-call", "reasoning", "image-recognition")
+    assert row.input_modalities == ("text", "image")
+    assert picker_id in common_models_for(provider)
+
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+    # The gateway row above is the control: it says 1,048,576 (1 MiB), where
+    # MiniMax's global and CN guides both state 1,000,000 for its own route.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None, raising=False)
+
+    assert rates.resolve_context_window(picker_id, allow_fetch=False) == 1_000_000
+
+
+@pytest.mark.parametrize("provider", ["minimax", "minimax_cn_api"])
+def test_minimax_shortlist_ranks_are_unique(provider: str) -> None:
+    ranks = [row.rank for row in curated_for(provider)]
+
+    assert ranks
+    assert all(rank is not None for rank in ranks)
+    assert len(ranks) == len(set(ranks))
+
+
 def test_the_shortlist_comes_back_in_the_order_it_was_ranked() -> None:
     """The file is sorted for a stable diff; the shortlist is not sorted at all.
 
@@ -293,12 +345,73 @@ def test_regenerating_would_not_rewrite_the_curated_layer() -> None:
 
     payload = json.loads(PROVIDER_MODELS_FILE.read_text(encoding="utf-8"))
     assert payload["curated"], "the shortlist is the curated layer; an empty one is a lost file"
-    generated_keys = {(row["providerId"], row["apiModelId"]) for row in payload["overrides"]}
+    _assert_curated_rows_narrow_what_upstream_states(payload)
+
+
+def _assert_curated_rows_narrow_what_upstream_states(payload: dict) -> None:
+    """A curated row may narrow the display tags its upstream states.
+
+    A field the upstream row leaves empty is a hole, not a claim that the model
+    has no tags there: the generator writes ``capabilities: []`` for a catalogue
+    entry that publishes none, and a curated row naming that model fills it in.
+    Only a stated set is authoritative, and only then must the curated one stay
+    inside it.
+    """
+    generated = {(row["providerId"], row["apiModelId"]): row for row in payload["overrides"]}
+    models = registry_data._models()
     for row in payload["curated"]:
         assert "rank" in row or "modelId" in row, row
-        # A curated row for a pairing upstream does carry states only the extra.
-        if (row["providerId"], row["apiModelId"]) in generated_keys:
-            assert not {"capabilities", "inputModalities", "outputModalities"} & set(row), row
+        generated_row = generated.get((row["providerId"], row["apiModelId"]))
+        if generated_row is None:
+            continue
+        base = {**models.get(generated_row.get("modelId"), {}), **generated_row}
+        for field in {"capabilities", "inputModalities", "outputModalities"} & set(row):
+            stated = base.get(field) or ()
+            if not stated:
+                continue
+            assert set(row[field]) <= set(stated), row
+
+
+def test_a_curated_row_may_fill_a_tag_a_sparse_upstream_never_stated(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """KOLORS arrives through a reseller that publishes only its price.
+
+    The curated row still supplies the name, output modality and image
+    generation, so the resolved model reads exactly as it does without the
+    sparse record. Rejecting that as an invented capability rejected data that
+    changes nothing.
+    """
+    from raven.providers.registry_data import PROVIDER_MODELS_FILE
+
+    payload = json.loads(PROVIDER_MODELS_FILE.read_text(encoding="utf-8"))
+    payload["overrides"].append({"providerId": "siliconflow", "apiModelId": "Kwai-Kolors/Kolors", "capabilities": []})
+    scratch = tmp_path / "provider-models.json"
+    scratch.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(registry_data, "PROVIDER_MODELS_FILE", scratch)
+    registry_data.reset_cache()
+    try:
+        resolved = row_for("siliconflow", "Kwai-Kolors/Kolors")
+        assert resolved is not None
+        assert "image-generation" in resolved.capabilities
+        assert resolved.output_modalities == ("image",)
+        _assert_curated_rows_narrow_what_upstream_states(payload)
+    finally:
+        registry_data.reset_cache()
+
+
+def test_a_curated_row_may_not_add_a_tag_its_upstream_contradicts() -> None:
+    """The other side of the same rule: a stated set is a claim, not a hole."""
+    from raven.providers.registry_data import PROVIDER_MODELS_FILE
+
+    payload = json.loads(PROVIDER_MODELS_FILE.read_text(encoding="utf-8"))
+    payload["overrides"].append(
+        {
+            "providerId": "siliconflow",
+            "apiModelId": "Kwai-Kolors/Kolors",
+            "capabilities": ["function-call"],
+        }
+    )
+    with pytest.raises(AssertionError):
+        _assert_curated_rows_narrow_what_upstream_states(payload)
 
 
 def test_an_embedding_model_is_recognised_from_its_name_when_nothing_publishes_it() -> None:
