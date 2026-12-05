@@ -62,6 +62,7 @@ _NORMAL_STOP_ALIASES = frozenset(
     {
         "stop",
         "stop_sequence",
+        "STOP_SEQUENCE",
         "end_turn",
         "COMPLETE",
         "STOP",
@@ -356,7 +357,34 @@ def transport_failure_response(evidence: str, *, usage: dict[str, Any], call_rec
     )
 
 
+def answered_with_a_document(record: CallRecord | None) -> str | None:
+    """The content-type of a stream request answered by a JSON document.
+
+    An event stream arrives ``text/event-stream``; ``application/json`` means
+    the endpoint answered the request as a document -- it does not speak the
+    protocol this provider called it with, or the path is not the one it called
+    -- so an empty stream from it is that answer failing to parse, not a
+    connection that died mid-reply. The media type is read on its own, so a
+    charset parameter does not hide it and a structured suffix
+    (``application/problem+json``) reads the same way. Both layers that have to
+    tell those two apart ask this: the accumulator, for the verdict it reports,
+    and the LiteLLM adapter, for whether a stream that closed without a terminal
+    chunk failed at all.
+    """
+    if record is None:
+        return None
+    for name, value in (record.headers or {}).items():
+        if not name.lower().endswith("content-type"):
+            continue
+        text = str(value)
+        mime = text.split(";", 1)[0].strip().lower()
+        if mime == "application/json" or mime.endswith("+json"):
+            return text
+    return None
+
+
 __all__ = [
+    "answered_with_a_document",
     "flag_transport_failure",
     "may_fold_to_nothing",
     "prompt_chars",

@@ -1,7 +1,7 @@
 """Configuration schema using Pydantic."""
 
 from pathlib import Path
-from typing import Annotated, Any, Literal, get_args
+from typing import Annotated, Any, Literal, cast, get_args
 from urllib.parse import urlparse
 
 from loguru import logger
@@ -3242,7 +3242,7 @@ def borrow_media_credentials(tool: MediaToolConfig, providers: Any) -> None:
 def media_section_class(kind: str) -> type[MediaToolConfig]:
     """The class ``MediaGenConfig`` declares for ``kind``'s section, for a reader
     validating a raw one: the image and video sections have a provider."""
-    return MediaGenConfig.model_fields[kind].annotation
+    return cast(type[MediaToolConfig], MediaGenConfig.model_fields[kind].annotation)
 
 
 def _provider_section(providers_section: dict[str, Any], name: str) -> "ProviderConfig | None":

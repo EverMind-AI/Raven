@@ -304,6 +304,10 @@ class _ApiError(Exception):
     status_code = 500
 
 
+class _UnknownFailure(Exception):
+    """A retryable failure whose cause no classifier names, so no fallback is expected."""
+
+
 class _BadRequestError(Exception):
     """Stand-in for a 400: the classifier calls it fatal (no retry, no fallback)."""
 
@@ -561,7 +565,9 @@ async def test_llm_call_stream_takes_a_cut_answer_back_only_for_the_call_that_as
 
 async def test_llm_call_stream_reconnects_when_nothing_was_emitted() -> None:
     """A retryable failure before the first delta is safe to reconnect: no output
-    reached the caller, so the second attempt is indistinguishable from the first."""
+    reached the caller, so the second attempt is indistinguishable from the first.
+    This is the class no other model is expected to answer (``should_fallback`` is
+    false); one that names a fallback is handed back instead, below."""
 
     class _FailFirstConnect:
         classify_error = LLMProvider.classify_error
@@ -572,7 +578,7 @@ async def test_llm_call_stream_reconnects_when_nothing_was_emitted() -> None:
         async def chat_stream(self, **_kwargs: Any):
             self.calls += 1
             if self.calls == 1:
-                raise _ApiError("APIError: OpenrouterException - Server disconnected")
+                raise _UnknownFailure("the stream failed for no named reason")
                 yield  # pragma: no cover - makes this an async generator
             yield ChatDelta(content="recovered")
 
@@ -1350,13 +1356,19 @@ def _bind_with_ladder(provider: Any, delays: tuple[float, ...]):
 
 
 class _FailsThenStreams:
-    """Raises `failures` retryable errors before the first delta, then streams an answer."""
+    """Raises `failures` retryable errors before the first delta, then streams an answer.
+
+    The default failure names no cause, so ``should_fallback`` is false and the
+    accumulator's own ladder is still the recovery. A failure that names another
+    model as the recovery is handed back before this ladder -- see
+    ``test_a_retryable_failure_before_any_output_is_handed_back_for_a_fallback``.
+    """
 
     classify_error = LLMProvider.classify_error
 
     def __init__(self, failures: int, error: Exception | None = None) -> None:
         self.failures = failures
-        self.error = error or _ApiError("APIError: OpenrouterException - Server disconnected")
+        self.error = error or _UnknownFailure("the stream failed for no named reason")
         self.calls = 0
 
     async def chat_stream(self, **_kwargs: Any):
@@ -1370,7 +1382,8 @@ class _FailsThenStreams:
 async def test_llm_call_stream_waits_out_the_loops_ladder_before_giving_up() -> None:
     """The provider's reconnect is immediate and single; a gateway that serves error
     pages for a few minutes outlasts it. The loop's ladder is waited out next, and the
-    turn goes on -- one measured build lost 62 minutes of work to a 40-second outage."""
+    turn goes on -- one measured build lost 62 minutes of work to a 40-second outage.
+    For an unnamed failure, which no fallback model is expected to answer."""
     provider = _FailsThenStreams(failures=3)
     call = _bind_with_ladder(provider, delays=(0.0, 0.0))
 
@@ -1384,14 +1397,15 @@ async def test_llm_call_stream_waits_out_the_loops_ladder_before_giving_up() -> 
 
 
 async def test_llm_call_stream_raises_once_the_ladder_is_spent() -> None:
-    """The ladder is the budget: past it the turn fails the way N-TURNFAILED asks."""
+    """The ladder is the budget: past it the turn fails the way N-TURNFAILED asks.
+    For an unnamed failure, which no fallback model is expected to answer."""
     provider = _FailsThenStreams(failures=10)
     call = _bind_with_ladder(provider, delays=(0.0,))
 
     async def on_delta(_text: str) -> None:
         return None
 
-    with pytest.raises(_ApiError):
+    with pytest.raises(_UnknownFailure):
         await call(messages=[], tools=None, model="m", on_token_delta=on_delta)
 
     assert provider.calls == 3  # the call, the reconnect, the one wait
@@ -1470,3 +1484,38 @@ async def test_llm_call_stream_retries_after_output_only_when_asked() -> None:
     )
     assert fresh.calls == 1, "off, the call is not made again after the first mid-stream error"
     assert (handed_back.content, handed_back.finish_reason) == ("half an ", STREAM_CUT)
+
+
+async def test_a_retryable_failure_before_any_output_is_handed_back_for_a_fallback() -> None:
+    """Nothing reached the reader and the verdict says another model may answer: the
+    failed model is not asked again here. The failure comes back as the error response
+    the loop's fallback branch reads, so the fallback runs before any wait."""
+    provider = _FailsThenStreams(failures=1, error=_ApiError("APIError: OpenrouterException - Server disconnected"))
+    call = _bind_with_ladder(provider, delays=(0.0, 0.0))
+
+    async def on_delta(_text: str) -> None:
+        return None
+
+    response = await call(messages=[], tools=None, model="m", on_token_delta=on_delta, fallback_first=True)
+
+    assert provider.calls == 1, "the reconnect ladder is not spent on the model that just failed"
+    assert response.finish_reason == "error"
+    assert response.error_classification is not None
+    assert response.error_classification.category == "server"
+    assert response.error_classification.retryable is True
+    assert response.error_classification.should_fallback is True
+
+
+async def test_a_retryable_failure_after_output_is_still_raised() -> None:
+    """The boundary the hand-back may not cross: words already reached the reader, so
+    asking another model would draw them again from the top. The failure raises."""
+    provider = _DiesMidStream()
+    call = _bind_helper(provider)
+
+    async def on_delta(_text: str) -> None:
+        return None
+
+    with pytest.raises(_ApiError):
+        await call(messages=[], tools=None, model="m", on_token_delta=on_delta, fallback_first=True)
+
+    assert provider.calls == 1

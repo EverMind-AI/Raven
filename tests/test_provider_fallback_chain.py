@@ -336,7 +336,7 @@ def test_oauth_identity_does_not_skip_cross_vendor_model():
     # github_copilot is a single OAuth grant that can serve several upstream
     # vendors (OpenAI, Anthropic, Google), so a spec mismatch says nothing
     # about whether this instance can serve the model.
-    provider = LiteLLMProvider(default_model="github_copilot/gpt-4o", provider_name="github_copilot")
+    provider = LiteLLMProvider(default_model="github_copilot/gpt-6.1-terra", provider_name="github_copilot")
     assert provider._gateway is None
     assert provider.can_serve("anthropic/claude-opus-4-5") is True
 

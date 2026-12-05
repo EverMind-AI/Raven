@@ -23,8 +23,13 @@ matches wins:
 
 A refusal is never resent, and outranks the text that came with it: that text is
 the model's explanation. A stream that died mid-answer (``STREAM_CUT``) is asked to
-go on from what it sent, up to ``MAX_CONTINUATIONS`` times; one that closed cleanly
-without a terminal chunk, and a body that names no finish, are whole answers. A cut
+go on from what it sent, up to ``MAX_CONTINUATIONS`` times, and so is one that
+closed without a terminal chunk after text reached the reader: litellm 1.112 raises
+``MidStreamFallbackError`` for that close, and the adapter hands the words already
+shown back as ``STREAM_CUT`` instead of an ``unknown`` whole answer, which would
+leave the reader on a sentence that stops mid-thought. A body that names no finish
+is a whole reply rather than a stream, and is delivered as it stands; so is a stream
+on a route whose wrapper still ends it on a made-up ``stop``. A cut
 at the output ceiling is asked again with more room for the answer, and the effort is
 left alone because nothing in it names the reasoning as the cause. A cut at the context
 window is one whatever it thought: more room for the answer, a re-fed thought or a lower
@@ -416,8 +421,11 @@ def reply_kind(
     the rule a marker is read by (``is_silence``).
     """
     has_text = bool(visible and visible.strip())
-    # Only a stream that died carries ``STREAM_CUT``. A clean close without a terminal chunk, and a body
-    # that names no finish, read ``unknown`` and are whole answers.
+    # ``STREAM_CUT`` is the only finish a stream that ended early carries -- a dropped
+    # connection, a stall, or a clean close without a terminal chunk, which litellm
+    # 1.112 raises and the adapter hands back as ``STREAM_CUT``. A body that names no
+    # finish is ``unknown`` and a whole answer, and so is a stream on a route whose
+    # wrapper still ends it on a made-up ``stop``.
     if has_text and streamed and response.finish_reason == STREAM_CUT:
         return ReplyKind.NETWORK_CUT
     if has_text and not reply_awaited and is_silence(visible, origin, taught=silence_taught):

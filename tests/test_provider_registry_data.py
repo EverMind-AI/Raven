@@ -42,13 +42,13 @@ def test_a_reseller_reads_the_vendors_row_without_carrying_a_copy() -> None:
 def test_a_curated_row_lends_tags_to_a_model_its_provider_never_listed() -> None:
     """A Copilot seat publishes no catalogue; the model it serves is still known.
 
-    The whole point of naming three ids: ``apiModelId`` is what the seat answers
-    to, ``modelId`` is the model Anthropic describes, and the pairing is what a
-    person had to state because no upstream does.
+    The row names three facts no upstream states: ``apiModelId`` is what the seat
+    answers to, ``modelId`` is the canonical Anthropic id, and the tags are what a
+    person knows about a release the bundled snapshot predates.
     """
-    row = row_for("github_copilot", "claude-opus-4.5")
+    row = row_for("github_copilot", "claude-opus-5.5")
     assert row is not None
-    assert row.model_id == "anthropic/claude-opus-4-5"
+    assert row.model_id == "anthropic/claude-opus-5-5"
     assert "function-call" in row.capabilities
     assert row.owned_by == "anthropic"
 
@@ -56,14 +56,14 @@ def test_a_curated_row_lends_tags_to_a_model_its_provider_never_listed() -> None
 def test_the_shortlist_keeps_the_spelling_its_metadata_is_filed_under() -> None:
     """Two providers declare their own underscored prefix, and it is load-bearing.
 
-    ``github_copilot/gpt-4.1`` resolves a context window from LiteLLM's table;
-    the canonical ``github-copilot/gpt-4.1`` resolves none, because that table is
+    ``github_copilot/gpt-5.6-luna`` resolves a context window from LiteLLM's table;
+    the canonical ``github-copilot/gpt-5.6-luna`` resolves none, because that table is
     keyed by the underscored name. A shortlist that handed the picker the
     canonical spelling would silently drop the window off every row.
     """
     from raven.providers.common_models import common_models_for
 
-    assert "github_copilot/gpt-4o" in common_models_for("github_copilot")
+    assert "github_copilot/gpt-6.1-terra" in common_models_for("github_copilot")
     assert "ollama_chat/llama3.1" in common_models_for("ollama_chat")
     # Everywhere else the derived spelling is the right one, prefix and all.
     assert common_models_for("openrouter")[0].startswith("openrouter/")
