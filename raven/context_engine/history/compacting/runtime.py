@@ -6,14 +6,19 @@ until it is back under target. Deterministic in what it removes: the same
 session and the same window always produce the same selection, and no model is
 asked which messages matter.
 
-Over the trigger it works down a ladder and stops at the first rung that is
-enough. First the pruner: tool-result bodies are replaced by a record of the
-call and a ref, which reclaims most of a large session without any message
-leaving the window. The prompt is then measured again, and a turn that is back
-under the line ships with every exchange still present. Only what the pruner
-could not buy is paid for by removing messages -- and what is removed leaves a
-checkpoint behind: eight sections written by the turn's own model, or, when no
-model answers, a fold saying how much went and where to ask for it.
+Over the trigger it compacts: messages leave the middle of the conversation
+until the prompt is back under target, and what is removed leaves a checkpoint
+behind -- eight sections written by the turn's own model, or, when no model
+answers, a fold saying how much went and where to ask for it.
+
+The pruner is the exception rather than the first rung. Replacing tool-result
+bodies with a record of the call and a ref reclaims most of a large session
+without any message leaving the window, but it rewrites the middle of the
+history, so every row after the first one it touches leaves the provider's
+prefix cache. That is worth paying only when the prompt does not fit the
+window at all -- and compaction follows it in the same turn, because a prune
+that crosses back under the trigger has cost the prefix and bought nothing
+else.
 
 Three properties hold the history together across turns:
 
@@ -86,7 +91,7 @@ from raven.context_engine.history.markers import (
     HISTORY_COMPACTED_META,
     HISTORY_PINNED_KEY,
 )
-from raven.context_engine.history_trimmer import HistoryTrimmer, TrimOutcome
+from raven.context_engine.history_trimmer import STORED_MID_TURN_KEY, HistoryTrimmer, TrimOutcome
 from raven.context_engine.runtime_context import retell_notices
 from raven.contracts.context import AssemblyContext, OverflowOutcome, Segment
 from raven.providers import prompt_cache
@@ -238,6 +243,10 @@ class CompactingHistoryBuilder:
         iterations of a turn append after the history, so the latest request
         that still carries it is the one kept.
 
+        A mid-turn arrival is the one row whose bytes the call seam changes on
+        the way out (it folds the run under one header), so that row is matched
+        by its words rather than by equality -- see :func:`_folded_arrival`.
+
         ``model`` is the model the request went out under and ``tools`` the
         tool list it carried; the summary goes out with that list rather than
         the registry's. Losing a record -- to a restart or an eviction -- costs
@@ -253,7 +262,9 @@ class CompactingHistoryBuilder:
         if head[0].get("role") != "system" or head[-1].get("role") != "user":
             return
         for sent, built in zip(head[1:-1], memo.view):
-            if sent != built and comparable(sent) != built:
+            if sent == built or comparable(sent) == built:
+                continue
+            if not _folded_arrival(sent, built):
                 return
         memo.record = RequestRecord(
             messages=tuple(head),
@@ -327,14 +338,31 @@ class CompactingHistoryBuilder:
             plan = dataclass_replace(plan, action="pass")
         ranges = self.planner.split(ledger, plan, generation=generation)
 
-        pruned = self._prune(revision, session, ranges, plan, pinned | retired, [e.tokens for e in ledger.entries])
+        # Pruning rewrites bodies in the middle of the history, so every row
+        # after the first one it rewrites leaves the provider's prefix cache.
+        # That is worth paying only when the prompt does not fit the window at
+        # all: a turn over the trigger but inside the window goes straight to
+        # compaction, which removes messages and leaves the prefix the summary
+        # replays intact.
+        over_window = plan.prompt_tokens + headroom_tokens > plan.window
+        pruned = (
+            self._prune(revision, session, ranges, plan, pinned | retired, [e.tokens for e in ledger.entries])
+            if over_window
+            else PruneOutcome(messages=session, reclaimed_tokens=0, pruned_count=0, refs=())
+        )
         if pruned.changed:
             session = pruned.messages
             rewritten = rewritten | pruned.ordinals
             ledger = MessageLedger(session, self._prices(memo, session, rewritten))
             plan = self._evaluate(ledger, retired, fixed + standing, headroom_tokens, window)
+            if over_window:
+                # The prune was forced by a prompt the window cannot hold, so
+                # compaction follows it in the same turn: a prune that happens
+                # to cross back under the trigger has not made the turn any
+                # cheaper, it has only invalidated the prefix.
+                plan = dataclass_replace(plan, action="compact")
             ranges = self.planner.split(ledger, plan, generation=generation)
-            self._report_prune(ctx.session_key, pruned, plan)
+            self._report_prune(ctx.session_key, pruned)
 
         selection = self._select(ledger, ranges, plan, fixed_tokens=fixed + standing, retired=retired)
         removed = frozenset(selection.dropped) - retired
@@ -638,9 +666,10 @@ class CompactingHistoryBuilder:
     ) -> PruneOutcome:
         """Shorten what can be shortened, before anything is removed.
 
-        Only under pressure. A turn below the trigger is handed over exactly as
-        it was the turn before -- rewriting a message that did not need
-        rewriting would invalidate the cached prefix for nothing.
+        Only when the prompt does not fit the window (see ``build``). A turn
+        that fits is handed over exactly as it was the turn before -- rewriting
+        a message that did not need rewriting would invalidate the cached
+        prefix for nothing.
 
         The tail is held back, so the exchanges the model is currently working
         through keep their bodies; pinned bodies are held back for the stronger
@@ -661,16 +690,14 @@ class CompactingHistoryBuilder:
             prices=prices,
         )
 
-    def _report_prune(self, session_key: str, pruned: PruneOutcome, plan: CompactionPlan) -> None:
-        """Say what pruning bought, and whether it was enough on its own."""
+    def _report_prune(self, session_key: str, pruned: PruneOutcome) -> None:
+        """Say what pruning bought, and that compaction follows it."""
         logger.info(
-            "Pruned {} tool message(s) for {}, reclaiming ~{} token(s){}",
+            "Pruned {} tool message(s) for {}, reclaiming ~{} token(s); the prompt did not fit the window, "
+            "so messages go next",
             pruned.pruned_count,
             session_key,
             pruned.reclaimed_tokens,
-            "; the turn is back under the trigger with nothing removed"
-            if plan.action == "pass"
-            else "; still over the trigger, so messages go next",
         )
 
     def _select(
@@ -1149,6 +1176,29 @@ def _turn_held(history: Sequence[dict[str, Any]]) -> frozenset[int]:
         index
         for index in range(question, len(history))
         if history[index].get("role") == "user" and not history[index].get(_ATTACHED_IMAGE_KEY)
+    )
+
+
+def _folded_arrival(sent: dict[str, Any], built: dict[str, Any]) -> bool:
+    """Whether ``sent`` is the call seam's fold of the mid-turn arrival ``built``.
+
+    The seam merges each run of arrivals under one header on the way to the
+    provider, so the row a turn sends is not the row the history holds. The
+    position is the same and the arrival's words are inside it, which is all
+    the record needs: it keeps the bytes that went out, so the next summary
+    replays the prefix the provider cached rather than a re-derived one.
+    """
+    if not built.get(STORED_MID_TURN_KEY) or sent.get("role") != "user":
+        return False
+    return _arrival_words(built.get("content")) in _arrival_words(sent.get("content"))
+
+
+def _arrival_words(content: Any) -> str:
+    """The text a message carries, as a string or as a list of text blocks."""
+    if not isinstance(content, list):
+        return str(content or "")
+    return "".join(
+        str(part.get("text") or "") for part in content if isinstance(part, dict) and part.get("type") == "text"
     )
 
 

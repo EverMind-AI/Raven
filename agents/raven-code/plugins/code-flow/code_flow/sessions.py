@@ -1,15 +1,15 @@
 """The session ledger: which sessions of this process work where, right now.
 
 Parallel raven-code DAG nodes are sessions of one process on one working
-directory, so the process can count them itself. A record is opened at a
-session's first turn (pinning the base commit its workspace reports measure
-against), marked in flight at every turn start and clear at every send.
+directory. A record is opened at a session's first turn (pinning the base
+commit its workspace reports measure against), marked in flight at every turn
+start and clear at every send.
 
-A turn that fails or is cancelled fires no send, so an in-flight mark can
-be left behind; the ledger treats a mark older than ``ttl_s`` as a ghost
-and stops counting it. A turn that keeps iterating refreshes its mark at
-every iteration, so a long turn never reads as a ghost. Records themselves
-stay until the session is deleted (the observer) or unseen for ten ttls.
+A turn that fails or is cancelled fires no send, so an in-flight mark can be
+left behind; a mark older than ``ttl_s`` is treated as a ghost. A turn that
+keeps iterating refreshes its mark at every iteration, so a long turn never
+reads as a ghost. Records themselves stay until the session is deleted (the
+observer) or unseen for ten ttls.
 
 The ledger also remembers which sessions have shared a directory: whenever a
 session begins a turn where another session's record lives, both records name
@@ -102,18 +102,6 @@ class SessionLedger:
 
     def record(self, session_key: str) -> SessionRecord | None:
         return self._records.get(session_key)
-
-    def peers_in_flight(self, session_key: str) -> int:
-        """How many OTHER sessions are mid-turn in this session's directory."""
-        mine = self._records.get(session_key)
-        if mine is None:
-            return 0
-        now = self._clock()
-        return sum(
-            1
-            for key, other in self._records.items()
-            if key != session_key and other.cwd == mine.cwd and other.in_flight and now - other.seen_at <= self._ttl_s
-        )
 
     def _sweep(self, now: float) -> None:
         for key, record in list(self._records.items()):

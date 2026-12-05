@@ -705,7 +705,7 @@ class RavenLoopBackend:
                     # one it already gave up on. Raised rather than returned: the
                     # error text would otherwise be the run's answer and the
                     # record would read completed (see SubagentNoAnswerError).
-                    await activity.note_provider_usage(
+                    await activity.note_in_process_usage(
                         response.usage,
                         model=str(model or ""),
                         session_key=session_key,
@@ -748,7 +748,7 @@ class RavenLoopBackend:
                     # call's tokens were still spent -- a cut mid-thought is 11-15k
                     # reasoning tokens -- so they are billed before the reply is
                     # replaced.
-                    await activity.note_provider_usage(
+                    await activity.note_in_process_usage(
                         response.usage,
                         model=str(model or ""),
                         session_key=session_key,
@@ -783,7 +783,7 @@ class RavenLoopBackend:
                     )
                     reply_streamed = False
                     if response.finish_reason == "error" and not response.has_tool_calls:
-                        await activity.note_provider_usage(
+                        await activity.note_in_process_usage(
                             response.usage,
                             model=str(model or ""),
                             session_key=session_key,
@@ -799,7 +799,7 @@ class RavenLoopBackend:
             # A stream stopped for looping closed before its usage frame came, so
             # its counts are unknown rather than zero.
             looped = response.finish_reason == REASONING_LOOP
-            await activity.note_provider_usage(
+            await activity.note_in_process_usage(
                 response.usage,
                 model=str(model or ""),
                 session_key=session_key,
@@ -1015,7 +1015,7 @@ class RavenLoopBackend:
                 model=model,
             )
             if wrap_up.finish_reason == "error":
-                await activity.note_provider_usage(
+                await activity.note_in_process_usage(
                     wrap_up.usage,
                     model=str(model or ""),
                     session_key=session_key,
@@ -1025,7 +1025,7 @@ class RavenLoopBackend:
             final_result = (wrap_up.content or "").strip() or None
             if final_result is not None and reporting and (run := activity.current()) is not None:
                 run.reported_early = True
-            await activity.note_provider_usage(
+            await activity.note_in_process_usage(
                 wrap_up.usage,
                 model=str(model or ""),
                 session_key=session_key,

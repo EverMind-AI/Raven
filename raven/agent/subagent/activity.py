@@ -695,6 +695,32 @@ async def note_provider_usage(
     await note_ledger_usage(usage, model=model, session_key=session_key, task_id=task_id, counts_known=counts_known)
 
 
+async def note_in_process_usage(
+    usage: Any,
+    *,
+    model: str,
+    session_key: str | None,
+    task_id: str,
+    counts_known: bool = True,
+) -> None:
+    """Record one call this process's own provider seam also sees.
+
+    An in-process sub-agent calls the model through the instrumented
+    providers, so the seam books the row into the tracker of the conversation
+    that delegated it. The delegated row is for calls this process cannot see,
+    so it is written only when the seam cannot book this one -- no sink
+    installed, or a stream that closed before its usage frame arrived. A call
+    the seam declines because nothing was spent (an error reply carrying no
+    usage) is not booked here either.
+    """
+    note_usage(usage)
+    from raven.providers import usage_record
+
+    if counts_known and usage_record.will_record():
+        return
+    await note_ledger_usage(usage, model=model, session_key=session_key, task_id=task_id, counts_known=counts_known)
+
+
 async def note_ledger_usage(
     usage: Any,
     *,

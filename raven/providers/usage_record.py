@@ -130,6 +130,17 @@ def recorded_inbound() -> int:
     return box[0] if box else 0
 
 
+def will_record() -> bool:
+    """Whether a model call made now would be recorded here.
+
+    Asked by a caller that keeps a ledger of its own for calls this module
+    cannot see: an in-process sub-agent's calls go out through these same
+    providers, so a row of its own on top of the seam's would count one call
+    twice.
+    """
+    return (_bound.get() or _sink) is not None
+
+
 @contextmanager
 def recorded_by_caller() -> Iterator[None]:
     """Mark the model calls made inside this block as recorded by the caller."""
@@ -341,4 +352,4 @@ def instrument(cls: type) -> None:
         setattr(cls, name, wrap(method))
 
 
-__all__ = ["bind", "install", "instrument", "recorded_by_caller", "recorded_inbound"]
+__all__ = ["bind", "install", "instrument", "recorded_by_caller", "recorded_inbound", "will_record"]
