@@ -205,8 +205,6 @@ class WindowsOpenShellExecutor(OpenShellExecutor):
                 "mxc": {
                     "command": [str(self._shell), "sleep", "2147483647"],
                     "cwd": self._mounts.guest_workspace,
-                    # This also makes the MXC driver disallow fallback ACL changes.
-                    "denied_paths": [str(self._private_gateway_dir)],
                 }
             },
             resources={},

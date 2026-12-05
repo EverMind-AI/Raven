@@ -185,8 +185,6 @@ gateway_id = "raven-mxc"
 allow_driver_config = true
 backend = "process_container"
 wxc_exec_path = "C:/Tools/wxc-exec.exe"
-state_dir = "C:/RavenOpenShell/mxc-state"
-pc_allow_local_network = true
 ```
 
 Start and register the gateway, then select **Sandbox isolation (OpenShell)**

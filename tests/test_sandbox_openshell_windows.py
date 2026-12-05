@@ -50,10 +50,11 @@ async def test_windows_executor_starts_and_executes_on_mxc(windows_paths, monkey
         assert result.exit_code == 0
         launch = plane.create.call_args.kwargs
         assert launch["image"] == "mxc:process-container"
-        assert launch["driver_config"]["mxc"] == {
+        driver_config = launch["driver_config"]["mxc"]
+        assert set(driver_config) == {"command", "cwd"}
+        assert driver_config == {
             "command": [str(paths.busybox), "sleep", "2147483647"],
             "cwd": str(paths.workspace),
-            "denied_paths": [str(paths.config / "openshell")],
         }
         assert launch["resources"] == {}
         assert launch["policy"]["filesystem"] == {
@@ -90,8 +91,8 @@ def test_managed_executor_reopens_its_gateway_without_shell_environment(windows_
     runtime.ensure_running.assert_called_once()
     connect.assert_called_once_with(windows.MANAGED_GATEWAY, runtime.registration, timeout=30.0)
     launch = executor._launch({})
+    assert set(launch.driver_config["mxc"]) == {"command", "cwd"}
     assert launch.driver_config["mxc"]["command"][0] == str(runtime.busybox)
-    assert launch.driver_config["mxc"]["denied_paths"] == [str(runtime.gateway)]
 
 
 def test_windows_network_rules_match_native_executables(windows_paths):
