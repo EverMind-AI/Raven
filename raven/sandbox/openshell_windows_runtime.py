@@ -564,8 +564,6 @@ gateway_id = "{MANAGED_GATEWAY}"
 allow_driver_config = true
 backend = "process_container"
 wxc_exec_path = {quote(self.bin / "wxc-exec.exe")}
-state_dir = {quote(self.gateway / "mxc-state")}
-pc_allow_local_network = true
 """
 
     def _port(self) -> int:

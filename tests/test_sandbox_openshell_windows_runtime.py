@@ -205,6 +205,16 @@ def test_setup_reuses_verified_binaries_and_keeps_certificate_stores_separate(ru
     assert windows.os.environ["XDG_CONFIG_HOME"] == "external-client"
 
 
+def test_generated_gateway_config_matches_the_pinned_mxc_schema(runtime):
+    """The pinned 0.1.9 MxcComputeConfig denies unknown fields."""
+    config = tomllib.loads(runtime._render_config(17870))
+    assert set(config["openshell"]["drivers"]["mxc"]) == {
+        "allow_driver_config",
+        "backend",
+        "wxc_exec_path",
+    }
+
+
 def test_startup_recovers_when_an_unrelated_service_takes_the_port(runtime, monkeypatch):
     runtime.gateway.mkdir(parents=True)
     runtime._config.write_text(runtime._render_config(17870), encoding="utf-8")
