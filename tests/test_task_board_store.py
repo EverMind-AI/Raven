@@ -1573,6 +1573,27 @@ def test_a_normalized_local_uri_opens_a_real_board_read_only(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX aliases a leading double slash to one slash")
+def test_connect_ro_normalizes_before_opening(tmp_path, monkeypatch):
+    save_board(tmp_path, _one_group())
+    db = (tmp_path / BOARD_DB_FILENAME).resolve()
+    real_as_uri = Path.as_uri
+
+    def unc_as_uri(self):
+        if self == db:
+            return "file://" + str(db).lstrip("/")
+        return real_as_uri(self)
+
+    monkeypatch.setattr(Path, "as_uri", unc_as_uri)
+    connection = store._connect_ro(db)
+    try:
+        row = connection.execute("SELECT v FROM meta WHERE k = 'change_seq'").fetchone()
+    finally:
+        connection.close()
+
+    assert row["v"] == "1"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX aliases a leading double slash to one slash")
 def test_a_four_slash_uri_opens_a_real_board_read_only(tmp_path):
     save_board(tmp_path, _one_group())
     db = (tmp_path / BOARD_DB_FILENAME).resolve()
@@ -1605,6 +1626,6 @@ def test_a_unc_session_board_reads_and_copies(tmp_path):
         assert seq == 1
         assert board_to_dict(loaded, revisions=True) == board_to_dict(board, revisions=True)
         assert store.scan_board(session) is not None
-        assert store.load_group(session, board.groups[0].id) == board.groups[0]
+        assert store.load_group(session, board.groups[0].id) == loaded.groups[0]
         copy_board(session, tmp_path / "copy")
         assert board_to_dict(load_board(tmp_path / "copy"), revisions=True) == board_to_dict(board, revisions=True)
