@@ -606,16 +606,25 @@ def _configured_effort(config: Any) -> str | None:
     return configured if isinstance(configured, str) and configured else None
 
 
-def _default_effort(agent_loop: object, config: Any, session_key: str | None) -> str | None:
+def _default_effort(
+    agent_loop: object,
+    config: Any,
+    session_key: str | None,
+    model_levels: tuple[str, ...] | None,
+) -> str | None:
     """What a session runs at with no pick of its own: the one rule, with no pick.
 
     ``session_effort.in_force`` ranks it, the same rule the turn runs at, so
     what this reports and what the next turn sends cannot drift apart: None is
-    the provider's own default on both sides. The model does not narrow this
-    answer -- the mode's word and the configured default are sent as they
-    stand, unlike a pick.
+    the provider's own default on both sides. The model bounds this answer too,
+    the way the turn bounds it: a word below the whole ladder runs at the
+    lowest declared level, and a model declaring no level leaves it as it
+    stands.
     """
-    return session_effort.in_force(None, _mode_effort(agent_loop, session_key), _configured_effort(config))
+    value = session_effort.in_force(None, _mode_effort(agent_loop, session_key), _configured_effort(config))
+    if model_levels:
+        return session_effort.downgrade(value, model_levels)
+    return value
 
 
 def _effort_levels(model_id: str, config: Any, *, refresh: bool = False) -> tuple[str, ...] | None:
@@ -649,8 +658,9 @@ def _effort_in_force(
     """The effort this session's own calls run at: its pick, bounded by its model, over the default."""
     model_id = model_id or _session_model(agent_loop, config, session_key)
     picked = session_effort.read(manager_for(agent_loop, config), session_key) if session_key else None
-    picked = session_effort.downgrade(picked, _effort_levels(model_id, config))
-    return session_effort.in_force(picked, _mode_effort(agent_loop, session_key), _configured_effort(config))
+    levels = _effort_levels(model_id, config)
+    effective = session_effort.in_force(picked, _mode_effort(agent_loop, session_key), _configured_effort(config))
+    return session_effort.downgrade(effective, levels) if levels else effective
 
 
 def _read_knowledge(agent_loop: object, config: object, session_key: str | None) -> tuple[str, ...]:
@@ -1808,12 +1818,14 @@ async def session_set_effort(
     conversation runs at what it was left at. A set lands on the next turn.
 
     Every answer carries ``default`` -- what the session runs at without a
-    pick of its own, the mode's word or the configured default, not narrowed
-    by the model -- so a control can say what "default" means on this install.
-    ``effort`` is the pick as this model takes it: the word where the model
-    declares it, else the highest word it declares below it, the way the turn
-    runs it (``session_effort.downgrade``); null when the model declares
-    nothing at or below, and the turn runs at ``default``. ``options`` are the
+    pick of its own, the mode's word or the configured default, bounded by the
+    model the way the turn bounds it -- so a control can say what "default"
+    means on this install. ``effort`` is the pick as this model takes it: the
+    word where the model declares it, else the highest word it declares below
+    it, else its lowest declared word when the pick sits below the whole
+    ladder, the way the turn runs it (``session_effort.downgrade``); null only
+    when the model declares no level, and the turn runs at ``default``.
+    ``options`` are the
     words this model declares, so a control need not spell them itself. A
     draft names its model, since it has no session record to read one from.
 
@@ -1844,7 +1856,7 @@ async def session_set_effort(
         return {
             "session_key": session_key,
             "effort": session_effort.downgrade(stored, model_levels),
-            "default": _default_effort(loop, config, session_key or None),
+            "default": _default_effort(loop, config, session_key or None, model_levels),
             "options": list(model_levels) if model_levels is not None else list(REASONING_EFFORTS),
         }
 

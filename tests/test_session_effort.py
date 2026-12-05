@@ -89,9 +89,9 @@ def test_downgrade_runs_an_undeclared_value_at_the_highest_declared_below_it() -
     assert session_effort.downgrade("medium", ("low", "high", "max")) == "low"
 
 
-def test_downgrade_drops_a_value_the_model_declares_nothing_below() -> None:
-    assert session_effort.downgrade("minimal", ("medium", "high")) is None
-    assert session_effort.downgrade("low", ("medium", "high", "xhigh")) is None
+def test_downgrade_runs_a_value_below_the_ladder_at_the_lowest_declared() -> None:
+    assert session_effort.downgrade("minimal", ("medium", "high")) == "medium"
+    assert session_effort.downgrade("low", ("medium", "high", "xhigh")) == "medium"
 
 
 def test_downgrade_drops_everything_when_the_model_declares_none() -> None:
