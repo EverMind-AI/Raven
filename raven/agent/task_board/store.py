@@ -1,10 +1,20 @@
-"""Where a session's Task Board is kept: one JSON file in the session's directory.
+"""Where a session's Task Board is kept: one SQLite database in the session's directory.
 
-Written whole and moved into place, so a reader in another process never sees
-half a board. A file that does not parse reads as an empty board rather than taking
-the conversation down with it, and is set aside first, under a name of its own: the
-next write would otherwise replace the only copy of it. One that cannot be opened at
-all may have nothing wrong with it, and is left where it is.
+The board is rows, so a write touches only the groups it changed, and a reader in
+another process sees a consistent snapshot without blocking that write. A legacy
+``task_board.json`` is imported on the first write and kept on disk as the
+pre-migration snapshot; a reader with no database reads that JSON instead. The
+schema and that import commit in one transaction, so a reader sees either the JSON
+or the complete board, never a half-made one, and two first writers wait for each
+other instead of colliding. A JSON file that does not parse reads as an empty board
+rather than taking the conversation down with it, and is set aside first, under a
+name of its own: the next write would otherwise replace the only copy of it. One
+that cannot be opened at all may have nothing wrong with it, so it is left where it
+is and the first write is refused rather than shadowing it with an empty board.
+
+Windows refuses to remove a file another handle holds open, so removing the database
+and its sidecars goes through the files helper's retry; the database itself does not
+need the replace dance a whole-file write did.
 """
 
 from __future__ import annotations
@@ -12,30 +22,727 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
 from raven.agent.task_board import files
-from raven.agent.task_board.board import Board, board_from_dict, board_to_dict
+from raven.agent.task_board.board import (
+    Board,
+    GroupRevision,
+    Pending,
+    ProgressStep,
+    TaskGroup,
+    TaskLink,
+    board_from_dict,
+    board_to_dict,
+)
 from raven.agent.task_board.notes import NOTES_FILENAME
 
-BOARD_FILENAME = "task_board.json"
+BOARD_DB_FILENAME = "task_board.sqlite"
+LEGACY_BOARD_FILENAME = "task_board.json"
 EMBEDDINGS_FILENAME = "task_board_embeddings.sqlite"
+SCHEMA_VERSION = "1"
+
+# One statement at a time, so the schema can be created inside the transaction
+# that imports a legacy board; executescript would commit halfway through.
+_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    "CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
+    """CREATE TABLE grp (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL,
+  status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+)""",
+    """CREATE TABLE step (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+  group_id TEXT NOT NULL, turn_at TEXT NOT NULL, turn_id TEXT,
+  title TEXT NOT NULL, summary TEXT NOT NULL, ord INTEGER NOT NULL
+)""",
+    """CREATE TABLE q (
+  step_id TEXT NOT NULL, ord INTEGER NOT NULL, text TEXT NOT NULL,
+  PRIMARY KEY (step_id, ord)
+)""",
+    """CREATE TABLE link (
+  step_id TEXT NOT NULL, ord INTEGER NOT NULL, kind TEXT NOT NULL,
+  id TEXT NOT NULL, summary TEXT NOT NULL, PRIMARY KEY (step_id, ord)
+)""",
+    """CREATE TABLE rev (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT NOT NULL,
+  turn_at TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL,
+  questions TEXT NOT NULL
+)""",
+    """CREATE TABLE unassigned (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, handle TEXT NOT NULL UNIQUE,
+  summary TEXT NOT NULL, turn_at TEXT NOT NULL, turn_id TEXT
+)""",
+    "CREATE INDEX grp_status ON grp (status, updated_at DESC)",
+    "CREATE INDEX step_group ON step (group_id, ord)",
+    "CREATE INDEX link_step ON link (step_id, ord)",
+    "CREATE INDEX rev_group ON rev (group_id, turn_at)",
+)
+
+_OPEN_ATTEMPTS = 5
+_OPEN_PAUSE_S = 0.02
+
+
+@dataclass(frozen=True)
+class WriteResult:
+    change_seq: int
+    upserted: tuple[str, ...]
+    removed: tuple[str, ...]
+    unassigned_changed: bool
+
+
+@dataclass(frozen=True)
+class ScanGroup:
+    """One group's header for the page, its step count and the runs its steps placed."""
+
+    id: str
+    title: str
+    summary: str
+    status: str
+    created_at: int
+    updated_at: int
+    events: int
+    links: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class ScanBoard:
+    """A session's group headers and the DAG runs they placed, without loading the board."""
+
+    groups: tuple[ScanGroup, ...]
+    dag_runs: tuple[str, ...]
+
+
+_READER_STATUSES = ("completed", "idle")
 
 
 def load_board(session_dir: Path) -> Board:
-    path = Path(session_dir) / BOARD_FILENAME
+    return load_board_with_seq(session_dir)[0]
+
+
+def load_board_with_seq(session_dir: Path) -> tuple[Board, int]:
+    directory = Path(session_dir)
+    path = directory / BOARD_DB_FILENAME
+    if path.is_file():
+        try:
+            return _read_board(path)
+        except sqlite3.Error as exc:
+            logger.warning("Task board {} could not be read; falling back to the legacy board: {}", path, exc)
+    return _load_legacy(directory), 0
+
+
+def read_change_seq(session_dir: Path) -> int:
+    path = Path(session_dir) / BOARD_DB_FILENAME
+    if not path.is_file():
+        return 0
+    try:
+        connection = _connect_ro(path)
+        try:
+            row = connection.execute("SELECT v FROM meta WHERE k = 'change_seq'").fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        logger.warning("Task board {} could not be stamped; reading it as unchanged: {}", path, exc)
+        return 0
+    return int(row["v"]) if row is not None else 0
+
+
+def save_board(session_dir: Path, board: Board, *, previous: Board | None = None) -> WriteResult:
+    directory = Path(session_dir)
+    existed = (directory / BOARD_DB_FILENAME).is_file()
+    try:
+        connection = _open_writer(directory)
+    except sqlite3.Error as exc:
+        raise OSError(f"task board database could not be opened: {exc}") from exc
+    try:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                if previous is None or not existed:
+                    _write_all(connection, board)
+                    upserted = tuple(group.id for group in board.groups)
+                    removed = _removed_ids(board, previous)
+                    unassigned_changed = previous is None or board.unassigned != previous.unassigned
+                else:
+                    upserted, removed, unassigned_changed = _write_changed(connection, board, previous)
+                change_seq = _bump(connection)
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+        except sqlite3.Error as exc:
+            raise OSError(f"task board database could not be written: {exc}") from exc
+    finally:
+        connection.close()
+    return WriteResult(change_seq, upserted, removed, unassigned_changed)
+
+
+def ignore_question(session_dir: Path, group_id: str, step_id: str, question: str, *, now_ms: int) -> WriteResult:
+    """Set one question aside the way ``board.ignore_question`` does, as a targeted write.
+
+    ``KeyError`` for a group or step the board does not hold. A question the step no longer
+    lists is not a write: the rows stay and ``change_seq`` does not move.
+    """
+    directory = Path(session_dir)
+    try:
+        connection = _open_writer(directory)
+    except sqlite3.Error as exc:
+        raise OSError(f"task board database could not be opened: {exc}") from exc
+    try:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                group = connection.execute("SELECT status FROM grp WHERE id = ?", (group_id,)).fetchone()
+                if group is None:
+                    raise KeyError(group_id)
+                step = connection.execute(
+                    "SELECT 1 FROM step WHERE id = ? AND group_id = ?", (step_id, group_id)
+                ).fetchone()
+                if step is None:
+                    raise KeyError(step_id)
+                questions = [
+                    row["text"]
+                    for row in connection.execute("SELECT text FROM q WHERE step_id = ? ORDER BY ord", (step_id,))
+                ]
+                if question not in questions:
+                    change_seq = _change_seq(connection)
+                    connection.rollback()
+                    return WriteResult(change_seq, (), (), False)
+                kept = list(questions)
+                del kept[kept.index(question)]
+                connection.execute("DELETE FROM q WHERE step_id = ?", (step_id,))
+                connection.executemany(
+                    "INSERT INTO q (step_id, ord, text) VALUES (?, ?, ?)",
+                    [(step_id, position, text) for position, text in enumerate(kept)],
+                )
+                latest = connection.execute(
+                    "SELECT id FROM step WHERE group_id = ? ORDER BY ord DESC LIMIT 1", (group_id,)
+                ).fetchone()
+                still_asking = (
+                    latest is not None
+                    and connection.execute("SELECT 1 FROM q WHERE step_id = ? LIMIT 1", (latest["id"],)).fetchone()
+                    is not None
+                )
+                if group["status"] == "needs_you" and not still_asking:
+                    connection.execute(
+                        "UPDATE grp SET status = 'idle', updated_at = ? WHERE id = ?", (now_ms, group_id)
+                    )
+                else:
+                    connection.execute("UPDATE grp SET updated_at = ? WHERE id = ?", (now_ms, group_id))
+                change_seq = _bump(connection)
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+        except sqlite3.Error as exc:
+            raise OSError(f"task board database could not be written: {exc}") from exc
+    finally:
+        connection.close()
+    return WriteResult(change_seq, (group_id,), (), False)
+
+
+def set_group_status(session_dir: Path, group_id: str, status: str, *, now_ms: int) -> WriteResult:
+    """Set one group's status as the reader can, completed or idle; ``KeyError`` for an unknown group."""
+    if status not in _READER_STATUSES:
+        raise ValueError(f"a group can only be marked completed or reopened, not {status!r}")
+    directory = Path(session_dir)
+    try:
+        connection = _open_writer(directory)
+    except sqlite3.Error as exc:
+        raise OSError(f"task board database could not be opened: {exc}") from exc
+    try:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                group = connection.execute("SELECT 1 FROM grp WHERE id = ?", (group_id,)).fetchone()
+                if group is None:
+                    raise KeyError(group_id)
+                connection.execute("UPDATE grp SET status = ?, updated_at = ? WHERE id = ?", (status, now_ms, group_id))
+                change_seq = _bump(connection)
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+        except sqlite3.Error as exc:
+            raise OSError(f"task board database could not be written: {exc}") from exc
+    finally:
+        connection.close()
+    return WriteResult(change_seq, (group_id,), (), False)
+
+
+def load_group(session_dir: Path, group_id: str) -> TaskGroup | None:
+    """One group of the board, read in place; ``None`` for a group the board does not hold."""
+    directory = Path(session_dir)
+    path = directory / BOARD_DB_FILENAME
+    if path.is_file():
+        try:
+            return _read_group(path, group_id)
+        except sqlite3.Error as exc:
+            logger.warning("Task board {} could not be read; falling back to the legacy board: {}", path, exc)
+    return next((group for group in _load_legacy(directory).groups if group.id == group_id), None)
+
+
+def scan_board(session_dir: Path) -> ScanBoard | None:
+    """Every group's header and links, and the DAG runs they placed; ``None`` for an empty board."""
+    directory = Path(session_dir)
+    path = directory / BOARD_DB_FILENAME
+    if path.is_file():
+        try:
+            return _read_scan(path)
+        except sqlite3.Error as exc:
+            logger.warning("Task board {} could not be read; falling back to the legacy board: {}", path, exc)
+    return _board_scan(_load_legacy(directory))
+
+
+def board_stamp(session_dir: Path) -> tuple[str, int]:
+    """What the scan cache compares: the database's ``change_seq`` or the legacy JSON's mtime.
+
+    It never creates a board: ``("none", 0)`` when there is neither.
+    """
+    directory = Path(session_dir)
+    if (directory / BOARD_DB_FILENAME).is_file():
+        return "db", read_change_seq(directory)
+    try:
+        return "json", (directory / LEGACY_BOARD_FILENAME).stat().st_mtime_ns
+    except OSError:
+        return "none", 0
+
+
+def _readonly_uri(uri: str) -> str:
+    """Move a UNC authority into the path, where SQLite reads it as a Windows share."""
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        return "file:////" + uri[len("file://") :]
+    return uri
+
+
+def _connect_ro(path: Path) -> sqlite3.Connection:
+    uri = _readonly_uri(Path(path).resolve().as_uri())
+    connection = sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=5.0)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def _open_writer(session_dir: Path) -> sqlite3.Connection:
+    directory = Path(session_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    for attempt in range(_OPEN_ATTEMPTS):
+        connection = sqlite3.connect(directory / BOARD_DB_FILENAME, timeout=5.0, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        try:
+            _prepare_writer(connection, directory)
+            return connection
+        except sqlite3.OperationalError as exc:
+            connection.close()
+            # Two first openers race the WAL switch; the loser waits out the
+            # winner's transaction and starts again.
+            if ("locked" not in str(exc).lower() and "busy" not in str(exc).lower()) or attempt == _OPEN_ATTEMPTS - 1:
+                raise
+            time.sleep(_OPEN_PAUSE_S)
+        except BaseException:
+            connection.close()
+            raise
+    raise AssertionError("unreachable")
+
+
+def _prepare_writer(connection: sqlite3.Connection, directory: Path) -> None:
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA synchronous=NORMAL")
+    connection.execute("PRAGMA busy_timeout=5000")
+    if _ready(connection, directory):
+        return
+    # The schema and the legacy import commit together: a reader during them
+    # sees no database (and reads the JSON), never an empty one at seq 0, and a
+    # second opener waits here rather than failing on a table that already exists.
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        if not _has_schema(connection):
+            for statement in _SCHEMA_STATEMENTS:
+                connection.execute(statement)
+            _set_meta(connection, "schema_version", SCHEMA_VERSION)
+            _set_meta(connection, "change_seq", "0")
+        _import_legacy_once(connection, directory)
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+
+
+def _ready(connection: sqlite3.Connection, directory: Path) -> bool:
+    """Whether the database is already complete: no schema or import to add."""
+    if not _has_schema(connection):
+        return False
+    legacy = Path(directory) / LEGACY_BOARD_FILENAME
+    if not legacy.is_file():
+        return True
+    if connection.execute("SELECT 1 FROM meta WHERE k = 'imported'").fetchone() is not None:
+        return True
+    return connection.execute("SELECT 1 FROM grp LIMIT 1").fetchone() is not None
+
+
+def _has_schema(connection: sqlite3.Connection) -> bool:
+    table = connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone()
+    if table is None:
+        return False
+    return connection.execute("SELECT 1 FROM meta WHERE k = 'schema_version'").fetchone() is not None
+
+
+def _import_legacy_once(connection: sqlite3.Connection, session_dir: Path) -> None:
+    """Import the legacy board inside the caller's write transaction, or refuse.
+
+    A file that cannot be opened is left where it is and the write is refused:
+    importing an empty board over it would shadow it for every later read.
+    """
+    legacy = Path(session_dir) / LEGACY_BOARD_FILENAME
+    if not legacy.is_file():
+        return
+    if connection.execute("SELECT 1 FROM meta WHERE k = 'imported'").fetchone() is not None:
+        return
+    if connection.execute("SELECT 1 FROM grp LIMIT 1").fetchone() is not None:
+        return
+    board = _read_legacy(session_dir)
+    if board is None:
+        if legacy.is_file():
+            raise OSError(f"legacy task board {legacy} could not be read; the board is left untouched")
+        return
+    _insert_board(connection, board)
+    _set_meta(connection, "imported", "1")
+
+
+def _write_all(connection: sqlite3.Connection, board: Board) -> None:
+    for table in ("q", "link", "step", "rev", "grp", "unassigned"):
+        connection.execute(f"DELETE FROM {table}")
+    _insert_board(connection, board)
+
+
+def _insert_board(connection: sqlite3.Connection, board: Board) -> None:
+    for group in board.groups:
+        _insert_group(connection, group)
+    connection.executemany(
+        "INSERT INTO unassigned (handle, summary, turn_at, turn_id) VALUES (?, ?, ?, ?)",
+        [(pending.handle, pending.summary, pending.turn_at, pending.turn_id) for pending in board.unassigned],
+    )
+    _set_meta(connection, "board_version", str(board.version))
+
+
+def _write_changed(
+    connection: sqlite3.Connection, board: Board, previous: Board
+) -> tuple[tuple[str, ...], tuple[str, ...], bool]:
+    before = {group.id: group for group in previous.groups}
+    current = {group.id for group in board.groups}
+    dirty = [group for group in board.groups if group.id not in before or _dirty(group, before[group.id])]
+    removed = tuple(group.id for group in previous.groups if group.id not in current)
+    rowids = {row["id"]: row["rowid"] for row in connection.execute("SELECT rowid, id FROM grp")}
+    for group_id in removed:
+        _delete_group(connection, group_id)
+    for group in dirty:
+        _delete_group(connection, group.id)
+        _insert_group(connection, group, rowid=rowids.get(group.id))
+    unassigned_changed = board.unassigned != previous.unassigned
+    if unassigned_changed:
+        connection.execute("DELETE FROM unassigned")
+        connection.executemany(
+            "INSERT INTO unassigned (handle, summary, turn_at, turn_id) VALUES (?, ?, ?, ?)",
+            [(pending.handle, pending.summary, pending.turn_at, pending.turn_id) for pending in board.unassigned],
+        )
+    if board.version != previous.version:
+        _set_meta(connection, "board_version", str(board.version))
+    return tuple(group.id for group in dirty), removed, unassigned_changed
+
+
+def _removed_ids(board: Board, previous: Board | None) -> tuple[str, ...]:
+    if previous is None:
+        return ()
+    current = {group.id for group in board.groups}
+    return tuple(group.id for group in previous.groups if group.id not in current)
+
+
+def _view(group: TaskGroup) -> dict[str, Any]:
+    return board_to_dict(Board([group], []))["groups"][0]
+
+
+def _dirty(group: TaskGroup, previous: TaskGroup) -> bool:
+    return (
+        _view(group) != _view(previous)
+        or tuple(step.id for step in group.steps) != tuple(step.id for step in previous.steps)
+        or len(group.revisions) != len(previous.revisions)
+    )
+
+
+def _insert_group(connection: sqlite3.Connection, group: TaskGroup, *, rowid: int | None = None) -> None:
+    if rowid is None:
+        connection.execute(
+            "INSERT INTO grp (id, title, summary, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (group.id, group.title, group.summary, group.status, group.created_at, group.updated_at),
+        )
+    else:
+        connection.execute(
+            "INSERT INTO grp (rowid, id, title, summary, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (rowid, group.id, group.title, group.summary, group.status, group.created_at, group.updated_at),
+        )
+    for position, step in enumerate(group.steps):
+        connection.execute(
+            "INSERT INTO step (id, group_id, turn_at, turn_id, title, summary, ord) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (step.id, group.id, step.turn_at, step.turn_id, step.title, step.summary, position),
+        )
+        connection.executemany(
+            "INSERT INTO q (step_id, ord, text) VALUES (?, ?, ?)",
+            [(step.id, index, question) for index, question in enumerate(step.questions)],
+        )
+        connection.executemany(
+            "INSERT INTO link (step_id, ord, kind, id, summary) VALUES (?, ?, ?, ?, ?)",
+            [(step.id, index, task.kind, task.id, task.summary) for index, task in enumerate(step.tasks)],
+        )
+    for revision in group.revisions:
+        connection.execute(
+            "INSERT INTO rev (group_id, turn_at, before, after, questions) VALUES (?, ?, ?, ?, ?)",
+            (
+                group.id,
+                revision.turn_at,
+                json.dumps(revision.before, ensure_ascii=False),
+                json.dumps(revision.after, ensure_ascii=False),
+                json.dumps(
+                    {step_id: [list(was), list(now)] for step_id, (was, now) in revision.questions.items()},
+                    ensure_ascii=False,
+                ),
+            ),
+        )
+
+
+def _delete_group(connection: sqlite3.Connection, group_id: str) -> None:
+    connection.execute("DELETE FROM q WHERE step_id IN (SELECT id FROM step WHERE group_id = ?)", (group_id,))
+    connection.execute("DELETE FROM link WHERE step_id IN (SELECT id FROM step WHERE group_id = ?)", (group_id,))
+    connection.execute("DELETE FROM step WHERE group_id = ?", (group_id,))
+    connection.execute("DELETE FROM rev WHERE group_id = ?", (group_id,))
+    connection.execute("DELETE FROM grp WHERE id = ?", (group_id,))
+
+
+def _set_meta(connection: sqlite3.Connection, key: str, value: str) -> None:
+    connection.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (key, value))
+
+
+def _change_seq(connection: sqlite3.Connection) -> int:
+    row = connection.execute("SELECT v FROM meta WHERE k = 'change_seq'").fetchone()
+    return int(row["v"]) if row is not None else 0
+
+
+def _bump(connection: sqlite3.Connection) -> int:
+    change_seq = _change_seq(connection) + 1
+    _set_meta(connection, "change_seq", str(change_seq))
+    return change_seq
+
+
+def _read_board(path: Path) -> tuple[Board, int]:
+    connection = _connect_ro(path)
+    try:
+        # One read transaction, so every table and change_seq come from one commit;
+        # without it each SELECT gets its own snapshot and a write in between shows.
+        connection.execute("BEGIN")
+        meta = {row["k"]: row["v"] for row in connection.execute("SELECT k, v FROM meta")}
+        change_seq = int(meta.get("change_seq") or 0)
+        groups = [
+            TaskGroup(
+                row["id"],
+                row["title"],
+                row["summary"],
+                row["status"],
+                row["created_at"],
+                row["updated_at"],
+            )
+            for row in connection.execute(
+                "SELECT id, title, summary, status, created_at, updated_at FROM grp ORDER BY rowid"
+            )
+        ]
+        steps = list(
+            connection.execute("SELECT id, group_id, turn_at, turn_id, title, summary FROM step ORDER BY group_id, ord")
+        )
+        questions: dict[str, list[str]] = {}
+        for row in connection.execute("SELECT step_id, text FROM q ORDER BY step_id, ord"):
+            questions.setdefault(row["step_id"], []).append(row["text"])
+        tasks: dict[str, list[TaskLink]] = {}
+        for row in connection.execute("SELECT step_id, kind, id, summary FROM link ORDER BY step_id, ord"):
+            tasks.setdefault(row["step_id"], []).append(TaskLink(row["kind"], row["id"], row["summary"]))
+        revisions: dict[str, list[GroupRevision]] = {}
+        for row in connection.execute("SELECT group_id, turn_at, before, after, questions FROM rev ORDER BY seq"):
+            revisions.setdefault(row["group_id"], []).append(_revision(row))
+        by_id = {group.id: group for group in groups}
+        for row in steps:
+            group = by_id[row["group_id"]]
+            group.steps.append(
+                ProgressStep(
+                    row["id"],
+                    row["turn_at"],
+                    row["turn_id"],
+                    row["title"],
+                    row["summary"],
+                    tasks.get(row["id"], []),
+                    questions.get(row["id"], []),
+                )
+            )
+        for group in groups:
+            group.revisions = revisions.get(group.id, [])
+        unassigned = [
+            Pending(row["handle"], row["summary"], row["turn_at"], row["turn_id"])
+            for row in connection.execute("SELECT handle, summary, turn_at, turn_id FROM unassigned ORDER BY seq")
+        ]
+    finally:
+        connection.close()
+    return Board(groups, unassigned, version=int(meta.get("board_version") or 1)), change_seq
+
+
+def _revision(row: sqlite3.Row) -> GroupRevision:
+    return GroupRevision(
+        row["turn_at"],
+        json.loads(row["before"]),
+        json.loads(row["after"]),
+        {str(step_id): (list(change[0]), list(change[1])) for step_id, change in json.loads(row["questions"]).items()},
+    )
+
+
+def _read_group(path: Path, group_id: str) -> TaskGroup | None:
+    connection = _connect_ro(path)
+    try:
+        # One read transaction: a group, its steps and its revisions come from one commit.
+        connection.execute("BEGIN")
+        row = connection.execute(
+            "SELECT id, title, summary, status, created_at, updated_at FROM grp WHERE id = ?", (group_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        group = TaskGroup(row["id"], row["title"], row["summary"], row["status"], row["created_at"], row["updated_at"])
+        questions: dict[str, list[str]] = {}
+        for question in connection.execute(
+            "SELECT q.step_id, q.text FROM q JOIN step ON step.id = q.step_id"
+            " WHERE step.group_id = ? ORDER BY q.step_id, q.ord",
+            (group_id,),
+        ):
+            questions.setdefault(question["step_id"], []).append(question["text"])
+        tasks: dict[str, list[TaskLink]] = {}
+        for link in connection.execute(
+            "SELECT link.step_id, link.kind, link.id, link.summary FROM link JOIN step ON step.id = link.step_id"
+            " WHERE step.group_id = ? ORDER BY link.step_id, link.ord",
+            (group_id,),
+        ):
+            tasks.setdefault(link["step_id"], []).append(TaskLink(link["kind"], link["id"], link["summary"]))
+        for step in connection.execute(
+            "SELECT id, turn_at, turn_id, title, summary FROM step WHERE group_id = ? ORDER BY ord", (group_id,)
+        ):
+            group.steps.append(
+                ProgressStep(
+                    step["id"],
+                    step["turn_at"],
+                    step["turn_id"],
+                    step["title"],
+                    step["summary"],
+                    tasks.get(step["id"], []),
+                    questions.get(step["id"], []),
+                )
+            )
+        group.revisions = [
+            _revision(revision)
+            for revision in connection.execute(
+                "SELECT turn_at, before, after, questions FROM rev WHERE group_id = ? ORDER BY seq", (group_id,)
+            )
+        ]
+    finally:
+        connection.close()
+    return group
+
+
+def _read_scan(path: Path) -> ScanBoard | None:
+    connection = _connect_ro(path)
+    try:
+        # One read transaction: the headers, their counts and their links come from one commit.
+        connection.execute("BEGIN")
+        headers = list(
+            connection.execute("SELECT id, title, summary, status, created_at, updated_at FROM grp ORDER BY rowid")
+        )
+        if not headers:
+            return None
+        events = {
+            row["group_id"]: row["n"]
+            for row in connection.execute("SELECT group_id, COUNT(*) AS n FROM step GROUP BY group_id")
+        }
+        links: dict[str, list[tuple[str, str]]] = {}
+        seen: dict[str, set[tuple[str, str]]] = {}
+        for row in connection.execute(
+            "SELECT step.group_id, link.kind, link.id FROM step JOIN link ON link.step_id = step.id"
+            " ORDER BY step.group_id, step.ord, link.ord"
+        ):
+            pair = (row["kind"], row["id"])
+            if pair not in seen.setdefault(row["group_id"], set()):
+                seen[row["group_id"]].add(pair)
+                links.setdefault(row["group_id"], []).append(pair)
+        dag_runs = tuple(
+            sorted(row["id"] for row in connection.execute("SELECT DISTINCT id FROM link WHERE kind = 'dag'"))
+        )
+        groups = tuple(
+            ScanGroup(
+                row["id"],
+                row["title"],
+                row["summary"],
+                row["status"],
+                row["created_at"],
+                row["updated_at"],
+                events.get(row["id"], 0),
+                tuple(links.get(row["id"], ())),
+            )
+            for row in headers
+        )
+    finally:
+        connection.close()
+    return ScanBoard(groups, dag_runs)
+
+
+def _board_scan(board: Board) -> ScanBoard | None:
+    if not board.groups:
+        return None
+    groups = []
+    dag_runs: set[str] = set()
+    for group in board.groups:
+        links: list[tuple[str, str]] = []
+        for step in group.steps:
+            for task in step.tasks:
+                pair = (task.kind, task.id)
+                if pair not in links:
+                    links.append(pair)
+                if task.kind == "dag":
+                    dag_runs.add(task.id)
+        groups.append(
+            ScanGroup(
+                group.id,
+                group.title,
+                group.summary,
+                group.status,
+                group.created_at,
+                group.updated_at,
+                len(group.steps),
+                tuple(links),
+            )
+        )
+    return ScanBoard(tuple(groups), tuple(sorted(dag_runs)))
+
+
+def _read_legacy(session_dir: Path) -> Board | None:
+    """The legacy board, or ``None`` when its file is missing or could not be opened.
+
+    A file that does not parse is set aside and answers an empty board; one that
+    cannot be opened at all may have nothing wrong with it, and is left for the
+    caller to decide, so the two do not answer the same.
+    """
+    path = Path(session_dir) / LEGACY_BOARD_FILENAME
     try:
         data = json.loads(files.read_text(path))
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
         return board_from_dict(data)
     except FileNotFoundError:
-        return Board([], [])
+        return None
     except OSError as exc:
-        logger.warning("Task board {} could not be read; starting from an empty board: {}", path, exc)
-        return Board([], [])
+        logger.warning("Task board {} could not be read: {}", path, exc)
+        return None
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         aside = path.with_name(f"{path.name}.unreadable-{int(time.time() * 1000)}")
         try:
@@ -49,9 +756,8 @@ def load_board(session_dir: Path) -> Board:
         return Board([], [])
 
 
-def save_board(session_dir: Path, board: Board) -> None:
-    text = json.dumps(board_to_dict(board, revisions=True), ensure_ascii=False, indent=1)
-    files.write_text(Path(session_dir) / BOARD_FILENAME, text)
+def _load_legacy(session_dir: Path) -> Board:
+    return _read_legacy(session_dir) or Board([], [])
 
 
 def _clear_vectors(path: Path) -> None:
@@ -83,15 +789,40 @@ def remove_embeddings(session_dir: Path) -> None:
 
 
 def reset_board(session_dir: Path) -> None:
-    files.remove(Path(session_dir) / BOARD_FILENAME)
-    files.remove(Path(session_dir) / NOTES_FILENAME)
+    directory = Path(session_dir)
+    for name in (
+        BOARD_DB_FILENAME,
+        f"{BOARD_DB_FILENAME}-wal",
+        f"{BOARD_DB_FILENAME}-shm",
+        LEGACY_BOARD_FILENAME,
+        NOTES_FILENAME,
+    ):
+        files.remove(directory / name)
     remove_embeddings(session_dir)
 
 
 def copy_board(src: Path, dst: Path) -> None:
-    source = Path(src) / BOARD_FILENAME
-    if not source.is_file():
+    source, target = Path(src), Path(dst)
+    source_db = source / BOARD_DB_FILENAME
+    if source_db.is_file():
+        for name in (BOARD_DB_FILENAME, f"{BOARD_DB_FILENAME}-wal", f"{BOARD_DB_FILENAME}-shm"):
+            files.remove(target / name)
+        target.mkdir(parents=True, exist_ok=True)
+        try:
+            source_connection = _connect_ro(source_db)
+            try:
+                target_connection = sqlite3.connect(target / BOARD_DB_FILENAME)
+                try:
+                    source_connection.backup(target_connection)
+                finally:
+                    target_connection.close()
+            finally:
+                source_connection.close()
+        except sqlite3.Error as exc:
+            raise OSError(f"task board database could not be copied: {exc}") from exc
+    elif (legacy := source / LEGACY_BOARD_FILENAME).is_file():
+        files.write_bytes(target / LEGACY_BOARD_FILENAME, files.read_bytes(legacy))
+    else:
         return
-    files.write_bytes(Path(dst) / BOARD_FILENAME, files.read_bytes(source))
-    if (notes := Path(src) / NOTES_FILENAME).is_file():
-        files.write_bytes(Path(dst) / NOTES_FILENAME, files.read_bytes(notes))
+    if (notes := source / NOTES_FILENAME).is_file():
+        files.write_bytes(target / NOTES_FILENAME, files.read_bytes(notes))

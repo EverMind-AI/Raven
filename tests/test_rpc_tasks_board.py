@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -13,9 +14,16 @@ from raven.agent.subagent.dag_store import DagRunStore, ensure_node_claimed, ind
 from raven.agent.subagent.history import SpawnRecord, dag_root, nodes_root, session_history_root
 from raven.agent.subagent.prompt_backend import LocalFileBackend
 from raven.agent.task_board import files as board_files
-from raven.agent.task_board.board import Board, Dispatch, apply_update, set_group_status
+from raven.agent.task_board import store as board_store
+from raven.agent.task_board.board import Board, Dispatch, apply_update, board_to_dict, set_group_status
 from raven.agent.task_board.service import TaskBoardService
-from raven.agent.task_board.store import BOARD_FILENAME, load_board, save_board
+from raven.agent.task_board.store import (
+    BOARD_DB_FILENAME,
+    LEGACY_BOARD_FILENAME,
+    load_board,
+    read_change_seq,
+    save_board,
+)
 from raven.agent.task_board.tool import TaskBoardTool
 from raven.rpc.errors import InvalidParamsError
 from raven.rpc.methods.session import session_branch, session_clear, session_delete, session_undo
@@ -26,7 +34,12 @@ from raven.rpc.methods.tasks import (
     tasks_list,
     tasks_set_group_status,
 )
-from raven.rpc.models import TasksBoardResult, TasksBoardsResult, TasksIgnoreQuestionResult
+from raven.rpc.models import (
+    TasksBoardResult,
+    TasksBoardsResult,
+    TasksIgnoreQuestionResult,
+    TasksSetGroupStatusResult,
+)
 from raven.session.manager import SessionManager
 
 KEY = "web:alpha"
@@ -90,6 +103,28 @@ def _board(turn_at: str = "2026-10-29T10:02:13", title: str = "Fix bug A") -> Bo
     )
 
 
+def _asking_board() -> Board:
+    first = _board()
+    return apply_update(
+        first,
+        {
+            "steps": [
+                {
+                    "group": first.groups[0].id,
+                    "title": "Asked two things",
+                    "summary": "Asked which fix and whether to clear the session.",
+                    "status": "needs_you",
+                    "questions": ["Which fix?", "Clear the session too?"],
+                }
+            ]
+        },
+        [],
+        turn_at="2026-10-29T10:05:00",
+        turn_id=None,
+        now_ms=2,
+    )
+
+
 def _dir(workspace: Path, key: str = KEY) -> Path:
     return SessionManager(workspace).session_dir(key)
 
@@ -97,7 +132,25 @@ def _dir(workspace: Path, key: str = KEY) -> Path:
 async def test_an_unknown_session_has_an_empty_board(workspace):
     for params in ({"session_key": ""}, {"session_key": "web:nobody"}):
         answer = await tasks_board(params)
-        assert answer == {"board": {"version": 1, "groups": [], "unassigned": []}, "lineage": {}, "updating": False}
+        assert answer == {
+            "board": {"version": 1, "groups": [], "unassigned": []},
+            "change_seq": 0,
+            "lineage": {},
+            "updating": False,
+        }
+
+
+async def test_an_empty_conversation_answers_seq_zero(workspace):
+    answer = await tasks_board({"session_key": "web:none"}, agent_loop_factory=lambda: _Loop(workspace))
+    assert answer["change_seq"] == 0
+
+
+async def test_tasks_board_answers_the_change_seq(workspace):
+    save_board(_dir(workspace), _board())  # seq 1
+    answer = await tasks_board({"session_key": KEY}, agent_loop_factory=lambda: _Loop(workspace))
+    assert answer["change_seq"] == 1
+    assert answer["board"]["groups"][0]["title"] == "Fix bug A"
+    TasksBoardResult.model_validate(answer)
 
 
 async def test_the_board_says_when_an_update_is_running(workspace):
@@ -160,40 +213,141 @@ async def test_a_step_s_questions_reach_the_page(workspace):
     TasksBoardResult.model_validate(answer)
 
 
-async def test_ignore_question_writes_and_emits_the_event(workspace):
+async def test_an_ignore_answers_and_announces_the_same_delta(workspace):
     loop = _Loop(workspace)
-    first = _board()
-    gid = first.groups[0].id
-    board = apply_update(
-        first,
-        {
-            "steps": [
-                {
-                    "group": gid,
-                    "title": "Asked two things",
-                    "summary": "Asked which fix and whether to clear the session.",
-                    "status": "needs_you",
-                    "questions": ["Which fix?", "Clear the session too?"],
-                }
-            ]
-        },
-        [],
-        turn_at="2026-10-29T10:05:00",
-        turn_id=None,
-        now_ms=2,
-    )
+    board = _asking_board()
     save_board(_dir(workspace), board)
+    gid = board.groups[0].id
     sid = board.groups[0].steps[-1].id
 
+    answer = await loop.task_board.ignore_question(KEY, gid, sid, "Which fix?")
+
+    assert set(answer) == {"session_key", "change_seq", "upserted_groups", "removed_groups"}
+    assert answer["session_key"] == KEY and answer["change_seq"] == 2
+    assert [g["id"] for g in answer["upserted_groups"]] == [gid]
+    assert answer["removed_groups"] == []
+    event = loop.heard[0]["payload"]
+    assert event["change_seq"] == answer["change_seq"]
+    assert "board" not in event
+    assert event["upserted_groups"] == answer["upserted_groups"]
+    assert load_board(_dir(workspace)).groups[0].steps[-1].questions == ["Clear the session too?"]
+
+
+async def test_ignoring_a_question_the_step_no_longer_lists_announces_nothing(workspace):
+    loop = _Loop(workspace)
+    board = _asking_board()
+    save_board(_dir(workspace), board)
+    gid = board.groups[0].id
+    sid = board.groups[0].steps[-1].id
+
+    first = await loop.task_board.ignore_question(KEY, gid, sid, "Which fix?")
+    again = await loop.task_board.ignore_question(KEY, gid, sid, "Which fix?")
+
+    assert again == {
+        "session_key": KEY,
+        "change_seq": first["change_seq"],
+        "upserted_groups": [],
+        "removed_groups": [],
+    }
+    assert [e["type"] for e in loop.heard] == ["tasks.board_updated"]
+
+
+async def test_set_status_answers_a_delta(workspace):
+    loop = _Loop(workspace)
+    board = _board()
+    save_board(_dir(workspace), board)
+    gid = board.groups[0].id
+
+    answer = await loop.task_board.set_status(KEY, gid, "completed")
+
+    assert set(answer) == {"session_key", "change_seq", "upserted_groups", "removed_groups"}
+    assert answer["session_key"] == KEY and answer["change_seq"] == 2
+    assert [(g["id"], g["status"]) for g in answer["upserted_groups"]] == [(gid, "completed")]
+    assert answer["removed_groups"] == []
+    event = loop.heard[0]["payload"]
+    assert event["change_seq"] == answer["change_seq"]
+    assert "board" not in event
+    assert event["upserted_groups"] == answer["upserted_groups"]
+    assert load_board(_dir(workspace)).groups[0].status == "completed"
+
+
+async def test_reset_keeps_the_change_seq_moving(workspace):
+    loop = _Loop(workspace)
+    board = _board()
+    gid = board.groups[0].id
+    written = await loop.task_board.write(KEY, board)
+
+    await loop.task_board.reset(KEY)
+
+    assert written["change_seq"] == 1
+    event = loop.heard[-1]["payload"]
+    assert event["change_seq"] == 2
+    assert event["upserted_groups"] == []
+    assert event["removed_groups"] == [gid]
+    assert "lineage" in event
+    assert load_board(_dir(workspace)).groups == []
+    assert (_dir(workspace) / BOARD_DB_FILENAME).is_file()
+
+
+async def test_a_reader_action_does_not_load_the_whole_board(workspace, monkeypatch):
+    import raven.agent.task_board.service as service_module
+
+    loop = _Loop(workspace)
+    board = _asking_board()
+    save_board(_dir(workspace), board)
+    gid, sid = board.groups[0].id, board.groups[0].steps[-1].id
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("a reader action read the whole board")
+
+    monkeypatch.setattr(service_module, "load_board", boom)
+    await loop.task_board.ignore_question(KEY, gid, sid, "Which fix?")
+
+
+async def test_ignore_question_answers_the_delta(workspace):
+    loop = _Loop(workspace)
+    board = _asking_board()
+    save_board(_dir(workspace), board)  # seq 1
+    gid, sid = board.groups[0].id, board.groups[0].steps[-1].id
+
     answer = await tasks_ignore_question(
-        {"session_key": KEY, "group_id": gid, "step_id": sid, "question": "Which fix?"}, agent_loop_factory=lambda: loop
+        {"session_key": KEY, "group_id": gid, "step_id": sid, "question": "Which fix?"},
+        agent_loop_factory=lambda: loop,
     )
 
-    assert answer["board"]["groups"][0]["steps"][-1]["questions"] == ["Clear the session too?"]
-    assert load_board(_dir(workspace)).groups[0].steps[-1].questions == ["Clear the session too?"]
-    assert [e["type"] for e in loop.heard] == ["tasks.board_updated"]
-    assert "updating" not in answer
+    assert answer["session_key"] == KEY
+    assert answer["change_seq"] == 2
+    assert answer["removed_groups"] == []
+    (group,) = answer["upserted_groups"]
+    assert group == board_to_dict(Board([load_board(_dir(workspace)).groups[0]], []))["groups"][0]
+    assert (group["id"], group["status"]) == (gid, "needs_you")
+    assert group["steps"][-1]["id"] == sid
+    assert group["steps"][-1]["summary"] == "Asked which fix and whether to clear the session."
+    assert group["steps"][-1]["questions"] == ["Clear the session too?"]
+    assert loop.heard == [{"type": "tasks.board_updated", "payload": answer}]
     TasksIgnoreQuestionResult.model_validate(answer)
+
+
+async def test_set_group_status_answers_the_delta(workspace):
+    loop = _Loop(workspace)
+    board = _board()
+    save_board(_dir(workspace), board)  # seq 1
+    gid = board.groups[0].id
+
+    answer = await tasks_set_group_status(
+        {"session_key": KEY, "group_id": gid, "status": "completed"}, agent_loop_factory=lambda: loop
+    )
+
+    assert answer["session_key"] == KEY
+    assert answer["change_seq"] == 2
+    assert answer["removed_groups"] == []
+    (group,) = answer["upserted_groups"]
+    assert group == board_to_dict(Board([load_board(_dir(workspace)).groups[0]], []))["groups"][0]
+    assert (group["id"], group["status"]) == (gid, "completed")
+    assert group["steps"][0]["summary"] == "Read the diff; two findings so far."
+    assert group["steps"][0]["questions"] == []
+    assert loop.heard == [{"type": "tasks.board_updated", "payload": answer}]
+    TasksSetGroupStatusResult.model_validate(answer)
 
 
 async def test_ignore_question_refuses_an_unknown_step_and_a_runtime_without_a_board(workspace):
@@ -208,24 +362,6 @@ async def test_ignore_question_refuses_an_unknown_step_and_a_runtime_without_a_b
         )
     with pytest.raises(InvalidParamsError):
         await tasks_ignore_question({"session_key": KEY, "group_id": gid, "step_id": "s_x", "question": "Q?"})
-
-
-async def test_set_group_status_writes_and_emits_the_event(workspace):
-    loop = _Loop(workspace)
-    save_board(_dir(workspace), _board())
-    gid = load_board(_dir(workspace)).groups[0].id
-
-    answer = await tasks_set_group_status(
-        {"session_key": KEY, "group_id": gid, "status": "completed"}, agent_loop_factory=lambda: loop
-    )
-
-    assert answer["board"]["groups"][0]["status"] == "completed"
-    assert load_board(_dir(workspace)).groups[0].status == "completed"
-    assert [e["type"] for e in loop.heard] == ["tasks.board_updated"]
-    assert "updating" not in answer
-    for board in (answer["board"], loop.heard[0]["payload"]["board"]):
-        assert board["groups"][0]["steps"][0]["summary"] == "Read the diff; two findings so far."
-    assert load_board(_dir(workspace)).groups[0].steps[0].summary == "Read the diff; two findings so far."
 
 
 async def test_set_group_status_refuses_anything_but_completed_and_idle(workspace):
@@ -258,6 +394,26 @@ async def test_clear_empties_the_board(workspace):
     assert [e["type"] for e in loop.heard] == ["tasks.board_updated"]
 
 
+async def test_clear_keeps_the_database_and_the_seq(workspace):
+    """A clear empties the board in place: the database stays so its ``change_seq`` keeps
+    past what an open page already applied, and the pre-migration JSON goes."""
+    loop = _Loop(workspace)
+    board = _board()
+    board_dir = _dir(workspace)
+    board_dir.mkdir(parents=True, exist_ok=True)
+    legacy = board_dir / LEGACY_BOARD_FILENAME
+    legacy.write_text(json.dumps(board_to_dict(board, revisions=True), ensure_ascii=False), encoding="utf-8")
+
+    written = await loop.task_board.write(KEY, board)
+    await loop.task_board.reset(KEY)
+
+    assert written["change_seq"] == 1
+    assert (board_dir / BOARD_DB_FILENAME).is_file()
+    assert read_change_seq(board_dir) == 2
+    assert not legacy.exists()
+    assert load_board(board_dir).groups == []
+
+
 async def test_clear_where_no_board_is_kept_still_removes_the_one_on_disk(workspace):
     """A board written while the feature was on outlives turning it off; a clear must
     not leave it behind for the day it is turned on again."""
@@ -283,7 +439,7 @@ async def test_delete_where_no_board_is_kept_still_removes_the_one_on_disk(works
     )
 
     assert answer["deleted"] == KEY
-    assert not (_dir(workspace) / BOARD_FILENAME).exists()
+    assert not (_dir(workspace) / BOARD_DB_FILENAME).exists()
 
 
 async def test_delete_the_disk_refused_keeps_the_board_where_no_board_is_kept(workspace, monkeypatch):
@@ -465,7 +621,36 @@ async def test_undo_where_no_board_is_kept_writes_none_for_a_conversation_withou
 
     await session_undo({"session_id": KEY}, agent_loop_factory=lambda: loop)
 
-    assert not (_dir(workspace) / BOARD_FILENAME).exists()
+    assert not (_dir(workspace) / BOARD_DB_FILENAME).exists()
+
+
+async def test_undo_without_a_loop_writes_only_the_undone_group(workspace, monkeypatch):
+    """The fallback's write removes only the undone turn's group: a rename another
+    writer made between this process's read and its write keeps its value."""
+    loop = _two_turns(workspace)
+    kept, undone = _board(turn_at="T1", title="Kept"), _board(turn_at="T2", title="Undone")
+    board = Board(kept.groups + undone.groups, [])
+    save_board(_dir(workspace), board)
+    kept_id = kept.groups[0].id
+
+    import raven.rpc.methods.session as session_module
+
+    real_load_board = session_module.load_board
+
+    def load_while_another_writer_renames(directory):
+        loaded = real_load_board(directory)
+        with sqlite3.connect(Path(directory) / BOARD_DB_FILENAME) as connection:
+            connection.execute("UPDATE grp SET title = 'canary' WHERE id = ?", (kept_id,))
+        return loaded
+
+    monkeypatch.setattr(session_module, "load_board", load_while_another_writer_renames)
+
+    answer = await session_undo({"session_id": KEY}, agent_loop_factory=None)
+
+    assert answer["removed"] == 2
+    groups = load_board(_dir(workspace)).groups
+    assert [g.id for g in groups] == [kept_id]
+    assert groups[0].title == "canary"
 
 
 @pytest.fixture
@@ -482,6 +667,7 @@ def _refuse_board_writes(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for name in ("write_text", "write_bytes", "remove"):
         monkeypatch.setattr(board_files, name, refuse)
+    monkeypatch.setattr(board_store, "_open_writer", refuse)
 
 
 @pytest.mark.parametrize("host", [True, False], ids=["host", "no-host"])

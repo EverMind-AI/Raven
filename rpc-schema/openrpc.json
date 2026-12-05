@@ -11164,7 +11164,7 @@
     {
       "name": "tasks.board",
       "summary": "One session's Task Board: its matters, each turn's advance on them, and the Tasks each advance started.",
-      "description": "Read off disk, so a reloaded page draws it with no agent loop up. lineage maps each run that continued a placed run to that run, so a client can show it under the same step. An empty or unknown key answers with an empty board, not an error.",
+      "description": "Read off disk, so a reloaded page draws it with no agent loop up. change_seq is the board state this answer describes; a delta with a later change_seq applies on top. lineage maps each run that continued a placed run to that run, so a client can show it under the same step. An empty or unknown key answers with an empty board and change_seq 0, not an error.",
       "params": [
         {
           "name": "session_key",
@@ -11182,11 +11182,16 @@
           "additionalProperties": false,
           "required": [
             "board",
+            "change_seq",
             "lineage"
           ],
           "properties": {
             "board": {
               "$ref": "#/components/schemas/TaskBoard"
+            },
+            "change_seq": {
+              "type": "integer",
+              "description": "The board state this answer describes; 0 when no board has been written."
             },
             "lineage": {
               "type": "object",
@@ -11250,7 +11255,7 @@
     {
       "name": "tasks.set_group_status",
       "summary": "The reader's two actions on a Task Group: mark it completed, or reopen it.",
-      "description": "Takes the same per-session lock as the post-turn update and announces the write as tasks.board_updated. invalid_params for an unknown group, for a status other than completed or idle, and on a runtime that keeps no board.",
+      "description": "Takes the same per-session lock as the post-turn update and announces the write as a tasks.board_updated delta; the answer is that same delta. invalid_params for an unknown group, for a status other than completed or idle, and on a runtime that keeps no board.",
       "params": [
         {
           "name": "session_key",
@@ -11284,19 +11289,46 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "board",
-            "lineage"
+            "session_key",
+            "change_seq",
+            "upserted_groups",
+            "removed_groups"
           ],
           "properties": {
-            "board": {
-              "$ref": "#/components/schemas/TaskBoard"
+            "session_key": {
+              "type": "string"
+            },
+            "change_seq": {
+              "type": "integer",
+              "description": "The board state this delta leaves."
+            },
+            "upserted_groups": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/TaskGroup"
+              },
+              "description": "The groups the write touched, whole."
+            },
+            "removed_groups": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The ids the write removed from the board."
+            },
+            "unassigned": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/PendingDispatch"
+              },
+              "description": "The pending dispatches; present only when the write changed them."
             },
             "lineage": {
               "type": "object",
               "additionalProperties": {
                 "type": "string"
               },
-              "description": "Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from."
+              "description": "Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it."
             }
           }
         }
@@ -11306,7 +11338,7 @@
     {
       "name": "tasks.ignore_question",
       "summary": "The reader sets one of a Progress Step's questions aside.",
-      "description": "The question leaves its step, so it leaves the card and the answer draft; a group that waits on the user goes idle once its latest step asks nothing more. Takes the same per-session lock as the post-turn update and announces the write as tasks.board_updated. invalid_params for an unknown group or step, and on a runtime that keeps no board; a question the step no longer lists changes nothing.",
+      "description": "The question leaves its step, so it leaves the card and the answer draft; a group that waits on the user goes idle once its latest step asks nothing more. Takes the same per-session lock as the post-turn update and announces the write as a tasks.board_updated delta; the answer is that same delta. invalid_params for an unknown group or step, and on a runtime that keeps no board; a question the step no longer lists changes nothing.",
       "params": [
         {
           "name": "session_key",
@@ -11343,19 +11375,46 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "board",
-            "lineage"
+            "session_key",
+            "change_seq",
+            "upserted_groups",
+            "removed_groups"
           ],
           "properties": {
-            "board": {
-              "$ref": "#/components/schemas/TaskBoard"
+            "session_key": {
+              "type": "string"
+            },
+            "change_seq": {
+              "type": "integer",
+              "description": "The board state this delta leaves."
+            },
+            "upserted_groups": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/TaskGroup"
+              },
+              "description": "The groups the write touched, whole."
+            },
+            "removed_groups": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The ids the write removed from the board."
+            },
+            "unassigned": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/PendingDispatch"
+              },
+              "description": "The pending dispatches; present only when the write changed them."
             },
             "lineage": {
               "type": "object",
               "additionalProperties": {
                 "type": "string"
               },
-              "description": "Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from."
+              "description": "Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it."
             }
           }
         }
@@ -20167,31 +20226,55 @@
         }
       },
       "TasksBoardUpdatedPayload": {
+        "description": "One write's delta: the groups it changed, at the board state its change_seq names.",
         "type": "object",
         "additionalProperties": false,
         "required": [
           "session_key",
-          "board",
-          "lineage"
+          "change_seq",
+          "upserted_groups",
+          "removed_groups"
         ],
         "properties": {
           "session_key": {
             "type": "string"
           },
-          "board": {
-            "$ref": "#/components/schemas/TaskBoard"
+          "change_seq": {
+            "type": "integer",
+            "description": "The board state this delta leaves."
+          },
+          "upserted_groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskGroup"
+            },
+            "description": "The groups the write touched, whole."
+          },
+          "removed_groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids the write removed from the board."
+          },
+          "unassigned": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingDispatch"
+            },
+            "description": "The pending dispatches; present only when the write changed them."
           },
           "lineage": {
             "type": "object",
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from."
+            "description": "Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it."
           }
         }
       },
       "TasksBoardUpdatedEvent": {
-        "description": "A session's Task Board after a write -- the post-turn update or the reader's own action. Not replayed: a client that reconnects reads tasks.board.",
+        "description": "One write's delta -- the post-turn update or the reader's own action. Not replayed: a client that reconnects reads the whole board through tasks.board.",
         "type": "object",
         "additionalProperties": false,
         "required": [

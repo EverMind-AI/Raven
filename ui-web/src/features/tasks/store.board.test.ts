@@ -8,7 +8,7 @@ import { setCurrent } from '../../lib/session'
 import { resetSources, setSources } from '../../state/sources'
 import * as store from './store'
 
-import type { TaskBoard, TaskGroup, TaskRow, TasksBoardResult, TasksSource } from './types'
+import type { TaskBoard, TaskGroup, TaskRow, TasksBoardResult, TasksBoardUpdatedPayload, TasksSource } from './types'
 
 const group = (id: string, created: number, status: TaskGroup['status'] = 'idle', tasks: TaskGroup['steps'][number]['tasks'] = [], updated = created): TaskGroup => ({
   id, title: `Matter ${id}`, summary: `where ${id} stands`, status, created_at: created, updated_at: updated,
@@ -16,6 +16,21 @@ const group = (id: string, created: number, status: TaskGroup['status'] = 'idle'
 })
 
 const board = (groups: TaskGroup[]): TaskBoard => ({ version: 1, groups, unassigned: [] })
+
+const answer = (groups: TaskGroup[], seq: number, lineage: Record<string, string> = {}): TasksBoardResult =>
+  ({ board: board(groups), change_seq: seq, lineage })
+
+const delta = (
+  seq: number,
+  upserted: TaskGroup[],
+  removed: string[] = [],
+  extra: Partial<TasksBoardUpdatedPayload> = {},
+): TasksBoardUpdatedPayload =>
+  ({ session_key: 's1', change_seq: seq, upserted_groups: upserted, removed_groups: removed, ...extra })
+
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 4; i += 1) await new Promise((r) => setTimeout(r, 0))
+}
 
 const row = (kind: TaskRow['kind'], id: string): TaskRow => ({
   id, kind, task_summary: id, status: 'running', started_at: null, ended_at: null, agent: null, handle: null,
@@ -32,14 +47,25 @@ const source: TasksSource = {
   stop: async () => true,
   node: async () => ({ dispatch: null, steps: [], answer: null, outputTruncated: false, messages: [] }),
   roster: async () => [],
-  board: async (key) => { asked.push(key); return answers[key] ?? { board: board([]), lineage: {} } },
+  board: async (key) => { asked.push(key); return answers[key] ?? answer([], 0) },
+}
+
+/* A board read the test releases by hand, so a delta or a second read can land
+   while it is out. */
+function held(): { release: (b: TasksBoardResult) => void } {
+  const gate = { release: (_b: TasksBoardResult): void => {} }
+  source.board = (key) => {
+    asked.push(key)
+    return new Promise((resolve) => { gate.release = (b) => resolve(b) })
+  }
+  return gate
 }
 
 beforeEach(() => {
   answers = {}
   asked = []
   store._resetForTests()
-  source.board = async (key) => { asked.push(key); return answers[key] ?? { board: board([]), lineage: {} } }
+  source.board = async (key) => { asked.push(key); return answers[key] ?? answer([], 0) }
   setSources({ tasks: source })
   setCurrent('s1')
 })
@@ -51,7 +77,7 @@ afterEach(() => {
 
 describe('refreshBoard', () => {
   it('reads the board of the conversation on screen', async () => {
-    answers.s1 = { board: board([group('g_1', 1)]), lineage: { RUN_B: 'RUN_A' } }
+    answers.s1 = answer([group('g_1', 1)], 1, { RUN_B: 'RUN_A' })
     await store.refreshBoard()
     expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1'])
     expect(store.get().lineage).toEqual({ RUN_B: 'RUN_A' })
@@ -59,22 +85,130 @@ describe('refreshBoard', () => {
   })
 
   it('drops a board answer that lands after the reader switched conversation', async () => {
-    let release: (v: TasksBoardResult) => void = () => {}
-    source.board = () => new Promise((resolve) => { release = resolve })
+    const gate = held()
     const pending = store.refreshBoard()
     setCurrent('s2')
-    release({ board: board([group('g_old', 1)]), lineage: {} })
+    gate.release(answer([group('g_old', 1)], 1))
     await pending
     expect(store.get().board).toBeNull()
+  })
+
+  it('starts the conversation arrived at at its own change_seq', async () => {
+    answers.s1 = answer([group('g_1', 1)], 7)
+    await store.refreshBoard()
+    store.reset()
+    setCurrent('s2')
+    answers.s2 = answer([group('g_2', 1)], 1)
+    await store.refreshBoard()
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_2'])
   })
 })
 
 describe('onBoardUpdated', () => {
-  it('replaces the board for the open conversation only', () => {
-    store.onBoardUpdated({ session_key: 's2', board: board([group('g_other', 1)]), lineage: {} })
+  it('applies the delta of the open conversation only', async () => {
+    answers.s1 = answer([group('g_base', 1)], 1)
+    await store.refreshBoard()
+    store.onBoardUpdated(delta(2, [group('g_other', 2)], [], { session_key: 's2' }))
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_base'])
+    store.onBoardUpdated(delta(2, [group('g_mine', 2)]))
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_base', 'g_mine'])
+  })
+})
+
+describe('applying deltas', () => {
+  it('applies a contiguous delta and ignores the duplicate answer', async () => {
+    answers.s1 = answer([group('g_1', 1)], 1)
+    await store.refreshBoard()
+    store.onBoardUpdated(delta(2, [{ ...group('g_1', 1), title: 'Renamed' }]))
+    expect(store.get().board?.groups[0]?.title).toBe('Renamed')
+    store.applyDelta(delta(2, [group('g_duplicate', 2)]))
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1'])
+  })
+
+  it('does not apply a delta that skips a seq', async () => {
+    answers.s1 = answer([group('g_1', 1)], 1)
+    await store.refreshBoard()
+    asked = []
+    store.onBoardUpdated(delta(3, [group('g_skip', 2)]))
+    await settle()
+    expect(asked).toEqual(['s1'])
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1'])
+  })
+
+  it('drops a whole read older than a seen delta', async () => {
+    answers.s1 = answer([group('g_1', 1)], 1)
+    await store.refreshBoard()
+    const gate = held()
+    const readAgain = store.refreshBoard()
+    store.onBoardUpdated(delta(2, [group('g_new', 2)]))
+    gate.release(answer([group('g_old', 1)], 1))
+    await expect(readAgain).resolves.toBe(false)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1', 'g_new'])
+  })
+
+  it('drops removed groups and replaces unassigned and lineage only when carried', async () => {
+    const pending = { handle: 'h1', summary: 'Review', turn_at: '2026-12-03T10:00:00', turn_id: null }
+    answers.s1 = answer([group('g_1', 1), group('g_2', 2)], 1)
+    await store.refreshBoard()
+    store.onBoardUpdated({ ...delta(2, [], ['g_2']), unassigned: [pending], lineage: { RUN_B: 'RUN_A' } })
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1'])
+    expect(store.get().board?.unassigned).toEqual([pending])
+    expect(store.get().lineage).toEqual({ RUN_B: 'RUN_A' })
+    store.onBoardUpdated(delta(3, [group('g_3', 3)]))
+    expect(store.get().board?.unassigned).toEqual([pending])
+    expect(store.get().lineage).toEqual({ RUN_B: 'RUN_A' })
+  })
+
+  it('starts the counters over when the test seam resets the store', async () => {
+    answers.s1 = answer([group('g_1', 1)], 4)
+    await store.refreshBoard()
+    store._resetForTests()
+    answers.s1 = answer([], 0)
+    await store.refreshBoard()
+    store.onBoardUpdated(delta(1, [group('g_new', 2)]))
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new'])
+  })
+
+  it('a delta before the first whole read asks for the board instead of applying', () => {
+    held()
+    store.onBoardUpdated(delta(1, [group('g_1', 1)]))
+    expect(asked).toEqual(['s1'])
     expect(store.get().board).toBeNull()
-    store.onBoardUpdated({ session_key: 's1', board: board([group('g_mine', 1)]), lineage: {} })
-    expect(store.get().board?.groups[0]?.id).toBe('g_mine')
+  })
+})
+
+/* A click draws itself before its write answers. The patch is the same rule
+   the server applies, so the delta that follows changes nothing visible -- but
+   it must not touch the counters that decide whether that delta applies. */
+describe('an action drawn before its write answers', () => {
+  it('sets aside one question, idling a needs_you group only once its latest step asks nothing', async () => {
+    const g = group('a', 1, 'needs_you')
+    g.steps[0] = { ...g.steps[0]!, questions: ['Which fix?', 'Which fix?', 'Clear it too?'] }
+    answers.s1 = answer([g], 1)
+    await store.refreshBoard()
+
+    store.applyIgnoreLocally('a', 's_a', 'Which fix?', 99)
+    const once = store.get().board!.groups[0]!
+    expect(once.steps[0]!.questions).toEqual(['Which fix?', 'Clear it too?'])
+    expect(once.status).toBe('needs_you')
+    expect(once.updated_at).toBe(99)
+
+    store.applyIgnoreLocally('a', 's_a', 'Which fix?', 100)
+    store.applyIgnoreLocally('a', 's_a', 'Clear it too?', 101)
+    expect(store.get().board!.groups[0]!.status).toBe('idle')
+  })
+
+  it('leaves the change_seq counters where they were, so the write s delta still applies', async () => {
+    answers.s1 = answer([group('g_1', 1)], 1)
+    await store.refreshBoard()
+    asked = []
+
+    store.applyStatusLocally('g_1', 'completed', 99)
+    store.onBoardUpdated(delta(2, [group('g_new', 2)]))
+
+    expect(asked).toEqual([])
+    expect(store.get().board?.groups.map((x) => [x.id, x.status]))
+      .toEqual([['g_1', 'completed'], ['g_new', 'idle']])
   })
 })
 
@@ -89,28 +223,26 @@ describe('the board updating flag', () => {
   })
 
   it('adopts the flag from a board read asked after the last event', async () => {
-    answers.s1 = { board: board([]), lineage: {}, updating: true }
+    answers.s1 = { ...answer([], 1), updating: true }
     await store.refreshBoard()
     expect(store.boardUpdating()).toBe(true)
   })
 
   it('does not let a read asked before the start event clear the flag', async () => {
-    let release: (v: TasksBoardResult) => void = () => {}
-    source.board = () => new Promise<TasksBoardResult>((resolve) => { release = resolve })
+    const gate = held()
     const read = store.refreshBoard()
     store.onBoardUpdating({ session_key: 's1', updating: true })
-    release({ board: board([]), lineage: {}, updating: false })
+    gate.release({ ...answer([], 1), updating: false })
     await read
     expect(store.boardUpdating()).toBe(true)
   })
 
   it('does not let a read asked before the end event raise the flag again', async () => {
     store.onBoardUpdating({ session_key: 's1', updating: true })
-    let release: (v: TasksBoardResult) => void = () => {}
-    source.board = () => new Promise<TasksBoardResult>((resolve) => { release = resolve })
+    const gate = held()
     const read = store.refreshBoard()
     store.onBoardUpdating({ session_key: 's1', updating: false })
-    release({ board: board([]), lineage: {}, updating: true })
+    gate.release({ ...answer([], 1), updating: true })
     await read
     expect(store.boardUpdating()).toBe(false)
   })
@@ -122,35 +254,17 @@ describe('the board updating flag', () => {
   })
 })
 
-/* A read answers with the board as it stood when it was asked. One applied since
-   -- the event every write sends, or a read asked for later -- is newer, and stands. */
+/* A read answers with the board as it stood when it was asked. A delta, or a read
+   that has seen a newer change_seq, describes a later state, and stands. */
 describe('reads in flight', () => {
-  function held(): { release: (b: TaskBoard) => void } {
-    const gate = { release: (_b: TaskBoard): void => {} }
-    source.board = (key) => {
-      asked.push(key)
-      return new Promise((resolve) => { gate.release = (b) => resolve({ board: b, lineage: {} }) })
-    }
-    return gate
-  }
-
-  it('keeps the board an event applied while an older read was out', async () => {
-    const gate = held()
-    const pending = store.refreshBoard()
-    store.onBoardUpdated({ session_key: 's1', board: board([group('g_new', 2)]), lineage: {} })
-    gate.release(board([group('g_old', 1)]))
-    await pending
-    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new'])
-  })
-
-  it('keeps the read asked for last, whichever lands last', async () => {
+  it('keeps the newer read whichever lands last', async () => {
     const first = held()
     const older = store.refreshBoard()
     const second = held()
     const newer = store.refreshBoard()
-    second.release(board([group('g_new', 2)]))
+    second.release(answer([group('g_new', 2)], 2))
     await newer
-    first.release(board([group('g_old', 1)]))
+    first.release(answer([group('g_old', 1)], 1))
     await older
     expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new'])
   })
@@ -161,10 +275,61 @@ describe('reads in flight', () => {
     const gate = held()
     const pending = store.refreshBoard()
     store.reset()
-    gate.release(board([group('g_old', 1)]))
-    await pending
+    gate.release(answer([group('g_old', 1)], 1))
+    await expect(pending).resolves.toBe(false)
     expect(store.get().board).toBeNull()
     expect(store.get().boardLoaded).toBe(false)
+  })
+})
+
+/* The switch resets the store before it moves the pointer; until the pointer
+   moves, the panel's own reads, deltas and updating events are still addressed
+   to the conversation being left. */
+describe('a switch in flight', () => {
+  it('drops a read the panel asks for the leaving conversation after the reset', async () => {
+    store.reset()
+    answers.s1 = answer([group('g_old', 1)], 7)
+    await expect(store.refreshBoard()).resolves.toBe(false)
+    expect(store.get().board).toBeNull()
+    expect(store.get().boardLoaded).toBe(false)
+  })
+
+  it('ignores a delta and an updating event for the leaving conversation', async () => {
+    store.reset()
+    store.onBoardUpdated(delta(5, [group('g_old', 1)]))
+    store.onBoardUpdating({ session_key: 's1', updating: true })
+    expect(store.get().board).toBeNull()
+    expect(store.boardUpdating()).toBe(false)
+    setCurrent('s2')
+    answers.s2 = answer([group('g_new', 1)], 1)
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new'])
+  })
+
+  it('reads the conversation arrived at once the pointer moves', async () => {
+    store.reset()
+    setCurrent('s2')
+    answers.s2 = answer([group('g_2', 1)], 1)
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_2'])
+  })
+
+  it('reads the same conversation again after a same-session reopen', async () => {
+    store.reset('s1')
+    answers.s1 = answer([group('g_1', 1)], 1)
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1'])
+  })
+
+  it('still refuses the leaving conversation when the switch names another one', async () => {
+    store.reset('s2')
+    answers.s1 = answer([group('g_old', 1)], 7)
+    await expect(store.refreshBoard()).resolves.toBe(false)
+    expect(store.get().board).toBeNull()
+    setCurrent('s2')
+    answers.s2 = answer([group('g_new', 1)], 1)
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new'])
   })
 })
 
@@ -172,12 +337,12 @@ describe('a read that fails', () => {
   const down = async (): Promise<TasksBoardResult> => { throw new Error('gateway down') }
 
   it('settles, and the board is read again on the next change to the Tasks', async () => {
-    store.reset()
+    store._resetForTests()
     source.board = down
     await expect(store.refreshBoard()).resolves.toBe(false)
     expect(store.get().boardLoaded).toBe(false)
 
-    answers.s1 = { board: board([group('g_1', 1)]), lineage: {} }
+    answers.s1 = answer([group('g_1', 1)], 1)
     source.board = async (key) => { asked.push(key); return answers[key]! }
     store.set({ ...store.get(), rows: [row('spawn', 'n1')] })
     await store.noticeUnplaced()
@@ -186,8 +351,8 @@ describe('a read that fails', () => {
   })
 
   it('does not count a row as rechecked when the read for it failed', async () => {
-    store.reset()
-    answers.s1 = { board: board([]), lineage: {} }
+    store._resetForTests()
+    answers.s1 = answer([], 1)
     await store.refreshBoard()
     store.set({ ...store.get(), rows: [row('dag', 'RUN_LATE')] })
     source.board = down
@@ -214,13 +379,13 @@ describe('ordering', () => {
 })
 
 describe('groups that need the reader', () => {
-  it('counts the groups of the board on screen that wait on the reader', () => {
+  it('counts the groups of the board on screen that wait on the reader', async () => {
     expect(store.needingYou()).toBe(0)
-    store.onBoardUpdated({
-      session_key: 's1',
-      board: board([group('a', 1, 'needs_you'), group('b', 2, 'idle'), group('c', 3, 'needs_you'), group('d', 4, 'completed')]),
-      lineage: {},
-    })
+    answers.s1 = answer(
+      [group('a', 1, 'needs_you'), group('b', 2, 'idle'), group('c', 3, 'needs_you'), group('d', 4, 'completed')],
+      1,
+    )
+    await store.refreshBoard()
     expect(store.needingYou()).toBe(2)
   })
 })
@@ -252,7 +417,7 @@ describe('placement', () => {
 
 describe('a new run nothing places', () => {
   it('re-reads the board once when the tasks list gains a dag row nothing places', async () => {
-    answers.s1 = { board: placed(), lineage: {} }
+    answers.s1 = { board: placed(), change_seq: 1, lineage: {} }
     await store.refreshBoard()
     asked = []
     store.set({ ...store.get(), rows: [row('dag', 'RUN_A'), row('dag', 'RUN_NEW')] })

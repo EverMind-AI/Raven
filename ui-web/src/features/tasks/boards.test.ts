@@ -4,12 +4,14 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setCurrent } from '../../lib/session'
 import * as page from '../../state/page'
 import { PAGES } from '../../state/pages'
 import { resetSources, setSources } from '../../state/sources'
 import * as boards from './boards'
+import * as tasks from './store'
 
-import type { TaskBoard, TaskBoardCard, TaskRow, TasksBoardsResult, TasksSource } from './types'
+import type { TaskBoard, TaskBoardCard, TaskRow, TasksBoardsResult, TasksIgnoreQuestionResult, TasksSource } from './types'
 
 const card = (groupId: string, over: Partial<TaskBoardCard> = {}): TaskBoardCard => ({
   session_key: 'web:a', session_title: 'Chat a', group_id: groupId, title: `Task ${groupId}`, summary: 'where it stands',
@@ -21,6 +23,9 @@ const answer = (cards: TaskBoardCard[]): TasksBoardsResult => ({ cards, complete
 let replies: Array<TasksBoardsResult | Error> = []
 let calls: boolean[] = []
 let boardCalls: string[] = []
+/* The fake server's change_seq: every whole read answers the current value,
+   every write's delta takes the next. */
+let seq = 0
 
 const asked = (questions: string[]): TaskBoard => ({
   version: 1,
@@ -32,6 +37,12 @@ const asked = (questions: string[]): TaskBoard => ({
 })
 let board: TaskBoard = asked(['Which fix?'])
 const ROWS = [{ id: 'n1', kind: 'spawn', status: 'running' }] as unknown as TaskRow[]
+
+/* One write's delta, as the server sends it: the group it changed, whole, and
+   the next change_seq. */
+const delta = (key: string, gid: string): TasksIgnoreQuestionResult => ({
+  session_key: key, change_seq: ++seq, upserted_groups: [board.groups.find((g) => g.id === gid)!], removed_groups: [],
+})
 
 const source = (): TasksSource => ({
   one: async () => null,
@@ -46,12 +57,21 @@ const source = (): TasksSource => ({
   },
   board: async (key) => {
     boardCalls.push(key)
-    return { board, lineage: {} }
+    return { board, change_seq: seq, lineage: {} }
   },
   list: async (key) => (key === 'web:a' ? ROWS : []),
-  ignoreQuestion: async () => {
-    board = asked([])
-    return { board, lineage: {} }
+  ignoreQuestion: async (key, gid, sid, question) => {
+    board = {
+      ...board,
+      groups: board.groups.map((g) => (g.id === gid
+        ? { ...g, steps: g.steps.map((s) => (s.id === sid ? { ...s, questions: s.questions.filter((q) => q !== question) } : s)) }
+        : g)),
+    }
+    return delta(key, gid)
+  },
+  setGroupStatus: async (key, gid, status) => {
+    board = { ...board, groups: board.groups.map((g) => (g.id === gid ? { ...g, status } : g)) }
+    return delta(key, gid)
   },
 })
 
@@ -66,13 +86,17 @@ beforeEach(() => {
   calls = []
   boardCalls = []
   board = asked(['Which fix?'])
+  seq = 0
   vi.useFakeTimers()
   setSources({ tasks: source() })
   boards._resetForTests()
+  tasks._resetForTests()
 })
 
 afterEach(() => {
   boards._resetForTests()
+  tasks._resetForTests()
+  setCurrent(null)
   setVisibility('visible')
   resetSources()
   vi.useRealTimers()
@@ -214,7 +238,7 @@ describe('the task board page store', () => {
     expect(boardCalls).toHaveLength(2)
   })
 
-  it('a write lands in its card s thread and refreshes the cards', async () => {
+  it('a write lands in its card s thread, read again whole, and refreshes the cards', async () => {
     await boards.refresh()
     boards.toggleCard(card('g1'))
     await vi.advanceTimersByTimeAsync(0)
@@ -223,7 +247,44 @@ describe('the task board page store', () => {
 
     expect(boards.get().threads['web:a']!.board.groups[0]!.steps[0]!.questions).toEqual([])
     expect(boards.get().threads['web:a']!.rows).toEqual(ROWS)
+    expect(boardCalls).toEqual(['web:a', 'web:a'])
     expect(calls).toHaveLength(2)
+  })
+
+  it('a write to the open conversation s card lands its delta in the sidebar', async () => {
+    setCurrent('web:a')
+    await tasks.refreshBoard()
+    boards.toggleCard(card('g1'))
+    await vi.advanceTimersByTimeAsync(0)
+
+    await boards.ignoreQuestion('web:a', 'g1', 's1', 'Which fix?')
+
+    expect(tasks.get().board!.groups[0]!.steps[0]!.questions).toEqual([])
+    expect(boards.get().threads['web:a']!.board.groups[0]!.steps[0]!.questions).toEqual([])
+  })
+
+  it('a Mark completed write lands in the thread and, on the open conversation, in the sidebar', async () => {
+    setCurrent('web:a')
+    await tasks.refreshBoard()
+    boards.toggleCard(card('g1'))
+    await vi.advanceTimersByTimeAsync(0)
+
+    await boards.setGroupStatus('web:a', 'g1', 'completed')
+
+    expect(boards.get().threads['web:a']!.board.groups[0]!.status).toBe('completed')
+    expect(tasks.get().board!.groups[0]!.status).toBe('completed')
+  })
+
+  it('a write to a card in another conversation leaves the sidebar alone', async () => {
+    setCurrent('web:b')
+    await tasks.refreshBoard()
+    boards.toggleCard(card('g1'))
+    await vi.advanceTimersByTimeAsync(0)
+
+    await boards.ignoreQuestion('web:a', 'g1', 's1', 'Which fix?')
+
+    expect(boards.get().threads['web:a']!.board.groups[0]!.steps[0]!.questions).toEqual([])
+    expect(tasks.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Which fix?'])
   })
 
   it('an older poll that lands after a newer answer does not put its cards back', async () => {
@@ -249,9 +310,12 @@ describe('the task board page store', () => {
   it('a thread read asked for before the reader s write does not undo it', async () => {
     let releaseOld: (b: TaskBoard) => void = () => {}
     const src = source()
+    let first = true
     src.board = (key) => {
       boardCalls.push(key)
-      return new Promise((resolve) => { releaseOld = (b) => resolve({ board: b, lineage: {} }) })
+      if (!first) return Promise.resolve({ board, change_seq: seq, lineage: {} })
+      first = false
+      return new Promise((resolve) => { releaseOld = (b) => resolve({ board: b, change_seq: 0, lineage: {} }) })
     }
     setSources({ tasks: src })
     boards.toggleCard(card('g1'))

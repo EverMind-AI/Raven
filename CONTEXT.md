@@ -870,7 +870,8 @@ Task's status off the same row.
 _Avoid_: "task" for a spine `TurnRequest`, an asyncio task, or the `task` text handed to a
 sub-agent -- those are a Turn, a coroutine, and a prompt.
 
-**Task Board** (`raven/agent/task_board/`, `<session_dir>/task_board.json`):
+**Task Board** (`raven/agent/task_board/`, `<session_dir>/task_board.sqlite`; the legacy
+`<session_dir>/task_board.json` is the migration source):
 one host session's set of Task Groups, kept by the host model in one extra call after each
 completed turn that answered or dispatched work, and read back through the `task_board` tool. That
 call sees the system message, the turn's own rows and the board record, not the conversation

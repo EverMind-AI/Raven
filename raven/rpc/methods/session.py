@@ -1415,7 +1415,7 @@ async def session_undo(
                 current = load_board(directory)
                 kept = drop_turns(current, undone)
                 if board_to_dict(kept, revisions=True) != board_to_dict(current, revisions=True):
-                    save_board(directory, kept)
+                    save_board(directory, kept, previous=current)
         except OSError as exc:
             # The turn is gone from the transcript either way; reporting an error
             # would invite a retry that removes another.

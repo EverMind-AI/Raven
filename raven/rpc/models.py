@@ -1765,6 +1765,7 @@ class TasksBoardsResult(_Strict):
 
 class TasksBoardResult(_Strict):
     board: TaskBoard
+    change_seq: int
     lineage: dict[str, str]
     updating: bool = False
 
@@ -1775,9 +1776,19 @@ class TasksSetGroupStatusParams(_Strict):
     status: Literal["completed", "idle"]
 
 
-class TasksSetGroupStatusResult(_Strict):
-    board: TaskBoard
-    lineage: dict[str, str]
+class TasksBoardDelta(_Strict):
+    """One write's delta: the groups it changed, at the state its ``change_seq`` names."""
+
+    session_key: str
+    change_seq: int
+    upserted_groups: list[TaskGroup]
+    removed_groups: list[str]
+    unassigned: list[PendingDispatch] | None = None
+    lineage: dict[str, str] | None = None
+
+
+class TasksSetGroupStatusResult(TasksBoardDelta):
+    """A reader action's delta: the group it changed, and nothing else."""
 
 
 class TasksIgnoreQuestionParams(_Strict):
@@ -1787,19 +1798,16 @@ class TasksIgnoreQuestionParams(_Strict):
     question: str
 
 
-class TasksIgnoreQuestionResult(_Strict):
-    board: TaskBoard
-    lineage: dict[str, str]
+class TasksIgnoreQuestionResult(TasksBoardDelta):
+    """A reader action's delta: the group it changed, and nothing else."""
 
 
-class TasksBoardUpdatedPayload(_Strict):
-    session_key: str
-    board: TaskBoard
-    lineage: dict[str, str]
+class TasksBoardUpdatedPayload(TasksBoardDelta):
+    """A write's delta, announced so an open page applies it without reading the board."""
 
 
 class TasksBoardUpdatedEvent(_Strict):
-    """A session's Task Board after a write; a reconnecting client reads ``tasks.board``."""
+    """One write's delta; a reconnecting client reads the whole board through ``tasks.board``."""
 
     type: Literal["tasks.board_updated"]
     payload: TasksBoardUpdatedPayload

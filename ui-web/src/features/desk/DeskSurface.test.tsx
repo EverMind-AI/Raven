@@ -762,10 +762,16 @@ describe('the collapsed launcher', () => {
     render(<DeskFollowToggle />)
     await act(async () => { desk.set({ paletteOpen: true, tab: 'tasks' }) })
     await act(async () => {
+      setSources({
+        tasks: {
+          ...stubTasks(),
+          board: async () => ({ board: { version: 1, groups: [], unassigned: [] }, change_seq: 1, lineage: {} }),
+        },
+      })
+      await tasksStore.refreshBoard()
       tasksStore.onBoardUpdated({
-        session_key: 's1',
-        board: { version: 1, groups: [group('a', 'needs_you'), group('b', 'idle'), group('c', 'needs_you')], unassigned: [] },
-        lineage: {},
+        session_key: 's1', change_seq: 2, removed_groups: [],
+        upserted_groups: [group('a', 'needs_you'), group('b', 'idle'), group('c', 'needs_you')],
       })
     })
 
