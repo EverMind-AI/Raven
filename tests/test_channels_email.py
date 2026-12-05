@@ -7,10 +7,14 @@ channel.py — poll orchestration, UID dedup, reply send.
 Real IMAP/SMTP round-trips are live flows left to integration/manual testing.
 """
 
+import imaplib
 from datetime import date
 from email.message import EmailMessage
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from loguru import logger
 
 from raven.channels.adapters.email import parsing
 from raven.channels.adapters.email.channel import EmailChannel
@@ -171,6 +175,9 @@ class _FakeIMAP:
         return ("OK", [b"1"])
 
     def search(self, charset, *criteria):
+        if criteria == ("UNSEEN",):
+            seen = {imap_id for imap_id, value in self.stored if value == "\\Seen"}
+            return ("OK", [b" ".join(imap_id for imap_id in self.search_result.split() if imap_id not in seen)])
         return ("OK", [self.search_result])
 
     def fetch(self, imap_id, spec):
@@ -181,6 +188,7 @@ class _FakeIMAP:
 
     def store(self, imap_id, flag, value):
         self.stored.append((imap_id, value))
+        return ("OK", [b""])
 
     def logout(self):
         self.logged_out = True
@@ -202,6 +210,49 @@ def test_mailbox_search_fetch_marks_seen(monkeypatch):
     assert created["client"].logged_out is True
 
 
+def test_mailbox_search_fetch_retries_unseen_batch_after_disconnect(monkeypatch):
+    class _DisconnectingIMAP(_FakeIMAP):
+        def fetch(self, imap_id, spec):
+            if imap_id == b"2":
+                raise imaplib.IMAP4.abort("connection dropped")
+            return super().fetch(imap_id, spec)
+
+    first_client = _DisconnectingIMAP("h", 1)
+    retry_client = _FakeIMAP("h", 1)
+    retry_client.stored = first_client.stored
+    connect = MagicMock(side_effect=[first_client, retry_client])
+    monkeypatch.setattr("raven.channels.adapters.email.mailbox.imaplib.IMAP4_SSL", connect)
+    mb = EmailMailbox(_cfg())
+
+    with pytest.raises(imaplib.IMAP4.abort, match="connection dropped"):
+        mb.search_fetch(("UNSEEN",), mark_seen=True, limit=0)
+    assert first_client.stored == []
+
+    assert mb.search_fetch(("UNSEEN",), mark_seen=True, limit=0) == [("11", b"raw1"), ("12", b"raw2")]
+    assert retry_client.stored == [(b"1", "\\Seen"), (b"2", "\\Seen")]
+
+
+@pytest.mark.parametrize("failure", [imaplib.IMAP4.abort("connection dropped"), ("NO", [b"STORE failed"])])
+def test_mailbox_search_fetch_returns_batch_when_store_fails(monkeypatch, failure):
+    class _FailingStoreIMAP(_FakeIMAP):
+        def store(self, imap_id, flag, value):
+            if imap_id == b"1":
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+            return super().store(imap_id, flag, value)
+
+    client = _FailingStoreIMAP("h", 1)
+    monkeypatch.setattr("raven.channels.adapters.email.mailbox.imaplib.IMAP4_SSL", lambda h, p: client)
+    mb = EmailMailbox(_cfg())
+
+    with patch.object(logger, "warning") as warning:
+        assert mb.search_fetch(("UNSEEN",), mark_seen=True, limit=0) == [("11", b"raw1"), ("12", b"raw2")]
+    warning.assert_called_once()
+    assert client.stored == [(b"2", "\\Seen")]
+    assert mb.search_fetch(("UNSEEN",), mark_seen=False, limit=0) == [("11", b"raw1")]
+
+
 def test_mailbox_search_fetch_limit_keeps_newest(monkeypatch):
     class _Many(_FakeIMAP):
         search_result = b"1 2 3 4 5"
@@ -217,7 +268,7 @@ def test_mailbox_search_fetch_no_mark(monkeypatch):
     client = _FakeIMAP("h", 1)
     monkeypatch.setattr("raven.channels.adapters.email.mailbox.imaplib.IMAP4_SSL", lambda h, p: client)
     mb = EmailMailbox(_cfg())
-    mb.search_fetch(("UNSEEN",), mark_seen=False, limit=0)
+    assert mb.search_fetch(("UNSEEN",), mark_seen=False, limit=0) == [("11", b"raw1"), ("12", b"raw2")]
     assert client.stored == []
 
 
