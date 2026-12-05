@@ -100,11 +100,11 @@ def _offered(obs: BudgetNoteObserver, metadata: dict) -> list[str]:
     return [t["function"]["name"] for t in tools]
 
 
-def _step(obs: BudgetNoteObserver, iteration: int, metadata: dict) -> str:
+def _step(obs: BudgetNoteObserver, iteration: int, metadata: dict, *, tool: str = "write_file") -> str:
     ctx = AgentHookContext(
         session_key="t",
         iteration=iteration,
-        messages=[{"role": "tool", "content": "body"}],
+        messages=[{"role": "tool", "name": tool, "content": "body"}],
         response=_Response(1_000),
         metadata=metadata,
     )
@@ -132,7 +132,7 @@ def test_without_a_deadline_the_warning_stays_advisory():
     assert _offered(obs, metadata) == ["web_search", "web_fetch", "write_file"]
 
 
-def test_a_reviewers_evidence_round_reopens_closed_research_while_it_lasts():
+def test_an_evidence_round_offers_one_fetch_iteration_after_its_last_search():
     from research_flow.support.evidence_round import EvidenceRound
 
     rounds = EvidenceRound(searches=1)
@@ -146,6 +146,9 @@ def test_a_reviewers_evidence_round_reopens_closed_research_while_it_lasts():
     rounds.open()
     assert _offered(obs, metadata) == ["web_search", "web_fetch", "write_file"]
     rounds.consume()
+    _step(obs, 51, metadata, tool="web_search")
+    assert _offered(obs, metadata) == ["web_fetch", "write_file"]
+    _step(obs, 52, metadata, tool="web_fetch")
     assert _offered(obs, metadata) == ["write_file"]
 
 
@@ -182,6 +185,17 @@ def test_a_full_context_stays_closed_through_an_evidence_round():
     _held(obs, 75_000, ["page"], metadata)
     rounds.open()
     assert _offered(obs, metadata) == ["write_file"]
+    rounds.consume()
+    rounds.consume()
+    assert _offered(obs, metadata) == ["write_file"]
+
+
+def test_no_countdown_is_added_after_the_reserve_closes_research():
+    obs = BudgetNoteObserver(max_iterations=60, context_window_tokens=100_000, close_after=6, reserve_tokens=30_000)
+    metadata: dict = {}
+    assert "nearly full" in _held(obs, 75_000, ["page"], metadata)
+    assert _offered(obs, metadata) == ["write_file"]
+    assert _step(obs, 48, metadata) == "[budget: iteration 48/60 | context ~1%]"
 
 
 def test_without_a_reserve_a_full_context_only_warns():

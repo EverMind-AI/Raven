@@ -82,8 +82,8 @@ def test_a_full_context_gets_the_plain_revision_not_an_evidence_round():
     assert rounds.active
 
 
-def _reply(gate: CutReportGate, metadata: dict, *, cut: bool, content: str = DRAFT, tools: bool = False):
-    ctx = AgentHookContext(session_key="t", iteration=40, messages=[], metadata=metadata)
+def _reply(gate: CutReportGate, metadata: dict, *, cut: bool, content: str = DRAFT, tools: bool = False, messages=None):
+    ctx = AgentHookContext(session_key="t", iteration=40, messages=messages or [], metadata=metadata)
     ctx.response = SimpleNamespace(
         has_tool_calls=tools, content=content, finish_reason="length" if cut else "stop", reasoning_content=None
     )
@@ -101,13 +101,29 @@ def test_a_cut_reply_is_asked_for_again_shorter_without_tools_then_ships():
     assert not _reply(gate, metadata, cut=False).rollback
     assert not _reply(gate, metadata, cut=True, tools=True).rollback, "a cut tool call is the loop's to handle"
     decision = _reply(gate, metadata, cut=True, content="x" * 1_000)
-    assert decision.rollback and decision.rollback_inject[0]["_recovery_synthetic"] is True
-    assert "at most about 750 characters" in decision.rollback_inject[0]["content"]
+    assert decision.rollback and decision.rollback_inject[-1]["_recovery_synthetic"] is True
+    assert "at most about 750 characters" in decision.rollback_inject[-1]["content"]
     assert _offered(gate, metadata) == []
     assert _reply(gate, metadata, cut=True).rollback
     decision = _reply(gate, metadata, cut=True)
     assert not decision.rollback and metadata["cut_report"]["shipped_cut"] is True
     assert _offered(gate, metadata) is None
+
+
+def test_a_cut_reply_rewrite_inserts_an_assistant_between_the_tool_result_and_ask():
+    messages = [{"role": "tool", "name": "web_fetch", "content": "body"}]
+    decision = _reply(CutReportGate(), {}, cut=True, messages=messages)
+
+    assistant, ask = decision.rollback_inject
+    assert assistant == {"role": "assistant", "content": "(empty)", "_recovery_synthetic": True}
+    assert ask["role"] == "user" and ask["_recovery_synthetic"] is True
+
+
+def test_a_cut_reply_with_little_visible_text_gets_a_usable_rewrite_target():
+    decision = _reply(CutReportGate(), {}, cut=True, content="The r")
+
+    assert "after about 5 characters" in decision.rollback_inject[-1]["content"]
+    assert "at most about 500 characters" in decision.rollback_inject[-1]["content"]
 
 
 def test_the_cut_gate_is_off_by_default_and_sits_between_the_write_step_and_the_reviewer(tmp_path):

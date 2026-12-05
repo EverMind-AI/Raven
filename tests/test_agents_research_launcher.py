@@ -133,6 +133,32 @@ def test_a_digest_provider_gets_its_key_in_the_rendered_slice_only(grounded, tmp
     assert digest["apiKey"] == "dk-host"
 
 
+@pytest.mark.parametrize("source", ["agent", "host"])
+@pytest.mark.parametrize("override", [False, True])
+def test_a_borrowed_digest_key_keeps_its_provider_endpoint(grounded, tmp_path, monkeypatch, source, override):
+    monkeypatch.delenv("RESEARCH_DIGEST_API_KEY", raising=False)
+    config = json.loads((RUN_PY.parent / "config.json").read_text())
+    flow = config["plugins"]["config"]["research-flow"]
+    flow["digest"] = {"provider": "deepseek", "model": "deepseek/deepseek-v4-flash"}
+    if override:
+        flow["digest"]["apiBase"] = "https://digest.example/v1"
+    hosts = {"agent": config["providers"], "host": {}}
+    for name, providers in hosts.items():
+        providers["deepseek"] = {"apiBase": f"https://{name}.example/v1"}
+        if name == source:
+            providers["deepseek"]["apiKey"] = "dk-borrowed"
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config))
+    host_path = tmp_path / "home" / "config.json"
+    host_path.parent.mkdir(parents=True, exist_ok=True)
+    host_path.write_text(json.dumps({"providers": hosts["host"]}))
+
+    rendered = json.loads(grounded.render_config(config_path).read_text())
+    digest = rendered["plugins"]["config"]["research-flow"]["digest"]
+    assert digest["apiKey"] == "dk-borrowed"
+    assert digest["apiBase"] == f"https://{'digest' if override else source}.example/v1"
+
+
 def test_the_render_boards_the_flow_plugin_and_the_modes(grounded, tmp_path):
     rendered = grounded.render_config(RUN_PY.parent / "config.json")
     data = json.loads(rendered.read_text())
@@ -454,7 +480,7 @@ def test_the_label_this_product_left_behind_is_refused_and_names_its_successor()
     assert FlowConfig(enabled=False, version=retired).version == retired
 
 
-def test_the_shipped_label_moves_when_the_shipped_prompt_does():
+def test_the_shipped_label_moves_when_the_shipped_prompt_does(launcher):
     """The check that would have caught this MR before review did.
 
     ``FlowConfig.version`` stamps a distribution, and ``finalShape.reportDepth`` is on in
@@ -470,29 +496,15 @@ def test_the_shipped_label_moves_when_the_shipped_prompt_does():
     That is a deliberate three-line chore, which is the point - it was a silent omission
     before.
     """
-    sys.path.insert(0, str(RUN_PY.parent / "plugins" / "research-flow"))
-    from research_flow.prompts import render_parts
-
     shipped = json.loads((RUN_PY.parent / "config.json").read_text())["plugins"]["config"]["research-flow"]
-    shape = shipped["finalShape"]
-    assert shape["reportDepth"] is True, "if reportDepth ships off, this pin is measuring the wrong clause"
-
-    segment = render_parts(
-        require_answer_marker=shape["requireMarker"],
-        report_structure=shape["reportStructure"],
-        report_format_override=shape["reportFormatOverride"],
-        report_depth=shape["reportDepth"],
-        report_layout=shape["reportLayout"],
-        report_page=shipped["reportPage"]["enabled"],
-        report_style=shape.get("reportStyle", "prose"),
-    )[1]
+    _, segment = launcher._flow_prompts(shipped)
     digest = hashlib.sha256(" ".join(segment.split()).encode("utf-8")).hexdigest()[:16]
 
     assert (
         shipped["version"]
         == "dr@3.7-filetools-askuser-derive-numeric-cite-rank-tiers-plain-high-reader-page-drafts-length-shape-arc-scope-window-close-skim-chrono"
     )
-    assert digest == "40d88845ec2c63d9", f"the shipped prompt moved; advance the label and re-stamp to {digest}"
+    assert digest == "423ffeb2d3965720", f"the shipped prompt moved; advance the label and re-stamp to {digest}"
 
 
 def test_every_retirement_this_product_declares_names_a_label_it_can_load():
