@@ -119,9 +119,18 @@ _NAME_CHARS = 80
 #: "1.5 s" are figures.
 _SUBHEAD_LEAD_RE = re.compile(
     r"\*\*(?P<name>(?:\uff08[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341]{1,3}\uff09"
-    r"|\([0-9]{1,2}\)|[0-9]{1,2}\.[0-9]{1,2}(?:\.|(?=[ \t]+(?:[A-Z]|[^\x00-\x7f]))))[^*\n]{1,78}?)\*\*"
-    r"[ \t]*(?:[:\uff1a][ \t]*)?(?P<rest>.*)\Z",
+    r"|\([0-9]{1,2}\)|[0-9]{1,2}\.[0-9]{1,2}(?:\."
+    r"|(?=[ \t]+(?:[A-Z]|[^\x00-\x7f]))"
+    r"|(?P<expanded>(?=[ \t]+[a-z]{2}|[\u3400-\u4dbf\u4e00-\u9fff]))))[^*\n]{1,78}?)\*\*"
+    r"[ \t]*(?:(?P<colon>[:\uff1a])[ \t]*)?(?P<rest>.*)\Z",
     re.DOTALL,
+)
+# Common unit symbols can also start a decimal figure in bold, including compound units.
+_DECIMAL_UNIT_RE = re.compile(
+    r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
+    r"(?:[numµμ]?s|min|h|[cmk]?m|[mk]?g|[kMG]?Hz|(?:[kMGT]i?)?B|[mkM]?W|m[AV]|m?L|°[CF]"
+    r"|bar|psi|rpm|fps|knots?|[A-Za-z]+/[A-Za-z]+|[AV](?=$|[/·^²³]))"
+    r"(?=$|[ \t/·^²³])"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
 #: A run of paragraphs that each open with a name is set as numbered points from this many on.
@@ -1151,8 +1160,13 @@ def _subheaded(block: Block) -> list[Block]:
     hit = _SUBHEAD_LEAD_RE.match(block.text) if block.kind == "paragraph" else None
     if hit is None:
         return [block]
-    name = _SUBHEAD_END_RE.sub("", hit.group("name").strip())
+    lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
+    # Lowercase and adjacent CJK names need a colon before same-line prose.
+    explicit = hit.group("colon") or lead.endswith((":", "\uff1a"))
+    if hit.group("expanded") is not None and not explicit and (rest or _DECIMAL_UNIT_RE.match(lead)):
+        return [block]
+    name = _SUBHEAD_END_RE.sub("", lead)
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])
 
 

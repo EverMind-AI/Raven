@@ -11,15 +11,16 @@ Raw HTML is not a construct here. A tag in the report is text, and the page esca
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 
-_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^`]*$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}+|~{3,}+)[ \t]*+([^\s`]*+)[^`]*$")
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _RULE_RE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 _QUOTE_RE = re.compile(r"^ {0,3}>[ \t]?")
 _ITEM_RE = re.compile(r"^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+|$)")
 _DELIMITER_RE = re.compile(r"^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
+_MAX_BLOCK_DEPTH = 64
 _CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
 
 
@@ -141,7 +142,10 @@ def _interrupts(line: str, following: str | None) -> bool:
     return _table_opens(line, following)
 
 
-def _blocks(lines: list[str]) -> list[Block]:
+def _blocks(lines: list[str], depth: int = 0) -> list[Block]:
+    # Keep the remaining markup as text before nesting can overflow the reader or renderer.
+    if depth == _MAX_BLOCK_DEPTH:
+        return [Block("paragraph", text="\n".join(lines))]
     out: list[Block] = []
     at = 0
     while at < len(lines):
@@ -157,11 +161,11 @@ def _blocks(lines: list[str]) -> list[Block]:
             out.append(Block("rule"))
             at += 1
         elif _QUOTE_RE.match(line):
-            at = _quote(lines, at, out)
+            at = _quote(lines, at, out, depth)
         elif _table_opens(line, _at(lines, at + 1)):
             at = _table(lines, at, out)
         elif _ITEM_RE.match(line):
-            at = _list(lines, at, out)
+            at = _list(lines, at, out, depth)
         else:
             at = _paragraph(lines, at, out)
     return out
@@ -178,12 +182,12 @@ def _code(lines: list[str], at: int, fence: re.Match[str], out: list[Block]) -> 
     return at + 1
 
 
-def _quote(lines: list[str], at: int, out: list[Block]) -> int:
+def _quote(lines: list[str], at: int, out: list[Block], depth: int) -> int:
     inner: list[str] = []
     while at < len(lines) and _QUOTE_RE.match(lines[at]):
         inner.append(_QUOTE_RE.sub("", lines[at], count=1))
         at += 1
-    out.append(Block("quote", children=tuple(_blocks(inner))))
+    out.append(Block("quote", children=tuple(_blocks(inner, depth + 1))))
     return at
 
 
@@ -193,7 +197,15 @@ def _cells(line: str) -> tuple[str, ...]:
         body = body[1:]
     if body.endswith("|") and not body.endswith("\\|"):
         body = body[:-1]
-    return tuple(cell.strip().replace("\\|", "|") for cell in _CELL_SPLIT_RE.split(body))
+    state = _Scan(body)
+    cells: list[str] = []
+    start = 0
+    for pipe in _CELL_SPLIT_RE.finditer(body):
+        if state.code_end(pipe.start()) is None:
+            cells.append(body[start : pipe.start()])
+            start = pipe.end()
+    cells.append(body[start:])
+    return tuple(cell.strip().replace("\\|", "|") for cell in cells)
 
 
 def _align(cell: str) -> str:
@@ -207,7 +219,7 @@ def _table(lines: list[str], at: int, out: list[Block]) -> int:
     aligns = tuple(_align(cell) for cell in _cells(lines[at + 1]))
     rows = [header]
     at += 2
-    while at < len(lines) and lines[at].strip() and "|" in lines[at]:
+    while at < len(lines) and lines[at].strip() and "|" in lines[at] and not _HEADING_RE.match(lines[at]):
         rows.append((_cells(lines[at]) + ("",) * width)[:width])
         at += 1
     out.append(Block("table", rows=tuple(rows), aligns=aligns))
@@ -227,7 +239,7 @@ def _next_text(lines: list[str], at: int) -> str | None:
     return lines[index] if index is not None else None
 
 
-def _list(lines: list[str], at: int, out: list[Block]) -> int:
+def _list(lines: list[str], at: int, out: list[Block], depth: int) -> int:
     first = lines[at].lstrip(" ")
     number = first[: len(first) - len(first.lstrip("0123456789"))]
     ordered = bool(number)
@@ -256,7 +268,7 @@ def _list(lines: list[str], at: int, out: list[Block]) -> int:
             else:
                 body.append(line.strip())
             at += 1
-        items.append(tuple(_blocks(body)))
+        items.append(tuple(_blocks(body, depth + 1)))
         # A blank line between two items of the same list keeps the list open.
         ahead = _next_text(lines, at)
         sibling = _ITEM_RE.match(ahead) if ahead is not None else None
@@ -306,8 +318,35 @@ class _Scan:
         self._closes: dict[int, int] | None = None
         self._paren_closes: dict[int, int] | None = None
         self._breaks: list[int] | None = None
+        self._code_starts: list[int] | None = None
+        self._code_ends: list[int] = []
         #: Per mark, the position up to which no later opening of it can close.
         self.unclosed: dict[str, int] = {}
+
+    def code_end(self, at: int) -> int | None:
+        """The end of a code span covering this position, if there is one."""
+        if self._code_starts is None:
+            self._code_starts = []
+            scan = 0
+            while scan < len(self.text):
+                char = self.text[scan]
+                if char == "\\":
+                    scan += 2
+                elif char == "`":
+                    width = _run(self.text, scan, "`")
+                    close = _closing_ticks(self.text, scan + width, width)
+                    if close == -1:
+                        scan += width
+                    else:
+                        self._code_starts.append(scan)
+                        scan = close + width
+                        self._code_ends.append(scan)
+                else:
+                    scan += 1
+        index = bisect_right(self._code_starts, at) - 1
+        if index >= 0 and at < self._code_ends[index]:
+            return self._code_ends[index]
+        return None
 
     def bracket_close(self, at: int) -> int:
         """Where the ``[`` at ``at`` closes, or -1."""
@@ -469,6 +508,9 @@ def _emphasis(state: _Scan, at: int) -> tuple[str, str, int] | None:
         end = state.break_after(start)
         scan = start
         while (found := text.find(char, scan, end)) != -1:
+            if (code_end := state.code_end(found)) is not None:
+                scan = code_end
+                continue
             run = _run(text, found, char)
             scan = found + run
             if found == start or text[found - 1].isspace() or text[found - 1] == "\\":

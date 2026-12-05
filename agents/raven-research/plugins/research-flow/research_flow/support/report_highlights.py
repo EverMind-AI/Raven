@@ -98,7 +98,15 @@ class _Report:
     def holds(self, *texts: str) -> bool:
         """Whether one unit of the report holds every one of ``texts``."""
         wanted = [_squeeze(text) for text in texts]
-        return all(wanted) and any(all(text in unit for text in wanted) for unit in self._units)
+        patterns = [
+            re.compile(
+                (r"(?<!\d)(?<!\d[.,])" if text[:1].isdigit() else "")
+                + re.escape(text)
+                + (r"(?!\d|[.,]\d)" if text[-1:].isdigit() else "")
+            )
+            for text in wanted
+        ]
+        return all(wanted) and any(all(pattern.search(unit) for pattern in patterns) for unit in self._units)
 
 
 def _entries(data: dict, key: str) -> list:
