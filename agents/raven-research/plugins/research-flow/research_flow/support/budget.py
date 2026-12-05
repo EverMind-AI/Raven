@@ -11,13 +11,20 @@ from __future__ import annotations
 from raven.providers.usage import normalize_usage
 
 # normalize_usage reads int counters only; coerce them like the plain path does.
-_COUNTERS = (
-    "prompt_tokens",
-    "completion_tokens",
+# An unreadable optional counter (total or cache) counts as 0 on its own instead
+# of blinding the whole reading.
+_OPTIONAL_COUNTERS = (
     "total_tokens",
     "cache_read_input_tokens",
     "cache_creation_input_tokens",
 )
+
+
+def _optional_int(value: object) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def usage_tokens(response: object) -> int:
@@ -26,11 +33,17 @@ def usage_tokens(response: object) -> int:
         usage = response.get("usage")
     if not isinstance(usage, dict):
         return 0
-    if usage.get("prompt_tokens_include_cache") is False:
+    # Same reading as the agent loop (_shared.py, recovery.py): only an explicit
+    # falsy flag means prompt_tokens excludes the cache.
+    if not usage.get("prompt_tokens_include_cache", True):
         try:
-            counts = {key: int(usage.get(key) or 0) for key in _COUNTERS}
+            counts = {
+                "prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
+                "completion_tokens": int(usage.get("completion_tokens", 0) or 0),
+            }
         except (TypeError, ValueError):
             return 0
+        counts.update({key: _optional_int(usage.get(key)) for key in _OPTIONAL_COUNTERS})
         return normalize_usage({**usage, **counts})["total_tokens"]
     try:
         prompt = int(usage.get("prompt_tokens", 0) or 0)
