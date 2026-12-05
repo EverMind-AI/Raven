@@ -26,30 +26,28 @@ import type {
 
 export type SectionId =
   | 'general' | 'usage' | 'provider' | 'model'
-  | 'cron' | 'memory' | 'archive' | 'about'
+  | 'cron' | 'archive' | 'about'
 
 /* The nav's order, which is also the reading: what the dialog is about first
    (the page itself, what it cost), then what it is made of (the accounts and
-   the models each role takes), then the two surfaces a reader sets up once and
+   the models each role takes), then the one surface a reader sets up once and
    leaves alone, then the record and the version. Channels and Skills & Tools
    are module pages on the rail (state/pages.ts). */
 export const SECTIONS: SectionId[] = [
   'general', 'usage', 'provider', 'model',
-  'cron', 'memory', 'archive', 'about',
+  'cron', 'archive', 'about',
 ]
 
-/* The two sections another domain's island fills, as the box it fills.
+/* The section another domain's island fills, as the box it fills.
  *
- * Schedules and memory were module pages of their own and are sections here
- * now. Their islands did not move with them: each still mounts
- * into a box of its own (features/<domain>/manifest.ts's host, rendered by
- * src/App.tsx inside the dialog), because a React root inside this island's
- * tree would be unmounted the moment the reader picked another section. So
- * this island draws nothing for these two -- the pane beside it is theirs --
- * and the stylesheet shows whichever box the open section names. */
+ * Schedules are a section here. Their island mounts into a box of its own
+ * (features/cron/manifest.ts's host, rendered by src/App.tsx inside the
+ * dialog), because a React root inside this island's tree would be unmounted
+ * the moment the reader picked another section. So this island draws nothing
+ * for it -- the pane beside it is the schedules' -- and the stylesheet shows
+ * the box while its section is the open one. */
 export const HOSTED: Partial<Record<SectionId, string>> = {
   cron: 'cronBody',
-  memory: 'memoryBody',
 }
 
 /* The catalogue column's six. `direct` is the remainder: not a reseller, not an
@@ -206,10 +204,10 @@ export function refreshSoon(): void {
   refreshTimer = setTimeout(() => { refreshTimer = null; void refresh() }, REFRESH_SOON_MS)
 }
 
-/* A section's write the island did not make itself -- the memory section's
-   source switch -- asks for this reload, because the models section's EverOS
-   Cloud card is drawn from the snapshot cached here. The memory island spends
-   the verb; this domain owns what it does with it. */
+/* A write another page makes -- the memory page's source switch -- asks for
+   this reload, because the Model settings section draws its EverOS role rows
+   from the `settings.everos` answer cached here. The memory island spends the
+   verb; this domain owns what it does with it. */
 settingsDialog.onRefresh(refreshSoon)
 
 /* One load at a time: the dialog opens before its values are in, so the open

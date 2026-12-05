@@ -5064,9 +5064,9 @@ details[open] summary { margin-bottom: 8px; }
 
   /* The dialog's own neutrals, re-pointed at the warm set. Every rule inside
      it that names a colour by role -- paper, line, text -- reads the warm one
-     now, so the room is warm without each rule knowing it. The two sections
-     another domain owns (schedules, memory) are rooted in boxes of their own
-     inside this dialog, so they inherit it too: one room, not three.
+     now, so the room is warm without each rule knowing it. The section
+     another domain owns (schedules) is rooted in a box of its own
+     inside this dialog, so it inherits it too: one room, not two.
 
      --ink is deliberately NOT re-pointed: it is the page's ground, and the
      ground under a dialog is the scrim's, not the dialog's. */
@@ -5105,9 +5105,9 @@ details[open] summary { margin-bottom: 8px; }
    cards is not a form.
 
    Keyed on the dialog rather than on the settings island's own root, because
-   schedules and memory are two other domains' islands, rooted in
-   boxes of their own beside #spanels: a rule hung on .settings-panel never
-   reached them, and their buttons stayed 28px next to 32px fields. The setup
+   schedules are another domain's island, rooted in
+   a box of its own beside #spanels: a rule hung on .settings-panel never
+   reached it, and its buttons stayed 28px next to 32px fields. The setup
    step bodies, which render in the onboarding wizard instead, take the same
    sizes from features/settings/styles.css. */
 .smodal .mini {
@@ -5164,30 +5164,25 @@ details[open] summary { margin-bottom: 8px; }
 .shd .sub { font-size: 12.5px; color: var(--set-muted); margin: 3px 0 0; line-height: 1.5; }
 .spanels { overflow-y: auto; min-height: 0; padding: 18px 20px 26px; }
 
-/* Two sections are another domain's island, rooted in a box of its own
-   beside #spanels rather than inside it (src/App.tsx renders all three, and
-   features/settings/store.ts's HOSTED says why the roots stay separate). One
-   of the three is on screen, and the section the dialog stands on is what picks
+/* One section is another domain's island, rooted in a box of its own beside
+   #spanels rather than inside it (src/App.tsx renders both, and
+   features/settings/store.ts's HOSTED says why the root stays separate). One
+   of the two is on screen, and the section the dialog stands on is what picks
    it -- `data-section` on the veil, written by the settings island on every
    draw. Rows: .sbody is a two-row grid, and `display: none` takes the other
-   two out of it rather than leaving two empty tracks. */
+   one out of it rather than leaving an empty track. */
 .sbody > .spanels[data-for] { display: none; }
-.setveil[data-section="cron"] .spanels[data-for="cron"],
-.setveil[data-section="memory"] .spanels[data-for="memory"] { display: block; }
-.setveil[data-section="cron"] #spanels,
-.setveil[data-section="memory"] #spanels { display: none; }
+.setveil[data-section="cron"] .spanels[data-for="cron"] { display: block; }
+.setveil[data-section="cron"] #spanels { display: none; }
 
 /* ── the two-pane section frame ─────────────────────────────────────────
-   Two sections are a list and what the picked row is: schedules and memory.
-   The frame is src/components/TwoPane.tsx, which owns these names and is why
-   both read as one dialog rather than two pages that happened to move. Beside
-   the dialog's own rules, not in a domain's sheet, because no one domain owns
-   it.
+   Schedules are a list and what the picked row is, and so is the memory page.
+   The frame is src/components/TwoPane.tsx, which owns these names. Beside the
+   dialog's own rules, not in a domain's sheet, because no one domain owns it.
 
    The hosted panel does not scroll: the two columns inside it do, each on its
    own, so a long list never carries the form on the right down with it. */
-.setveil[data-section="cron"] .spanels[data-for="cron"],
-.setveil[data-section="memory"] .spanels[data-for="memory"] {
+.setveil[data-section="cron"] .spanels[data-for="cron"] {
   display: grid; grid-template-rows: minmax(0, 1fr); overflow: hidden;
 }
 .two-pane {
@@ -5709,14 +5704,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
   display: flex; gap: 9px; align-items: center; flex-wrap: wrap;
 }
 
-/* ── data & memory: stat-tab band + rows + kv profile ───────────────── */
-/* The kind switch. Four cards down the width of a page became four segments
-   down the width of a column: same buttons, same counts, no room for the
-   sentence under each -- which is one line under the switch now, for whichever
-   kind is picked. */
-/* Which EverOS this section reads. The same band as the kind switch under it,
-   so the section reads as one set of switches rather than a form that
-   wandered in. */
+/* ── memory: source switch + rows + kv profile ───────────────────────── */
+/* Which EverOS the memory page reads: two segments at the end of its title
+   row. The banner and the page's layout are features/memory/styles.css. */
 .memsrc {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px;
   padding: 2px; background: var(--surface); border-radius: 9px;
@@ -5729,9 +5719,9 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
 .memsrcbtn:hover:not(:disabled) { background: var(--raised); }
 .memsrcbtn[aria-pressed="true"] { background: var(--paper); box-shadow: inset 0 0 0 1px var(--line-soft); color: var(--text); }
 .memsrcbtn:disabled { opacity: .45; cursor: default; }
-/* "Change key" under the source switch: a link, not a second control. */
+/* "Change key" under the title row: a link, not a second control. */
 .memchange {
-  align-self: flex-start; margin: -4px 2px 0; padding: 0;
+  margin: 0; padding: 0;
   border: 0; background: none; font: inherit; font-size: 11.5px;
   color: var(--faint); text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
 }
@@ -5770,22 +5760,10 @@ input[type="range"] { accent-color: var(--amber); width: 190px; }
 }
 @keyframes memconnect-spin { to { transform: rotate(360deg); } }
 .memconnect-glyph .memconnect-spin { margin-right: 0; }
-.memstats {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; margin: 0;
-  padding: 2px; background: var(--surface); border-radius: 9px;
-}
-.mstat {
-  text-align: center; border-radius: 7px; padding: 5px 2px 4px; min-width: 0;
-  transition: background .15s ease;
-}
-.mstat:hover { background: var(--raised); }
-.mstat[aria-pressed="true"] { background: var(--paper); box-shadow: inset 0 0 0 1px var(--line-soft); }
-.mstat .k { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mstat[aria-pressed="true"] .k { color: var(--text); }
-.mstat .v { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--faint); }
-.mstat[aria-pressed="true"] .v { color: var(--amber); }
-/* The line under the switch, and the count under the list. */
+/* The line naming the picked kind, and the count under the list. The count
+   tucks up under the pager; the kind's line opens the column, at its padding. */
 .two-pane-side > .memnote { margin: -3px 2px 0; }
+.two-pane-side > .memnote:first-child { margin-top: 0; }
 /* The buttons pinned to the edges and the count between them in fixed-width
    digits: centred as one run, "Page 9" becoming "Page 10" slid both buttons. */
 .two-pane-side > .hubpage {
@@ -7419,7 +7397,7 @@ body:has(.chat[data-readonly]) .desk-palette[data-anchored="true"]::before { rig
    page does (scripts/gates/module-page-frame-css): a reader moves between the
    pages on the rail far more than between a page and the chat, and edges that
    moved with every page read as drift. */
-#extAgentsPage .wrap, #connectionsPage .wrap, #skillsToolsPage .wrap { max-width: none; }
+#extAgentsPage .wrap, #connectionsPage .wrap, #skillsToolsPage .wrap, #memoryPage .wrap { max-width: none; }
 /* The task board is a workspace too: its columns are the content, and the
    reading column's cap left a wide window's sides empty while they squeezed
    into the middle. */

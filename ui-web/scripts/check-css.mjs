@@ -32,7 +32,11 @@ import { fileURLToPath } from 'node:url'
 // that hard-codes a light-theme ink is invisible in the dark theme, and only
 // this gate would have said so before a reader did.
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
-const SHEETS = [join('src', 'styles', 'page.css'), join('src', 'features', 'trajectory', 'styles.css')]
+const SHEETS = [
+  join('src', 'styles', 'page.css'),
+  join('src', 'features', 'trajectory', 'styles.css'),
+  join('src', 'features', 'memory', 'styles.css'),
+]
 
 // Properties whose literals paint a ramp rather than name a role: a shadow is
 // black at 6%, not a theme color. The exemption is NOT the property alone --

@@ -14,6 +14,7 @@ import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as imported from '../features/imported/store'
+import * as railStore from '../features/rail/store'
 import * as settings from '../features/settings/store'
 import * as skillsTools from '../features/skillsTools/store'
 import * as boards from '../features/tasks/boards'
@@ -24,6 +25,8 @@ import * as page from '../state/page'
 import * as railState from '../state/rail'
 import { resetSources, setSources } from '../state/sources'
 import { mountPageRoot } from '../test/pageRoot'
+
+import type { MemorySource } from '../features/memory/types'
 
 /* React refuses act() outside a test runner it recognizes unless told. */
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -126,7 +129,7 @@ describe('the rail', () => {
     /* The group's row is the strip's last, and the knowledge and import rows
        are inside the panel that row opens rather than in the strip itself. */
     expect(Array.from(nav.children).map((b) => b.id || b.className)).toEqual([
-      'newBtn', 'agentsBtn', 'skillsToolsBtn', 'boardsBtn', 'chrome-navfly-anch',
+      'newBtn', 'agentsBtn', 'skillsToolsBtn', 'memoryBtn', 'boardsBtn', 'chrome-navfly-anch',
     ])
     const button = el('importedBtn') as HTMLButtonElement
     const idle = button.textContent
@@ -176,6 +179,26 @@ describe('the rail', () => {
       })
     }
     expect(opened.list).toEqual(['hub', 'skillsTools', 'settings'])
+  })
+
+  it('opens the memory page from its row, and orders the row before the task board', () => {
+    render()
+    const nav = document.querySelector('nav.rail-nav') as HTMLElement
+    const ids = Array.from(nav.children).map((b) => b.id)
+    expect(ids.indexOf('memoryBtn')).toBeGreaterThan(ids.indexOf('skillsToolsBtn'))
+    expect(ids.indexOf('memoryBtn')).toBe(ids.indexOf('boardsBtn') - 1)
+    setSources({
+      memory: {
+        stats: async () => null,
+        list: async () => ({ items: [], total: 0 }),
+      } as unknown as MemorySource,
+    })
+    page.onShow('markNav', railStore.markNew)
+    act(() => {
+      el('memoryBtn').click()
+    })
+    expect(page.get()).toBe('memoryPage')
+    expect(el('memoryBtn').getAttribute('aria-current')).toBe('true')
   })
 
   /* A React onClick leaves no trace on the element -- the root delegates every
@@ -378,10 +401,11 @@ describe('the task board button', () => {
     resetSources()
   })
 
-  it('sits after Skills & Tools and before the More group', () => {
+  it('sits after Memory and before the More group', () => {
     render()
     const ids = Array.from(rail().querySelectorAll('nav button')).map((b) => b.id)
-    expect(ids.indexOf('boardsBtn')).toBe(ids.indexOf('skillsToolsBtn') + 1)
+    expect(ids.indexOf('memoryBtn')).toBe(ids.indexOf('skillsToolsBtn') + 1)
+    expect(ids.indexOf('boardsBtn')).toBe(ids.indexOf('memoryBtn') + 1)
     expect(ids.indexOf('navMoreBtn')).toBe(ids.indexOf('boardsBtn') + 1)
     expect(ids.indexOf('knowledgeBtn')).toBe(ids.indexOf('navMoreBtn') + 1)
     expect(ids.indexOf('importedBtn')).toBe(ids.indexOf('knowledgeBtn') + 1)

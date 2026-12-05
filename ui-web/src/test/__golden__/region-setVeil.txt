@@ -14,4 +14,3 @@ div#setVeil.veil.setveil[data-open=false][data-section=usage]
             path
       div#spanels.spanels
       div#cronBody.spanels[data-for=cron]
-      div#memoryBody.spanels[data-for=memory]

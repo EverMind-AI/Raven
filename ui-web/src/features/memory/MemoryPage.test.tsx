@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setTranslator } from '../../i18n/t'
 import * as prose from '../../lib/prose'
 import * as confirmStore from '../../state/confirm'
+import { PAGES } from '../../state/pages'
 import * as settingsDialog from '../../state/settings'
 import { resetSources, setSources } from '../../state/sources'
 import { domSnapshot } from '../../test/domSnapshot'
@@ -15,6 +16,13 @@ import type { MemItem, MemStats, MemorySource } from './types'
 
 /* React refuses act() outside a test runner it recognizes unless told. */
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+/* happy-dom has no canvas: the banner's figure is its own file's to test
+   (MemoryFigure.test.tsx), and here it is the bare canvas it renders. */
+vi.mock('./MemoryFigure', async () => {
+  const { createElement } = await import('react')
+  return { MemoryFigure: () => createElement('canvas', { className: 'memfig', 'aria-hidden': 'true' }) }
+})
 
 function item(over: Partial<MemItem> = {}): MemItem {
   return {
@@ -47,20 +55,21 @@ function install(over: Partial<MemorySource> = {}, stats: MemStats | null = null
   setTranslator((key, vars) => (vars ? `${key} ${JSON.stringify(vars)}` : key))
   vi.spyOn(confirmStore, 'ask').mockImplementation((_t, _b, _l, fn) => fn())
   setSources({ memory: source })
-  document.body.innerHTML = '<div id="memoryBody"></div>'
+  /* page.show() writes the open flag on every module page's section. */
+  document.body.innerHTML = '<div class="app">' + PAGES.map(
+    (p) => `<section class="page" id="${p.id}" data-open="false"><div class="work"><div class="wrap" id="${p.bodyId}"></div></div></section>`,
+  ).join('') + '</div>'
   return { source }
 }
 
-/* The section as the dialog hosts it: the island in its own box, and the two
-   reads arriving at the section costs (features/memory/store.ts's `enter`,
-   which state/settings.ts spends -- here it is called by hand, because the
-   dialog is not what this file is about). */
+/* The page as it arrives: the island in its own box, and the two reads that
+   opening the page costs (features/memory/store.ts's `open`). */
 async function mount() {
   const view = render(<MemoryApp />, { container: document.getElementById('memoryBody')! })
   await act(async () => {
     store.setKind('episode')
-    await store.refreshStats()
-    await store.load()
+    store.open()
+    await new Promise((resolve) => setTimeout(resolve, 0))
   })
   return view
 }
@@ -69,6 +78,11 @@ async function mount() {
    header, so an unscoped query answers two elements once a row is open. */
 const row = (text: string): HTMLElement =>
   within(document.querySelector('.two-pane-side') as HTMLElement).getByText(text)
+
+/* The banner's four counts, as they read, and the buttons they are. */
+const counts = (): string[] =>
+  Array.from(document.querySelectorAll('.memhero .memkpi-v')).map((v) => v.textContent ?? '')
+const kinds = (): HTMLButtonElement[] => Array.from(document.querySelectorAll<HTMLButtonElement>('.memhero .memkpi'))
 
 afterEach(() => {
   cleanup()
@@ -134,27 +148,39 @@ describe('memory island', () => {
     expect(row('page two')).toBeTruthy()
   })
 
-  it('renders the demo down note, without the stat band', async () => {
-    install({
-      list: async () => {
-        // What the fixture source answers: the demo has no memory engine.
-        throw { down: true }
+  /* Real numbers from the stats read in both: the dashes and the disabled
+     switch are the pane's doing, not a missing count. */
+  it('renders the demo down note, with no counts to read', async () => {
+    install(
+      {
+        list: async () => {
+          // What the fixture source answers: the demo has no memory engine.
+          throw { down: true }
+        },
       },
-    })
+      { episodes: 3, profiles: 1, agent_cases: 2, agent_skills: 4 },
+    )
     await mount()
     expect(await screen.findByText('gui.mem.down')).toBeTruthy()
-    expect(screen.queryByText('gui.mem.tab_episode')).toBeNull()
+    expect(document.querySelector('.two-pane-side')).toBeNull()
+    expect(counts()).toEqual(['—', '—', '—', '—'])
+    expect(kinds().every((b) => b.disabled)).toBe(true)
   })
 
-  it('says why the page is empty instead of showing an empty stat band', async () => {
+  it('says why the page is empty instead of showing four zeros', async () => {
     /* No memory plugin, or one the config does not name: not a failure, and
        four zeros read as "your memories are gone" rather than "they are not
        kept here". */
     const note = 'Long-term memory runs on mem0, and this page reads EverOS only.'
-    install({ list: async () => ({ items: [], total: 0, note }) })
+    install(
+      { list: async () => ({ items: [], total: 0, note }) },
+      { episodes: 3, profiles: 1, agent_cases: 2, agent_skills: 4 },
+    )
     await mount()
     expect(await screen.findByText(note)).toBeTruthy()
-    expect(screen.queryByText('gui.mem.tab_episode')).toBeNull()
+    expect(document.querySelector('.two-pane-side')).toBeNull()
+    expect(counts()).toEqual(['—', '—', '—', '—'])
+    expect(kinds().every((b) => b.disabled)).toBe(true)
   })
 
   /* The whole frame, not a red paragraph under the search: the switch and the
@@ -183,9 +209,8 @@ describe('memory island', () => {
     expect(await screen.findByText('shipped the island')).toBeTruthy()
   })
 
-  /* Beside the list rather than in the shared drawer: inside the settings
-     dialog a drawer is a layer over a layer, and the list it covered is what a
-     reader comparing two memories needs to keep. */
+  /* Beside the list rather than in a drawer over it: the list is what a reader
+     comparing two memories needs to keep in view. */
   it('shows the picked memory beside the list, and drops it on a kind switch', async () => {
     install()
     await mount()
@@ -338,7 +363,7 @@ describe('memory island', () => {
     expect(asked).toContain('agent_case')
   })
 
-  /* Which EverOS the section reads. The switch is a settings write: the section
+  /* Which EverOS the page reads. The switch is a settings write: the page
      follows the file per read, and the loop serving chat memory follows
      through applyRuntime without a reload. */
   describe('memory source switch', () => {
@@ -383,7 +408,7 @@ describe('memory island', () => {
          `selected` is part of the snapshot it cached at open. */
       expect(settingsRefresh).toHaveBeenCalled()
       /* The write is the apply: the settings writer points the running loop at
-         the file, so the section does not apply it a second time -- and no
+         the file, so the page does not apply it a second time -- and no
          generation reload happens, so the socket stays up. */
       expect(runtime).not.toHaveBeenCalled()
       expect(screen.queryByText('gui.mem.reload_wait')).toBeNull()
@@ -460,7 +485,7 @@ describe('memory island', () => {
       })
       expect(await screen.findByText('switch denied')).toBeTruthy()
       /* The optimistic pick is a claim the file did not back; the next read
-         puts the segment where the store still is, and the section keeps the
+         puts the segment where the store still is, and the page keeps the
          rows it had rather than taking the whole frame over. */
       await waitFor(() => {
         expect(screen.getByText('gui.mem.src_local').getAttribute('aria-pressed')).toBe('true')
@@ -489,7 +514,7 @@ describe('memory island', () => {
     })
 
     /* A working key can still be replaced. Without this link the only way to
-       change it would be the settings card the section no longer draws. */
+       change it would be the settings card the page no longer draws. */
     it('offers a change-key link when the cloud store is readable, and opens the panel', async () => {
       install({}, { ...both, backend: 'everos-cloud', cloud_key_set: true })
       await mount()
@@ -578,7 +603,7 @@ describe('memory island', () => {
     })
 
     /* A bad key already on file has no Save click to hang the panel on: the
-       section opens, the store answers 401, and the reader still needs the
+       page opens, the store answers 401, and the reader still needs the
        field rather than an "unreachable service" frame. */
     it('reopens the key panel when the key on file is refused', async () => {
       install(
@@ -602,7 +627,7 @@ describe('memory island', () => {
     })
 
     /* Retrying from the refused state used to clear the flag that keeps the
-       panel up, so the section flashed to the store for the length of the check
+       panel up, so the page flashed to the store for the length of the check
        and back. The panel must stay put while the verdict is pending. */
     it('keeps the panel up while a refused key is checked again', async () => {
       let land: ((v: { status: string; hint: string }) => void) | null = null
@@ -661,7 +686,7 @@ describe('memory island', () => {
     })
 
     /* The local server is a process, not a setting: when it is not there the
-       section used to show four zeros. The start panel is the one action that
+       page used to show four zeros. The start panel is the one action that
        brings the store back without restarting Raven. */
     it('offers to start the local server when it is not running', async () => {
       let running = false
@@ -746,7 +771,7 @@ describe('memory island', () => {
 
     /* A root the user manages is theirs to start: the backend's own start never
        spawns it and says so through notify, and that sentence is the reply's
-       detail. The section shows it as written -- whose step it is -- rather
+       detail. The page shows it as written -- whose step it is -- rather
        than a refusal from the plugin's write guard. */
     it('shows what the backend said when Start cannot bring the server up', async () => {
       const said = 'Long-term memory is off: the EverOS you manage is not running at http://127.0.0.1:18791. '
@@ -792,7 +817,7 @@ describe('memory island', () => {
     })
 
     /* A key saved while a turn runs reaches the loop when the turn ends. Read
-       as done, the notice cleared and the section drew the cloud store as
+       as done, the notice cleared and the page drew the cloud store as
        serving chat while the turn still used the old backend. */
     it('keeps the queued sentence when the key is applied behind a running turn', async () => {
       const sentence = 'A turn is running; the memory backend switches when that turn finishes.'
@@ -859,6 +884,50 @@ describe('memory island', () => {
       expect(await screen.findByText(note)).toBeTruthy()
       expect(screen.queryByText('gui.mem.local_t')).toBeNull()
     })
+  })
+
+  it('puts the source switch in the page bar', async () => {
+    install({}, { episodes: 1, profiles: 0, agent_cases: 0, agent_skills: 0, backend: 'everos', available_backends: ['everos', 'everos-cloud'] })
+    await mount()
+    expect(document.querySelector('.page-bar .page-bar-title')?.textContent).toBe('gui.mem.title')
+    expect(document.querySelector('.page-bar .memsrc')).not.toBeNull()
+    expect(document.querySelector('.two-pane-side .memsrc')).toBeNull()
+    expect(document.querySelector('.two-pane-side .memkpi')).toBeNull()
+  })
+
+  /* The switch's sentences sit under the bar, beside the switch they are
+     about, rather than in the list column it left. */
+  it('keeps the switch notice and the change-key link under the bar', async () => {
+    const queued = 'Saved. A turn is running; the memory backend switches when that turn finishes.'
+    install(
+      { setBackend: async () => ({ applied: true, warning: queued }) },
+      { episodes: 1, profiles: 0, agent_cases: 0, agent_skills: 0, backend: 'everos-cloud', cloud_key_set: true, available_backends: ['everos', 'everos-cloud'] },
+    )
+    await mount()
+    const notes = (): HTMLElement => document.querySelector('.memsrcnotes') as HTMLElement
+    expect(within(notes()).getByText('gui.mem.cloud_change')).toBeTruthy()
+    await act(async () => {
+      ;(screen.getByText('gui.mem.src_local') as HTMLButtonElement).click()
+    })
+    expect(within(notes()).getByText(queued)).toBeTruthy()
+    expect(document.querySelector('.page-bar .memsrcnotes')).toBeNull()
+  })
+
+  /* One item and no list: an empty left column beside it said nothing. */
+  it('draws the profile across the whole pane', async () => {
+    install({
+      list: async ({ kind }) => kind === 'profile'
+        ? { items: [item({ id: 'p1', kind: 'profile', profile_data: { name: 'Ada' } })], total: 1 }
+        : { items: [item()], total: 1 },
+    })
+    await mount()
+    await act(async () => {
+      store.setKind('profile')
+      await Promise.resolve()
+    })
+    expect(document.querySelector('.two-pane.two-pane-solo')).not.toBeNull()
+    expect(document.querySelector('.two-pane-side')).toBeNull()
+    expect(await screen.findByText('Ada')).toBeTruthy()
   })
 
   it('keeps its rendered shape', async () => {
@@ -940,8 +1009,8 @@ describe('a switch while a conversation is in progress', () => {
   })
 
   /* The notice is the only sign that the file and the running loop disagree;
-     entering the section again re-reads the file, so it must not erase it. */
-  it('keeps a failed switch notice across a re-entry of the section', async () => {
+     entering the page again re-reads the file, so it must not erase it. */
+  it('keeps a failed switch notice across a reopen of the page', async () => {
     install({ setBackend: async () => ({ applied: true, warning: 'the loop is not available' }) }, both)
     await mount()
     await act(async () => {
@@ -950,7 +1019,7 @@ describe('a switch while a conversation is in progress', () => {
     expect(await screen.findByText('the loop is not available')).toBeTruthy()
 
     await act(async () => {
-      settingsDialog.enterSection('memory')
+      store.open()
       await Promise.resolve()
     })
     expect(store.get().backendNotice).toBe('the loop is not available')

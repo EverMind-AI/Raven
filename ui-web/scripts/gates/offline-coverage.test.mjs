@@ -49,7 +49,7 @@ const EXEMPT = {
   'subagents.instance.forget': 'the desk canvas answers it, the base library has no instances',
   'subagents.instance.set_mode': 'the desk canvas answers it, the base library has no instances',
   'subagents.instance.set_model': 'the desk canvas answers it, the base library has no instances',
-  /* The memory section's backend switch and local-server start. The offline
+  /* The memory page's backend switch and local-server start. The offline
      stats answer carries neither a backend nor an available_backends list
      (pinned in fixture-shape's UNSENT), so canSwitch() is false and neither
      control is drawn on ?stub=1 or on a page opened from disk; the calls live

@@ -3,7 +3,7 @@
    owns the veil, the modal and the two columns; this island renders into them
    and writes the section's name to #setTitle on every draw. */
 import {
-  BrainIcon, InformationCircleIcon, Settings03Icon, Settings05Icon, TimeQuarter02Icon,
+  InformationCircleIcon, Settings03Icon, Settings05Icon, TimeQuarter02Icon,
 } from '@hugeicons/core-free-icons'
 import { useEffect, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
@@ -36,7 +36,6 @@ const ICON: Record<SectionId, JSX.Element> = {
   provider: <CubeGlyph />,
   model: <Icon icon={Settings05Icon} />,
   cron: <Icon icon={TimeQuarter02Icon} />,
-  memory: <Icon icon={BrainIcon} />,
   archive: <ArchiveGlyph />,
   about: <Icon icon={InformationCircleIcon} />,
 }
@@ -48,7 +47,6 @@ const NAV: Record<SectionId, string> = {
   provider: 'gui.settings.nav.provider',
   model: 'gui.settings.nav.model',
   cron: 'gui.settings.nav.cron',
-  memory: 'gui.settings.nav.memory',
   archive: 'gui.settings.nav.archive',
   about: 'gui.settings.nav.about',
 }

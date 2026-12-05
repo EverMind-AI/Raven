@@ -71,10 +71,10 @@ function frameOf(id) {
 }
 
 describe('the module pages', () => {
-  it('are the five pages src/state/pages.ts declares', () => {
+  it('are the six pages src/state/pages.ts declares', () => {
     expect(PAGE_IDS).toContain('tasksBoardPage')
     expect(PAGE_IDS).toContain('skillsToolsPage')
-    expect(PAGE_IDS).toHaveLength(5)
+    expect(PAGE_IDS).toHaveLength(6)
   })
 
   const board = frameOf('tasksBoardPage')

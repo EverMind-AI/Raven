@@ -1,16 +1,16 @@
 import { t } from '../../i18n/t'
 import * as confirm from '../../state/confirm'
+import * as page from '../../state/page'
 import * as settingsDialog from '../../state/settings'
 import { ds } from '../../state/sources'
 import { makeStore } from '../../state/store'
 
 import type { MemItem, MemKind, MemStats, MemorySource } from './types'
 
-/* Section state, outside React on purpose: the callers that drive this section
- * are not React. Memory is a section of the settings dialog rather than a page
- * of its own, so the dialog's own nav is what opens it and the dialog's own
- * Escape takes it back -- the state lives in a plain store those callers can
- * reach, and the component subscribes.
+/* Page state, outside React on purpose: the callers that drive this page are
+ * not React. The rail row opens it and the Escape chain takes it back -- the
+ * state lives in a plain store those callers can reach, and the component
+ * subscribes.
  */
 
 export const MEM_PAGE_SIZE = 20
@@ -37,7 +37,7 @@ export interface MemoryState {
   detail: MemItem | null
   /* The local/cloud switch: a write in flight, the server's sentence about
      what waits for a reload, and a write that failed. Kept apart from `err`,
-     which takes the whole section over -- a failed switch leaves the section
+     which takes the whole pane over -- a failed switch leaves the page
      readable on the backend it still has. */
   backendBusy: boolean
   backendNotice: string
@@ -55,8 +55,49 @@ export interface MemoryState {
   localBusy: boolean
   localErr: string
   /* A backend switch's reads are out. The old store's counts and rows must not
-     sit under the new segment while they are; the section draws the wait. */
+     sit under the new segment while they are; the page draws the wait. */
   switching: boolean
+}
+
+/* Which state fills the pane under the banner. One answer, read by the island
+   to pick what it draws and by the banner to decide whether its counts mean
+   anything: a store that cannot be read has no counts to show, whichever of
+   these is the reason.
+
+   - `down`: the fixture source, which has no engine behind it.
+   - `cloudKey`: the cloud backend with no key, a key it refuses, or a key the
+     reader asked to replace -- every read would answer 401, and the error
+     frame would ask for a retry only a key can fix. Only when the cloud
+     backend is installed to take one.
+   - `localStart`: the local backend with no server, when the plugin that runs
+     it is installed.
+   - `note`: this install keeps its memories somewhere the page does not read.
+   - `error`: a read failed.
+   - `switching`: a backend switch's reads are out.
+   - `store`: the list and the reading pane.
+
+   The order is the precedence: the fixture's answer stands over everything, and
+   a switch in flight over the states the old backend left. The two panels come
+   before the note because a missing key also arrives as a note, and the panel
+   is its fix; a backend whose plugin is missing is absent from
+   `available_backends`, so neither panel claims it and its note stands. */
+export type MemPane = 'down' | 'cloudKey' | 'localStart' | 'note' | 'error' | 'switching' | 'store'
+
+export function paneState(s: MemoryState): MemPane {
+  if (s.phase === 'down') return 'down'
+  if (s.switching) return 'switching'
+  const available = s.stats?.available_backends ?? []
+  if (
+    s.stats?.backend === 'everos-cloud'
+    && available.includes('everos-cloud')
+    && (s.stats.cloud_key_set === false || s.cloudRejected || s.cloudEditing)
+  ) return 'cloudKey'
+  if (s.stats?.backend === 'everos' && available.includes('everos') && s.stats.local_running === false) {
+    return 'localStart'
+  }
+  if (s.note) return 'note'
+  if (s.phase === 'error') return 'error'
+  return 'store'
 }
 
 const store = makeStore<MemoryState>({
@@ -97,7 +138,7 @@ function failure(e: unknown): string {
   return (err.data && err.data.detail) || err.message || String(e)
 }
 
-/* The service refusing the key on file. The section can fix this one in place,
+/* The service refusing the key on file. The page can fix this one in place,
    so it must not be read as the service being down. The cloud's own body for
    this is "The API key in the request is missing or invalid", which carries
    no 401 in text -- the status is in the transport, not the sentence. */
@@ -171,7 +212,7 @@ export function switchBackend(backend: string): void {
 }
 
 /* The switch itself: the config write, the live rebind and the reads that
-   follow. The section re-reads the file per call, so its rows follow at once;
+   follow. The page re-reads the file per call, so its rows follow at once;
    the loop serving chat memory keeps the backend it booted with until
    `applyRuntime` points it at this one, which is a live reference swap rather
    than a reload. */
@@ -179,7 +220,7 @@ function performSwitch(backend: string): void {
   const stats = get().stats
   /* The segment moves at once, and the old store's numbers and rows go with
      it: they belong to the backend the reader just left. The wait below is
-     what the section draws instead. */
+     what the page draws instead. */
   set({
     stats: stats ? { ...stats, backend } : stats,
     switching: true,
@@ -196,10 +237,11 @@ function performSwitch(backend: string): void {
          write cannot promise is the moment: a switch asked for while a turn is
          running waits for that turn, and the reply carries that sentence. */
       const reply = await source().setBackend(backend)
-      /* The settings dialog's models section drew its EverOS Cloud card from the
-         snapshot it read when it opened, and `selected` just changed. Without
-         this the reader who goes to enter the key finds no card. The island
-         registers what re-reads it; state/ does not import an island. */
+      /* The settings dialog's Model section draws its EverOS role rows from
+         the snapshot it read when it opened, and the backend just changed. A
+         dialog opened while this write was in flight would keep the old rows
+         without this. The island registers what re-reads it; state/ does not
+         import an island. */
       settingsDialog.requestRefresh()
       set({ backendNotice: reply.warning || '' })
       await refreshStats()
@@ -207,7 +249,7 @@ function performSwitch(backend: string): void {
       set({ switching: false, backendBusy: false })
     } catch (e) {
       /* The optimistic segment above is a claim the file did not change, so
-         put it back from the file rather than leaving the section reading one
+         put it back from the file rather than leaving the page reading one
          store while the switch says the other. */
       set({ switching: false, backendBusy: false, backendErr: failure(e) })
       await refreshStats()
@@ -217,13 +259,13 @@ function performSwitch(backend: string): void {
 }
 
 /* A working key can be replaced too: the same panel, opened from the link
-   under the source switch rather than by a missing key. */
+   under the page bar rather than by a missing key. */
 export function startCloudEdit(): void {
   set({ cloudEditing: true, cloudErr: '', cloudRejected: false })
 }
 
 /* The local server's start button. The backend starts the same server when a
-   generation boots; this is the section's way to do it after that process went
+   generation boots; this is the page's way to do it after that process went
    away, without asking the reader to restart Raven. The server comes up
    through the local backend the loop is pointed at, so one call both starts it
    and moves chat onto it -- the fix for a switch whose apply failed, too. */
@@ -260,16 +302,16 @@ export function recheckLocal(): void {
   })()
 }
 
-/* The hosted backend's key, from the panel the section draws in place of the
+/* The hosted backend's key, from the panel the page draws in place of the
    store when there is none. The write is not the validation: a key can be
    saved and still be rejected, so the backend's own health check answers
-   before the section leaves its panel. Only an ``ok`` unlocks the store. */
+   before the page leaves its panel. Only an ``ok`` unlocks the store. */
 export function saveCloudKey(key: string): void {
   const value = key.trim()
   if (!value || get().cloudBusy) return
   /* `cloudRejected` is deliberately NOT cleared here. When the panel is up
      because the key on file was refused, clearing it would make the panel's
-     condition false for the duration of the check -- the section would flash to
+     condition false for the duration of the check -- the page would flash to
      the store and back when the probe refused it again. The flag moves only
      when the verdict does. */
   set({ cloudBusy: true, cloudErr: '' })
@@ -287,13 +329,14 @@ export function saveCloudKey(key: string): void {
         return
       }
       /* The key is what the running loop was missing; point it at the rebuilt
-         cloud backend before the section reads, then load the rows. The live swap
+         cloud backend before the page reads, then load the rows. The live swap
          keeps the document's socket up, so the reader stays connected. */
       const applied = await source().applyRuntime()
       await load()
       await refreshStats()
-      /* The models section caches its EverOS Cloud card; the key saved here is
-         the value that card shows, and it may already be open behind this. */
+      /* The settings island's snapshot carries the EverOS Cloud status this
+         key changes. No section draws that status, so what this keeps in step
+         with the file is the cached snapshot rather than anything on screen. */
       settingsDialog.requestRefresh()
       set({
         cloudBusy: false, cloudRejected: false, cloudEditing: false,
@@ -307,16 +350,12 @@ export function saveCloudKey(key: string): void {
   })()
 }
 
-/* What arriving at this section of the settings dialog costs: the counters and
-   the first page -- so a reader who picks the row in the dialog's own nav gets
-   the same two reads the opener above does. Registered at this module's own
-   evaluation rather than by the page's wiring, the same shape
-   features/desk/store.ts fills state/escapeOrder.ts's slot with: the
-   alternative is src/app/install.ts importing three island stores for three
-   lines, which is three island graphs in the page's own wiring. */
-function enter(): void {
+/* Open the page. Arriving costs the counters and the first page, so each
+   opening re-reads both rather than showing what the last one left. */
+export function open(): void {
+  page.show('memoryPage')
   /* backendNotice is deliberately kept: it says the file and the running loop
-     disagree, and re-entering the section changes neither. Only a successful
+     disagree, and reopening the page changes neither. Only a successful
      apply clears it -- the switch, the key save and Start all report one. */
   set({ backendErr: '', cloudEditing: false, localErr: '' })
   /* The counters first: ``load`` reads the backend and the cloud key state off
@@ -326,7 +365,10 @@ function enter(): void {
     await load()
   })()
 }
-settingsDialog.onEnter('memory', enter)
+
+export function close(): void {
+  page.show(null)
+}
 
 export function setKind(kind: MemKind): void {
   if (get().kind === kind) return
@@ -352,9 +394,8 @@ export function pageBy(delta: number): void {
   void load()
 }
 
-/* Which memory the right column is showing. It used to be the shared drawer's
-   card, with an onClose registration and a fade to wait out; beside its own
-   list it is one field, and a pick replaces it. */
+/* Which memory the right column is showing: one field beside the list, and a
+   pick replaces it. */
 export function openDetail(it: MemItem): void {
   set({ detail: it })
 }

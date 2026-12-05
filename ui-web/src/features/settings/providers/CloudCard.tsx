@@ -7,7 +7,7 @@
    No page mounts it today. It drew on Model settings until the EverOS role
    rows it stood in for turned out to be the only reason it was there, and a
    memory credential is not a model setting (pages/Model.tsx). It keeps its
-   tests so the Memory section can mount it once that section has a design. */
+   tests so the Memory page can mount it once the page has a place for it. */
 import { useSyncExternalStore } from 'react'
 
 import { t } from '../../../i18n/t'

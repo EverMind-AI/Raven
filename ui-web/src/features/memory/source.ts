@@ -12,7 +12,7 @@ import type { MemorySource } from './types'
 export const memorySource: MemorySource = {
   stats: () => gateway().call('memory.stats', {}),
   /* The switch is a settings write, not a memory.* verb: it changes the same
-     file the settings section owns, and the server admits the key there. */
+     file the Memory page owns, and the server admits the key there. */
   setBackend: (backend) => gateway().call('settings.set', {
     key: 'memory.backend',
     value: backend,
@@ -23,7 +23,7 @@ export const memorySource: MemorySource = {
   } as ParamsOf<'settings.set'>),
   /* The same probe the settings card uses: it builds the backend from the
      slice just written and calls health(), so a rejected key answers here
-     rather than in a memory read the section would have to interpret. */
+     rather than in a memory read the page would have to interpret. */
   probeCloud: () => gateway().call('settings.everosCloud', {}),
   /* Asked before the write: a turn in flight turns the switch into a question
      the reader answers, rather than a spinner that lasts as long as the turn. */
