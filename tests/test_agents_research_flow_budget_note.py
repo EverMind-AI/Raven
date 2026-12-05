@@ -128,6 +128,19 @@ def test_falsy_non_bool_flag_counts_cache_like_the_agent_loop():
         assert usage_tokens({"usage": usage}) == 83_000
 
 
+def test_separately_reported_cache_prefers_the_providers_own_total():
+    # The four counters sum to 83,000; a reported total wins over that sum.
+    usage = {
+        "prompt_tokens": 10_000,
+        "completion_tokens": 1_000,
+        "cache_read_input_tokens": 55_000,
+        "cache_creation_input_tokens": 17_000,
+        "total_tokens": 90_000,
+        "prompt_tokens_include_cache": False,
+    }
+    assert usage_tokens({"usage": usage}) == 90_000
+
+
 def test_the_note_text_is_what_actually_changes():
     """The defect is a sentence, not an estimate, so assert on the sentence.
 
