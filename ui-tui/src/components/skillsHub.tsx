@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react'
 import type { GatewayClient } from '../gatewayClientStub.js'
 import type { Theme } from '../theme.js'
 
+import { skillLabel, skillRows, type SkillListRow } from '../domain/skills.js'
 import { t as uiText } from '../i18n/index.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { OverlayHint, useOverlayKeys, windowItems, windowOffset } from './overlayControls.js'
@@ -18,7 +19,7 @@ const MIN_WIDTH = 40
 const MAX_WIDTH = 90
 
 export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
-  const [skillsByCat, setSkillsByCat] = useState<Record<string, string[]>>({})
+  const [skillsByCat, setSkillsByCat] = useState<Record<string, SkillListRow[]>>({})
   const [selectedCat, setSelectedCat] = useState('')
   const [catIdx, setCatIdx] = useState(0)
   const [skillIdx, setSkillIdx] = useState(0)
@@ -32,9 +33,9 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
   const width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, (stdout?.columns ?? 80) - 6))
 
   useEffect(() => {
-    gw.request<{ skills?: Record<string, string[]> }>('skills.manage', { action: 'list' })
+    gw.request<{ skills?: unknown }>('skills.manage', { action: 'list' })
       .then(r => {
-        setSkillsByCat(r?.skills ?? {})
+        setSkillsByCat(skillRows(r?.skills))
         setErr('')
         setLoading(false)
       })
@@ -46,7 +47,7 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
 
   const cats = Object.keys(skillsByCat).sort()
   const skills = selectedCat ? (skillsByCat[selectedCat] ?? []) : []
-  const skillName = skills[skillIdx] ?? ''
+  const skillName = skills[skillIdx]?.name ?? ''
 
   const back = () => {
     if (stage === 'actions') {
@@ -146,11 +147,11 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
         return
       }
 
-      const name = skills[skillIdx]
+      const skill = skills[skillIdx]
 
-      if (name) {
+      if (skill) {
         setStage('actions')
-        inspect(name)
+        inspect(skill.name)
       }
 
       return
@@ -174,12 +175,12 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
         return
       }
 
-      const name = skills[next]
+      const skill = skills[next]
 
-      if (name) {
+      if (skill) {
         setSkillIdx(next)
         setStage('actions')
-        inspect(name)
+        inspect(skill.name)
       }
     }
   })
@@ -245,7 +246,8 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
   }
 
   if (stage === 'skill') {
-    const { items, offset } = windowItems(skills, skillIdx, VISIBLE)
+    const labels = skills.map(skillLabel)
+    const { items, offset } = windowItems(labels, skillIdx, VISIBLE)
 
     return (
       <Box flexDirection="column" width={width}>

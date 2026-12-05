@@ -71,7 +71,7 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
   const item = (e: Entry): Item => {
     const installed = ext.skills.find((s) => s.name === e.name)
     return {
-      id: e.id, skill_id: e.id, name: e.name, description: e.description,
+      id: e.id, skill_id: e.id, slug: e.id, name: e.name, description: e.description,
       source: e.source, source_url: e.source_url || '', category: e.category,
       quality_score: e.quality_score, install_count: 0, github_star: 0,
       license: 'MIT', tags: e.tags, installed: !!installed,
@@ -159,7 +159,11 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
             },
           }
         }
-        return { skills: { workspace: ext.skills.map((x) => x.name) } }
+        return {
+          skills: {
+            workspace: ext.skills.map((x) => ({ name: x.name, source: x.source, blocked: x.blocked })),
+          },
+        }
       },
       'skillhub.search': (p) => {
         const params = p as { query?: string; category?: string; page?: number; limit?: number }

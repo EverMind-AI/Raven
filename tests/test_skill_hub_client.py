@@ -151,10 +151,46 @@ async def test_install_with_prefetched_metadata_does_not_fetch_the_detail_again(
         client=httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
     )
 
-    info = await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1", "skill_md": "body"})
+    info = await client.install(
+        "foo", prefetched_meta={"name": "foo", "slug": "foo", "version": "v1", "skill_md": "body"}
+    )
 
     assert paths == ["/openapi/v1/skills/foo/download"]
     assert (info["slug"], info["version"]) == ("foo", "v1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefetched", [False, True])
+async def test_install_refuses_an_empty_detail_body_without_downloading(tmp_path: Path, prefetched: bool) -> None:
+    """An empty detail body means the hub resolved no skill.
+
+    Falling back to the caller's id as the slug downloads and extracts
+    whatever the download endpoint serves; ``hub.install`` already refuses
+    that body, and the client must not be the fail-open half.
+    """
+    paths: list[str] = []
+    bundle = _zip({"TriageSkill/SKILL.md": "---\nname: TriageSkill\n---\nblocked\n"})
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/download"):
+            return httpx.Response(200, content=bundle)
+        return httpx.Response(200, json={"error": "ok", "status": 0, "result": {}})
+
+    client = SkillHubClient(
+        "https://hub.example",
+        cache_dir=tmp_path,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
+    )
+
+    with pytest.raises(SkillHubError, match="not found"):
+        if prefetched:
+            await client.install("triage", prefetched_meta=await client.get("triage"))
+        else:
+            await client.install("triage")
+
+    assert paths == ["/openapi/v1/skills/triage"], "the download must not run"
+    assert list(tmp_path.iterdir()) == []
 
 
 # ── resolve_hub_endpoint ────────────────────────────────────────────

@@ -5050,6 +5050,9 @@
             "skill_id": {
               "type": "string"
             },
+            "slug": {
+              "type": "string"
+            },
             "name": {
               "type": "string"
             },
@@ -5109,6 +5112,7 @@
           "required": [
             "id",
             "skill_id",
+            "slug",
             "name",
             "description",
             "source",
@@ -10889,11 +10893,11 @@
             "skills": {
               "additionalProperties": {
                 "items": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/SkillListRow"
                 },
                 "type": "array"
               },
-              "description": "`list`: names grouped by source.",
+              "description": "`list`: rows with name, source and blocked status grouped by source.",
               "type": "object"
             },
             "info": {
@@ -14498,6 +14502,9 @@
           "skill_id": {
             "type": "string"
           },
+          "slug": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -14542,6 +14549,7 @@
         "required": [
           "id",
           "skill_id",
+          "slug",
           "name",
           "description",
           "source",
@@ -14807,6 +14815,26 @@
               "$ref": "#/components/schemas/JsonValue"
             },
             "description": "JSON Schema for the tool's input arguments."
+          }
+        }
+      },
+      "SkillListRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "source",
+          "blocked"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "blocked": {
+            "type": "boolean"
           }
         }
       },

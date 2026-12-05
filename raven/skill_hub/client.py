@@ -288,6 +288,8 @@ class SkillHubClient:
         fetches it first to run the policy on it).
         """
         meta = prefetched_meta if prefetched_meta is not None else await self.get(skill_id)
+        if not isinstance(meta, dict) or not meta.get("name"):
+            raise SkillHubError(f"skill {skill_id!r} not found on the hub")
         slug = meta.get("slug") or meta.get("skill_id") or skill_id
         slug = str(slug).replace("/", "_")
         version = str(meta.get("version") or "v0")

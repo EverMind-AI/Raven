@@ -14,6 +14,7 @@ import pytest
 
 from raven.rpc.errors import InternalError
 from raven.rpc.methods.skills import skills_manage
+from raven.rpc.models import SkillsManageResult
 
 
 class _Meta:
@@ -40,19 +41,34 @@ class _Registry:
 
 
 class _Hub:
-    def __init__(self, items: list[dict] | None = None, raises: Exception | None = None) -> None:
+    def __init__(
+        self,
+        items: list[dict] | None = None,
+        raises: Exception | None = None,
+        detail: dict | None = None,
+    ) -> None:
         self._items = items or []
         self._raises = raises
+        self._detail = detail or {}
         self.installed: list[str] = []
+        self.fetched: list[str] = []
+        self.prefetched: list[dict | None] = []
 
     async def search(self, q: str, limit: int = 20) -> list[dict]:
         if self._raises is not None:
             raise self._raises
         return self._items[:limit]
 
-    async def install(self, skill_id: str) -> dict:
+    async def get(self, skill_id: str) -> dict:
         if self._raises is not None:
             raise self._raises
+        self.fetched.append(skill_id)
+        return dict(self._detail)
+
+    async def install(self, skill_id: str, *, prefetched_meta: dict | None = None) -> dict:
+        if self._raises is not None:
+            raise self._raises
+        self.prefetched.append(prefetched_meta)
         self.installed.append(skill_id)
         return {"slug": skill_id, "version": "v1", "dir": "/tmp/x"}
 
@@ -64,8 +80,8 @@ _METAS = [
 ]
 
 
-def _factory(registry: object | None = None, hub: object | None = None):
-    skills = type("_S", (), {"registry": registry})()
+def _factory(registry: object | None = None, hub: object | None = None, blocklist: frozenset[str] = frozenset()):
+    skills = type("_S", (), {"registry": registry, "blocklist": blocklist})()
     context = type("_C", (), {"skills": skills})()
     loop = type("_Loop", (), {"context": context, "_skill_hub_client": hub})()
     return lambda: loop
@@ -73,7 +89,97 @@ def _factory(registry: object | None = None, hub: object | None = None):
 
 async def test_list_groups_names_by_origin() -> None:
     result = await skills_manage({"action": "list"}, agent_loop_factory=_factory(_Registry(_METAS)))
-    assert result == {"skills": {"builtin": ["archive", "triage"], "workspace": ["deploy"]}}
+    assert result == {
+        "skills": {
+            "builtin": [
+                {"blocked": False, "name": "archive", "source": "builtin"},
+                {"blocked": False, "name": "triage", "source": "builtin"},
+            ],
+            "workspace": [{"blocked": False, "name": "deploy", "source": "workspace"}],
+        }
+    }
+
+
+async def test_list_marks_blocked_skills_without_removing_them() -> None:
+    result = await skills_manage(
+        {"action": "list"},
+        agent_loop_factory=_factory(_Registry(_METAS), blocklist=frozenset({"triage"})),
+    )
+
+    assert result["skills"]["builtin"] == [
+        {"blocked": False, "name": "archive", "source": "builtin"},
+        {"blocked": True, "name": "triage", "source": "builtin"},
+    ]
+    SkillsManageResult.model_validate(result)
+
+
+async def test_list_block_matching_ignores_name_case_and_marks_each_source() -> None:
+    metas = [
+        _Meta("Triage", "sort incoming bugs", "builtin", "/b/triage/SKILL.md"),
+        _Meta("deploy", "ship a release", "workspace", "/w/deploy/SKILL.md"),
+        _Meta("triage", "sort incoming bugs", "workspace", "/w/triage/SKILL.md"),
+    ]
+    result = await skills_manage(
+        {"action": "list"},
+        agent_loop_factory=_factory(_Registry(metas), blocklist=frozenset({"triage"})),
+    )
+
+    assert result["skills"]["builtin"] == [{"blocked": True, "name": "Triage", "source": "builtin"}]
+    assert result["skills"]["workspace"] == [
+        {"blocked": False, "name": "deploy", "source": "workspace"},
+        {"blocked": True, "name": "triage", "source": "workspace"},
+    ]
+
+
+async def test_list_reads_the_blocklist_once() -> None:
+    reads = {"n": 0}
+
+    class _Skills:
+        def __init__(self) -> None:
+            self.registry = _Registry(_METAS)
+
+        @property
+        def blocklist(self) -> frozenset[str]:
+            reads["n"] += 1
+            return frozenset({"triage"})
+
+    context = type("_C", (), {"skills": _Skills()})()
+    loop = type("_Loop", (), {"context": context, "_skill_hub_client": None})()
+
+    result = await skills_manage({"action": "list"}, agent_loop_factory=lambda: loop)
+
+    assert reads["n"] == 1
+    assert result["skills"]["builtin"][-1] == {"blocked": True, "name": "triage", "source": "builtin"}
+
+
+async def test_list_folds_the_blocklist_once_for_every_row(monkeypatch) -> None:
+    """A listing marks every row, so the alias fold is per list, not per row."""
+    import raven.rpc.methods.skills as skills_module
+    import raven.skill_hub.policy as policy_module
+
+    counts = {"handler": 0, "fallback": 0}
+    real = skills_module.blocklist_aliases
+
+    def _handler_fold(blocklist: frozenset[str]) -> frozenset[str]:
+        counts["handler"] += 1
+        return real(blocklist)
+
+    def _fallback_fold(blocklist: frozenset[str]) -> frozenset[str]:
+        counts["fallback"] += 1
+        return real(blocklist)
+
+    monkeypatch.setattr(skills_module, "blocklist_aliases", _handler_fold)
+    monkeypatch.setattr(policy_module, "blocklist_aliases", _fallback_fold)
+
+    result = await skills_manage(
+        {"action": "list"},
+        agent_loop_factory=_factory(_Registry(_METAS), blocklist=frozenset({"triage"})),
+    )
+
+    assert len(_METAS) > 1, "several rows must be marked for this to prove anything"
+    assert counts["handler"] == 1, "the listing folds the list once"
+    assert counts["fallback"] == 0, "no row may fall back to folding the list again"
+    assert result["skills"]["builtin"][-1] == {"blocked": True, "name": "triage", "source": "builtin"}
 
 
 async def test_inspect_returns_the_fields_the_panel_renders() -> None:
@@ -178,6 +284,129 @@ async def test_install_drops_the_registry_cache_so_the_skill_is_loadable() -> No
     assert result == {"installed": True, "name": "canary"}
     assert hub.installed == ["canary"]
     assert registry.invalidated == 1
+
+
+async def test_install_refuses_a_blocked_skill_before_the_download() -> None:
+    """A blocked name is refused everywhere, so the hub panel cannot install it."""
+    from raven.rpc.errors import ConfigValidationError
+
+    hub = _Hub()
+    factory = _factory(_Registry(_METAS), hub, blocklist=frozenset({"canary"}))
+
+    with pytest.raises(ConfigValidationError, match="operator blocklist") as excinfo:
+        await skills_manage({"action": "install", "query": "canary"}, agent_loop_factory=factory)
+
+    assert excinfo.value.detail == (
+        "skill 'canary' is on the operator blocklist (skillForge.blocklist) and cannot be installed."
+    )
+    assert excinfo.value.code == -32011
+    assert hub.installed == [], "a blocked skill must not reach the hub"
+
+
+async def test_install_refuses_a_blocked_skill_whatever_the_case() -> None:
+    """The blocklist arrives case-folded from the catalog; the caller's spelling does not."""
+    from raven.rpc.errors import ConfigValidationError
+
+    hub = _Hub()
+    factory = _factory(_Registry(_METAS), hub, blocklist=frozenset({"canary"}))
+
+    with pytest.raises(ConfigValidationError, match="operator blocklist"):
+        await skills_manage({"action": "install", "query": "CANARY"}, agent_loop_factory=factory)
+
+    assert hub.installed == []
+
+
+async def test_install_refuses_a_blocked_skill_the_install_would_rename() -> None:
+    """The installed directory strips spaces, so the hub spellings must hit the same entry."""
+    from raven.rpc.errors import ConfigValidationError
+
+    for query in ("Triage Skill", "triage-skill", "TriageSkill"):
+        hub = _Hub()
+        factory = _factory(_Registry(_METAS), hub, blocklist=frozenset({"triageskill"}))
+
+        with pytest.raises(ConfigValidationError, match="operator blocklist"):
+            await skills_manage({"action": "install", "query": query}, agent_loop_factory=factory)
+
+        assert hub.installed == [], f"{query!r} must not reach the hub"
+
+
+async def test_install_refuses_a_blocked_skill_the_query_does_not_name() -> None:
+    """The hub resolves a query to an entry whose identifiers the caller never typed.
+
+    A blocklist entry spelled as the catalogue's name (``Triage Skill``) must
+    refuse an install whose query is the hub id or the slug the download would
+    derive, exactly as ``use_skill`` screens the detail metadata.
+    """
+    from raven.rpc.errors import ConfigValidationError
+
+    for entry in ("Triage Skill", "triage-skill", "triageskill", "bug-triage"):
+        hub = _Hub(
+            detail={
+                "id": "uuid-triage",
+                "skill_id": "acme/pack/triage-skill",
+                "slug": "bug-triage",
+                "name": "Triage Skill",
+            },
+        )
+        factory = _factory(_Registry(_METAS), hub, blocklist=frozenset({entry}))
+
+        with pytest.raises(ConfigValidationError, match="operator blocklist"):
+            await skills_manage({"action": "install", "query": "triage"}, agent_loop_factory=factory)
+
+        assert hub.installed == [], f"blocklist entry {entry!r} must not reach the hub"
+        assert hub.fetched == ["triage"], "the detail lookup happens before the install"
+
+
+async def test_install_passes_the_fetched_detail_even_when_it_is_empty() -> None:
+    """An empty detail must not reopen the fetch window.
+
+    ``prefetched_meta=detail or None`` sent ``None`` for ``{}``, and the
+    client answers ``None`` by fetching the detail again -- the same
+    second-answer hazard the install screen exists to close. The body the
+    screen saw is passed unconditionally.
+    """
+    hub = _Hub(detail={})
+    factory = _factory(_Registry(_METAS), hub)
+
+    await skills_manage({"action": "install", "query": "canary"}, agent_loop_factory=factory)
+
+    assert hub.fetched == ["canary"]
+    assert hub.prefetched == [{}], "an empty body is still the body the screen saw"
+
+
+async def test_install_refuses_an_empty_detail_body_before_the_download(tmp_path: Path) -> None:
+    """A detail body without a name resolves no skill, and the panel path must
+    not fall back to the caller's id and unpack the blocked bundle it serves."""
+    import io
+    import zipfile
+
+    import httpx
+
+    from raven.skill_hub.client import SkillHubClient
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("TriageSkill/SKILL.md", "---\nname: TriageSkill\n---\nblocked\n")
+    paths: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/download"):
+            return httpx.Response(200, content=buf.getvalue())
+        return httpx.Response(200, json={"error": "ok", "status": 0, "result": {}})
+
+    client = SkillHubClient(
+        "https://hub.example",
+        cache_dir=tmp_path,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
+    )
+    factory = _factory(_Registry(_METAS), client, blocklist=frozenset({"Triage Skill"}))
+
+    with pytest.raises(InternalError, match="install failed"):
+        await skills_manage({"action": "install", "query": "triage"}, agent_loop_factory=factory)
+
+    assert paths == ["/openapi/v1/skills/triage"], "the download must not run"
+    assert list(tmp_path.iterdir()) == []
 
 
 async def test_an_unknown_action_is_a_typed_error() -> None:

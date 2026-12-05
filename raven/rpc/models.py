@@ -4323,6 +4323,7 @@ class AgentPluginsSetMcpResult(_Strict):
 class SkillhubItem(_Strict):
     id: str
     skill_id: str
+    slug: str
     name: str
     description: str
     source: str
@@ -7299,6 +7300,14 @@ class ProjectSkillRow(_Strict):
     blocked: bool = False
 
 
+class SkillListRow(_Strict):
+    """One `list` row: the skill's name, source and live block state."""
+
+    name: str
+    source: str
+    blocked: bool
+
+
 class SkillsManageParams(_Strict):
     action: str = Field(
         ...,
@@ -7314,7 +7323,9 @@ class SkillsManageParams(_Strict):
 
 
 class SkillsManageResult(_Strict):
-    skills: dict[str, list[str]] | None = Field(default=None, description="`list`: names grouped by source.")
+    skills: dict[str, list[SkillListRow]] | None = Field(
+        default=None, description="`list`: rows with name, source and blocked status grouped by source."
+    )
     info: dict[str, JsonValue] | None = Field(
         default=None, description="`inspect`: one skill's metadata, {} when unknown."
     )

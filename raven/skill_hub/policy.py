@@ -44,11 +44,69 @@ def normalize_blocklist(names: Iterable[str] | None) -> frozenset[str]:
     return frozenset(n.strip().casefold() for n in names if n and n.strip())
 
 
-def is_blocked(blocklist: frozenset[str], *identifiers: str | None) -> bool:
-    """True when any identifier of the skill is on the blocklist."""
+def _alias_key(name: str) -> str:
+    """The case-folded alphanumeric core of a skill name.
+
+    One skill reaches this module under several spellings: the hub entry
+    name (``Triage Skill``), the directory the installer derives from it
+    (``TriageSkill``), and the hub id (``triage-skill``). The installer's
+    ``_safe_name`` keeps ``-``, ``_`` and ``.``, so folding to the alnum
+    core is the comparison that catches all three.
+
+    Two spellings this fold does not cover: the installer's ``_safe_name``
+    truncates a long name and falls back to ``skill`` for a name with no
+    usable characters, so the directory such a name lands in is not the one
+    this key was made from. The install refuses a directory that already
+    holds another skill, and the use-time screen reads the skill's own
+    name, so a derived directory spelling is a gap in this line of defence
+    rather than a way past it.
+    """
+    return "".join(ch for ch in name.casefold() if ch.isalnum())
+
+
+def blocklist_aliases(blocklist: frozenset[str]) -> frozenset[str]:
+    """The folded aliases :func:`is_blocked` matches against.
+
+    Folding costs one pass over the list, so a caller that screens many
+    names against one list -- a skill listing marks every row -- computes
+    this once and passes it back in rather than paying the pass per name.
+    """
+    return frozenset(alias for alias in (_alias_key(entry) for entry in blocklist) if len(alias) > 1)
+
+
+def is_blocked(
+    blocklist: frozenset[str],
+    *identifiers: Any,
+    aliases: frozenset[str] | None = None,
+) -> bool:
+    """True when any identifier of the skill is on the blocklist.
+
+    Matching ignores the case and the separators each surface picks for
+    the same skill, so an entry written from the installed directory name
+    still refuses the hub id that an install would turn into it.
+
+    The fold is only trusted from two characters up: ``C++`` folds to
+    ``c``, and a one-letter core is a spelling variant of nothing, so
+    matching it would refuse every skill whose identifier folds to that
+    letter. The entry's exact spelling still matches.
+
+    ``aliases`` is :func:`blocklist_aliases` for this same list; a caller
+    that omits it pays the fold on every call.
+    """
     if not blocklist:
         return False
-    return any(i is not None and i.casefold() in blocklist for i in identifiers)
+    if aliases is None:
+        aliases = blocklist_aliases(blocklist)
+    for identifier in identifiers:
+        if identifier is None:
+            continue
+        # A hub body is remote input: an identifier can be a number or a
+        # list, and case folding is not theirs to answer. Coerce it -- a
+        # screen that raises on a malformed body is not a screen.
+        text = identifier if isinstance(identifier, str) else str(identifier)
+        if text.casefold() in blocklist or _alias_key(text) in aliases:
+            return True
+    return False
 
 
 def refuses_low_safety(score: object, min_safety: float) -> bool:
@@ -244,6 +302,7 @@ class SkillPolicy:
 
 __all__ = [
     "SkillPolicy",
+    "blocklist_aliases",
     "is_blocked",
     "lint_external_paths",
     "normalize_blocklist",

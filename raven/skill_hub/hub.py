@@ -200,6 +200,7 @@ def _item(raw: dict, installed: dict[str, dict]) -> dict:
     return {
         "id": str(raw.get("id") or ""),
         "skill_id": str(raw.get("skill_id") or ""),
+        "slug": str(raw.get("slug") or ""),
         "name": str(raw.get("name") or ""),
         "description": str(raw.get("description") or "")[:400],
         "source": str(raw.get("source") or ""),
@@ -463,10 +464,22 @@ async def search(
     }
 
 
-async def detail(skill_id: str) -> dict:
+async def detail_raw(skill_id: str) -> dict:
+    """The hub's detail body before it is narrowed to the RPC wire shape.
+
+    An install needs fields that :func:`detail` does not publish (``version``)
+    and, more importantly, the very body its caller screened. Returning the
+    raw body lets one fetch feed both the screen and the install, so a hub
+    that answers differently to a second GET cannot get past the screen.
+    """
     raw = await _hub_json(f"/openapi/v1/skills/{quote(skill_id, safe='')}") or {}
     if not isinstance(raw, dict):
         raise SkillHubUnavailableError("skill hub returned an unexpected detail body")
+    return raw
+
+
+async def detail(skill_id: str) -> dict:
+    raw = await detail_raw(skill_id)
     installed = await asyncio.to_thread(_installed_index)
     out = _item(raw, installed)
     files = raw.get("files")
@@ -488,7 +501,13 @@ async def detail(skill_id: str) -> dict:
     return out
 
 
-async def install(skill_id: str, *, agent_loop_factory=None, if_absent: bool = False) -> dict:
+async def install(
+    skill_id: str,
+    *,
+    agent_loop_factory=None,
+    if_absent: bool = False,
+    prefetched_meta: dict[str, Any] | None = None,
+) -> dict:
     """Download one hub skill and unpack it into the pool.
 
     ``if_absent`` refuses when the directory already exists instead of upgrading
@@ -496,9 +515,15 @@ async def install(skill_id: str, *, agent_loop_factory=None, if_absent: bool = F
     directory, so the transaction must only ever be undoing something it created
     -- otherwise a hostile catalogue entry naming a skill the user already had
     turns a failed install into deletion of their work.
+
+    ``prefetched_meta`` is a detail body the caller already fetched and screened
+    (from :func:`detail_raw`). Passing it binds the screen and the install to
+    that one body: without it the install fetches its own, and a hub that
+    changes its answer between the two GETs would be screened on one skill and
+    unpack another. Pass it even when empty -- ``None`` alone reopens the fetch.
     """
     hub_id = quote(skill_id, safe="")
-    detail = await _hub_json(f"/openapi/v1/skills/{hub_id}") or {}
+    detail = prefetched_meta if prefetched_meta is not None else await detail_raw(skill_id)
     if not isinstance(detail, dict) or not detail.get("name"):
         raise SkillHubRequestError("skill not found on the hub", data={"id": skill_id})
 
@@ -741,6 +766,7 @@ __all__ = [
     "SkillHubUnavailableError",
     "SkillHubRequestError",
     "detail",
+    "detail_raw",
     "install",
     "remove",
     "search",

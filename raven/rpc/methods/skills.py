@@ -18,6 +18,10 @@ Three surfaces, and the splits matter:
 * ``browse`` / ``install`` are Skill Hub calls, and are only available when a
   hub endpoint is configured. ``search`` spans both, because a user looking for
   a skill by name does not care which side of that line it is on yet.
+* ``install`` screens the operator blocklist before it downloads, the same
+  list ``use_skill`` refuses: both hub install faces refuse a blocked name,
+  and the panel marks the skill as blocked right next to the install button.
+  The plugin transaction calls the hub engine directly and skips this screen.
 * ``block`` / ``unblock`` write the operator blocklist. They live here rather
   than behind the generic settings writer because the match is a policy
   decision: the config module trims and casefolds before it compares, and a
@@ -35,6 +39,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from raven.rpc.errors import ConfigValidationError, InternalError
+from raven.skill_hub.policy import blocklist_aliases, is_blocked
 
 if TYPE_CHECKING:
     from raven.rpc.dispatcher import Dispatcher
@@ -111,8 +116,9 @@ def _blocklist_names(raw: Any) -> list[str]:
 def _blocklist(agent_loop_factory: "AgentLoopFactory | None") -> frozenset[str]:
     loop = _loop(agent_loop_factory)
     catalog = getattr(getattr(loop, "context", None), "skills", None) if loop is not None else None
-    if catalog is not None and hasattr(catalog, "blocklist"):
-        return frozenset(catalog.blocklist)
+    blocklist = getattr(catalog, "blocklist", None)
+    if blocklist is not None:
+        return frozenset(blocklist)
     from raven.config.loader import get_config_path, read_raw_or_raise
     from raven.skill_hub.policy import normalize_blocklist
 
@@ -212,10 +218,11 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
     """List project skills discovered under ``.agents/skills`` for a chosen project directory."""
     from raven.config.live import project_skills_on
     from raven.config.loader import get_config_path, read_raw_or_raise
-    from raven.skill_hub.policy import is_blocked
+    from raven.skill_hub.policy import blocklist_aliases, is_blocked
 
     resolved, _roots, metas = await _project_skills_for_dir(project_dir, factory)
     blocked_now = _blocklist(factory)
+    aliases = blocklist_aliases(blocked_now)
     try:
         enabled = project_skills_on(read_raw_or_raise(get_config_path()))
     except Exception:
@@ -232,7 +239,7 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
                 "always": False,
                 "hub": False,
                 "hub_id": "",
-                "blocked": is_blocked(blocked_now, m.name),
+                "blocked": is_blocked(blocked_now, m.name, aliases=aliases),
             }
             for m in metas
         ],
@@ -240,11 +247,18 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
 
 
 async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
-    """Skill names grouped by origin -- the panel renders one section per group."""
-    grouped: dict[str, list[str]] = {}
+    """Skill names grouped by origin, with each row carrying its block state."""
+    blocklist = _blocklist(factory)
+    aliases = blocklist_aliases(blocklist)
+    grouped: dict[str, list[dict[str, object]]] = {}
     for meta in _all_local(factory):
-        grouped.setdefault(meta.source or "local", []).append(meta.name)
-    return {"skills": {group: sorted(names) for group, names in sorted(grouped.items())}}
+        source = meta.source or "local"
+        grouped.setdefault(source, []).append(
+            {"name": meta.name, "source": source, "blocked": is_blocked(blocklist, meta.name, aliases=aliases)}
+        )
+    return {
+        "skills": {group: sorted(rows, key=lambda row: str(row["name"])) for group, rows in sorted(grouped.items())}
+    }
 
 
 async def _action_inspect(
@@ -471,12 +485,32 @@ async def _action_browse(_query: str, page: int, factory: "AgentLoopFactory | No
 
 
 async def _action_install(query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
-    """Fetch a hub skill into the workspace skill tree."""
+    """Fetch a hub skill into the workspace skill tree.
+
+    The blocklist is screened twice before the download: first on the caller's
+    spelling, then on the detail's own identifiers. The hub resolves a query to
+    an entry, so the name or id it would unpack can be one the caller never
+    typed; only the detail names the spellings the install is about to create.
+    """
+    blocklist = _blocklist(factory)
+    if is_blocked(blocklist, query):
+        raise ConfigValidationError(
+            f"skill {query!r} is on the operator blocklist (skillForge.blocklist) and cannot be installed."
+        )
     hub = _hub(factory)
     if hub is None:
         raise InternalError("no skill hub configured")
     try:
-        installed = await hub.install(query)
+        detail = await hub.get(query)
+    except Exception as exc:
+        raise InternalError(f"install failed: {exc}") from exc
+    name = str(detail.get("name") or query)
+    if is_blocked(blocklist, name, detail.get("slug"), detail.get("skill_id"), detail.get("id")):
+        raise ConfigValidationError(
+            f"skill {name!r} is on the operator blocklist (skillForge.blocklist) and cannot be installed."
+        )
+    try:
+        installed = await hub.install(query, prefetched_meta=detail)
     except Exception as exc:
         raise InternalError(f"install failed: {exc}") from exc
 

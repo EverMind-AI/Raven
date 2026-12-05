@@ -378,6 +378,50 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('renders blocked skill rows without hiding them in /skills list', async () => {
+    const ctx = buildCtx({
+      gateway: {
+        ...buildGateway(),
+        rpc: vi.fn(() =>
+          Promise.resolve({
+            skills: {
+              workspace: [
+                { name: 'active', source: 'workspace', blocked: false },
+                { name: 'paused', source: 'workspace', blocked: true }
+              ]
+            }
+          })
+        )
+      }
+    })
+
+    createSlashHandler(ctx)('/skills list')
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalledWith('Skills', [
+        { items: ['active', '[blocked] paused'], title: 'workspace' }
+      ])
+    })
+  })
+
+  it('reads a bare-name skill list from an older server without inventing fields', async () => {
+    // A server that predates the row shape sends the names alone. Read as a
+    // row, every field of a bare name is undefined, and the panel draws
+    // "undefined" for a skill that is really there.
+    const ctx = buildCtx({
+      gateway: {
+        ...buildGateway(),
+        rpc: vi.fn(() => Promise.resolve({ skills: { workspace: ['active', 'paused'] } }))
+      }
+    })
+
+    createSlashHandler(ctx)('/skills list')
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalledWith('Skills', [{ items: ['active', 'paused'], title: 'workspace' }])
+    })
+  })
+
   it('delegates non-native /skills subcommands to slash.exec', () => {
     const ctx = buildCtx()
 

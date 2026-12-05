@@ -16,6 +16,7 @@ from raven.skill_hub.audit import record_install, write_install_meta
 from raven.skill_hub.client import SkillHubClient
 from raven.skill_hub.policy import (
     SkillPolicy,
+    blocklist_aliases,
     is_blocked,
     lint_external_paths,
     normalize_blocklist,
@@ -45,6 +46,48 @@ class TestIsBlocked:
 
     def test_none_identifiers_ignored(self) -> None:
         assert not is_blocked(normalize_blocklist(["x"]), None, None)
+
+    def test_an_identifier_that_is_not_a_string_is_coerced(self) -> None:
+        """A hub body is remote input, so an identifier may be a number.
+
+        The screen folded the identifiers it was handed, and folding a
+        number is not a thing. A body with a numeric slug has to be a
+        refusal, not an internal error.
+        """
+        bl = normalize_blocklist(["triage skill"])
+        assert is_blocked(bl, 123, "Triage Skill")
+        assert not is_blocked(bl, 123, "demo-skill")
+
+    def test_matches_the_alias_the_install_would_create(self) -> None:
+        """Settings block the installed name; the hub id and entry name must be refused too."""
+        bl = normalize_blocklist(["triageskill"])
+        assert is_blocked(bl, "Triage Skill")
+        assert is_blocked(bl, "TriageSkill")
+        assert is_blocked(bl, "triage-skill")
+        assert not is_blocked(bl, "triage")
+
+    def test_a_precomputed_alias_set_answers_the_same(self) -> None:
+        """A listing folds the list once; the precomputed set must not change a verdict."""
+        bl = normalize_blocklist(["Triage Skill", "C++", "tag-memory"])
+        aliases = blocklist_aliases(bl)
+
+        for identifier in ("TriageSkill", "triage-skill", "C++", "c", "Tag-Memory", "fine", None):
+            assert is_blocked(bl, identifier, aliases=aliases) == is_blocked(bl, identifier)
+
+    def test_a_one_character_alias_is_not_a_match(self) -> None:
+        """The fold strips every non-alphanumeric, leaving one letter from "C++".
+
+        A one-letter core is a spelling variant of nothing, and matching it
+        would refuse every skill whose identifier folds to that letter. The
+        entry itself still matches its exact spelling.
+        """
+        bl = normalize_blocklist(["C++"])
+        assert is_blocked(bl, "C++")
+        assert is_blocked(bl, "c++")
+        assert not is_blocked(bl, "c")
+        assert not is_blocked(bl, "C")
+
+        assert is_blocked(normalize_blocklist(["AI"]), "a-i")
 
 
 class TestRefusesLowSafety:
@@ -373,7 +416,7 @@ class TestInstallStampThroughTheClient:
         monkeypatch.setattr(client, "download", _download)
         info = await client.install(
             "openclaw/skills/demo",
-            prefetched_meta={"slug": "demo", "version": "v1"},
+            prefetched_meta={"name": "demo", "slug": "demo", "version": "v1"},
         )
         await client.aclose()
 
