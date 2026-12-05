@@ -355,8 +355,21 @@ async def test_new_session_binding_is_empty_and_resuming_the_old_session_restore
 
 
 async def _iteration(hook: CodeFlowHook, messages: list[dict], key: str = "acp:s1"):
+    """One iteration, on a prompt shaped the way the loop shapes it.
+
+    The flow now contributes its workspace-safety paragraph to every turn, so
+    a transcript with no system row is one it refuses rather than passes
+    through; these cases are about the checklist, and get the row a real
+    prompt carries.
+    """
     with workdir.bind(Path("/work/repo")):
-        return await hook.before_iteration(AgentHookContext(session_key=key, iteration=1, messages=messages))
+        return await hook.before_iteration(
+            AgentHookContext(
+                session_key=key,
+                iteration=1,
+                messages=[{"role": "system", "content": ""}, *messages],
+            )
+        )
 
 
 def _hook(store: TodoStore) -> CodeFlowHook:
