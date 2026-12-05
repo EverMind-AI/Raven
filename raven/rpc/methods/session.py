@@ -61,6 +61,7 @@ from raven.session.export import default_export_path, write_transcript
 from raven.session.manager import SessionWriterConflictError, new_chat_id
 from raven.session.refs import tool_result_view
 from raven.session.resolve import manager_for
+from raven.session.search import search_sessions
 from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
 from raven.token_wise.usage_tracker import read_usage_rows, row_root
 from raven.trajectory import imported
@@ -1122,6 +1123,72 @@ async def session_list(
     return {"sessions": rows}
 
 
+def _bounded_int(value: Any, *, default: int, high: int) -> int:
+    """A caller's positive integer inside ``1..high``, else the default."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return max(1, min(high, value))
+    return default
+
+
+async def session_search(
+    params: dict,
+    *,
+    agent_loop_factory: "AgentLoopFactory | None" = None,
+) -> dict:
+    """``session.search`` -- find text in the stored messages of listed sessions.
+
+    The rail's own filter sees a title and the last-message preview; this reads
+    the transcripts themselves. ``query`` is matched case-insensitively against
+    stored user and assistant text. ``limit`` caps the total (default 20, max
+    50) and ``per_session`` caps one conversation (default 5, max 10). A hit's
+    ``message_index`` is the position in the message list ``session.resume``
+    returns, so a client can reveal the row it names. Archived sessions are not
+    searched. The channels the rail lists are: tui, cron, and imported; a
+    subagent transcript is a step inside a turn, not a conversation the rail
+    lists, so it is not searched.
+    """
+    raw_query = params.get("query")
+    query = raw_query.strip() if isinstance(raw_query, str) else ""
+    if not query:
+        return {"hits": [], "scanned": 0, "truncated": False}
+    limit = _bounded_int(params.get("limit"), default=20, high=50)
+    per_session = _bounded_int(params.get("per_session"), default=5, high=10)
+    agent_loop = _safe_invoke_factory(agent_loop_factory)
+    config = load_config()
+    mgr = manager_for(agent_loop, config)
+    entries = [
+        entry
+        for entry in mgr.list_sessions(channels=["tui", "cron"])
+        if not bool((entry.get("metadata") or {}).get("archived"))
+    ]
+    entries += [
+        {
+            "key": item.key,
+            "path": str(item.path / imported.SESSION_FILE),
+            "last_message_at": item.imported_at,
+        }
+        for item in await asyncio.to_thread(imported.list_sessions)
+    ]
+    entries.sort(key=lambda entry: entry.get("last_message_at") or entry.get("updated_at") or "", reverse=True)
+    hits, truncated, scanned = await asyncio.to_thread(
+        search_sessions, entries, query, per_session=per_session, total=limit
+    )
+    return {
+        "hits": [
+            {
+                "session_id": hit.session_id,
+                "message_index": hit.message_index,
+                "role": hit.role,
+                "text": hit.text,
+                **({"at": hit.at} if hit.at else {}),
+            }
+            for hit in hits
+        ],
+        "scanned": scanned,
+        "truncated": truncated,
+    }
+
+
 async def session_delete(
     params: dict,
     *,
@@ -1929,6 +1996,9 @@ def register_session_methods(
     async def _list(params: dict) -> dict:
         return await session_list(params, agent_loop_factory=agent_loop_factory)
 
+    async def _search(params: dict) -> dict:
+        return await session_search(params, agent_loop_factory=agent_loop_factory)
+
     async def _delete(params: dict) -> dict:
         return await session_delete(params, agent_loop_factory=agent_loop_factory)
 
@@ -1975,6 +2045,7 @@ def register_session_methods(
     dispatcher.register("session.close", _close)
     dispatcher.register("session.resume", _resume)
     dispatcher.register("session.list", _list)
+    dispatcher.register("session.search", _search)
     dispatcher.register("session.delete", _delete)
     dispatcher.register("session.most_recent", _most_recent)
     dispatcher.register("session.title", _title)
@@ -2003,6 +2074,7 @@ __all__ = [
     "session_close",
     "session_resume",
     "session_list",
+    "session_search",
     "session_delete",
     "session_most_recent",
     "session_pin",

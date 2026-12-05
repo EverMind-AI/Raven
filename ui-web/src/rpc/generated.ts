@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 263 methods, 154 component schemas.
+// 264 methods, 155 component schemas.
 
 /* eslint-disable */
 /**
@@ -848,6 +848,25 @@ export interface SessionListItem {
      */
     source_name: string;
   };
+}
+/**
+ * One stored message a session.search query matched.
+ */
+export interface SessionSearchHit {
+  session_id: string;
+  /**
+   * 0-based index into the messages session.resume returns.
+   */
+  message_index: number;
+  role: string;
+  /**
+   * Stored timestamp of the message, when it carries one.
+   */
+  at?: string;
+  /**
+   * Snippet around the first match in that message.
+   */
+  text: string;
 }
 export interface SessionMessage {
   /**
@@ -3241,6 +3260,31 @@ export interface SessionListParams {
 }
 export interface SessionListResult {
   sessions: SessionListItem[];
+}
+export interface SessionSearchParams {
+  /**
+   * Text to find in stored user and assistant messages; matched case-insensitively.
+   */
+  query: string;
+  /**
+   * Max hits to return; default 20.
+   */
+  limit?: number;
+  /**
+   * Max hits from one session; default 5.
+   */
+  per_session?: number;
+}
+export interface SessionSearchResult {
+  hits: SessionSearchHit[];
+  /**
+   * How many sessions were read before the scan stopped.
+   */
+  scanned: number;
+  /**
+   * True when the hit cap ended the scan; more matches may exist.
+   */
+  truncated: boolean;
 }
 export interface SessionGetParams {
   session_key: string;
@@ -7219,6 +7263,7 @@ export interface ImportedUploadResult {
 /** Every method the contract declares, mapped to its params and result. */
 export interface RpcMethods {
   'session.list': { params: SessionListParams; result: SessionListResult };
+  'session.search': { params: SessionSearchParams; result: SessionSearchResult };
   'session.get': { params: SessionGetParams; result: SessionGetResult };
   'session.create': { params: SessionCreateParams; result: SessionCreateResult };
   'session.resume': { params: SessionResumeParams; result: SessionResumeResult };
@@ -7672,6 +7717,7 @@ export const RPC_METHODS = [
   "session.pin",
   "session.resume",
   "session.save",
+  "session.search",
   "session.set_effort",
   "session.set_harness",
   "session.set_knowledge",

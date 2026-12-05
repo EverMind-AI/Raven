@@ -1766,6 +1766,12 @@ export const failedTurnLabel = (): string => t('gui.turn_died', { e: '' }).repla
 const SILENT_KIND = 'silent_turn'
 
 export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMessage[] = []): void {
+  /* Every read replaces the map: the indices address one resume payload, and a
+     reopened conversation hands over a fresh list. */
+  if (lane.main) {
+    lane.hist = new Map()
+    lane.histRows = messages.slice()
+  }
   /* A different conversation, so a different roster -- but only on the lane that
      IS one.
 
@@ -1861,6 +1867,9 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
   /* The gap between the question and the answer IS how long the turn took. */
   let turnAt = 0
   const msOf = (x: unknown): number => { const v = new Date(x as string).getTime(); return isNaN(v) ? 0 : v }
+  const mark = (index: number, id: number): void => {
+    if (lane.main) lane.hist?.set(index, id)
+  }
   const foldClose = (endAt: number): void => {
     collapse(lane, turnAt && endAt && endAt - turnAt >= 1000 ? durText(endAt - turnAt) : null)
   }
@@ -1875,7 +1884,7 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
      above has already made a text that carried calls into narration, which is
      the same ordering question answered the other way round, for a surface
      whose live path is this function rather than finishTurn. */
-  let held: { text: string; when: string | null } | null = null
+  let held: { text: string; when: string | null; index: number } | null = null
   /* The turn number the workspace record files a change under, counted the way
      it counts them: one per user message with text
      (features/workspace/record.ts does exactly this, over these same
@@ -1893,7 +1902,8 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
   const closeTurn = (endAt: number): void => {
     foldClose(endAt)
     if (held) {
-      answer(lane, held.text, held.when)
+      const seg = answer(lane, held.text, held.when)
+      mark(held.index, seg.id)
       held = null
     }
   }
@@ -1969,7 +1979,8 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
          arm does with its own: the work that follows the message belongs below
          it, and appending it to the step above would put the reader's
          correction after the calls it asked for. */
-      askText(lane, m.text, stamp(m.timestamp as string), { midTurn: true, at: msOf(m.timestamp) })
+      const mid = askText(lane, m.text, stamp(m.timestamp as string), { midTurn: true, at: msOf(m.timestamp) })
+      mark(i, mid.id)
       toolRun = null
       return
     }
@@ -1979,7 +1990,8 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
       closeProducts()
       turnNo += 1
       turnAt = msOf(m.timestamp)
-      askText(lane, m.text, stamp(m.timestamp as string), { at: msOf(m.timestamp) })
+      const asked = askText(lane, m.text, stamp(m.timestamp as string), { at: msOf(m.timestamp) })
+      mark(i, asked.id)
       return
     }
     if (m.role === 'assistant' && m.notice) {
@@ -2037,18 +2049,21 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
       if (isFinal[i]) {
         sealTools()
         if ((m.tool_calls || []).length) {
-          held = { text, when: stamp(m.timestamp as string) }
+          held = { text, when: stamp(m.timestamp as string), index: i }
           return
         }
         foldClose(msOf(m.timestamp))
-        answer(lane, text, stamp(m.timestamp as string))
+        const said = answer(lane, text, stamp(m.timestamp as string))
+        mark(i, said.id)
       } else if (thought && toolRun) {
         toolRun.setSay(text)
+        mark(i, toolRun.seg.id)
       } else {
         sealTools()
         const st = newStep(lane)
         st.setSay(text)
         st.seal()
+        mark(i, st.seg.id)
       }
       return
     }

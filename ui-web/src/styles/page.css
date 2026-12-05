@@ -6379,6 +6379,15 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .chrome-find-hit mark { background: color-mix(in srgb, var(--warm) 30%, transparent);
   color: var(--text); border-radius: 3px; padding: 0 1px; }
 .chrome-find-empty { padding: 24px 16px; text-align: center; font-size: 12.5px; color: var(--muted); }
+/* A conversation header that carries message hits: the count sits under its
+   title so the header reads as the group the hits beneath it belong to. */
+.chrome-find-group { padding-bottom: 10px; }
+.chrome-find-hits { display: block; margin-top: 3px; font-size: 11px; color: var(--faint); }
+/* A message hit is indented under its conversation, its speaker label beside
+   the excerpt rather than on a line of its own. */
+.chrome-find-msg { display: flex; align-items: baseline; gap: 8px; padding-left: 28px; }
+.chrome-find-msg .chrome-find-excerpt { flex: 1; min-width: 0; margin-top: 0; }
+.chrome-find-role { flex: none; font-size: 11px; color: var(--faint); }
 /* Bounded, and the fields scroll inside it. A channel's form is as long as that
    channel has fields -- slack specs nine, three of them nested -- and an
    unbounded sheet grew taller than the window with its own save button below

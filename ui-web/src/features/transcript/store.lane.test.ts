@@ -776,3 +776,47 @@ describe('the turn answer is not what the fold rule reads', () => {
     expect(fold?.steps[0]?.say).toBe('')
   })
 })
+
+
+/* A search hit names a wire message index; the jump needs the row that index
+   drew. The map is the history read's answer to that question. */
+describe('the history index a search hit lands by', () => {
+  const lane = () => store.newLane('main:hist', true)
+
+  it('maps a user message to its ask and the answer to its own segment', () => {
+    const l = lane()
+    store.history(l, [
+      { role: 'user', text: 'first question' },
+      { role: 'assistant', text: 'the answer' },
+    ])
+    const ask = l.segs.find((s) => s.kind === 'ask')!
+    const answer = l.segs.find((s) => s.kind === 'answer')!
+    expect(l.hist?.get(0)).toBe(ask.id)
+    expect(l.hist?.get(1)).toBe(answer.id)
+  })
+
+  it('maps mid-turn narration to the step that carries it', () => {
+    const l = lane()
+    store.history(l, [
+      { role: 'user', text: 'do work' },
+      { role: 'assistant', text: 'narrating', tool_calls: [{ id: 'c1', name: 'exec', arguments: '{}' }] },
+      { role: 'tool', tool_call_id: 'c1', name: 'exec', text: 'ok' },
+      { role: 'assistant', text: 'final words' },
+    ])
+    const fold = l.segs.find((s): s is FoldData => s.kind === 'fold')!
+    const step = fold.steps.find((s) => s.say === 'narrating')!
+    const answer = l.segs.find((s) => s.kind === 'answer')!
+    expect(l.hist?.get(1)).toBe(step.id)
+    expect(l.hist?.get(3)).toBe(answer.id)
+  })
+
+  it('is replaced whole by the next history read', () => {
+    const l = lane()
+    store.history(l, [{ role: 'user', text: 'one' }])
+    const old = l.hist?.get(0)
+    store.history(l, [{ role: 'assistant', text: 'two' }])
+    const answer = l.segs.find((s) => s.kind === 'answer')!
+    expect(l.hist?.get(0)).toBe(answer.id)
+    expect(l.hist?.get(0)).not.toBe(old)
+  })
+})

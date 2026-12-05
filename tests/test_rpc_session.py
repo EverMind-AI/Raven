@@ -42,6 +42,7 @@ from raven.rpc.methods.session import (
     session_most_recent,
     session_pin,
     session_resume,
+    session_search,
     session_set_harness,
     session_set_mode,
     session_title,
@@ -4917,3 +4918,162 @@ async def test_a_model_param_does_not_override_a_sessions_model(tmp_path, monkey
         {"session_key": "tui:1", "model": "other/model"}, agent_loop_factory=lambda: loop
     )
     assert seen["model"] == session_module.load_config().agents.defaults.model
+
+
+# ---------------------------------------------------------------------------
+# session.search
+# ---------------------------------------------------------------------------
+
+
+def _search_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionManager:
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    mgr = SessionManager(tmp_path)
+    monkeypatch.setattr("raven.session.resolve.build_manager", lambda cfg: mgr)
+    from raven.session import search as search_module
+
+    search_module._reset_cache_for_tests()
+    return mgr
+
+
+async def test_session_search_finds_a_message_that_is_not_the_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The point of the method: the rail's own filter only sees title and last."""
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    key = "tui:20261203_100000_srch01"
+    s = mgr.get_or_create(key)
+    s.add_message("user", "the middle needle")
+    s.add_message("assistant", "a plain reply")
+    mgr.save(s)
+
+    result = await session_search({"query": "needle"})
+    assert result["truncated"] is False
+    assert result["scanned"] == 1
+    hits = result["hits"]
+    assert [h["message_index"] for h in hits] == [0]
+    assert hits[0]["session_id"] == key
+    assert hits[0]["role"] == "user"
+    assert "needle" in hits[0]["text"]
+
+    resumed = await session_resume({"session_id": key})
+    assert "needle" in resumed["messages"][0]["text"]
+
+
+async def test_session_search_sees_a_same_size_rewrite_with_the_same_mtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    monkeypatch.setattr(session_module.imported, "list_sessions", lambda: [])
+    key = "tui:20261203_100000_rewrite"
+    session = mgr.get_or_create(key)
+    session.add_message("user", "alpha")
+    session.add_message("assistant", "a plain reply")
+    mgr.save(session)
+    path = mgr.session_path(key)
+    before = path.stat()
+    assert [hit["text"] for hit in (await session_search({"query": "alpha"}))["hits"]] == ["alpha"]
+
+    assert session.undo_last_turn() == 2
+    session.add_message("user", "bravo")
+    session.add_message("assistant", "a plain reply")
+    mgr.save(session)
+    assert path.stat().st_size == before.st_size
+
+    real_stat = Path.stat
+
+    def same_mtime(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self == path:
+            return before
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", same_mtime)
+    hits = (await session_search({"query": "bravo"}))["hits"]
+    assert [(hit["session_id"], hit["message_index"], hit["text"]) for hit in hits] == [(key, 0, "bravo")]
+    assert (await session_search({"query": "alpha"}))["hits"] == []
+
+
+async def test_session_search_searches_cron_and_skips_archived(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    live = "tui:20261203_100000_live01"
+    gone = "tui:20261203_090000_gone01"
+    cron = "cron:job-needle"
+    for key in (live, gone):
+        s = mgr.get_or_create(key)
+        s.add_message("user", "a needle here")
+        mgr.save(s)
+    s = mgr.get_or_create(cron)
+    s.add_message("user", "a scheduled needle")
+    mgr.save(s)
+    await session_archive({"session_id": gone, "archived": True})
+
+    result = await session_search({"query": "needle"})
+    ids = [h["session_id"] for h in result["hits"]]
+    assert live in ids
+    assert cron in ids
+    assert gone not in ids
+
+
+async def test_session_search_skips_subagent_transcripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    s = mgr.get_or_create("subagent:20261203_100000_node01")
+    s.add_message("user", "a hidden needle")
+    mgr.save(s)
+
+    result = await session_search({"query": "needle"})
+    assert result["hits"] == []
+
+
+async def test_session_search_caps_each_conversation_and_the_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    for key in ("tui:20261203_110000_cap001", "tui:20261203_100000_cap002"):
+        s = mgr.get_or_create(key)
+        for i in range(4):
+            s.add_message("user", f"needle {i}")
+        mgr.save(s)
+
+    one = await session_search({"query": "needle", "per_session": 2})
+    from collections import Counter
+
+    assert Counter(h["session_id"] for h in one["hits"]) == {
+        "tui:20261203_110000_cap001": 2,
+        "tui:20261203_100000_cap002": 2,
+    }
+
+    both = await session_search({"query": "needle", "per_session": 5, "limit": 5})
+    assert len(both["hits"]) == 5
+    assert both["truncated"] is True
+
+
+async def test_session_search_empty_query_returns_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _search_workspace(tmp_path, monkeypatch)
+    for params in ({}, {"query": ""}, {"query": "   "}):
+        result = await session_search(params)
+        assert result == {"hits": [], "scanned": 0, "truncated": False}
+
+
+async def test_session_search_reads_imported_sessions_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rail lists imported sessions; their text has to answer like the rest."""
+    _search_workspace(tmp_path, monkeypatch)
+    from raven.trajectory import imported
+
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / imported.SESSION_FILE).write_text(
+        json.dumps({"_type": "metadata", "key": "imported:" + "a" * 32, "metadata": {}})
+        + "\n"
+        + json.dumps({"role": "user", "content": "an imported needle", "timestamp": "2026-12-03T09:00:00"})
+        + "\n",
+        encoding="utf-8",
+    )
+    item = imported.ImportedSession(
+        id="a" * 32, path=package, meta={"title": "package", "imported_at": "2026-12-03T09:30:00"}
+    )
+    monkeypatch.setattr(session_module.imported, "list_sessions", lambda: [item])
+
+    result = await session_search({"query": "imported needle"})
+    assert [(hit["session_id"], hit["message_index"]) for hit in result["hits"]] == [(item.key, 0)]
+    assert result["scanned"] == 1

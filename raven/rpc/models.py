@@ -2023,6 +2023,28 @@ class SessionListResult(_Strict):
     sessions: list[SessionListItem]
 
 
+class SessionSearchParams(_Strict):
+    query: str = Field(
+        ..., description="Text to find in stored user and assistant messages; matched case-insensitively."
+    )
+    limit: int | None = Field(default=None, ge=1, le=50, description="Max hits to return; default 20.")
+    per_session: int | None = Field(default=None, ge=1, le=10, description="Max hits from one session; default 5.")
+
+
+class SessionSearchHit(_Strict):
+    session_id: str
+    message_index: int = Field(..., description="0-based index into the messages session.resume returns.")
+    role: str
+    at: str | None = Field(default=None, description="Stored timestamp of the message, when it carries one.")
+    text: str = Field(..., description="Snippet around the first match in that message.")
+
+
+class SessionSearchResult(_Strict):
+    hits: list[SessionSearchHit]
+    scanned: int = Field(..., description="How many sessions were read before the scan stopped.")
+    truncated: bool = Field(..., description="True when the hit cap ended the scan; more matches may exist.")
+
+
 class SessionGetParams(_Strict):
     session_key: str
 
@@ -7861,6 +7883,7 @@ METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "skillhub.remove": (SkillhubRemoveParams, SkillhubRemoveResult),
     # session.*
     "session.list": (SessionListParams, SessionListResult),
+    "session.search": (SessionSearchParams, SessionSearchResult),
     "session.get": (SessionGetParams, SessionGetResult),
     "session.create": (SessionCreateParams, SessionCreateResult),
     "session.resume": (SessionResumeParams, SessionResumeResult),

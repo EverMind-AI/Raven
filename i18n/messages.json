@@ -4453,6 +4453,26 @@
       "en": "No conversation matches that.",
       "zh": "没有匹配的会话。"
     },
+    "gui.find.count_hits": {
+      "en": "{sessions} conversations, {hits} messages",
+      "zh": "会话 {sessions} 个 · 消息 {hits} 条"
+    },
+    "gui.find.searching": {
+      "en": "Searching messages...",
+      "zh": "正在搜索消息..."
+    },
+    "gui.find.hits": {
+      "en": "{n} messages",
+      "zh": "{n} 条消息"
+    },
+    "gui.find.role_user": {
+      "en": "You",
+      "zh": "你"
+    },
+    "gui.find.role_assistant": {
+      "en": "Raven",
+      "zh": "Raven"
+    },
     "gui.send": {
       "en": "Send",
       "zh": "发送"
