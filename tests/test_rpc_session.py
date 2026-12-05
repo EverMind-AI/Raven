@@ -2213,6 +2213,11 @@ async def test_session_resume_carries_the_breakdown_stored_with_the_reading(
     so the pair the live card showed is the pair the reload draws -- and it is
     read off the same row: an older breakdown describes a prompt the newer
     reading did not measure.
+
+    The record here is the eight-key shape stored while the tool calls and the
+    tool output were two rows. The reader folds ``tool_output`` into
+    ``tool_calls``, so the merged row is the twelve... the sum of both halves
+    rather than the calls alone.
     """
     cfg = load_config()
     cfg.agents.defaults.workspace = str(tmp_path)
@@ -2227,14 +2232,32 @@ async def test_session_resume_carries_the_breakdown_stored_with_the_reading(
         "assistant",
         "first answer",
         context_used=1_234,
-        context_parts={"system": 1, "tools": 2, "conversation": 3, "files": 4, "memory": 5, "skills": 6},
+        context_parts={
+            "system": 1,
+            "tools": 2,
+            "tool_calls": 3,
+            "tool_output": 4,
+            "conversation": 5,
+            "files": 6,
+            "memory": 7,
+            "skills": 8,
+        },
     )
     session.add_message("user", "and then?")
     session.add_message(
         "assistant",
         "second answer",
         context_used=50_000,
-        context_parts={"system": 10, "tools": 20, "conversation": 30, "files": 40, "memory": 50, "skills": 60},
+        context_parts={
+            "system": 10,
+            "tools": 20,
+            "tool_calls": 30,
+            "tool_output": 40,
+            "conversation": 50,
+            "files": 60,
+            "memory": 70,
+            "skills": 80,
+        },
     )
     mgr.save(session)
 
@@ -2245,11 +2268,13 @@ async def test_session_resume_carries_the_breakdown_stored_with_the_reading(
     assert usage["context_parts"] == {
         "system": 10,
         "tools": 20,
-        "conversation": 30,
-        "files": 40,
-        "memory": 50,
-        "skills": 60,
+        "tool_calls": 70,
+        "conversation": 50,
+        "files": 60,
+        "memory": 70,
+        "skills": 80,
     }
+    assert "tool_output" not in usage["context_parts"]
 
 
 async def test_session_resume_does_not_pair_a_reading_with_an_older_breakdown(
@@ -2284,6 +2309,42 @@ async def test_session_resume_does_not_pair_a_reading_with_an_older_breakdown(
 
     assert usage["context_used"] == 50_000
     assert "context_parts" not in usage
+
+
+async def test_session_resume_reads_a_breakdown_stored_before_the_tools_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session recorded before the tool traffic was split stored six counts.
+
+    Its schemas row is still the tool prompt, under the key it was stored
+    with: the reader passes the record through as it found it, and the two
+    traffic keys stay absent rather than being invented as zeros. The card
+    then groups the tool prompt alone, which is what that window held.
+    """
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    cfg.agents.defaults.context_window_tokens = 200_000
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:20260610_143052_parts04"
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create(session_key)
+    session.add_message("user", "hello")
+    session.add_message(
+        "assistant",
+        "answer",
+        context_used=50_000,
+        context_parts={"system": 1, "tools": 2, "conversation": 3, "files": 4, "memory": 5, "skills": 6},
+    )
+    mgr.save(session)
+
+    result = await session_resume({"session_id": session_key})
+    usage = result["info"]["usage"]
+
+    assert usage["context_parts"]["tools"] == 2
+    assert "tool_calls" not in usage["context_parts"]
+    assert "reasoning" not in usage["context_parts"]
+    assert "tool_output" not in usage["context_parts"]
 
 
 @pytest.mark.parametrize(

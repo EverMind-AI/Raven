@@ -1908,23 +1908,34 @@ degrades to "nothing declared" — see `requires_list`.
 _Avoid_: checking `requires.tools` in the registry — it has no view of the live ToolRegistry.
 
 **Context parts**:
-The window divided: one request's prompt by part — the system prompt, the tool
-schemas, the conversation, the files, the memory and the skills
-(`raven/agent/window/parts.py`). An estimate of the request the loop sent, not
-a provider's count: the provider reports a prompt as one number and does not
-split it. The files are what the request carries besides talk: the attachment
-notes the assembler appended, recorded under `_attachment_notes` on the message
-that carries them, plus the pictures sent as `image_url` blocks. The record's
-scope is that one message, not the request: a reply that quotes a note, or a
-second message with the same `[Attachment: ...]` text and no record, stays
-conversation. The memory is the recalled segment, wherever it rides: the turn's
-scratch, or the system prompt when `context.cache.turn_scratch` is off. The
+The estimated prompt tokens for one request, divided into eight parts: system
+prompt, reasoning, tool prompt, tool traffic, conversation, files, memory and
+skills (`raven/agent/window/parts.py`). The provider reports a prompt total.
+Reasoning counts the model's thinking carried on assistant history separately
+from its conversation text. Which representation it counts follows the
+destination: an Anthropic request replays signed thinking and redacted
+thinking with data, and a request to any other model sends the plain-text
+reasoning. The measurement and the senders read that choice from one place
+(`raven/providers/replay.py`).
+The card's Tools group has two children. Tool prompt (`tools`) measures the
+schemas offered beside the messages. Tool traffic (`tool_calls`) measures the
+`tool_use` calls together with their `tool_result` replies. The group displays
+the sum of its children.
+The files are what the request carries besides talk: the attachment notes the assembler appended, recorded
+under `_attachment_notes` on the message that carries them, plus the pictures
+sent as `image_url` blocks. The record's scope is that one message, not the
+request: a reply that quotes a note, or a second message with the same
+`[Attachment: ...]` text and no record, stays conversation. The memory is the
+recalled segment, wherever it rides: the turn's scratch, or the system prompt
+when `context.cache.turn_scratch` is off. The
 skills are every byte the skill subsystem put in the prompt: the always-on
 digest in the system prompt, the scent menu in the turn scratch, and the
 results of the skill tools
 (`find_skill`, `read_skill`, `use_skill`) — including one the model reached by
 forwarding through `tool_call`, whose message is named for the tool that
-produced it. A `SKILL.md` read through `read_file` or `exec` is not counted:
+produced it. Skill tool results count once, with the skills. A `SKILL.md` read
+through `read_file` or
+`exec` is not counted:
 the split follows what the skill subsystem wrote, not what a general-purpose
 tool happened to read. Carried on the wire as `context_parts` on a turn's
 usage, and absent until a turn has measured one. A turn files its breakdown on
@@ -1933,6 +1944,9 @@ off that same reply -- an older breakdown describes a prompt the newer reading
 did not measure.
 _Avoid_: "segments" for these — a Segment is a piece the context engine assembles
 the prompt from, not a share of the window.
+_Avoid_: "tools" for the tool calls or their output — the `tools` key and
+the Tool prompt row are the schemas sent beside the messages, while Tools is
+the group that adds its two children, Tool prompt and Tool traffic.
 
 **Consolidation**:
 The legacy path's lossy distillation: when the prompt outgrows the window, old
