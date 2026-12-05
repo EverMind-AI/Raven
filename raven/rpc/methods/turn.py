@@ -163,11 +163,13 @@ def is_session_busy(session_key: str) -> bool:
 
     ``is_turn_active`` answers for one lane, which is what ``turn.send`` needs:
     a direct chat is refused only by that instance still answering. The
-    session-level guards -- clear, undo, compress, model switch -- mean "is
-    anything running here", and a sub-agent answering is running here even
-    though it runs on a lane of its own.
+    session-level guards include work submitted directly to the scheduler,
+    including a sub-agent answering on its own lane.
     """
-    return any(session_of(lane) == session_key for lane in _active_turns)
+    if is_session_answering(session_key) or any(session_of(lane) == session_key for lane in _active_turns):
+        return True
+    probe = getattr(_scheduler, "has_session_inflight", None)
+    return bool(probe(session_key)) if callable(probe) else False
 
 
 # The spine's scheduler, bound by ``register_turn_methods`` from the same

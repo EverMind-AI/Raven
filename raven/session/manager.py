@@ -107,6 +107,24 @@ def _message_text(content: Any, cap: int = 120) -> str:
     return text[:cap]
 
 
+def _parse_transcript_record(line: bytes, *, first: bool) -> Any:
+    return json.loads(line.decode("utf-8-sig" if first else "utf-8").strip())
+
+
+def _transcript_records(lines: Iterator[bytes]) -> Iterator[Any]:
+    for index, line in enumerate(lines):
+        terminated = line.endswith(b"\n")
+        try:
+            yield _parse_transcript_record(line, first=index == 0)
+        except UnicodeDecodeError:
+            if terminated:
+                raise
+        except json.JSONDecodeError:
+            pass
+        if not terminated:
+            break
+
+
 def _stored_key(path: Path) -> str | None:
     """The session key a transcript claims, or None when it claims none.
 
@@ -118,16 +136,9 @@ def _stored_key(path: Path) -> str | None:
     treats the two differently.
     """
     try:
-        # utf-8-sig, as every reader of a transcript: a byte order mark in front of the metadata line
-        # would leave it unparsed, and a file claiming no key goes to a session of any channel with
-        # the same chat id.
-        with open(path, encoding="utf-8-sig") as f:
-            head = f.readline()
-    except OSError:
-        return None
-    try:
-        data = json.loads(head)
-    except json.JSONDecodeError:
+        with path.open("rb") as f:
+            data = _parse_transcript_record(f.readline(), first=True)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict) or data.get("_type") != "metadata":
         return None
@@ -231,6 +242,39 @@ A rewrite of the same length changes the tail, which is what makes the anchor
 catch a second writer the size and clock cannot. A row rewritten in the middle
 alone leaves it alone, so the pair is a cheap tell, not a checksum of the file.
 """
+
+
+def _discard_torn_tail(path: Path) -> None:
+    try:
+        f = path.open("r+b")
+    except FileNotFoundError:
+        return
+    with f:
+        size = f.seek(0, os.SEEK_END)
+        if not size:
+            return
+        f.seek(-1, os.SEEK_END)
+        if f.read(1) == b"\n":
+            return
+        start = 0
+        for end in range(size, 0, -_STAMP_TAIL_BYTES):
+            offset = max(0, end - _STAMP_TAIL_BYTES)
+            f.seek(offset)
+            newline = f.read(end - offset).rfind(b"\n")
+            if newline != -1:
+                start = offset + newline + 1
+                break
+        f.seek(start)
+        try:
+            _parse_transcript_record(f.read(), first=start == 0)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            f.truncate(start)
+
+
+def _append_transcript(path: Path, lines: list[str]) -> None:
+    # The caller holds the write lock so another writer cannot race tail recovery.
+    _discard_torn_tail(path)
+    locked_append(path, lines)
 
 
 def _tail_stamp(handle: Any, size: int) -> str:
@@ -706,13 +750,21 @@ def repair_dangling_tool_calls(messages: list[dict], *, mark_synthetic: bool = F
     knows not to write the repair it derived; the cancel path does not, because
     the rows it builds are what that turn actually leaves behind.
     """
-    answered = {str(message.get("tool_call_id") or "") for message in messages if message.get("role") == "tool"}
-    repairs: list[tuple[int, list[dict]]] = []
-    for index, message in enumerate(messages):
-        if message.get("role") != "assistant":
+    out: list[dict] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        out.append(message)
+        index += 1
+        if message.get("role") != "assistant" or not message.get("tool_calls"):
             continue
-        pending = []
-        for call in message.get("tool_calls") or []:
+        answered: set[str] = set()
+        while index < len(messages) and messages[index].get("role") == "tool":
+            result = messages[index]
+            answered.add(str(result.get("tool_call_id") or ""))
+            out.append(result)
+            index += 1
+        for call in message["tool_calls"]:
             call_id = str(call.get("id") or "") if isinstance(call, dict) else str(getattr(call, "id", "") or "")
             if not call_id or call_id in answered:
                 continue
@@ -726,17 +778,7 @@ def repair_dangling_tool_calls(messages: list[dict], *, mark_synthetic: bool = F
             }
             if mark_synthetic:
                 synthetic[SYNTHETIC_INTERRUPTED_KEY] = True
-            pending.append(synthetic)
-        if pending:
-            repairs.append((index, pending))
-    if not repairs:
-        return list(messages)
-    out = list(messages)
-    for index, pending in reversed(repairs):
-        at = index + 1
-        while at < len(out) and out[at].get("role") == "tool":
-            at += 1
-        out[at:at] = pending
+            out.append(synthetic)
     return out
 
 
@@ -767,9 +809,7 @@ def read_session_file(path: Path, key: str) -> Session | None:
         revision: tuple[str, int, str | None] | None = None
         created_raw = None
 
-        # utf-8-sig, as the session list reads it: a byte order mark in front of the metadata line
-        # would leave it unparsed, and the session would open without its title or archive flag.
-        with open(path, encoding="utf-8-sig") as f:
+        with path.open("rb") as f:
             # Of the file this read, taken before reading it: a write that lands
             # while the file is read (or replaces it) leaves the stamp behind the
             # file, so the next save notices it changed rather than writing over
@@ -777,18 +817,7 @@ def read_session_file(path: Path, key: str) -> Session | None:
             st = os.fstat(f.fileno())
             file_stamp = (st.st_size, st.st_mtime_ns, _tail_stamp(f, st.st_size))
             f.seek(0)
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    # Partial trailing line from a crashed append.
-                    logger.debug("Skipping undecodable line in session {}", key)
-                    continue
-
+            for data in _transcript_records(f):
                 # A turn's late stamps on rows already written: applied by the
                 # row's own identifier rather than its position, which the
                 # window can move under the turn that stamped it.
@@ -880,7 +909,7 @@ def append_turn_meta(session_path: Path, patches: list[dict], *, session: Sessio
             last, count, *_rest = SessionManager._scan_file(session_path)
             if _message_rows_moved(session, last, count):
                 return
-        locked_append(session_path, [payload])
+        _append_transcript(session_path, [payload])
 
 
 def _cut_since_persisted(session: Session) -> bool:
@@ -1205,17 +1234,8 @@ class SessionManager:
         before_runtime_turn: tuple[str, str] = ("", "")
         take_back = TakeBack()
         try:
-            # utf-8-sig: a Windows editor that saves UTF-8 with a byte order mark puts it in front of the
-            # metadata line, which would then fail to parse and take the session off the list.
-            with path.open(encoding="utf-8-sig") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        data = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
+            with path.open("rb") as f:
+                for data in _transcript_records(f):
                     if isinstance(data, dict) and data.get("_type") == "metadata":
                         meta = data
                         continue
@@ -1372,7 +1392,7 @@ class SessionManager:
             if last is None:
                 return False
             merged = {**(last.get("metadata") or {}), **patch}
-            locked_append(path, [json.dumps({**last, "metadata": merged}, ensure_ascii=False)])
+            _append_transcript(path, [json.dumps({**last, "metadata": merged}, ensure_ascii=False)])
         # The cached scan describes the file before this record. Drop it here
         # rather than trust the stamp, which can miss a same-size write on a
         # coarse clock.
@@ -1443,6 +1463,15 @@ class SessionManager:
         # The read and the write are one transaction: the metadata record this
         # folds under can otherwise be written between them and lost anyway.
         with _writing_as(session, path) as before:
+            if (
+                before is None
+                and (session._persisted_count > 0 or session._file_stamp is not None)
+                and not path.exists()
+            ):
+                self._forget(session)
+                raise SessionWriterConflictError(
+                    f"session {session.key!r} was deleted since this copy loaded it. This copy is stale."
+                )
             written = self._record_written_since(session, path, before)
             if written is not None:
                 self._refuse_second_writer(session, written)
@@ -1499,7 +1528,7 @@ class SessionManager:
                 new_messages = _filed_rows(session.messages[session._persisted_count :])
                 lines = [metadata_line]
                 lines += [json.dumps(m, ensure_ascii=False) for m in new_messages]
-                locked_append(path, lines)
+                _append_transcript(path, lines)
                 session._persisted_file_count += len(new_messages)
             session._persisted_metadata = dict(session.metadata)
             session._persisted_revision = (session.log_id, session.log_generation)
@@ -1652,14 +1681,20 @@ class SessionManager:
         # filed under its project's slug is found only through it, and an observer that
         # asked once it was gone would be told this process's own group instead.
         directory = self.session_dir(key)
-        self.invalidate(key)
         removed = False
         if path.exists():
             try:
-                path.unlink()
+                with write_transaction(path):
+                    path.unlink()
                 removed = True
+            except FileNotFoundError:
+                pass
             except OSError:
                 logger.warning("session.delete: failed to remove file for {}", key)
+        self.invalidate(key)
+        # A removed file is never hit (its stat fails), but a later session
+        # written at the same path must start from a miss rather than from a
+        # stale entry that happened to share its stamp.
         self._invalidate_scan(path)
         forget_cached_transcript(path)
         for observer in self._delete_observers:
