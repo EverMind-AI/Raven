@@ -462,8 +462,8 @@ class AcpClient:
         journal: FrameJournal | None = None,
     ) -> None:
         self.name = name
-        self.session_identity: tuple[str, str, str] | None = None
-        """The pool slot this connection fills, as ``(agent name, binding, loop)``, or ``None`` unpooled.
+        self.session_identity: tuple[str, ...] | None = None
+        """The pool slot this connection fills, as ``(agent name, binding, cwd, loop)``, or ``None`` unpooled.
 
         Set by the pool. It names the process line a session lives on rather than
         this one process: an agent the pool closes while idle is relaunched into
