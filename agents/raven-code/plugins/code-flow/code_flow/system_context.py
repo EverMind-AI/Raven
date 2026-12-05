@@ -23,7 +23,9 @@ _TRUNCATED = (
     "\n\n[Repository instructions truncated to fit the context window. "
     "Read the relevant instruction files before changing code.]"
 )
-_NO_SYSTEM_MESSAGE = "Raven-Code could not find a system message for repository instructions."
+_NO_SYSTEM_MESSAGE = (
+    "Raven-Code could not find a system message for repository instructions and the workspace safety note."
+)
 _UNFIT = (
     "Raven-Code could not fit repository instructions and the workspace safety note alongside this "
     "conversation and the model's reply allowance. Shorten the conversation or use a model with a "
