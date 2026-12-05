@@ -1,6 +1,7 @@
 """Tests for model wire protocol defaults and explicit overrides."""
 
 import json
+from copy import deepcopy
 from dataclasses import replace
 
 import httpx
@@ -1375,6 +1376,83 @@ async def test_deepseek_gets_its_own_item_id_back(monkeypatch) -> None:
     call = await _replayed_deepseek_call(monkeypatch, "deepseek")
 
     assert call["id"] == "485256fc-a47f-41be-b14f-2c4a662ddbaf"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_model_switch_replays_paired_unique_tool_ids(monkeypatch, stream: bool) -> None:
+    sent = _capture_responses_requests(monkeypatch)
+    deepseek_id = "485256fc-a47f-41be-b14f-2c4a662ddbaf"
+    stored_ids = [f"call_shared|{deepseek_id}", "call_shared|fc_gpt", "call_shared|fc_gpt"]
+    messages = [{"role": "user", "content": "Read both files"}]
+    for index, stored in enumerate(stored_ids):
+        messages.extend(
+            [
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {"id": stored, "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                    ],
+                },
+                {"role": "tool", "tool_call_id": stored if index < 2 else "call_shared", "content": stored},
+            ]
+        )
+    saved = deepcopy(messages)
+    routes = (
+        ("deepseek", "deepseek/deepseek-flash"),
+        ("custom", "custom/gpt-6.2-sol"),
+        ("deepseek", "deepseek/deepseek-flash"),
+    )
+    for name, model in routes:
+        provider = OpenAIResponsesProvider(
+            api_key="test", api_base="https://api.example/v1", provider_name=name, default_model=model
+        )
+        if stream:
+            assert [delta async for delta in provider.chat_stream(messages)][-1].finish_reason == "stop"
+        else:
+            assert (await provider.chat(messages)).finish_reason == "stop"
+
+    for request in sent:
+        calls = [item for item in request["input"] if item.get("type") == "function_call"]
+        outputs = [item for item in request["input"] if item.get("type") == "function_call_output"]
+        assert len({call["call_id"] for call in calls}) == len(stored_ids)
+        assert len({call["id"] for call in calls}) == len(stored_ids)
+        assert [call["call_id"] for call in calls] == [output["call_id"] for output in outputs]
+        assert [output["output"] for output in outputs] == stored_ids
+    assert next(item["id"] for item in sent[0]["input"] if item.get("type") == "function_call") == deepseek_id
+    assert all(item["id"].startswith("fc_") for item in sent[1]["input"] if item.get("type") == "function_call")
+    assert sent[2]["input"] == sent[0]["input"]
+    assert messages == saved
+
+
+@pytest.mark.parametrize("protocol", ["chat", "anthropic"])
+@pytest.mark.parametrize("result_id", ["call_shared|fc_shared", "call_shared"], ids=["composite", "bare"])
+def test_model_switch_pairs_each_occurrence_of_a_repeated_tool_id(protocol: str, result_id: str) -> None:
+    stored_id = "call_shared|fc_shared"
+    messages = [
+        {"role": "user", "content": "Read both files"},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": stored_id, "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+                {"id": stored_id, "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": stored_id, "content": "first"},
+        {"role": "tool", "tool_call_id": result_id, "content": "second"},
+    ]
+    if protocol == "chat":
+        converted = LiteLLMProvider._sanitize_messages(messages, require_reasoning_key=True)
+        call_ids = [call["id"] for call in converted[1]["tool_calls"]]
+        result_ids = [result["tool_call_id"] for result in converted[2:]]
+        assert converted[1]["reasoning_content"] == " "
+        assert all(len(call_id) == 9 and call_id.isalnum() for call_id in call_ids)
+    else:
+        _, converted = convert_messages(messages)
+        call_ids = [block["id"] for block in converted[1]["content"] if block["type"] == "tool_use"]
+        result_ids = [block["tool_use_id"] for block in converted[2]["content"] if block["type"] == "tool_result"]
+        assert all(call_id.startswith("toolu_") for call_id in call_ids)
+    assert len(set(call_ids)) == 2
+    assert result_ids == call_ids
 
 
 @pytest.mark.parametrize("model", ["claude-opus-5", "anthropic/claude-haiku-4-5"])

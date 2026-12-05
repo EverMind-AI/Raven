@@ -45,6 +45,7 @@ from raven.providers.registry import (
     find_by_model,
 )
 from raven.providers.tool_arguments import object_arguments
+from raven.providers.tool_calls import convert_context_for_model
 from raven.providers.tool_names import normalized_tool_name
 from raven.providers.transport_failure import (
     flag_transport_failure,
@@ -221,11 +222,9 @@ class LiteLLMProvider(LiteLLMShape):
             kwargs.update(max(matches, key=lambda item: len(item[0]))[1])
 
     @staticmethod
-    def _normalize_tool_call_id(tool_call_id: Any) -> Any:
+    def _normalize_tool_call_id(tool_call_id: str) -> str:
         """Normalize tool_call_id to a provider-safe 9-char alphanumeric form."""
-        if not isinstance(tool_call_id, str):
-            return tool_call_id
-        if len(tool_call_id) == 9 and tool_call_id.isalnum():
+        if len(tool_call_id) == 9 and tool_call_id.isascii() and tool_call_id.isalnum():
             return tool_call_id
         return hashlib.sha1(tool_call_id.encode()).hexdigest()[:9]
 
@@ -243,28 +242,9 @@ class LiteLLMProvider(LiteLLMShape):
         think.
         """
         allowed = _ALLOWED_MSG_KEYS | extra_keys
-        sanitized = LLMProvider._sanitize_request_messages(messages, allowed)
-        id_map: dict[str, str] = {}
-
-        def map_id(value: Any) -> Any:
-            if not isinstance(value, str):
-                return value
-            return id_map.setdefault(value, LiteLLMProvider._normalize_tool_call_id(value))
-
+        converted = convert_context_for_model(messages, normalize_call_id=LiteLLMProvider._normalize_tool_call_id)
+        sanitized = LLMProvider._sanitize_request_messages(converted, allowed)
         for clean in sanitized:
-            # Keep assistant tool_calls[].id and tool tool_call_id in sync after
-            # shortening, otherwise strict providers reject the broken linkage.
-            if isinstance(clean.get("tool_calls"), list):
-                normalized_tool_calls = []
-                for tc in clean["tool_calls"]:
-                    if not isinstance(tc, dict):
-                        normalized_tool_calls.append(tc)
-                        continue
-                    tc_clean = dict(tc)
-                    tc_clean["id"] = map_id(tc_clean.get("id"))
-                    normalized_tool_calls.append(tc_clean)
-                clean["tool_calls"] = normalized_tool_calls
-
             # DeepSeek's thinking mode refuses (400) a request that continues
             # from a tool result unless each tool-call message carries this key.
             # A step taken without thinking has none, and the ids rewritten above
@@ -273,9 +253,6 @@ class LiteLLMProvider(LiteLLMShape):
             # direct DeepSeek accepts the same value.
             if require_reasoning_key and clean.get("tool_calls") and clean.get("reasoning_content") is None:
                 clean["reasoning_content"] = " "
-
-            if "tool_call_id" in clean and clean["tool_call_id"]:
-                clean["tool_call_id"] = map_id(clean["tool_call_id"])
         return sanitized
 
     def _mirror_reasoning_for_gateway(self, kwargs: dict[str, Any], reasoning_effort: str) -> None:

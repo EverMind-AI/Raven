@@ -37,6 +37,7 @@ from raven.providers.first_byte import (
     stream_first_byte_budget,
 )
 from raven.providers.responses_stream import _ResponsesStreamState
+from raven.providers.tool_calls import convert_context_for_model
 from raven.providers.usage import responses_usage
 
 DEFAULT_CODEX_URL = "https://chatgpt.com/backend-api/codex/responses"
@@ -242,15 +243,14 @@ def _convert_messages(
     A stored call's id is ``call_id|item_id``, and the item id is whatever the
     vendor that answered minted. OpenAI's endpoints refuse a ``function_call``
     id outside their own shape, so under ``openai_item_ids`` another vendor's
-    (DeepSeek mints UUIDs) is replaced the way a missing one always was. Other
-    vendors get the stored id back unchanged. A replacement names the call's
-    place in its message as well as the message, so parallel calls keep
-    distinct ids; the first keeps the plain form a lone call always had.
+    UUID is replaced. Other vendors keep their original item ids when unique.
+    Replacement ids encode the call's position in the request history.
     """
     system_prompt = ""
     input_items: list[dict[str, Any]] = []
+    used_item_ids: set[str] = set()
 
-    for idx, msg in enumerate(messages):
+    for idx, msg in enumerate(convert_context_for_model(messages, split_responses_ids=True)):
         role = msg.get("role")
         content = msg.get("content")
 
@@ -282,9 +282,16 @@ def _convert_messages(
             for n, tool_call in enumerate(msg.get("tool_calls", []) or []):
                 fn = tool_call.get("function") or {}
                 call_id, item_id = _split_tool_call_id(tool_call.get("id"))
-                call_id = call_id or f"call_{idx}"
                 if not item_id or (openai_item_ids and not _OPENAI_ITEM_ID.fullmatch(item_id)):
                     item_id = f"fc_{idx}_{n}" if n else f"fc_{idx}"
+                if item_id in used_item_ids:
+                    base = f"fc_{idx}_{n}"
+                    item_id = base
+                    duplicate = 1
+                    while item_id in used_item_ids:
+                        item_id = f"{base}_{duplicate}"
+                        duplicate += 1
+                used_item_ids.add(item_id)
                 input_items.append(
                     {
                         "type": "function_call",
