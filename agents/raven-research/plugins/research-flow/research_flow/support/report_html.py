@@ -1163,7 +1163,7 @@ def _subheaded(block: Block) -> list[Block]:
     lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
     # Lowercase and adjacent CJK names need a colon before same-line prose.
-    explicit = hit.group("colon") or lead.endswith((":", "："))
+    explicit = hit.group("colon") or lead.endswith((":", "\uff1a"))
     if hit.group("expanded") is not None and not explicit and (rest or _DECIMAL_UNIT_RE.match(lead)):
         return [block]
     name = _SUBHEAD_END_RE.sub("", lead)
