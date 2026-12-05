@@ -441,10 +441,8 @@ describe('reduced color tiers keep their curated surfaces', () => {
   })
 })
 
-describe('16-color selection and completion row', () => {
-  // The xterm default palette — the ANSI colors a terminal starts from.
-  // A terminal may override them, but these are the numbers the 16-color
-  // contrasts are measured against.
+describe('16-color contrast', () => {
+  // Selection and completion contrast use the xterm default ANSI slots.
   const XTERM_16 = {
     black: '#000000',
     red: '#cd0000',
@@ -541,6 +539,57 @@ describe('16-color selection and completion row', () => {
     for (const tier of [0, 2, 3] as const) {
       expect(resolveTheme('dark', tier).color.completionCurrentFg).toBe('')
       expect(resolveTheme('light', tier).color.completionCurrentFg).toBe('')
+    }
+  })
+
+  // Dark palettes remap these slots. In Solarized Dark, blackBright is the ground itself.
+  const DARK_PALETTES = {
+    xterm: { ground: '#000000', blackBright: '#7f7f7f', white: '#e5e5e5', whiteBright: '#ffffff' },
+    'solarized dark': { ground: '#002b36', blackBright: '#002b36', white: '#eee8d5', whiteBright: '#fdf6e3' },
+    nord: { ground: '#2e3440', blackBright: '#4c566a', white: '#e5e9f0', whiteBright: '#eceff4' },
+    'gruvbox dark': { ground: '#282828', blackBright: '#928374', white: '#a89984', whiteBright: '#ebdbb2' }
+  } as const
+
+  const DIM_TEXT_ROLES = ['muted', 'label', 'sessionLabel', 'statusFg'] as const
+
+  const paletteHex = (palette: (typeof DARK_PALETTES)[keyof typeof DARK_PALETTES], token: string): string => {
+    const hex = palette[token.replace('ansi:', '') as keyof typeof palette]
+
+    if (!hex) {
+      throw new Error(`not a gray slot of the measured palettes: ${token}`)
+    }
+
+    return hex
+  }
+
+  it('keeps dim text readable on the dark grounds terminals ship', async () => {
+    const { resolveTheme } = await importThemeWithCleanEnv()
+    const c = resolveTheme('dark', 1).color
+
+    for (const [name, palette] of Object.entries(DARK_PALETTES)) {
+      for (const role of DIM_TEXT_ROLES) {
+        expect(
+          contrastRatio(paletteHex(palette, c[role]), palette.ground),
+          `${role} on ${name}`
+        ).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+  })
+
+  it('keeps body text a step above dim text', async () => {
+    const { resolveTheme } = await importThemeWithCleanEnv()
+    const c = resolveTheme('dark', 1).color
+
+    expect(c.text).not.toBe(c.muted)
+
+    for (const [name, palette] of Object.entries(DARK_PALETTES)) {
+      const body = contrastRatio(paletteHex(palette, c.text), palette.ground)
+
+      for (const role of DIM_TEXT_ROLES) {
+        expect(body, `text over ${role} on ${name}`).toBeGreaterThan(
+          contrastRatio(paletteHex(palette, c[role]), palette.ground)
+        )
+      }
     }
   })
 })
