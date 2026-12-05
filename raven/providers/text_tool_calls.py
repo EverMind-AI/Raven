@@ -45,6 +45,8 @@ from typing import Any
 import json_repair
 
 from raven.contracts.llm_provider import LLMResponse, RunMeta, ToolCallRequest
+from raven.providers.reasoning import THINK_TAG_RE as _THINK_TAG_RE
+from raven.providers.reasoning import think_blocks
 from raven.providers.tool_names import normalized_tool_name
 
 _BLOCK_RE = re.compile(
@@ -53,10 +55,6 @@ _BLOCK_RE = re.compile(
 _TOOL_RE = re.compile(r"<tool_name>\s*(?P<name>.*?)\s*</tool_name>", re.DOTALL)
 _ARGS_RE = re.compile(r"<arguments>(?P<args>.*?)</arguments>", re.DOTALL)
 _WRAPPER_RE = re.compile(r"</?toolbox>")
-_NS = r"(?:[a-z][\w.-]{0,15}:)?"
-_THOUGHT_RE = re.compile(rf"<{_NS}(think|thinking|reasoning)>[\s\S]*?</{_NS}\1>", re.IGNORECASE)
-_OPEN_THOUGHT_RE = re.compile(rf"<{_NS}(?:think|thinking|reasoning)>", re.IGNORECASE)
-_CLOSE_THOUGHT_RE = re.compile(rf"</{_NS}(?:think|thinking|reasoning)>", re.IGNORECASE)
 _ALNUM = string.ascii_letters + string.digits
 
 
@@ -106,14 +104,14 @@ def _call(body: str, offered: set[str]) -> ToolCallRequest | None:
 def _spoken(content: str) -> list[tuple[bool, str]]:
     """``content`` in order as (spoken, text) runs: thinking is the runs that are not spoken."""
     runs: list[tuple[bool, str]] = []
-    close = _CLOSE_THOUGHT_RE.search(content)
-    if close is not None and not _OPEN_THOUGHT_RE.search(content, 0, close.start()):
-        runs.append((False, content[: close.end()]))
-        content = content[close.end() :]
+    first_tag = _THINK_TAG_RE.search(content)
+    if first_tag is not None and first_tag.group("close"):
+        runs.append((False, content[: first_tag.end()]))
+        content = content[first_tag.end() :]
     at = 0
-    for hit in _THOUGHT_RE.finditer(content):
-        runs += [(True, content[at : hit.start()]), (False, hit.group(0))]
-        at = hit.end()
+    for start, end, _inner_start, _inner_end in think_blocks(content)[0]:
+        runs += [(True, content[at:start]), (False, content[start:end])]
+        at = end
     runs.append((True, content[at:]))
     return runs
 

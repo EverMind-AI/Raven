@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from raven.agent.loop import AgentLoop
@@ -76,6 +77,19 @@ def test_repaired_arguments_are_flagged_on_the_call():
 
     assert call.arguments["count"] == 10
     assert call.run_meta is not None and call.run_meta.arguments_repaired
+
+
+def test_many_unclosed_think_tags_do_not_make_the_reader_quadratic():
+    content = "<think>" * 16_000 + _BLOCK
+    started = time.process_time()
+    recovered = recover_text_tool_calls(_reply(content), _OFFERED)
+    elapsed = time.process_time() - started
+
+    assert recovered is not None
+    assert [(c.name, c.arguments) for c in recovered.tool_calls] == [
+        ("web_search", {"query": "personal agent new system July 2026", "count": 10})
+    ]
+    assert elapsed < 5.0
 
 
 def test_what_cannot_be_read_as_calls_is_left_as_it_came():

@@ -81,6 +81,8 @@ from enum import Enum, auto
 from raven.agent.context.silence import SILENT_MARKER, is_silence
 from raven.config import schema as config_schema
 from raven.contracts.llm_provider import REASONING_EFFORT_LADDER, LLMResponse
+from raven.providers.reasoning import THINK_TAG_RE as _THINK_TAG_RE
+from raven.providers.reasoning import think_blocks as _think_blocks
 from raven.providers.reasoning_loop import MAX_LOOP_REDIRECTS, REASONING_LOOP
 from raven.providers.streaming import DECLINED_FINISH_REASONS, STREAM_CUT
 from raven.providers.usage import reported_cost, token_count
@@ -90,16 +92,6 @@ from raven.spine.turn import Origin
 # the reasoning in ``content`` as <think>…</think> rather than in the structured
 # reasoning_content field, so a content scan is required — checking only the
 # structured fields would miss them.
-# Matches an opening or a closing tag, with or without a vendor namespace
-# prefix (``<mm:think>``). A turn cut off inside an inlined block arrives as
-# a lone closing tag, so an opener-only pattern reads it as ordinary prose.
-_THINK_TAG_RE = re.compile(r"</?(?:[a-z][\w.-]{0,15}:)?(?:think|thinking|reasoning)>", re.IGNORECASE)
-_NS = r"(?:[a-z][\w.-]{0,15}:)?"
-_THINK_BLOCK_RE = re.compile(
-    rf"<{_NS}(think|thinking|reasoning)>([\s\S]*?)</{_NS}\1>",
-    re.IGNORECASE,
-)
-_THINK_OPEN_RE = re.compile(rf"<{_NS}(?:think|thinking|reasoning)>", re.IGNORECASE)
 # The same spellings, read a character at a time by the silence gate (``_read_think_tag``).
 _THINK_NAMES = ("think", "thinking", "reasoning")
 _TAG_NAMESPACE_RE = re.compile(r"[a-z][\w.-]{0,15}", re.IGNORECASE)
@@ -310,12 +302,19 @@ def strip_think_blocks(text: str, *, trim: bool = True) -> str:
     a complete ``<mm:think>...</mm:think>`` block through to the user in full,
     which is the one outcome stripping exists to prevent.
 
-    The backreference keeps the two ends the same tag -- ``<think>x</thinking>``
-    is a malformed pair, and deleting everything between two unrelated tags
-    would take real content with it. The prefixes are not tied to each other:
-    a backend that stamps one end and not the other still wrote one block.
+    The two ends keep the same tag -- ``<think>x</thinking>`` is a malformed
+    pair, and deleting everything between two unrelated tags would take real
+    content with it. The prefixes are not tied to each other: a backend that
+    stamps one end and not the other still wrote one block.
     """
-    stripped = _THINK_BLOCK_RE.sub("", text)
+    spans, _open = _think_blocks(text)
+    pieces: list[str] = []
+    at = 0
+    for start, end, _inner_start, _inner_end in spans:
+        pieces.append(text[at:start])
+        at = end
+    pieces.append(text[at:])
+    stripped = "".join(pieces)
     return stripped.strip() if trim else stripped
 
 
@@ -326,7 +325,7 @@ def leaves_think_block_open(text: str) -> bool:
     continuation of a cut thought is the rest of the thought and a stray closing tag, and only
     ``strip_think_blocks`` over the whole takes the thought out.
     """
-    return bool(_THINK_OPEN_RE.search(_THINK_BLOCK_RE.sub("", text)))
+    return _think_blocks(text)[1]
 
 
 def is_only_think_debris(text: str) -> bool:
@@ -369,7 +368,7 @@ def has_thinking_to_refeed(response: LLMResponse) -> bool:
 
 
 def _read_think_tag(tag: str, closing: str | None) -> str | bool | None:
-    """Read ``tag``, text from a ``<`` on, as an inline think tag spelled as ``_THINK_BLOCK_RE`` spells one.
+    """Read ``tag``, text from a ``<`` on, as an inline think tag spelled as ``_THINK_TAG_RE`` spells one.
 
     An opening tag when ``closing`` is None, else the closing tag of the block that name opened. The
     tag's name once ``tag`` is the whole of it, True while more text could still make it one, and
@@ -601,7 +600,8 @@ def _thinking_text(response: LLMResponse) -> str:
     ).strip()
     if blocks:
         return blocks
-    inline = (match.group(2).strip() for match in _THINK_BLOCK_RE.finditer(response.content or ""))
+    content = response.content or ""
+    inline = (content[inner_start:inner_end].strip() for _, _, inner_start, inner_end in _think_blocks(content)[0])
     return "\n\n".join(part for part in inline if part)
 
 

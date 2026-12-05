@@ -4930,6 +4930,38 @@ async def test_a_reply_that_is_no_marker_once_its_think_blocks_are_out_goes_out(
     assert seen == seen_after
 
 
+@pytest.mark.parametrize(
+    "text,remaining,opened,thought",
+    [
+        ("<think>lost <reasoning>hidden</reasoning> answer", "<think>lost  answer", True, "hidden"),
+        (
+            "<think>outer <thinking>inner</thinking> end</THINK> answer",
+            "answer",
+            False,
+            "outer <thinking>inner</thinking> end",
+        ),
+        ("<mm:think>hidden</THINK> answer", "answer", False, "hidden"),
+        ("<thİnk>hidden</think> answer", "answer", False, "hidden"),
+        ("<thınk>visible</think>", "<thınk>visible</think>", True, ""),
+        ("<think>visible</thinking>", "<think>visible</thinking>", True, ""),
+        ("<//think>visible", "<//think>visible", False, ""),
+    ],
+)
+def test_think_block_pairing_preserves_search_semantics(text, remaining, opened, thought):
+    assert strip_think_blocks(text) == remaining
+    assert recovery.leaves_think_block_open(text) is opened
+    assert recovery._thinking_text(LLMResponse(content=text)) == thought
+
+
+def test_many_unclosed_think_tags_do_not_cause_quadratic_work():
+    text = "<think>" * 16_000
+    started = time.process_time()
+    assert strip_think_blocks(text) == text
+    assert recovery.leaves_think_block_open(text)
+    assert recovery._thinking_text(LLMResponse(content=text)) == ""
+    assert time.process_time() - started < 5.0
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "deltas,shown",
