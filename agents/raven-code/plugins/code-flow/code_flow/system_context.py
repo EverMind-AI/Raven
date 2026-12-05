@@ -3,9 +3,10 @@
 The host has already selected history. The allowance includes tools and local
 reply headroom; the transcript is never shrunk to make room
 for product instructions -- when they do not fit, they are truncated, and when
-not even the truncation marker fits, the turn is ended with the fix named. The
-splice itself (and taking the previous iteration's addition back out) is the
-participant adapter's job; this module only answers what the addition should say.
+not even the truncation marker and the guidance fit, the turn is ended with the
+fix named. The splice itself (and taking the previous iteration's addition back
+out) is the participant adapter's job; this module only answers what the
+addition should say.
 """
 
 from __future__ import annotations
@@ -24,8 +25,9 @@ _TRUNCATED = (
 )
 _NO_SYSTEM_MESSAGE = "Raven-Code could not find a system message for repository instructions."
 _UNFIT = (
-    "Raven-Code could not fit repository instructions alongside this conversation "
-    "and the model's reply allowance. Shorten the conversation or use a model with a larger context window."
+    "Raven-Code could not fit repository instructions and the workspace safety note alongside this "
+    "conversation and the model's reply allowance. Shorten the conversation or use a model with a "
+    "larger context window."
 )
 
 
@@ -34,6 +36,7 @@ def sized_addendum(
     tools: Sequence[dict[str, Any]],
     repository: str,
     *,
+    guidance: str = "",
     window: int | None = None,
     min_reply_headroom_tokens: int | None = None,
     pending_note: str | None = None,
@@ -42,11 +45,13 @@ def sized_addendum(
 
     ``transcript`` is the prompt as the call will send it, without any earlier
     addition of this participant's (the adapter strips that before asking).
+    ``guidance`` is what every turn carries whatever the repository holds; it
+    is kept whole when the repository text has to shrink.
     ``pending_note`` is counted in the sizing because it lands on the prompt in
     the same call. Nothing to add answers nothing; a prompt with no system
     message to splice into ends the turn with the fix named.
     """
-    if not repository:
+    if not repository and not guidance:
         return None
     messages = list(transcript)
     if not messages:
@@ -92,11 +97,12 @@ def sized_addendum(
             candidate.append({"role": "user", "content": pending_note})
         return estimate_prompt_tokens(candidate, list(tools) or None) <= allowance
 
-    text = repository
+    tail = ("\n\n" if repository else "") + guidance
+    text = repository + tail
     if not fits(text):
-        # Shrink the instructions rather than send an oversized call; if even
-        # the truncation marker cannot fit, the turn ends with the fix named.
-        suffix = _TRUNCATED
+        # Keep the complete guidance even when repository text has to shrink.
+        # If even that cannot fit, do not send an oversized call.
+        suffix = (_TRUNCATED if repository else "") + tail
         if not fits(suffix):
             return Intake(text="", reply=_UNFIT)
         lo, hi = 0, len(repository)

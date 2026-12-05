@@ -27,6 +27,7 @@ from code_flow.flow import (  # noqa: E402
     PROJECT_FILE_MAX_CHARS,
     PROJECT_FILES,
     PROJECT_INSTRUCTIONS_HEAD,
+    WORKSPACE_SAFETY,
     CodeFlowHook,
     make_flow_hook,
     project_instructions,
@@ -83,23 +84,25 @@ async def test_the_named_files_enter_system_in_the_slices_order(tmp_path):
 
 @pytest.mark.asyncio
 async def test_nothing_bound_reads_nothing(tmp_path):
-    """Unbound, these names would resolve against the agent's own home."""
+    """Unbound, these names would resolve against the agent's own home. The
+    guidance is not one of them: it rides every turn whatever the directory
+    holds."""
     text = await _system(_hook(), None)
-    assert text == ""
+    assert text == WORKSPACE_SAFETY
 
 
 @pytest.mark.asyncio
 async def test_an_empty_list_reads_nothing(tmp_path):
     root = _checkout(tmp_path, **{"AGENTS.md": "run the tests with make test"})
     text = await _system(_hook([]), root)
-    assert text == ""
+    assert text == WORKSPACE_SAFETY
 
 
 @pytest.mark.asyncio
 async def test_a_checkout_without_the_files_passes_the_task_through(tmp_path):
     root = _checkout(tmp_path, **{"README.md": "hello"})
     text = await _system(_hook(), root)
-    assert text == ""
+    assert text == WORKSPACE_SAFETY
 
 
 def test_a_file_is_capped_and_says_so(tmp_path):
@@ -171,8 +174,7 @@ async def test_repository_instructions_enter_system_for_a_second_session_too(tmp
     await _system(first, root, key="s1")
     text = await _system(second, root, key="s2")
     assert text is not None
-    assert PROJECT_INSTRUCTIONS_HEAD in text
-    assert "concurrency" not in text.lower()
+    assert text.index(PROJECT_INSTRUCTIONS_HEAD) < text.index(WORKSPACE_SAFETY)
     assert TASK not in text
 
 
@@ -189,7 +191,9 @@ async def test_the_factory_reads_the_names_from_the_slice(tmp_path):
     named = make_flow_hook(_ctx(tmp_path, {"enabled": True, "projectFiles": ["AGENTS.md"]}))
     unnamed = make_flow_hook(_ctx(tmp_path, {"enabled": True}))
     assert "make test" in (await _system(named, root))
-    assert (await _system(unnamed, root)) == ""
+    without_files = await _system(unnamed, root)
+    assert "make test" not in without_files
+    assert without_files == WORKSPACE_SAFETY
 
 
 @pytest.mark.asyncio
@@ -237,6 +241,7 @@ async def test_hook_truncates_only_its_addition_and_reserves_tools_and_reply_hea
         decision = await hook.before_iteration(ctx)
     assert decision.short_circuit_result is None
     assert "Repository instructions truncated" in ctx.messages[0]["content"]
+    assert WORKSPACE_SAFETY in ctx.messages[0]["content"], "the guidance is kept whole"
     assert ctx.messages[0]["content"].startswith("HOST_PREFIX")
     assert ctx.messages[1:] == original_history
     assert estimate_prompt_tokens(ctx.messages, ctx.tools) + 1024 <= 2048
