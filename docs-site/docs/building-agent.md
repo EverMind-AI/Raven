@@ -85,7 +85,7 @@ in [Building a Plugin](building-plugin.md).
 | Project instructions | `flow.py` iteration hook | Bound-workdir files and remaining prompt budget |
 | Read-version tracking | `tools/read_state.py` and `tools/filesystem.py` | Session ledger, not a global read grant |
 | Persistent checklist | `tools/todo.py` and flow/session lifecycle | Saved record is authoritative; bind the actual session |
-| Concurrency notice | `sessions.py` and iteration hook | Shared-directory evidence, not exclusive ownership |
+| Workspace safety notice | `flow.py` iteration hook | Fixed text; shared-directory evidence, not exclusive ownership |
 | Git report | `manifest.py` into `raven.harnessManifest` metadata | Unknown/shared facts cannot become “ready for integration” |
 | Session cleanup | Manifest's session observer | Remove only the affected session's state |
 

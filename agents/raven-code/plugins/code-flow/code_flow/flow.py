@@ -56,6 +56,21 @@ PROJECT_INSTRUCTIONS_HEAD = (
     "task itself says otherwise."
 )
 
+WORKSPACE_SAFETY = (
+    "# Workspace safety\n"
+    "Other Raven-Code sessions may be working in this same directory, and nothing locks the tree. "
+    "Re-read a file immediately before every write; modify only the files this task explicitly "
+    "covers; never overwrite unrelated or unexplained existing changes. If a target file changes "
+    "unexpectedly or appears concurrently modified by another task, stop writing and report it."
+)
+"""What every session is told about the tree it shares.
+
+Fixed text, sent on every turn whether or not a neighbour is mid-turn. The
+count this paragraph used to carry moved with every neighbour's turn, which
+rewrote the system prompt and cost every session reading it the provider's
+cached prefix; the advice it carried with it is what stays.
+"""
+
 
 def project_instructions(root: Path | None, names: list[str]) -> str:
     """The bound checkout's instruction files, as one block, or empty.
@@ -186,6 +201,7 @@ class CodeParticipant(AgentParticipant):
             step.transcript,
             step.tools,
             self._instructions[1],
+            guidance=WORKSPACE_SAFETY,
             window=step.window,
             pending_note=self._pending_note,
         )
@@ -365,6 +381,7 @@ __all__ = [
     "PROJECT_FILES",
     "PROJECT_FILE_MAX_CHARS",
     "PROJECT_INSTRUCTIONS_HEAD",
+    "WORKSPACE_SAFETY",
     "CodeParticipant",
     "CodeFlowHook",
     "SessionForget",
