@@ -8617,6 +8617,10 @@
       "en": "General",
       "zh": "通用"
     },
+    "gui.settings.nav.sections": {
+      "en": "Settings sections",
+      "zh": "设置分类"
+    },
     "gui.settings.nav.usage": {
       "en": "Usage",
       "zh": "用量"

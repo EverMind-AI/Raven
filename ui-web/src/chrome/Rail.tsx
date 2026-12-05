@@ -193,7 +193,7 @@ function RailFoot(): JSX.Element {
            build number and the shortcut that used to sit under the label went
            with state/foot.ts -- a version string is what an About dialog is
            for, not the one row that has to stay legible at a glance. */}
-      <button className="me" id="meBtn" aria-label={lang.attr('gui.nav.set')} onClick={() => void openSettings()}>
+      <button className="me" id="meBtn" aria-label={lang.attr('gui.nav.set')} onClick={event => void openSettings(event.currentTarget)}>
         <span className="av anon">
           <Icon icon={Settings02Icon} />
         </span>

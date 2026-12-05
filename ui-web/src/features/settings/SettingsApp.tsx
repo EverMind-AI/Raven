@@ -3,14 +3,15 @@
    owns the veil, the modal and the two columns; this island renders into them
    and writes the section's name to #setTitle on every draw. */
 import {
-  BrainIcon, InformationCircleIcon, Settings03Icon, Settings05Icon, TimeQuarter02Icon,
+  ArrowDown01Icon, BrainIcon, InformationCircleIcon, Settings03Icon, Settings05Icon, TimeQuarter02Icon,
 } from '@hugeicons/core-free-icons'
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 
 import { ArchiveGlyph, CubeGlyph, Icon, UsageGlyph } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import * as lang from '../../state/lang'
+import { isOpen, subscribeOpen } from '../../state/settings'
 import { InlineErr } from './Fields'
 import { About } from './pages/About'
 import { Archive } from './pages/Archive'
@@ -56,14 +57,45 @@ const NAV: Record<SectionId, string> = {
 export const navLabel = (id: SectionId): string => t(NAV[id])
 
 function Nav({ tab }: { tab: SectionId }): JSX.Element {
+  const open = useSyncExternalStore(subscribeOpen, isOpen)
+  const [expanded, setExpanded] = useState(false)
+  const toggle = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!open) setExpanded(false)
+  }, [open])
+
   return (
     <>
-      {SECTIONS.map((id) => (
-        <button key={id} type="button" className="settings-nitem" aria-current={id === tab} onClick={() => store.setTab(id)}>
-          {ICON[id]}
-          <span>{navLabel(id)}</span>
-        </button>
-      ))}
+      <button
+        ref={toggle}
+        type="button"
+        className="settings-nav-toggle"
+        aria-controls="settings-nav-items"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(value => !value)}
+      >
+        <span>{t('gui.settings.nav.sections')}</span>
+        <span>{navLabel(tab)}</span>
+        <Icon icon={ArrowDown01Icon} />
+      </button>
+      <div id="settings-nav-items" className="settings-nav-items" data-expanded={expanded}>
+        {SECTIONS.map((id) => (
+          <button
+            key={id}
+            type="button"
+            className="settings-nitem"
+            aria-current={id === tab}
+            onClick={() => {
+              if (expanded) toggle.current?.focus()
+              setExpanded(false)
+              store.setTab(id)
+            }}
+          >
+            {ICON[id]}
+            <span>{navLabel(id)}</span>
+          </button>
+        ))}
+      </div>
     </>
   )
 }

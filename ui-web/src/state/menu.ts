@@ -35,28 +35,62 @@ export interface MenuState {
   /** The host the menu was last raised in, or null while it never has been. */
   readonly host: HTMLElement | null
   readonly items: readonly (MenuItem | '-')[]
+  readonly trigger: HTMLElement | null
 }
 
 const host = (): HTMLElement | null => document.getElementById('menu')
 
-const store = makeStore<MenuState>({ host: null, items: [] })
+const store = makeStore<MenuState>({ host: null, items: [], trigger: null })
 
 /** The rows to render, and where; `set` is what raises them. */
 export const { get, set, subscribe, _resetForTests } = store
 
-export function close(): void {
+function dismiss(menu: HTMLElement, restoreFocus: boolean): void {
+  menu.dataset.open = 'false'
+  const { trigger } = get()
+  trigger?.setAttribute('aria-expanded', 'false')
+  if (restoreFocus) trigger?.focus({ preventScroll: true })
+}
+
+export function close(restoreFocus = false): void {
   const menu = host()
-  if (menu) menu.dataset.open = 'false'
+  if (menu?.dataset.open === 'true') dismiss(menu, restoreFocus)
 }
 
 export function show(x: number, y: number, items: Array<MenuItem | '-'>): void {
   const menu = host()
   if (!menu) return
-  set({ host: menu, items })
+  close()
+  set({ host: menu, items, trigger: null })
   menu.dataset.open = 'true'
   const rect = menu.getBoundingClientRect()
   menu.style.left = `${Math.min(x, window.innerWidth - rect.width - 8)}px`
   menu.style.top = `${Math.min(y, window.innerHeight - rect.height - 8)}px`
+}
+
+export function showAnchored(trigger: HTMLElement, items: Array<MenuItem | '-'>, alignTo = trigger): void {
+  const menu = host()
+  if (!menu) return
+  close()
+  menu.dataset.open = 'true'
+  trigger.setAttribute('aria-expanded', 'true')
+  set({ host: menu, items, trigger })
+  positionAnchored(menu, trigger, alignTo)
+  const first = [...menu.children].find(child => child instanceof HTMLButtonElement)
+  first?.focus({ preventScroll: true })
+}
+
+function positionAnchored(menu: HTMLElement, trigger: HTMLElement, alignTo: HTMLElement): void {
+  const edge = 8
+  const gap = 4
+  const width = menu.offsetWidth
+  const height = menu.offsetHeight
+  const stop = alignTo.getBoundingClientRect().right
+  const { top, bottom } = trigger.getBoundingClientRect()
+  const below = bottom + gap
+  const fitsBelow = below + height <= window.innerHeight - edge
+  menu.style.left = `${Math.max(edge, Math.min(stop - width, window.innerWidth - width - edge))}px`
+  menu.style.top = `${fitsBelow ? below : Math.max(edge, top - height - gap)}px`
 }
 
 /* A picked row: the menu it was raised in comes down, then the action runs.
@@ -64,7 +98,7 @@ export function show(x: number, y: number, items: Array<MenuItem | '-'>): void {
    next menu replaces them, and nothing reads them while the flag is false. */
 export function pick(item: MenuItem): void {
   const raised = get().host
-  if (raised) raised.dataset.open = 'false'
+  if (raised) dismiss(raised, true)
   item.fn()
 }
 

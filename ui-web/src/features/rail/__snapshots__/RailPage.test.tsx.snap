@@ -10,16 +10,6 @@ div.sess
   div.t
     span
   div.quick
-    button.quick-pin[data-active=true]
-      svg
-        path
-        path
-    button
-      svg
-        g
-          path
-          path
-          path
     button
       svg
         path
@@ -33,16 +23,6 @@ div.sess
   div.t
     span
   div.quick
-    button.quick-pin
-      svg
-        path
-        path
-    button
-      svg
-        g
-          path
-          path
-          path
     button
       svg
         path
@@ -55,16 +35,6 @@ div.sess
   div.t
     span
   div.quick
-    button.quick-pin
-      svg
-        path
-        path
-    button
-      svg
-        g
-          path
-          path
-          path
     button
       svg
         path
@@ -72,16 +42,6 @@ div.sess
   div.t
     span
   div.quick
-    button.quick-pin
-      svg
-        path
-        path
-    button
-      svg
-        g
-          path
-          path
-          path
     button
       svg
         path"

@@ -74,24 +74,12 @@ import * as settings from './state/settings'
 import * as toast from './state/toast'
 
 import type { Page as ModulePageRow } from './state/pages'
-import type { JSX } from 'react'
+import type { JSX, KeyboardEvent, MouseEvent } from 'react'
 
-/* A veil's own click, for the three dialogs that close when the reader clicks
-   beside them. The veil IS the region, and the panel inside it is a child, so
-   a click on the scrim is a click on the veil itself, which is the whole
-   guard. A listener rather than an onClick because every handler
-   passed in is a module function, so it is registered once and not on every
-   render. */
-function useScrim(id: string, close: () => void): void {
-  useEffect(() => {
-    const el = document.getElementById(id)
-    if (!el) return
-    const away = (e: Event): void => {
-      if (e.target === el) close()
-    }
-    el.addEventListener('click', away)
-    return () => el.removeEventListener('click', away)
-  }, [id, close])
+function onScrim(close: () => void): (event: MouseEvent) => void {
+  return event => {
+    if (event.target === event.currentTarget) close()
+  }
 }
 
 /* Cancelling is what the scrim and the Escape chain both do, and the chain does
@@ -108,9 +96,8 @@ const YES_CLASS: Record<confirm.ConfirmTone, string> = { danger: 'btn bad', prim
 function ConfirmSheet(): JSX.Element {
   const s = useSyncExternalStore(confirm.subscribe, confirm.get)
   useSyncExternalStore(lang.subscribe, lang.get)
-  useScrim('veil', cancel)
   return (
-    <div className="veil" id="veil" data-open="false">
+    <div className="veil" id="veil" onClick={onScrim(cancel)} data-open="false">
       <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="cfTitle">
         <header id="cfTitle">{s.title ?? 'Confirm'}</header>
         <div className="body" id="cfBody">{s.body}</div>
@@ -139,7 +126,6 @@ function ConfirmSheet(): JSX.Element {
 function DetailPanel(): JSX.Element {
   const s = useSyncExternalStore(detail.subscribe, detail.get)
   useSyncExternalStore(lang.subscribe, lang.get)
-  useScrim('detail', detail.close)
   const panel = useRef<HTMLDivElement>(null)
   const body = useRef<HTMLDivElement>(null)
   /* The agents' settings-list sheets are as tall as their content, and it
@@ -173,7 +159,7 @@ function DetailPanel(): JSX.Element {
   return (
     <aside
       className="detail"
-      id="detail"
+      id="detail" onClick={onScrim(detail.close)}
       data-open="false"
       data-owner={s.owner ?? undefined}
       role="dialog"
@@ -193,57 +179,59 @@ function DetailPanel(): JSX.Element {
   )
 }
 
-/* The settings dialog. A dialog, not a place: it is something you adjust and
-   dismiss, and taking over the whole window made a two-second change feel like
-   leaving the session behind.
- *
- * #snavList and #spanels render empty for the same reason as #dBody: the
- * settings island portals its nav into the first and roots its panels in the
- * second.
- *
- * #setTitle is the island's: it writes the section's name there on every draw,
- * and `data-section` on the veil is the same write -- the flag the stylesheet
- * picks a hosted pane off. The literal below is what the page is served with,
- * and is why this component must not render a value of its own for it. */
+const SETTINGS_TAB_STOPS = 'button, a[href], input, select, textarea, [contenteditable], [tabindex]'
+
+function keepSettingsFocus(event: KeyboardEvent<HTMLDivElement>): void {
+  if (event.key !== 'Tab' || event.defaultPrevented) return
+  const stops = [...event.currentTarget.querySelectorAll<HTMLElement>(SETTINGS_TAB_STOPS)]
+    .filter(element => element.tabIndex >= 0 && !element.matches(':disabled') &&
+      element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible')
+  const first = stops[0]
+  const last = stops[stops.length - 1]
+  if (!first || !last) return
+  if (event.shiftKey ? event.target !== first : event.target !== last) return
+  event.preventDefault()
+  const next = event.shiftKey ? last : first
+  next.focus()
+}
+
 function SettingsModal(): JSX.Element {
   useSyncExternalStore(lang.subscribe, lang.get)
-  useScrim('setVeil', settings.close)
   return (
-    <div className="veil setveil" id="setVeil" data-open="false" data-section="usage">
-      <div className="smodal" id="setModal" role="dialog" aria-modal="true" aria-label={lang.attr('gui.page.set')}>
-        <nav className="snav" id="snav">
-          {/* A block row with one inline child, so the whitespace page.html had
-              around it is reproduced: it collapses at both line edges either way,
-              but the rule that makes it harmless is the line edge, not a flex or
-              grid parent (.snav .brandrow, src/styles/page.css:3667). */}
+    <div className="veil setveil" id="setVeil" onClick={onScrim(settings.close)} data-open="false" data-section="usage">
+      <div
+        className="smodal"
+        id="setModal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settingsHeading"
+        onKeyDown={keepSettingsFocus}
+      >
+        <header className="shd">
+          <div className="ttl">
+            <h3 id="setTitle">Settings</h3>
+            <h3 id="settingsHeading" className="chrome-settings-title">{t('gui.page.set')}</h3>
+            <p className="sub" id="setSub" />
+          </div>
+          <button
+            className="icb"
+            id="setClose"
+            type="button"
+            aria-label={t('gui.close')}
+            onClick={settings.close}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+            <span className="chrome-settings-close-label">{t('gui.close')}</span>
+          </button>
+        </header>
+        <nav className="snav" id="snav" aria-label={t('gui.settings.nav.sections')}>
           <div className="brandrow">
-            {' '}
-            <span className="wm">{t('gui.page.set')}</span>{' '}
+            <span className="wm">{t('gui.page.set')}</span>
           </div>
           <div className="snavlist" id="snavList" />
         </nav>
         <div className="sbody">
-          <header className="shd">
-            <div className="ttl">
-              <h3 id="setTitle">Settings</h3>
-              <p className="sub" id="setSub" />
-            </div>
-            <button
-              className="icb"
-              id="setClose"
-              data-tip={lang.attr('gui.close')}
-              aria-label={lang.attr('gui.close')}
-              onClick={() => settings.close()}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-            </button>
-          </header>
           <div className="spanels" id="spanels" />
-          {/* The two sections another domain's island fills. Beside #spanels
-              rather than inside it, because a React root in the settings
-              island's own tree would be unmounted the moment the reader picked
-              another section; the stylesheet shows whichever one `data-section`
-              above names (features/settings/store.ts's HOSTED). */}
           <div className="spanels" id="cronBody" data-for="cron" />
           <div className="spanels" id="memoryBody" data-for="memory" />
         </div>
@@ -280,6 +268,34 @@ function ExportVeil(): JSX.Element {
    flag and the position are the store's, because they belong to div#menu, which
    this file renders as an empty region; what is here is the row list the writer
    used to build by hand. */
+function menuItems(host: HTMLElement): HTMLButtonElement[] {
+  return [...host.children].filter((child): child is HTMLButtonElement => child instanceof HTMLButtonElement)
+}
+
+function anchoredMenuKey(event: KeyboardEvent<HTMLButtonElement>): void {
+  const host = event.currentTarget.parentElement
+  if (!host) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    menu.close(true)
+    return
+  }
+  if (event.key === 'Tab') {
+    menu.close(true)
+    return
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+
+  event.preventDefault()
+  const items = menuItems(host)
+  const index = items.indexOf(event.currentTarget)
+  const step = event.key === 'ArrowDown' ? 1 : -1
+  const next = event.key === 'Home' ? 0 :
+    event.key === 'End' ? items.length - 1 : (index + step + items.length) % items.length
+  items[next]?.focus()
+}
+
 function ContextMenu(): JSX.Element | null {
   const s = useSyncExternalStore(menu.subscribe, menu.get)
   if (!s.host) return null
@@ -291,8 +307,9 @@ function ContextMenu(): JSX.Element | null {
         <button
           key={i}
           className={item.bad ? 'bad' : undefined}
-          {...(item.on === undefined ? {} : { role: 'menuitemradio', 'aria-checked': item.on })}
+          {...(item.on === undefined ? { role: s.trigger ? 'menuitem' : undefined } : { role: 'menuitemradio', 'aria-checked': item.on })}
           onClick={() => menu.pick(item)}
+          onKeyDown={s.trigger ? anchoredMenuKey : undefined}
         >
           {item.label}
         </button>
