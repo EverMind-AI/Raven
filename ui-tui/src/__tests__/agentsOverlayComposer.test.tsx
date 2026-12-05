@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { directKey, getDirectTranscript, patchDirectChat, resetDirectChat } from '../app/directChatStore.js'
 import { bindDirectSender, resetDirectSender } from '../app/directSend.js'
-import { applySubagentStatus, resetLiveAgents } from '../app/liveAgentsStore.js'
+import { applyDagEvent, applySubagentStatus, resetLiveAgents } from '../app/liveAgentsStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { AgentsOverlay } from '../components/agentsOverlay.js'
 import { DEFAULT_THEME } from '../theme.js'
@@ -34,7 +34,7 @@ const seed = (status: 'completed' | 'running') => {
   })
 }
 
-const mount = (steerStatus: 'injected' | 'no_turn' | 'unsupported' = 'injected') => {
+const mount = (steerStatus: 'injected' | 'no_turn' | 'unsupported' = 'injected', focusId = 't1') => {
   const calls: { method: string; params: Record<string, unknown> }[] = []
   const gw = {
     request: async (method: string, params: Record<string, unknown> = {}) => {
@@ -60,7 +60,7 @@ const mount = (steerStatus: 'injected' | 'no_turn' | 'unsupported' = 'injected')
     <AlternateScreen>
       <Box flexDirection="column" flexGrow={1}>
         <Box flexDirection="row" flexGrow={1}>
-          <AgentsOverlay focusId="t1" gw={gw as never} onClose={() => {}} t={DEFAULT_THEME} />
+          <AgentsOverlay focusId={focusId} gw={gw as never} onClose={() => {}} t={DEFAULT_THEME} />
         </Box>
       </Box>
     </AlternateScreen>,
@@ -130,6 +130,117 @@ describe('the detail pane composer', () => {
     // would draw them twice once the next live read lands.
     expect(getDirectTranscript(directKey('Coder', 'h1'))).toEqual([])
     expect(app.screen()).toContain('steer landed')
+    app.unmount()
+  })
+
+  it('keeps a draft addressed to the instance that was on screen when a dag node moves', async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({
+      instances: [
+        { agent: 'alpha', handle: 'old', kind: 'cli', resumable: true, sessionKey: 's1', status: 'running' },
+        { agent: 'beta', handle: 'new', kind: 'cli', resumable: true, sessionKey: 's1', status: 'running' }
+      ]
+    })
+    applyDagEvent({
+      payload: { nodes: [{ depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' }], run_id: 'run-1' },
+      type: 'dag.run_started'
+    })
+    applyDagEvent({
+      payload: { instance: 'old', node: 'write', run_id: 'run-1', status: 'running', subagent: 'alpha' },
+      type: 'dag.node_updated'
+    })
+    const app = mount('injected', 'run-1/write')
+    await delay(150)
+
+    await app.type('use the old findings')
+    await delay(100)
+    applyDagEvent({
+      payload: {
+        attempt_agents: ['alpha', 'beta'],
+        instance: 'new',
+        node: 'write',
+        run_id: 'run-1',
+        status: 'running',
+        subagent: 'beta'
+      },
+      type: 'dag.node_updated'
+    })
+    patchDirectChat({
+      instances: [
+        { agent: 'alpha', handle: 'old', kind: 'cli', resumable: true, sessionKey: 's1', status: 'running' },
+        { agent: 'beta', handle: 'new', kind: 'cli', resumable: true, sessionKey: 's1', status: 'running' }
+      ]
+    })
+    await delay(150)
+    await app.type('\r')
+    await delay(100)
+
+    const steer = app.calls.find(c => c.method === 'subagents.instance.steer')
+    expect(steer?.params, app.screen()).toEqual({
+      agent: 'alpha',
+      handle: 'old',
+      session_key: 's1',
+      text: 'use the old findings'
+    })
+    app.unmount()
+  })
+
+  it("keeps the pinned draft sendable after the moved node's old handle leaves the instance list", async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({
+      instances: [
+        { agent: 'alpha', handle: 'old', kind: 'cli', resumable: true, sessionKey: 's1', status: 'running' },
+        { agent: 'beta', handle: 'new', kind: 'cli', resumable: true, sessionKey: 's1', status: 'running' }
+      ]
+    })
+    applyDagEvent({
+      payload: { nodes: [{ depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' }], run_id: 'run-1' },
+      type: 'dag.run_started'
+    })
+    applyDagEvent({
+      payload: { instance: 'old', node: 'write', run_id: 'run-1', status: 'running', subagent: 'alpha' },
+      type: 'dag.node_updated'
+    })
+    const app = mount('injected', 'run-1/write')
+    await delay(150)
+
+    await app.type('use the old findings')
+    await delay(100)
+    applyDagEvent({
+      payload: {
+        attempt_agents: ['alpha', 'beta'],
+        instance: 'new',
+        node: 'write',
+        run_id: 'run-1',
+        status: 'running',
+        subagent: 'beta'
+      },
+      type: 'dag.node_updated'
+    })
+    // The collapsed registry rows for a moved dag node no longer list the
+    // minted old handle; the pinned draft must still reach it.
+    patchDirectChat({
+      instances: [{ agent: 'beta', handle: 'new', kind: 'cli', resumable: true, sessionKey: 's1', status: 'running' }]
+    })
+    await delay(150)
+    await app.type('\r')
+    await delay(100)
+
+    const steer = app.calls.find(c => c.method === 'subagents.instance.steer')
+    expect(steer?.params, app.screen()).toEqual({
+      agent: 'alpha',
+      handle: 'old',
+      session_key: 's1',
+      text: 'use the old findings'
+    })
     app.unmount()
   })
 
