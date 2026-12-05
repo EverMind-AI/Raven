@@ -5,7 +5,10 @@ from __future__ import annotations
 import copy
 import json
 import sqlite3
+import sys
+import tempfile
 import threading
+from pathlib import Path, PureWindowsPath
 
 import pytest
 from loguru import logger
@@ -1525,3 +1528,83 @@ def test_a_legacy_board_that_cannot_be_read_refuses_the_first_write(tmp_path, mo
     monkeypatch.setattr(store.files, "read_text", real_read)
     save_board(tmp_path, board)
     assert board_to_dict(load_board(tmp_path), revisions=True) == board_to_dict(board, revisions=True)
+
+
+def test_readonly_uri_moves_a_unc_authority_into_the_path():
+    uri = "file://fileserver/share/raven/sessions/grp/chat/task_board.sqlite"
+
+    assert store._readonly_uri(uri) == "file:////fileserver/share/raven/sessions/grp/chat/task_board.sqlite"
+
+
+def test_readonly_uri_normalizes_the_windows_unc_as_uri_form():
+    uri = PureWindowsPath(r"\\fileserver\share\raven\sessions\grp\chat\task_board.sqlite").as_uri()
+
+    assert uri == "file://fileserver/share/raven/sessions/grp/chat/task_board.sqlite"
+    assert store._readonly_uri(uri) == "file:////fileserver/share/raven/sessions/grp/chat/task_board.sqlite"
+
+
+def test_readonly_uri_moves_a_localhost_authority_into_the_path():
+    assert store._readonly_uri("file://localhost/C%24/Users/x") == "file:////localhost/C%24/Users/x"
+
+
+def test_readonly_uri_leaves_local_uris_and_percent_encoding_alone():
+    uris = (
+        "file:///C:/Users/x",
+        "file:///tmp/x",
+        "file:///tmp/a%20space%23hash",
+        "file:///tmp/a%25percent",
+    )
+
+    assert [store._readonly_uri(uri) for uri in uris] == list(uris)
+
+
+def test_a_normalized_local_uri_opens_a_real_board_read_only(tmp_path):
+    save_board(tmp_path, _one_group())
+    db = (tmp_path / BOARD_DB_FILENAME).resolve()
+    uri = store._readonly_uri(db.as_uri())
+
+    assert uri == db.as_uri()
+    connection = sqlite3.connect(f"{uri}?mode=ro", uri=True)
+    try:
+        row = connection.execute("SELECT v FROM meta WHERE k = 'change_seq'").fetchone()
+    finally:
+        connection.close()
+    assert row == ("1",)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX aliases a leading double slash to one slash")
+def test_a_four_slash_uri_opens_a_real_board_read_only(tmp_path):
+    save_board(tmp_path, _one_group())
+    db = (tmp_path / BOARD_DB_FILENAME).resolve()
+    four_slash = "file://" + db.as_uri()[len("file:///") :]
+    uri = store._readonly_uri(four_slash)
+
+    assert uri == "file:////" + db.as_uri()[len("file:///") :]
+    connection = sqlite3.connect(f"{uri}?mode=ro", uri=True)
+    try:
+        row = connection.execute("SELECT v FROM meta WHERE k = 'change_seq'").fetchone()
+    finally:
+        connection.close()
+    assert row == ("1",)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="UNC shares are Windows-only")
+def test_a_unc_session_board_reads_and_copies(tmp_path):
+    unc_root = Path(r"\\localhost\C$")
+    if not unc_root.is_dir():
+        pytest.skip("no UNC share is available")
+    with tempfile.TemporaryDirectory(dir=unc_root) as raw:
+        session = Path(raw)
+        assert session.drive.startswith("\\\\")
+        uri = store._readonly_uri((session / BOARD_DB_FILENAME).resolve().as_uri())
+        assert uri.startswith("file:////")
+        board = _two_groups()
+        save_board(session, board)
+        assert store.read_change_seq(session) == 1
+        loaded, seq = load_board_with_seq(session)
+        assert seq == 1
+        assert board_to_dict(loaded, revisions=True) == board_to_dict(board, revisions=True)
+        assert store.scan_board(session) is not None
+        assert store.load_group(session, board.groups[0].id) == board.groups[0]
+        copy_board(session, tmp_path / "copy")
+        assert board_to_dict(load_board(tmp_path / "copy"), revisions=True) == board_to_dict(board, revisions=True)

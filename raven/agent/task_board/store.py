@@ -311,8 +311,16 @@ def board_stamp(session_dir: Path) -> tuple[str, int]:
         return "none", 0
 
 
+def _readonly_uri(uri: str) -> str:
+    """Move a UNC authority into the path, where SQLite reads it as a Windows share."""
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        return "file:////" + uri[len("file://") :]
+    return uri
+
+
 def _connect_ro(path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+    uri = _readonly_uri(Path(path).resolve().as_uri())
+    connection = sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=5.0)
     connection.row_factory = sqlite3.Row
     return connection
 
