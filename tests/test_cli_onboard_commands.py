@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import typer
@@ -1361,24 +1361,7 @@ def test_sandbox_backend_persisted_via_ops(tmp_env: Path, monkeypatch: pytest.Mo
     assert data["tools"]["sandbox"]["backend"] == "none"
 
 
-def test_non_interactive_onboarding_on_windows_does_not_claim_a_sandbox(
-    tmp_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A config that names OpenShell cannot run one on Windows, so keeping the
-    run location must not report a sandbox the host will never start."""
-    from raven.config.update import set_sandbox_backend
-
-    set_sandbox_backend("openshell")
-    monkeypatch.setattr(sys, "platform", "win32")
-    onboard_commands._step2_sandbox(skip=False, non_interactive=True)
-    out = " ".join(capsys.readouterr().out.split())
-    assert "The OpenShell sandbox needs Linux or macOS" in out
-    assert "Keeping run location: Sandbox (OpenShell)" not in out
-
-
-def test_windows_is_offered_no_sandbox_choice(tmp_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The OpenShell SDK ships for Linux and macOS, so a Windows host must not
-    be offered a backend whose SDK it cannot install."""
+def test_windows_can_select_openshell(tmp_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import questionary
 
     offered: list[list] = []
@@ -1392,16 +1375,58 @@ def test_windows_is_offered_no_sandbox_choice(tmp_env: Path, monkeypatch: pytest
 
     def _select(*args, **kw):
         offered.append(list(kw.get("choices") or []))
-        return _FQ("none")
+        return _FQ("openshell")
 
     monkeypatch.setattr(questionary, "select", _select)
-    monkeypatch.setattr(questionary, "confirm", lambda *a, **kw: _FQ(True))
+    monkeypatch.setattr(onboard_commands, "_probe_openshell", lambda: (True, "ok"))
     monkeypatch.setattr("sys.platform", "win32")
 
     onboard_commands._step2_sandbox(skip=False, non_interactive=False)
 
     assert offered
-    assert "openshell" not in [choice.value for choice in offered[0]]
+    choice = next(choice for choice in offered[0] if choice.value == "openshell")
+    assert "MXC" in choice.title
+    assert json.loads(tmp_env.read_text())["tools"]["sandbox"]["backend"] == "openshell"
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_windows_onboard_can_install_openshell_and_saves_only_a_working_sandbox(
+    tmp_env: Path, monkeypatch: pytest.MonkeyPatch, capsys, ready: bool
+) -> None:
+    import questionary
+
+    from raven.config.update import set_sandbox_backend
+    from raven.sandbox import SandboxInitError, openshell_windows
+
+    set_sandbox_backend("none", gateway="existing-gateway")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(questionary, "select", lambda *args, **kwargs: SimpleNamespace(ask=lambda: "openshell"))
+    monkeypatch.setattr(onboard_commands, "_probe_openshell", lambda: (False, "missing"))
+    choices = iter(["install", "skip"])
+
+    def failure_choice(options, *, non_interactive):
+        assert options[0][1] == "install"
+        return next(choices)
+
+    async def install(progress):
+        progress("Testing the OpenShell sandbox")
+        current = json.loads(tmp_env.read_text())["tools"]["sandbox"]
+        assert current == {"backend": "none", "gateway": "existing-gateway"}
+        if not ready:
+            raise SandboxInitError("MXC did not start its test sandbox")
+        return openshell_windows.MANAGED_GATEWAY
+
+    monkeypatch.setattr(onboard_commands, "_failure_choice", failure_choice)
+    monkeypatch.setattr(openshell_windows, "install_windows_openshell", install)
+    onboard_commands._step2_sandbox(skip=False, non_interactive=False)
+    output = capsys.readouterr().out
+    assert "Sandboxed commands can reach host loopback services" in " ".join(output.split())
+    config = json.loads(tmp_env.read_text())["tools"]["sandbox"]
+    if ready:
+        assert config == {"backend": "openshell", "gateway": openshell_windows.MANAGED_GATEWAY}
+    else:
+        assert config == {"backend": "none", "gateway": "existing-gateway"}
+        assert "MXC did not start its test sandbox" in output
 
 
 def test_sandbox_probe_failure_falls_back(tmp_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1583,6 +1608,53 @@ def test_sandbox_probe_success_persists_openshell(tmp_env: Path, monkeypatch: py
     assert json.loads(tmp_env.read_text())["tools"]["sandbox"]["backend"] == "openshell"
 
 
+def test_windows_sandbox_probe_reports_its_specific_failure(
+    tmp_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import questionary
+
+    from raven.sandbox import openshell_windows
+
+    class _FQ:
+        def ask(self):
+            return "openshell"
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(questionary, "select", lambda *a, **kw: _FQ())
+    monkeypatch.setattr(onboard_commands, "_probe_openshell", lambda: (False, "MXC is too old"))
+    monkeypatch.setattr(onboard_commands, "_failure_choice", lambda options, *, non_interactive: "skip")
+    monkeypatch.setattr(openshell_windows, "WINDOWS_GATEWAY_HELP", "Repair the gateway")
+
+    onboard_commands._step2_sandbox(skip=False, non_interactive=False)
+
+    output = " ".join(capsys.readouterr().out.split())
+    assert "OpenShell MXC gateway is unavailable" in output
+    assert "MXC is too old" in output
+
+
+def test_sandbox_retry_probes_again_before_saving(tmp_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import questionary
+
+    class _FQ:
+        def ask(self):
+            return "openshell"
+
+    probe = Mock(side_effect=[(False, "unreachable"), (True, "ok")])
+    choices = iter(["retry"])
+    monkeypatch.setattr(questionary, "select", lambda *a, **kw: _FQ())
+    monkeypatch.setattr(onboard_commands, "_probe_openshell", probe)
+    monkeypatch.setattr(
+        onboard_commands,
+        "_failure_choice",
+        lambda options, *, non_interactive: next(choices),
+    )
+
+    onboard_commands._step2_sandbox(skip=False, non_interactive=False)
+
+    assert probe.call_count == 2
+    assert json.loads(tmp_env.read_text())["tools"]["sandbox"]["backend"] == "openshell"
+
+
 class TestProbeOpenShell:
     def test_a_missing_sdk_is_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setitem(sys.modules, "openshell", None)
@@ -1590,6 +1662,7 @@ class TestProbeOpenShell:
 
     def test_a_gateway_that_does_not_answer_is_unreachable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         openshell = pytest.importorskip("openshell")
+        monkeypatch.setattr(sys, "platform", "linux")
 
         def _refuse(**_kw):
             raise ConnectionError("connection refused")
@@ -1599,6 +1672,7 @@ class TestProbeOpenShell:
 
     def test_a_gateway_that_lists_sandboxes_is_ok(self, monkeypatch: pytest.MonkeyPatch) -> None:
         openshell = pytest.importorskip("openshell")
+        monkeypatch.setattr(sys, "platform", "linux")
 
         class _Client:
             def list_all(self, **_kw):
@@ -1606,6 +1680,36 @@ class TestProbeOpenShell:
 
         monkeypatch.setattr(openshell.SandboxClient, "from_active_cluster", staticmethod(lambda **_kw: _Client()))
         assert onboard_commands._probe_openshell() == (True, "ok")
+
+    def test_windows_probes_the_configured_mxc_gateway(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pytest.importorskip("openshell")
+        from raven.sandbox import openshell_windows
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(
+            onboard_commands, "_load_raw_config", lambda: {"tools": {"sandbox": {"gateway": "local-mxc"}}}
+        )
+        gateways = []
+        monkeypatch.setattr(openshell_windows, "probe_windows_gateway", gateways.append)
+        assert onboard_commands._probe_openshell() == (True, "ok")
+        assert gateways == ["local-mxc"]
+
+    @pytest.mark.parametrize("failure", ["sandbox", "other"])
+    def test_windows_probe_returns_a_useful_failure(self, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+        pytest.importorskip("openshell")
+        from raven.sandbox import SandboxInitError, openshell_windows
+
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(onboard_commands, "_load_raw_config", lambda: {})
+
+        def _probe(_gateway):
+            if failure == "sandbox":
+                raise SandboxInitError("native MXC unavailable")
+            raise RuntimeError("transport broke")
+
+        monkeypatch.setattr(openshell_windows, "probe_windows_gateway", _probe)
+        expected = (False, "native MXC unavailable") if failure == "sandbox" else (False, "unreachable")
+        assert onboard_commands._probe_openshell() == expected
 
 
 # --------------------------------------------------------------------------- memory step
@@ -7255,13 +7359,9 @@ def test_step2_skip_path_reports_the_backend_it_actually_keeps(monkeypatch: pyte
 
 
 @pytest.mark.parametrize(("skip", "non_interactive"), [(True, False), (False, True)])
-def test_step2_on_windows_keeps_a_sandbox_backend_and_says_commands_cannot_run_yet(
+def test_step2_on_windows_keeps_the_configured_sandbox_backend(
     monkeypatch: pytest.MonkeyPatch, capsys, skip: bool, non_interactive: bool
 ) -> None:
-    """With no OpenShell on Windows, a kept sandbox backend refuses to start, so
-    commands do not run directly. Switching to the host takes the confirmation
-    the interactive choice asks for, so this branch keeps the backend, writes
-    nothing, and says how to switch."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(onboard_commands.console, "_width", 300)
     monkeypatch.setattr(onboard_commands, "_current_sandbox_backend", lambda: "openshell")
@@ -7269,8 +7369,7 @@ def test_step2_on_windows_keeps_a_sandbox_backend_and_says_commands_cannot_run_y
     monkeypatch.setattr(onboard_commands, "_persist_sandbox_backend", persisted.append)
     onboard_commands._step2_sandbox(skip=skip, non_interactive=non_interactive)
     out = capsys.readouterr().out
-    assert "commands can't run on this host yet" in out
-    assert "choose Host (direct)" in out and "`tools.sandbox.backend` to `none`" in out
+    assert "Keeping run location: Sandbox (OpenShell)" in out
     assert "run directly" not in out and "full host privileges" not in out
     assert persisted == []
 

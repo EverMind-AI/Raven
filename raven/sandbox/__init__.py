@@ -48,13 +48,7 @@ def sandbox_install_hint() -> str:
     ``raven[sandbox]`` extra in a command would fetch an unrelated project.
     The hint therefore installs the pinned SDK requirement itself, into the
     interpreter raven is running under (a uv tool venv or a project venv).
-
-    The SDK is not published for Windows, so there the answer is that the
-    backend is unavailable rather than a command that cannot work.
     """
-    if sys.platform == "win32":
-        return "The OpenShell SDK is not published for Windows, so the OpenShell sandbox backend needs Linux or macOS."
-
     spec = "openshell"
     try:
         for requirement in importlib.metadata.requires("raven") or []:
@@ -130,9 +124,16 @@ def build_executor(
             import openshell as _  # noqa: F401 — probe availability before constructing executor
         except ImportError as exc:
             raise SandboxInitError(f"No sandbox backend available: {exc}\n  • {sandbox_install_hint()}") from exc
-        from raven.sandbox.openshell_executor import OpenShellExecutor
+        if sys.platform == "win32":
+            from raven.sandbox.openshell_windows import WindowsOpenShellExecutor
 
-        return OpenShellExecutor(
+            executor_cls = WindowsOpenShellExecutor
+        else:
+            from raven.sandbox.openshell_executor import OpenShellExecutor
+
+            executor_cls = OpenShellExecutor
+
+        return executor_cls(
             image=sandbox_cfg.image,
             workspace=workspace,
             cpus=sandbox_cfg.cpus,
