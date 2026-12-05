@@ -135,6 +135,33 @@ def test_arguments_an_upstream_already_decoded_into_a_non_object_are_parked_too(
 _EXITS = [_parsed_call, _streamed_call, _azure_call, _codex_call]
 
 
+@pytest.mark.parametrize("exit_", _EXITS, ids=lambda f: f.__name__)
+def test_an_empty_arguments_string_is_an_empty_object(exit_):
+    """A call that names no arguments runs with none, on every exit.
+
+    The non-streaming exits used to send ``""`` through the repair path,
+    which parked it as ``_raw_arguments`` and had the registry refuse a call
+    a no-argument tool could have run.
+    """
+    call = exit_("")
+    assert call.arguments == {}
+    assert call.run_meta is None or call.run_meta.arguments_repaired is False
+
+
+def test_no_arguments_value_is_an_empty_object_on_the_non_streaming_exits():
+    assert _parsed_call(None).arguments == {}
+    assert _azure_call(None).arguments == {}
+
+
+@pytest.mark.parametrize("exit_", [_parsed_call, _azure_call], ids=lambda f: f.__name__)
+@pytest.mark.parametrize("arguments", [" ", "\n", "\t"])
+def test_whitespace_only_arguments_are_an_empty_object_on_the_non_streaming_exits(exit_, arguments):
+    call = exit_(arguments)
+
+    assert call.arguments == {}
+    assert call.run_meta is None or call.run_meta.arguments_repaired is False
+
+
 class _NoArgs(Tool):
     """A tool with no required parameters: schema validation alone would let a parked call through."""
 

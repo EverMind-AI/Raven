@@ -902,7 +902,11 @@ class LiteLLMProvider(LiteLLMShape):
             args = tc.function.arguments
             sent = args
             repaired = False
-            if isinstance(args, str):
+            if args is None or (isinstance(args, str) and not args.strip()):
+                # Absent or whitespace-only arguments are an empty object,
+                # not a repair.
+                args = {}
+            elif isinstance(args, str):
                 try:
                     args = json.loads(args)
                 except Exception:
