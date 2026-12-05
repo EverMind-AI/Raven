@@ -11,7 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
 import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,6 +81,34 @@ def test_an_unknown_task_is_none_not_a_traceback(home):
     assert background_exec.tail("bg-nope") == ""
 
 
+def test_a_record_rewrite_is_atomic(home, monkeypatch):
+    """A reader scanning ``bg-*.json`` off the loop must never catch a record
+    half written: a rewrite goes to a temp file and is renamed into place."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    try:
+        task = background_exec.adopt("original", proc.pid, session_key="cli:c")
+        path = home / "background" / f"{task.task_id}.json"
+        changed = background_exec.BackgroundTask(
+            task.task_id, "changed", task.pid, task.log_path, task.started_at, task.session_key, task.execution_id
+        )
+        original_replace = os.replace
+
+        def interrupted_replace(src, dst):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(background_exec.os, "replace", interrupted_replace)
+        with pytest.raises(OSError):
+            background_exec._record(changed)
+        monkeypatch.setattr(background_exec.os, "replace", original_replace)
+
+        assert json.loads(path.read_text())["command"] == "original"
+        assert not list(path.parent.glob("*.tmp")), "the interrupted temp file is removed"
+        assert any(record["task_id"] == task.task_id for record in background_exec.running())
+    finally:
+        background_exec.reap(task.task_id)
+        proc.wait(timeout=5)
+
+
 async def test_reap_execution_only_stops_its_own_tasks(home):
     with turn_clock.execution_scope("same-session", "earlier"):
         unrelated = background_exec.start("sleep 30")
@@ -91,6 +123,283 @@ async def test_reap_execution_only_stops_its_own_tasks(home):
     finally:
         background_exec.reap(current.task_id)
         background_exec.reap(unrelated.task_id)
+
+
+async def test_reap_execution_slow_metadata_leaves_event_loop_responsive(home, monkeypatch):
+    root = home / "background"
+    root.mkdir(parents=True)
+    log = root / "bg-test.log"
+    log.write_text("last words\n", encoding="utf-8", newline="\n")
+    meta = root / "bg-test.json"
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    original_read = Path.read_text
+
+    def slow_read(path, *args, **kwargs):
+        if path == meta and not finished.is_set():
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=10)
+            finished.set()
+        return original_read(path, *args, **kwargs)
+
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True) as proc:
+        try:
+            record = background_exec.BackgroundTask("bg-test", "test", proc.pid, str(log), time.time(), "s", "e")
+            background_exec._record(record)
+            monkeypatch.setitem(background_exec._PROCS, record.task_id, proc)
+            monkeypatch.setattr(Path, "read_text", slow_read)
+            cleanup = asyncio.create_task(background_exec.reap_execution("s", "e"))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=15)
+                await asyncio.sleep(0.01)
+                assert not finished.is_set()
+            finally:
+                release.set()
+                tails = await cleanup
+
+            assert proc.poll() is not None
+            assert tails == "bg-test:\nlast words\n"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["graceful", "forced"])
+async def test_reap_execution_never_reads_metadata_on_the_event_loop(home, monkeypatch, force):
+    loop_thread = threading.get_ident()
+    log = home / "background" / "bg-test.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("last words", encoding="utf-8")
+    meta = log.with_suffix(".json")
+    record = background_exec.BackgroundTask("bg-test", "test", 12345, str(log), time.time(), "s", "e")
+    background_exec._record(record)
+
+    original_exists = Path.exists
+    original_read = Path.read_text
+
+    def check_exists(path, *args, **kwargs):
+        if path == meta:
+            assert threading.get_ident() != loop_thread, "metadata existence checked on the event loop"
+        return original_exists(path, *args, **kwargs)
+
+    def check_read(path, *args, **kwargs):
+        if path == meta:
+            assert threading.get_ident() != loop_thread, "metadata read on the event loop"
+        return original_read(path, *args, **kwargs)
+
+    expected_signals = [signal.SIGTERM]
+    if force:
+        expected_signals.append(getattr(signal, "SIGKILL", signal.SIGTERM))
+    sent_signals = []
+
+    def send_signal(pid, sig):
+        assert pid == record.pid
+        sent_signals.append(sig)
+
+    proc = SimpleNamespace(poll=lambda: 0 if sent_signals == expected_signals else None)
+    monkeypatch.setitem(background_exec._PROCS, record.task_id, proc)
+    monkeypatch.setattr(background_exec.os, "killpg" if hasattr(os, "killpg") else "kill", send_signal)
+    monkeypatch.setattr(Path, "exists", check_exists)
+    monkeypatch.setattr(Path, "read_text", check_read)
+
+    assert await background_exec.reap_execution("s", "e") == "bg-test:\nlast words"
+    assert sent_signals == expected_signals
+
+
+async def test_live_records_scan_leaves_event_loop_responsive(home, monkeypatch):
+    """The turn-end hold reads the record directory through ``live_records``."""
+    root = home / "background"
+    root.mkdir(parents=True)
+    log = root / "bg-test.log"
+    log.write_text("last words\n", encoding="utf-8", newline="\n")
+    meta = root / "bg-test.json"
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    original_read = Path.read_text
+
+    def slow_read(path, *args, **kwargs):
+        if path == meta and not finished.is_set():
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=10)
+            finished.set()
+        return original_read(path, *args, **kwargs)
+
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True) as proc:
+        try:
+            record = background_exec.BackgroundTask("bg-test", "test", proc.pid, str(log), time.time(), "s", "e")
+            background_exec._record(record)
+            monkeypatch.setitem(background_exec._PROCS, record.task_id, proc)
+            monkeypatch.setattr(Path, "read_text", slow_read)
+            scan = asyncio.create_task(background_exec.live_records("s", execution_id="e"))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=15)
+                await asyncio.sleep(0.01)
+                assert not finished.is_set()
+            finally:
+                release.set()
+                tasks = await scan
+
+            assert [task["task_id"] for task in tasks] == ["bg-test"]
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+async def test_dead_record_retirement_leaves_event_loop_responsive(home, monkeypatch):
+    """A first scan can retire an unbounded backlog of dead records."""
+    root = home / "background"
+    root.mkdir(parents=True)
+    meta = root / "bg-dead.json"
+    meta.write_text(json.dumps({"task_id": "bg-dead", "pid": 0}), encoding="utf-8")
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    original_unlink = Path.unlink
+
+    def slow_unlink(path, *args, **kwargs):
+        if path == meta and not finished.is_set():
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=5)
+            finished.set()
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", slow_unlink)
+    scan = asyncio.create_task(background_exec.live_records())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=15)
+        await asyncio.sleep(0.01)
+        assert not finished.is_set()
+    finally:
+        release.set()
+        tasks = await scan
+
+    assert tasks == []
+    assert not meta.exists()
+
+
+async def test_a_session_scan_does_not_return_a_detached_record(home, monkeypatch):
+    """A command whose record has no session_key is another turn's work."""
+    root = home / "background"
+    root.mkdir(parents=True)
+    (root / "bg-detached.json").write_text(
+        json.dumps({"task_id": "bg-detached", "pid": os.getpid(), "command": "c"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(background_exec._PROCS, "bg-detached", SimpleNamespace(poll=lambda: None))
+
+    assert [task["task_id"] for task in await background_exec.live_records()] == ["bg-detached"]
+    assert await background_exec.live_records("acp:s1") == []
+
+
+async def test_a_read_scan_does_not_create_the_record_directory(home):
+    assert not (home / "background").exists()
+    assert await background_exec.live_records("s", execution_id="e") == []
+    assert not (home / "background").exists()
+
+
+async def test_reap_execution_poll_reads_leave_event_loop_responsive(home, monkeypatch):
+    """The wait loop's every-50ms scan is a disk read too, not just the first."""
+    root = home / "background"
+    root.mkdir(parents=True)
+    log = root / "bg-test.log"
+    log.write_text("last words\n", encoding="utf-8", newline="\n")
+    meta = root / "bg-test.json"
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    original_read = Path.read_text
+    reads = 0
+
+    def slow_read(path, *args, **kwargs):
+        nonlocal reads
+        if path == meta and not finished.is_set():
+            reads += 1
+            if reads > 1:
+                loop.call_soon_threadsafe(started.set)
+                release.wait(timeout=10)
+                finished.set()
+        return original_read(path, *args, **kwargs)
+
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True) as proc:
+        try:
+            record = background_exec.BackgroundTask("bg-test", "test", proc.pid, str(log), time.time(), "s", "e")
+            background_exec._record(record)
+            monkeypatch.setitem(background_exec._PROCS, record.task_id, proc)
+            monkeypatch.setattr(Path, "read_text", slow_read)
+            cleanup = asyncio.create_task(background_exec.reap_execution("s", "e"))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=15)
+                await asyncio.sleep(0.01)
+                assert not finished.is_set()
+            finally:
+                release.set()
+                tails = await cleanup
+
+            assert proc.poll() is not None
+            assert tails == "bg-test:\nlast words\n"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+async def test_reap_execution_slow_log_tail_leaves_event_loop_responsive(home, monkeypatch):
+    """Reading up to eight log tails is disk work like the metadata scan."""
+    root = home / "background"
+    root.mkdir(parents=True)
+    log = root / "bg-test.log"
+    log.write_text("last words\n", encoding="utf-8", newline="\n")
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    original_open = Path.open
+
+    def slow_open(path, *args, **kwargs):
+        if path == log and not finished.is_set():
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=10)
+            finished.set()
+        return original_open(path, *args, **kwargs)
+
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True) as proc:
+        try:
+            record = background_exec.BackgroundTask("bg-test", "test", proc.pid, str(log), time.time(), "s", "e")
+            background_exec._record(record)
+            monkeypatch.setitem(background_exec._PROCS, record.task_id, proc)
+            monkeypatch.setattr(Path, "open", slow_open)
+            cleanup = asyncio.create_task(background_exec.reap_execution("s", "e"))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=15)
+                await asyncio.sleep(0.01)
+                assert not finished.is_set()
+            finally:
+                release.set()
+                tails = await cleanup
+
+            assert proc.poll() is not None
+            assert tails == "bg-test:\nlast words\n"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def test_log_tails_names_at_most_eight_tasks(tmp_path: Path) -> None:
+    """The closing turn carries at most eight tails; a longer list is dropped."""
+    tasks = []
+    for i in range(10):
+        log = tmp_path / f"bg-{i}.log"
+        log.write_text(f"tail {i}\n", encoding="utf-8")
+        tasks.append({"task_id": f"bg-{i}", "command": "c", "log_path": str(log)})
+
+    tails = background_exec._log_tails(tasks)
+
+    assert [tail.split(":", 1)[0] for tail in tails] == [f"bg-{i}" for i in range(8)]
 
 
 async def test_reap_execution_returns_tails_when_a_command_survives_the_force_kill(home, monkeypatch, tmp_path):
@@ -112,11 +421,17 @@ async def test_reap_execution_returns_tails_when_a_command_survives_the_force_ki
         async def __aexit__(self, *_exc):
             return False
 
-    monkeypatch.setattr(background_exec, "running", lambda *args, **kwargs: [task, missing])
+    monkeypatch.setattr(background_exec, "_live_records", lambda records: [task, missing])
     monkeypatch.setattr(
-        background_exec, "reap", lambda task_id, *, force=False: reaped.append((task_id, force)) or True
+        background_exec,
+        "reap",
+        lambda task_id, *, force=False, data=None: reaped.append((task_id, force)) or True,
     )
-    monkeypatch.setattr(background_exec, "asyncio", SimpleNamespace(timeout=_ImmediateTimeout, sleep=asyncio.sleep))
+    monkeypatch.setattr(
+        background_exec,
+        "asyncio",
+        SimpleNamespace(timeout=_ImmediateTimeout, sleep=asyncio.sleep, to_thread=asyncio.to_thread),
+    )
 
     tails = await background_exec.reap_execution("s", "e")
 

@@ -298,7 +298,7 @@ class DailyAnalysisService:
                 result = None
 
             if result is None and self._config.enable_prefix_fallback:
-                stance = self._prefix_fallback_stance(now)
+                stance = await asyncio.to_thread(self._prefix_fallback_stance, now)
                 if stance:
                     result = DailyAnalysisResult(
                         generated_at=now,
@@ -316,9 +316,10 @@ class DailyAnalysisService:
         self,
         now: datetime,
     ) -> DailyAnalysisResult | None:
-        episodes = self._assemble_episodes(now)
-        routines = self._assemble_routines()
-        inbound = self._assemble_inbound(now)
+        episodes, routines, inbound = await asyncio.to_thread(
+            self._assemble_llm_inputs,
+            now,
+        )
         if not episodes and not routines and not inbound:
             return DailyAnalysisResult(generated_at=now)
         prompt = self._render_prompt(now, episodes, routines, inbound)
@@ -348,6 +349,17 @@ class DailyAnalysisService:
         return _parse_result(args, now)
 
     # ── Input assembly ──────────────────────────────────────────────
+
+    def _assemble_llm_inputs(
+        self,
+        now: datetime,
+    ) -> tuple[list[str], list[str], list[tuple[str, str, str]]]:
+        """Collect all synchronous LLM inputs on one worker thread."""
+        return (
+            self._assemble_episodes(now),
+            self._assemble_routines(),
+            self._assemble_inbound(now),
+        )
 
     def _assemble_episodes(self, now: datetime) -> list[str]:
         path = self._memory_store.history_file

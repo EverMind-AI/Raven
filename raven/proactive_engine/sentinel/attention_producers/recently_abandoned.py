@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -44,7 +45,8 @@ class RecentlyAbandonedProducer(AttentionProducer):
     async def compute_body(self, now: datetime) -> str:
         now_ms = int(now.timestamp() * 1000)
         candidates: list = []
-        for r in self._store.all_routines():
+        all_routines = await asyncio.to_thread(self._store.all_routines)
+        for r in all_routines:
             if r.status not in {"active", "paused"}:
                 continue
             if not r.last_triggered:

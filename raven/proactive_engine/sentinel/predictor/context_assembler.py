@@ -305,18 +305,17 @@ class PlannerContextAssembler:
                     policy._reload_from_store()
                 except Exception:
                     pass
+            fired_at, topic_fired_at, dismissed_at = policy.activity_snapshot()
             day_cutoff = now - _td(days=1)
             week_cutoff = now - _td(days=7)
-            recent_fires = [t.isoformat() for t in list(policy._fired_at)[-10:]]
+            recent_fires = [t.isoformat() for t in fired_at[-10:]]
             topic_24h, topic_7d = {}, {}
-            for tag, dq in (policy._topic_fired_at or {}).items():
+            for tag, dq in topic_fired_at.items():
                 topic_24h[tag] = sum(1 for t in dq if t >= day_cutoff)
                 topic_7d[tag] = sum(1 for t in dq if t >= week_cutoff)
             topic_24h = {k: v for k, v in topic_24h.items() if v > 0}
             topic_7d = {k: v for k, v in topic_7d.items() if v > 0}
-            dismissed = [
-                {"session_key": k, "ts": v.isoformat()} for k, v in list((policy._dismissed_at or {}).items())[-5:]
-            ]
+            dismissed = [{"session_key": k, "ts": v.isoformat()} for k, v in list(dismissed_at.items())[-5:]]
             return {
                 "recent_fires": recent_fires,
                 "topic_counts_24h": topic_24h,

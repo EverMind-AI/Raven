@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -287,6 +288,57 @@ async def test_discoverer_happy_path_creates_decision_and_dispatches(memory_stor
     assert outbound.source.extras["_sentinel_action"] == "discovery_menu"
     assert "task A" in outbound.content
     assert "task B" in outbound.content
+
+
+@pytest.mark.asyncio
+async def test_discoverer_offloads_routine_and_fire_history_refresh(memory_store, pending_store, monkeypatch):
+    dispatcher, _posted = _wire_dispatcher(lambda: _NOW)
+
+    class _RoutineStore:
+        def candidates(self):
+            seen_threads["routine_candidates"] = threading.get_ident()
+            return []
+
+    disco = TaskDiscoverer(
+        memory_store=memory_store,
+        pending_store=pending_store,
+        dispatcher=dispatcher,
+        provider=_StubProvider(_StubResponse([])),
+        model="x",
+        routine_store=_RoutineStore(),
+        now_fn=lambda: _NOW,
+    )
+    main_thread = threading.get_ident()
+    seen_threads = {}
+
+    def read_long_term():
+        seen_threads["long_term"] = threading.get_ident()
+        return ""
+
+    def read_history_since(since_ms):
+        del since_ms
+        seen_threads["history"] = threading.get_ident()
+        return ""
+
+    def refresh_routines(*, now_ms):
+        seen_threads["routines"] = threading.get_ident()
+
+    def format_fire_history():
+        seen_threads["fire_history"] = threading.get_ident()
+        return ""
+
+    monkeypatch.setattr(disco.memory_store, "read_long_term", read_long_term)
+    monkeypatch.setattr(disco.memory_store, "read_history_since", read_history_since)
+    monkeypatch.setattr(disco, "_refresh_routines", refresh_routines)
+    monkeypatch.setattr(disco, "_format_fire_history", format_fire_history)
+
+    await disco._run_inner(channel="feishu", to="ou_xxx")
+
+    assert seen_threads["long_term"] != main_thread
+    assert seen_threads["history"] != main_thread
+    assert seen_threads["routine_candidates"] != main_thread
+    assert seen_threads["routines"] != main_thread
+    assert seen_threads["fire_history"] != main_thread
 
 
 @pytest.mark.asyncio

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -45,7 +46,8 @@ class ActiveThreadsProducer(AttentionProducer):
         self._store = routine_store
 
     async def compute_body(self, now: datetime) -> str:
-        routines = [r for r in self._store.all_routines() if r.status == "active" and r.user_confirmed]
+        all_routines = await asyncio.to_thread(self._store.all_routines)
+        routines = [r for r in all_routines if r.status == "active" and r.user_confirmed]
         if not routines:
             return ""
         routines.sort(

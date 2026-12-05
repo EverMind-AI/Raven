@@ -982,7 +982,7 @@ class AcpMethods:
         try:
             stop = await future
             if watcher is not None and stop == "cancelled" and report is None:
-                self._reap_background(session)
+                await self._reap_background(session)
             return stop
         finally:
             beat.cancel()
@@ -991,11 +991,11 @@ class AcpMethods:
             self._translator.end_turn(session.session_id)
             self._update(session, {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed"})
 
-    def _reap_background(self, session: AcpSession) -> None:
+    async def _reap_background(self, session: AcpSession) -> None:
         from raven.agent.tools import background_exec
 
-        for task in background_exec.running(session_key=session.session_key):
-            background_exec.reap(str(task.get("task_id") or ""))
+        for task in await background_exec.live_records(session_key=session.session_key):
+            background_exec.reap(str(task.get("task_id") or ""), data=task)
 
     async def _resume_after_background(
         self, session: AcpSession, hold: dict[str, Any], report: TurnReport | None = None
@@ -1032,13 +1032,13 @@ class AcpMethods:
         if report is not None and not hold.get("background"):
             await report.requested.wait()
         selection = {"execution_id": report.execution_id} if report is not None else {}
-        seen = background_exec.running(session_key=session.session_key, **selection)
+        seen = await background_exec.live_records(session_key=session.session_key, **selection)
         while seen and not (report and report.requested.is_set()):
             note(seen)
             if deadline is not None and time.time() >= deadline:
                 stopped = {str(task.get("task_id")) for task in seen}
                 if report is None:
-                    self._reap_background(session)
+                    await self._reap_background(session)
                 else:
                     try:
                         await background_exec.reap_execution(session.session_key, report.execution_id)
@@ -1053,7 +1053,7 @@ class AcpMethods:
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(BACKGROUND_POLL_S):
                         await report.requested.wait()
-            seen = background_exec.running(session_key=session.session_key, **selection)
+            seen = await background_exec.live_records(session_key=session.session_key, **selection)
         lines = [
             f"- {task_id}: {t.get('command')} (log: {t.get('log_path')})"
             + (" -- stopped at the wait limit" if task_id in stopped else "")

@@ -20,6 +20,7 @@ the persisted log. To keep the section scannable we cap with
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -135,11 +136,15 @@ class StanceLogProducer(AttentionProducer):
         result = await self._analysis.get(now)
         if result is None:
             return ""
+        return await asyncio.to_thread(self._merge_and_render, result, now)
+
+    def _merge_and_render(self, result, now: datetime) -> str:
         cutoff = now - timedelta(days=30)
         cap = self._config.stance_max_keep
         # Read-merge-write under the sidecar lock so two concurrent
         # producers can't both reload the same pre-trim state and lose
-        # each other's updates.
+        # each other's updates. Runs in a worker thread and holds the lock
+        # there, so the fcntl + disk work never blocks the event loop.
         with self._memory_store.locked_stance_log():
             if self._memory_store.stance_log_path.exists():
                 existing = _load_entries(self._memory_store.stance_log_path)

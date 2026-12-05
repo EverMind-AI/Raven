@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,171 @@ def test_policy_dismissal_shared_across_processes(tmp_state_dir: Path):
     r = a.check("nudge", "cli:q", "please")
     assert r.verdict == "deny"
     assert "dismissed" in r.reason
+
+
+def test_policy_reload_holds_the_state_lock_while_hydrating(tmp_state_dir: Path, monkeypatch):
+    """A reader on another thread must not observe a half-hydrated generation.
+
+    The assembler reads policy state from a worker thread; the hydration of
+    a reloaded blob is one critical section, and readers take the same lock.
+    """
+    import threading
+
+    policy = NudgePolicy(_policy_cfg(), store=JsonStateStore(tmp_state_dir / "policy.json"))
+    entered = threading.Event()
+    release = threading.Event()
+    original = policy._hydrate_from_blob
+
+    def blocking_hydrate(blob):
+        original(blob)
+        entered.set()
+        assert release.wait(timeout=5)
+
+    monkeypatch.setattr(policy, "_hydrate_from_blob", blocking_hydrate)
+    reloader = threading.Thread(target=policy._reload_from_store)
+    reloader.start()
+    try:
+        assert entered.wait(timeout=5)
+        reader = threading.Thread(target=policy.activity_snapshot)
+        reader.start()
+        reader.join(timeout=0.2)
+        assert reader.is_alive(), "reader observed state while the reload was still hydrating"
+    finally:
+        release.set()
+        reloader.join(timeout=5)
+    reader.join(timeout=5)
+    assert not reader.is_alive()
+
+
+def test_snapshot_state_does_not_hold_state_lock_during_store_load(tmp_state_dir: Path):
+    """A worker's disk read must not block the event loop's policy check."""
+    import threading
+
+    policy = NudgePolicy(_policy_cfg(), store=JsonStateStore(tmp_state_dir / "policy.json"))
+    original_load = policy._store.load
+    load_entered = threading.Event()
+    release_load = threading.Event()
+    block_next_load = True
+
+    def blocking_load():
+        nonlocal block_next_load
+        if block_next_load:
+            block_next_load = False
+            load_entered.set()
+            assert release_load.wait(timeout=5)
+        return original_load()
+
+    policy._store.load = blocking_load
+    snapshot_thread = threading.Thread(target=policy.snapshot_state)
+    snapshot_thread.start()
+    assert load_entered.wait(timeout=5)
+
+    result = []
+
+    def check_policy():
+        result.append(policy.check("nudge", "cli:x", "hello"))
+
+    check_thread = threading.Thread(target=check_policy)
+    check_started = time.perf_counter()
+    check_thread.start()
+    check_thread.join(timeout=0.1)
+    check_elapsed_ms = (time.perf_counter() - check_started) * 1000
+
+    try:
+        assert not check_thread.is_alive(), f"check waited {check_elapsed_ms:.1f}ms on the worker's store.load()"
+    finally:
+        release_load.set()
+        snapshot_thread.join(timeout=5)
+        check_thread.join(timeout=5)
+
+    assert not snapshot_thread.is_alive()
+    assert result and result[0].verdict == "allow"
+
+
+def test_policy_reload_does_not_overwrite_newer_concurrent_write(tmp_state_dir: Path):
+    """A reload must not hydrate an older blob after a local write completed."""
+    import threading
+
+    now = datetime(2026, 12, 3, 12, 0)
+    policy = NudgePolicy(
+        _policy_cfg(),
+        now_fn=lambda: now,
+        store=JsonStateStore(tmp_state_dir / "policy.json"),
+    )
+    policy.record_fired("nudge", "cli:x", "one", topic_tag="topic-one")
+
+    original_load = policy._store.load
+    load_entered = threading.Event()
+    release_load = threading.Event()
+    block_next_load = True
+
+    def blocking_load():
+        nonlocal block_next_load
+        state = original_load()
+        if block_next_load:
+            block_next_load = False
+            load_entered.set()
+            assert release_load.wait(timeout=5)
+        return state
+
+    policy._store.load = blocking_load
+    reloader = threading.Thread(target=policy._reload_from_store)
+    reloader.start()
+    assert load_entered.wait(timeout=5)
+
+    policy.record_fired("nudge", "cli:x", "two", topic_tag="topic-two")
+    release_load.set()
+    reloader.join(timeout=5)
+
+    assert not reloader.is_alive()
+    assert policy.topic_fired_today("topic-two", now)
+    assert "topic-two" in str(policy._store.load())
+
+
+def test_policy_newer_reload_wins_when_reloads_overlap(tmp_state_dir: Path):
+    """An older reload must not overwrite a newer reload's completed state."""
+    import threading
+
+    now = datetime(2026, 12, 3, 12, 0)
+    path = tmp_state_dir / "policy.json"
+    policy = NudgePolicy(_policy_cfg(), now_fn=lambda: now, store=JsonStateStore(path))
+    peer = NudgePolicy(_policy_cfg(), now_fn=lambda: now, store=JsonStateStore(path))
+    peer.record_fired("nudge", "cli:x", "one", topic_tag="topic-one")
+
+    original_load = policy._store.load
+    older_load_entered = threading.Event()
+    release_older_load = threading.Event()
+    load_calls = 0
+    load_calls_lock = threading.Lock()
+
+    def blocking_load():
+        nonlocal load_calls
+        state = original_load()
+        with load_calls_lock:
+            load_calls += 1
+            call_number = load_calls
+        if call_number == 1:
+            older_load_entered.set()
+            assert release_older_load.wait(timeout=5)
+        return state
+
+    policy._store.load = blocking_load
+    older_reloader = threading.Thread(target=policy._reload_from_store)
+    older_reloader.start()
+    assert older_load_entered.wait(timeout=5)
+
+    peer.record_fired("nudge", "cli:x", "two", topic_tag="topic-two")
+    newer_reloader = threading.Thread(target=policy._reload_from_store)
+    newer_reloader.start()
+    newer_reloader.join(timeout=5)
+    assert not newer_reloader.is_alive()
+
+    release_older_load.set()
+    older_reloader.join(timeout=5)
+
+    assert not older_reloader.is_alive()
+    assert policy.topic_fired_today("topic-two", now)
+    assert "topic-two" in str(policy._store.load())
 
 
 # ---------------------------------------------------------------------------

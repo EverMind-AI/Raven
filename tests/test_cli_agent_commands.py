@@ -1071,6 +1071,36 @@ async def test_a_run_with_nothing_to_wait_for_returns_at_once(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_background_scan_in_the_cli_wait_runs_off_the_event_loop(monkeypatch):
+    import threading
+
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    loop_thread = threading.get_ident()
+    seen_threads: list[int] = []
+
+    def running(*, session_key=None):
+        del session_key
+        seen_threads.append(threading.get_ident())
+        return []
+
+    monkeypatch.setattr(background_exec, "running", running)
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            raise AssertionError("nothing to wait for; the scheduler must not be polled")
+
+    class Loop:
+        subagents = None
+
+    await agent_commands._wait_for_background_work(Loop(), Scheduler(), "cli:c")
+
+    assert seen_threads
+    assert all(thread != loop_thread for thread in seen_threads), seen_threads
+
+
+@pytest.mark.asyncio
 async def test_the_wait_polls_while_the_background_command_is_running(monkeypatch):
     """The elapsed time is the proof: a wait that ignores background work
     returns after the settle window and never reaches a second poll."""

@@ -19,6 +19,7 @@ instantiate it but never call ``run``).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
@@ -137,19 +138,23 @@ class TaskDiscoverer:
         now_ms = int(now.timestamp() * 1000)
         since_ms = now_ms - self.history_lookback_hours * 60 * 60_000
 
-        memory_md = self.memory_store.read_long_term()
-        history_recent = self.memory_store.read_history_since(since_ms)
-        sentinel_obs = _extract_sentinel_observations_block(memory_md)
+        memory_md, history_recent, sentinel_obs = await asyncio.to_thread(
+            self._load_discovery_inputs,
+            since_ms=since_ms,
+        )
         # Refresh first so each pass sees fresh decay-weighted candidates
         # without losing user-confirmed status.
-        self._refresh_routines(now_ms=now_ms)
+        await asyncio.to_thread(self._refresh_routines, now_ms=now_ms)
         # Stage 1 LLM gate: validate uncached candidates. Cached verdicts
         # skip the call — cost is paid at most once per routine_id.
         await self._validate_uncached_routines(now_ms=now_ms)
         # Polish raw candidates (description + semantic_group) via LLM.
         await self._aggregate_routines()
-        routines_summary = self._format_candidate_routines(now_ms)
-        fire_summary = self._format_fire_history()
+        routines_summary = await asyncio.to_thread(
+            self._format_candidate_routines,
+            now_ms,
+        )
+        fire_summary = await asyncio.to_thread(self._format_fire_history)
 
         messages = build_discovery_prompt(
             now=now,
@@ -330,6 +335,12 @@ class TaskDiscoverer:
     # ------------------------------------------------------------------
     # Routine refresh + rendering
 
+    def _load_discovery_inputs(self, *, since_ms: int) -> tuple[str, str, str]:
+        memory_md = self.memory_store.read_long_term()
+        history_recent = self.memory_store.read_history_since(since_ms)
+        sentinel_obs = _extract_sentinel_observations_block(memory_md)
+        return memory_md, history_recent, sentinel_obs
+
     def _refresh_routines(self, *, now_ms: int) -> None:
         """If a learner + store are wired up, re-derive candidates from
         HISTORY.md and merge into the persistent store. Cheap-no-op
@@ -360,10 +371,11 @@ class TaskDiscoverer:
 
         Pre-filters by ``min_occurrences_to_surface`` so we don't burn LLM
         calls on candidates the surfacing layer would drop anyway."""
-        if self.routine_validator is None or self.routine_store is None:
+        store = self.routine_store
+        if self.routine_validator is None or store is None:
             return
         try:
-            candidates = self.routine_store.candidates()
+            candidates = await asyncio.to_thread(store.candidates)
         except Exception as exc:
             logger.warning(
                 "RoutineValidator: store.candidates() failed: {}: {}",
@@ -382,7 +394,10 @@ class TaskDiscoverer:
         sixty_days_ms = 60 * 86400 * 1000
         history_md = ""
         try:
-            history_md = self.memory_store.read_history_since(now_ms - sixty_days_ms)
+            history_md = await asyncio.to_thread(
+                self.memory_store.read_history_since,
+                now_ms - sixty_days_ms,
+            )
         except Exception as exc:
             logger.warning("RoutineValidator: history read failed: {}", exc)
         accepted = rejected = errors = 0
@@ -411,7 +426,7 @@ class TaskDiscoverer:
             else:
                 rejected += 1
             try:
-                self.routine_store.set_llm_validation(r.id, verdict)
+                await asyncio.to_thread(store.set_llm_validation, r.id, verdict)
             except Exception as exc:
                 logger.warning(
                     "RoutineStore.set_llm_validation failed for {}: {}",
@@ -430,10 +445,11 @@ class TaskDiscoverer:
         """If an aggregator is wired up, polish candidate routines'
         descriptions + semantic_group via LLM. Skipped silently when no
         aggregator is configured (test harness / staged rollout)."""
-        if self.routine_aggregator is None or self.routine_store is None:
+        store = self.routine_store
+        if self.routine_aggregator is None or store is None:
             return
         try:
-            candidates = self.routine_store.candidates()
+            candidates = await asyncio.to_thread(store.candidates)
             if not candidates:
                 return
             await self.routine_aggregator.aggregate(candidates)

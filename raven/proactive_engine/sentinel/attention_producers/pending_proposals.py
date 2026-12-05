@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -26,7 +27,7 @@ class PendingProposalsProducer(AttentionProducer):
 
     async def compute_body(self, now: datetime) -> str:
         now_ms = int(now.timestamp() * 1000)
-        pending = self._store.all_active(now_ms=now_ms)
+        pending = await asyncio.to_thread(self._store.all_active, now_ms=now_ms)
         if not pending:
             return ""
         lines: list[str] = []

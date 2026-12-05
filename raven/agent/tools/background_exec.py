@@ -33,6 +33,7 @@ import shlex
 import signal
 import subprocess
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -81,9 +82,7 @@ LOG_ROTATE_MARK = b"\n[earlier output discarded; the log rotated at its size cap
 
 
 def _root() -> Path:
-    root = raven_home() / _DIRNAME
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+    return raven_home() / _DIRNAME
 
 
 @dataclass(frozen=True)
@@ -173,6 +172,7 @@ def start(
     _register_reaper()
     task_id = _new_task_id()
     log = _log_path(task_id)
+    log.parent.mkdir(parents=True, exist_ok=True)
     handle = log.open("w", encoding="utf-8")
     try:
         proc = subprocess.Popen(
@@ -203,20 +203,26 @@ def start(
 
 
 def _record(task: BackgroundTask) -> None:
-    _meta_path(task.task_id).write_text(
-        json.dumps(
-            {
-                "task_id": task.task_id,
-                "command": task.command,
-                "pid": task.pid,
-                "log_path": task.log_path,
-                "started_at": task.started_at,
-                "session_key": task.session_key,
-                "execution_id": task.execution_id,
-            }
-        ),
-        encoding="utf-8",
+    path = _meta_path(task.task_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {
+            "task_id": task.task_id,
+            "command": task.command,
+            "pid": task.pid,
+            "log_path": task.log_path,
+            "started_at": task.started_at,
+            "session_key": task.session_key,
+            "execution_id": task.execution_id,
+        }
     )
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def adopt(
@@ -331,17 +337,38 @@ def running(session_key: str | None = None, *, execution_id: str | None = None) 
     to vouch for a recycled pid. This process's own finished tasks are kept
     until the session ends: their ``status`` is still asked for.
     """
+    return _live_records(_read_records(session_key, execution_id))
+
+
+async def live_records(session_key: str | None = None, *, execution_id: str | None = None) -> list[dict]:
+    """``running()`` with the whole record scan off the event loop.
+
+    The liveness pass retires every dead record it finds, and a first scan on
+    a long-lived install can retire an unbounded backlog, so it runs in the
+    worker thread with the read rather than on the loop.
+    """
+    return await asyncio.to_thread(running, session_key, execution_id=execution_id)
+
+
+def _read_records(session_key: str | None, execution_id: str | None) -> list[dict]:
     out: list[dict] = []
     for meta in sorted(_root().glob("bg-*.json")):
         try:
             data = json.loads(meta.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        task_id = str(data.get("task_id") or "")
         if session_key is not None and data.get("session_key") != session_key:
             continue
         if execution_id is not None and data.get("execution_id") != execution_id:
             continue
+        out.append(data)
+    return out
+
+
+def _live_records(records: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for data in records:
+        task_id = str(data.get("task_id") or "")
         if _alive(task_id, int(data.get("pid") or -1)):
             out.append(data)
         elif task_id not in _PROCS:
@@ -349,9 +376,14 @@ def running(session_key: str | None = None, *, execution_id: str | None = None) 
     return out
 
 
-def reap(task_id: str, *, force: bool = False) -> bool:
-    """Kill a task's whole process group if it is still alive; return True if it was."""
-    data = status(task_id)
+def reap(task_id: str, *, force: bool = False, data: dict | None = None) -> bool:
+    """Kill a task's whole process group if it is still alive; return True if it was.
+
+    ``data`` lets a caller that already read the record (``reap_execution``,
+    off the event loop) skip the read ``status`` would do here.
+    """
+    if data is None:
+        data = status(task_id)
     if not data:
         return False
     pid = int(data.get("pid") or -1)
@@ -374,39 +406,7 @@ def reap(task_id: str, *, force: bool = False) -> bool:
     return True
 
 
-async def reap_execution(session_key: str, execution_id: str) -> str:
-    """Wait for this execution's background commands to stop and return their log tails."""
-    tasks = running(session_key, execution_id=execution_id)
-    if not tasks:
-        return ""
-    for task in tasks:
-        reap(task["task_id"])
-
-    async def wait() -> None:
-        while running(session_key, execution_id=execution_id):
-            await asyncio.sleep(0.05)
-
-    try:
-        async with asyncio.timeout(2):
-            await wait()
-    except TimeoutError:
-        for task in running(session_key, execution_id=execution_id):
-            reap(task["task_id"], force=True)
-        try:
-            async with asyncio.timeout(2):
-                await wait()
-        except TimeoutError:
-            # A process that survives SIGKILL (an uninterruptible sleep, a child
-            # outside the shell on Windows) must not fail the turn that asked for
-            # its final answer: the tail below is still the best account of the
-            # work, and the survivor is named for whoever reads the log.
-            survivors = [str(task.get("task_id")) for task in running(session_key, execution_id=execution_id)]
-            logger.warning(
-                "background commands for execution {} survived SIGKILL: {}",
-                execution_id,
-                ", ".join(survivors) or "none listed",
-            )
-
+def _log_tails(tasks: list[dict]) -> list[str]:
     tails = []
     for task in tasks[:8]:
         try:
@@ -418,6 +418,47 @@ async def reap_execution(session_key: str, execution_id: str) -> str:
                 tails.append(f"{task['task_id']}:\n{tail_text}")
         except (KeyError, OSError):
             continue
+    return tails
+
+
+async def reap_execution(session_key: str, execution_id: str) -> str:
+    """Wait for this execution's background commands to stop and return their log tails."""
+
+    async def find_running() -> list[dict]:
+        return await live_records(session_key, execution_id=execution_id)
+
+    tasks = await find_running()
+    if not tasks:
+        return ""
+    for task in tasks:
+        reap(task["task_id"], data=task)
+
+    async def wait() -> None:
+        while await find_running():
+            await asyncio.sleep(0.05)
+
+    try:
+        async with asyncio.timeout(2):
+            await wait()
+    except TimeoutError:
+        for task in await find_running():
+            reap(task["task_id"], force=True, data=task)
+        try:
+            async with asyncio.timeout(2):
+                await wait()
+        except TimeoutError:
+            # A process that survives SIGKILL (an uninterruptible sleep, a child
+            # outside the shell on Windows) must not fail the turn that asked for
+            # its final answer: the tail below is still the best account of the
+            # work, and the survivor is named for whoever reads the log.
+            survivors = [str(task.get("task_id")) for task in await find_running()]
+            logger.warning(
+                "background commands for execution {} survived SIGKILL: {}",
+                execution_id,
+                ", ".join(survivors) or "none listed",
+            )
+
+    tails = await asyncio.to_thread(_log_tails, tasks)
     return "\n\n".join(tails)
 
 

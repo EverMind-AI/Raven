@@ -126,19 +126,30 @@ async def _wait_for_background_work(agent_loop, scheduler, conversation: str) ->
     subagents = getattr(agent_loop, "subagents", None)
     lanes = {conversation, "cli:direct"}
 
-    def busy() -> bool:
-        if background_exec.running(session_key=conversation):
-            return True
+    async def background_running() -> bool:
+        return bool(
+            await asyncio.to_thread(
+                background_exec.running,
+                session_key=conversation,
+            )
+        )
+
+    def other_busy() -> bool:
         if subagents is None:
             return any(scheduler.has_inflight(lane) for lane in lanes)
         return subagents.get_running_count() > 0 or any(scheduler.has_inflight(lane) for lane in lanes)
 
-    if subagents is None and not background_exec.running(session_key=conversation):
+    async def busy() -> bool:
+        if await background_running():
+            return True
+        return other_busy()
+
+    if subagents is None and not await background_running():
         return
     while True:
-        if not busy():
+        if not await busy():
             await asyncio.sleep(_BACKGROUND_SETTLE_S)
-            if not busy():
+            if not await busy():
                 return
         await asyncio.sleep(_BACKGROUND_POLL_S)
 

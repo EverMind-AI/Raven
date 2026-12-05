@@ -1,6 +1,7 @@
 """Unit tests for ``parse_daily_plan`` and ``DailyPlanProducer``
 attention.md section."""
 
+import threading
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -154,3 +155,31 @@ async def test_producer_renders_llm_entries(tmp_path: Path):
     assert len(parsed) == 2
     assert parsed[0]["time_hhmm"] == "07:30"
     assert parsed[0]["user_message"] == "该吃药啦 💊 早上这颗别忘"
+
+
+@pytest.mark.asyncio
+async def test_producer_reads_planning_inputs_off_event_loop():
+    main_thread = threading.get_ident()
+    seen_threads = {}
+    provider = MagicMock()
+    response = MagicMock()
+    response.has_tool_calls = False
+    response.content = ""
+    provider.chat_with_retry = AsyncMock(return_value=response)
+    p = DailyPlanProducer(memory_store=MagicMock(), provider=provider)
+
+    def read_long_term():
+        seen_threads["memory"] = threading.get_ident()
+        return ""
+
+    def read_attention():
+        seen_threads["attention"] = threading.get_ident()
+        return ""
+
+    p._memory_store.read_long_term = read_long_term
+    p._read_attention_excerpt = read_attention
+
+    await p._run_llm(datetime(2026, 5, 4, 6, 30))
+
+    assert seen_threads["memory"] != main_thread
+    assert seen_threads["attention"] != main_thread

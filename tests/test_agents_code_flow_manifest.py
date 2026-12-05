@@ -205,11 +205,11 @@ async def test_the_send_holds_the_turn_for_an_adopted_command(tmp_path, monkeypa
     hook = CodeFlowHook(ledger=SessionLedger())
     turn_clock.set_session("acp:s1")
     turn_clock.set_deadline(time.monotonic() + 30)
-    monkeypatch.setattr(
-        background_exec,
-        "running",
-        lambda session_key=None: [{"task_id": "bg-1", "session_key": session_key}] if session_key else [],
-    )
+
+    async def stubbed_records(session_key=None, **_kwargs):
+        return [{"task_id": "bg-1", "session_key": session_key}] if session_key else []
+
+    monkeypatch.setattr(background_exec, "live_records", stubbed_records)
     metadata: dict = {}
     try:
         with workdir.bind(repo):
@@ -232,11 +232,11 @@ async def test_the_send_leaves_an_explicit_background_command_out_of_the_hold(tm
     repo = tmp_path / "repo"
     make_repo(repo)
     hook = CodeFlowHook(ledger=SessionLedger())
-    monkeypatch.setattr(
-        background_exec,
-        "running",
-        lambda session_key=None: [] if session_key else [{"task_id": "bg-2", "session_key": None}],
-    )
+
+    async def stubbed_records(session_key=None, **_kwargs):
+        return [] if session_key else [{"task_id": "bg-2", "session_key": None}]
+
+    monkeypatch.setattr(background_exec, "live_records", stubbed_records)
     metadata: dict = {}
     with workdir.bind(repo):
         await hook.before_user_inbound(AgentHookContext(session_key="acp:s1", inbound_content="build"))

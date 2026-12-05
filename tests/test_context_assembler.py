@@ -189,6 +189,45 @@ def test_assemble_nudge_state():
     assert ctx.nudge_policy_state.in_quiet_hours is False
 
 
+def test_fire_history_takes_the_policy_state_lock():
+    """The assembler runs on a worker thread; its policy read must take the
+    same lock the policy's writers hold, or it can read a torn generation."""
+    import threading
+    import time
+
+    policy = NudgePolicy(
+        NudgePolicyConfig(
+            max_nudges_per_hour=3,
+            max_nudges_per_day=10,
+            min_interval_seconds=300,
+            quiet_hours=(23, 7),
+            cooldown_on_dismiss_seconds=1800,
+            high_priority_bypasses_limits=True,
+            dedup_window_seconds=3600,
+            inject_ttl_seconds=1800,
+            inject_max_pending_per_session=3,
+            defer_idle_threshold_seconds=300,
+            defer_max_wait_seconds=86400,
+        ),
+        now_fn=_now,
+    )
+    policy.record_fired("nudge", "s1", "test")
+    asm = PlannerContextAssembler(nudge_policy=policy, now_fn=_now)
+    result: dict = {}
+
+    policy._state_lock.acquire()
+    try:
+        worker = threading.Thread(target=lambda: result.update(asm._fire_history(_now())))
+        worker.start()
+        time.sleep(0.2)
+        assert worker.is_alive(), "fire history read policy state while a writer held the lock"
+    finally:
+        policy._state_lock.release()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert result["recent_fires"]
+
+
 # ---------------------------------------------------------------------------
 # Calendar injection
 

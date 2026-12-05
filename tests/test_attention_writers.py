@@ -8,6 +8,7 @@ verify the splice + lock + compare-and-skip path.
 from __future__ import annotations
 
 import asyncio
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -434,6 +435,39 @@ class TestProjectRhythmProducer:
         assert "**side-x** (2 ep)" in body
         assert "hours" in body
 
+    async def test_episodes_read_leaves_event_loop_responsive(self, store, clock, monkeypatch) -> None:
+        path = store.history_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ts = clock() - timedelta(days=1)
+        path.write_text(
+            f"[{ts.strftime('%Y-%m-%d %H:%M')}] worked on api #project-raven\n",
+            encoding="utf-8",
+        )
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        original_read_text = Path.read_text
+
+        def slow_read_text(self, *args, **kwargs):
+            if self == path and not finished.is_set():
+                loop.call_soon_threadsafe(started.set)
+                release.wait(timeout=10)
+                finished.set()
+            return original_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", slow_read_text)
+        body = asyncio.create_task(ProjectRhythmProducer(store).compute_body(clock()))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=15)
+            await asyncio.sleep(0.01)
+            assert not finished.is_set()
+        finally:
+            release.set()
+            rendered = await body
+
+        assert "**raven** (1 ep)" in rendered
+
 
 # ===========================================================================
 # AttentionUpdater orchestrator
@@ -462,7 +496,110 @@ def _build_updater(
     )
 
 
+class _StubProducer:
+    SECTION_HEADER = "## Stub"
+
+    def should_run(self, now: datetime) -> bool:
+        return True
+
+    async def compute_body(self, now: datetime) -> str:
+        return "new body"
+
+
 class TestAttentionUpdater:
+    async def test_should_run_gate_runs_off_the_event_loop(self, store, clock) -> None:
+        loop_thread = threading.get_ident()
+        seen_threads: list[int] = []
+
+        class _TrackingProducer(_StubProducer):
+            def should_run(self, now: datetime) -> bool:
+                del now
+                seen_threads.append(threading.get_ident())
+                return False
+
+        updater = AttentionUpdater(
+            memory_store=store,
+            producers=[_TrackingProducer()],
+            now_fn=clock,
+        )
+
+        await updater.update()
+
+        assert seen_threads
+        assert all(thread != loop_thread for thread in seen_threads), seen_threads
+
+    async def test_splice_reads_and_writes_off_the_event_loop(self, store, clock, monkeypatch) -> None:
+        """The splice is a disk read plus a rewrite; neither may stall the tick."""
+        attention = store.attention_file
+        attention.parent.mkdir(parents=True, exist_ok=True)
+        attention.write_text("## Stub\n\nold body\n", encoding="utf-8")
+        loop_thread = threading.get_ident()
+        seen_threads: list[int] = []
+        original_read = Path.read_text
+        original_write = Path.write_text
+
+        def read(self, *args, **kwargs):
+            if self == attention:
+                seen_threads.append(threading.get_ident())
+            return original_read(self, *args, **kwargs)
+
+        def write(self, *args, **kwargs):
+            if self == attention:
+                seen_threads.append(threading.get_ident())
+            return original_write(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read)
+        monkeypatch.setattr(Path, "write_text", write)
+        updater = AttentionUpdater(memory_store=store, producers=[_StubProducer()], now_fn=clock)
+
+        changed = await updater.update()
+
+        assert changed == {"## Stub": True}
+        assert len(seen_threads) == 2, seen_threads
+        assert all(thread != loop_thread for thread in seen_threads), seen_threads
+        assert "new body" in original_read(attention, encoding="utf-8")
+
+    @pytest.mark.parametrize(
+        "producer_type",
+        [
+            PendingProposalsProducer,
+            RejectedCooldownProducer,
+            ActiveThreadsProducer,
+            RecentlyAbandonedProducer,
+            ArchivedPatternsProducer,
+        ],
+    )
+    async def test_state_store_reads_run_off_the_event_loop(
+        self,
+        producer_type,
+        clock,
+    ) -> None:
+        loop_thread = threading.get_ident()
+        seen_threads: list[int] = []
+
+        class _StateStore:
+            def _seen(self) -> None:
+                seen_threads.append(threading.get_ident())
+
+            def all_active(self, *, now_ms: int):
+                del now_ms
+                self._seen()
+                return []
+
+            def all_decisions(self, *, include_consumed: bool):
+                del include_consumed
+                self._seen()
+                return []
+
+            def all_routines(self):
+                self._seen()
+                return []
+
+        await producer_type(_StateStore()).compute_body(clock())
+
+        assert seen_threads
+        assert all(thread != loop_thread for thread in seen_threads), seen_threads
+
     def test_all_empty_no_write(
         self,
         store,
