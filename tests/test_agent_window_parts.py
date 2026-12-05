@@ -516,6 +516,86 @@ def test_anthropic_thinking_counts_only_the_blocks_replayed_on_the_wire(replayab
     )
 
 
+# A model switch changes which representation the next request carries. The
+# window is measured on the request that was sent, so the row follows the
+# destination and not the stored row's shape.
+def test_a_non_anthropic_destination_measures_text_an_unsigned_block_does_not_suppress() -> None:
+    """A stored unsigned block plus valid text: a LiteLLM request sends the
+    text, and the text is what the Reasoning row charges."""
+    messages = [
+        {"role": "user", "content": "continue"},
+        {
+            "role": "assistant",
+            "content": "ok",
+            "reasoning_content": REASONING_TEXT,
+            "thinking_blocks": [{"type": "thinking", "thinking": "the stream was cut"}],
+        },
+        {"role": "user", "content": "thanks"},
+    ]
+
+    parts = measure_parts(messages, model="deepseek/deepseek-chat")
+
+    assert parts[REASONING] > 0
+    assert parts[REASONING] == estimate_prompt_tokens([{"role": "assistant", "reasoning_content": REASONING_TEXT}])
+
+
+def test_a_non_anthropic_destination_measures_signed_history_as_text() -> None:
+    """Signed blocks are not sent to a non-Anthropic model; the text is, and
+    the block JSON is not what the Reasoning row charges."""
+    signed = {"type": "thinking", "thinking": REASONING_TEXT, "signature": "signed-reasoning"}
+    messages = [
+        {"role": "user", "content": "continue"},
+        {
+            "role": "assistant",
+            "content": "ok",
+            "reasoning_content": REASONING_TEXT,
+            "thinking_blocks": [signed],
+        },
+        {"role": "user", "content": "thanks"},
+    ]
+
+    parts = measure_parts(messages, model="openai/gpt-5")
+
+    assert parts[REASONING] == estimate_prompt_tokens([{"role": "assistant", "reasoning_content": REASONING_TEXT}])
+    assert parts[REASONING] != estimate_prompt_tokens([{"role": "assistant", "thinking_blocks": [signed]}])
+
+
+def test_an_anthropic_destination_measures_the_blocks_it_replays() -> None:
+    """The native Anthropic request sends the signed blocks, not the text
+    beside them; the Reasoning row follows the blocks."""
+    signed = {"type": "thinking", "thinking": REASONING_TEXT, "signature": "signed-reasoning"}
+    messages = [
+        {
+            "role": "assistant",
+            "content": "ok",
+            "reasoning_content": REASONING_TEXT + " and more",
+            "thinking_blocks": [signed],
+        }
+    ]
+
+    parts = measure_parts(messages, model="anthropic/claude-sonnet-4-5")
+
+    assert parts[REASONING] == estimate_prompt_tokens([{"role": "assistant", "thinking_blocks": [signed]}])
+
+
+def test_the_provider_resolves_the_carrier_the_way_the_request_does() -> None:
+    """A provider whose wire id says ``anthropic/`` sends blocks for a model
+    string that does not; the measurement asks the provider, not the id."""
+
+    class _Resolving:
+        def wire_model_id(self, model: str) -> str:
+            return f"anthropic/{model}"
+
+    signed = {"type": "thinking", "thinking": REASONING_TEXT, "signature": "signed-reasoning"}
+    messages = [
+        {"role": "assistant", "content": "ok", "thinking_blocks": [signed], "reasoning_content": REASONING_TEXT}
+    ]
+
+    parts = measure_parts(messages, provider=_Resolving(), model="some-alias")
+
+    assert parts[REASONING] == estimate_prompt_tokens([{"role": "assistant", "thinking_blocks": [signed]}])
+
+
 @pytest.mark.parametrize("blank", ["", "   ", None], ids=["empty", "whitespace", "absent"])
 def test_a_blank_reasoning_counts_nothing(blank) -> None:
     """A model with nothing to think about gets no reasoning row: a charged

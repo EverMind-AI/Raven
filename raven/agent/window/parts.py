@@ -11,7 +11,10 @@ The reasoning is a row of its own because it is a part of the request the
 reader never sees in the transcript: a model that thinks before it answers is
 billed for the thought, and the thought is neither the words it published nor
 the calls it made. It is cut out of the conversation, never counted beside it,
-so the same byte does not land in two buckets.
+so the same byte does not land in two buckets. Which representation of the
+thought reaches the request is the destination's to say, and it changes with
+an ordinary model switch; this module reads that choice from
+``providers.replay``, the same place the senders read it.
 
 The tool traffic is one row: a ``tool_use`` block only exists because the
 schemas were offered and an answer only exists because a call was made, so the
@@ -33,6 +36,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from raven.providers.replay import (
+    REASONING_KEYS,
+    carrier_for,
+    carries_thought,
+    replayed_reasoning,
+)
 from raven.utils.images import estimate_content_part_tokens, is_image_part
 from raven.utils.tokens import estimate_prompt_tokens
 from raven.utils.wire import TURN_SCRATCH_PARTS_KEY
@@ -78,9 +87,6 @@ A group is a display row, never a measurement: counting it beside its parts
 would count the same tokens twice.
 """
 
-# The reasoning a row may carry, under either wire spelling.
-REASONING_KEYS = ("reasoning_content", "thinking_blocks")
-
 ATTACHMENT_NOTES_KEY = "_attachment_notes"
 """Set on the user message the attachment notes were appended to, holding them.
 
@@ -118,6 +124,9 @@ def measure_parts(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
     window_parts: dict[str, str] | None = None,
+    *,
+    provider: Any | None = None,
+    model: str | None = None,
 ) -> dict[str, int]:
     """The prompt's tokens, by part.
 
@@ -142,6 +151,12 @@ def measure_parts(
     a row holding all three has each of them counted in its own part and none
     of them twice. A blank reasoning is no reasoning and adds nothing.
 
+    ``provider`` and ``model`` name the request's destination: the reasoning
+    is charged under the representation that destination replays (see
+    :func:`raven.providers.replay.replayed_reasoning`), so a model switch
+    between an Anthropic and a LiteLLM target measures what each one sends.
+    Without them an unsent prompt is measured by its own shape.
+
     A user row that sent a turn scratch carries its own parts
     (:data:`TURN_SCRATCH_PARTS_KEY`, ``[source, text]`` pairs): the current
     turn's envelope and every replayed history row alike, so an earlier turn's
@@ -165,6 +180,7 @@ def measure_parts(
     same way either way.
     """
     scoped = window_parts or {}
+    carrier = carrier_for(provider, model)
     memory_texts = list(_texts(scoped, MEMORY))
     skill_texts = list(_texts(scoped, SKILLS))
     marks = [t for t in (_mark(m) for m in messages) if t]
@@ -188,7 +204,7 @@ def measure_parts(
     traffic = _calls_tokens(talk) + (estimate_prompt_tokens(tool_results) if tool_results else 0)
     return {
         SYSTEM: estimate_prompt_tokens(system_messages) if system_messages else 0,
-        REASONING: _reasoning_tokens(talk),
+        REASONING: _reasoning_tokens(talk, carrier),
         TOOL_PROMPT: estimate_prompt_tokens([], tools) if tools else 0,
         TOOL_CALLS: traffic,
         CONVERSATION: estimate_prompt_tokens([_talk_only(m) for m in talk]) if talk else 0,
@@ -251,44 +267,9 @@ def _calls_only(message: dict[str, Any]) -> dict[str, Any]:
     return {"role": "assistant", "tool_calls": message["tool_calls"]}
 
 
-def _is_reasoning(value: Any) -> bool:
-    """Whether one reasoning field carries a thought worth counting.
-
-    A blank string is no thought: the estimator would charge a token for the
-    whitespace, and a row whose reasoning is empty has nothing to attribute.
-    """
-    if isinstance(value, str):
-        return bool(value.strip())
-    return bool(value)
-
-
 def _has_reasoning(message: dict[str, Any]) -> bool:
     """Whether the row carries a thought, under either wire spelling."""
-    return any(_is_reasoning(message.get(key)) for key in REASONING_KEYS)
-
-
-def _reasoning_only(message: dict[str, Any]) -> dict[str, Any] | None:
-    """Count one representation of a row's reasoning.
-
-    Anthropic history can carry both a text copy and the blocks. Its native
-    replay uses signed thinking and redacted thinking that carries data.
-    """
-    blocks = message.get("thinking_blocks")
-    if isinstance(blocks, list) and blocks:
-        replayed = [
-            block
-            for block in blocks
-            if isinstance(block, dict)
-            and (
-                (block.get("type") == "thinking" and block.get("signature"))
-                or (block.get("type") == "redacted_thinking" and block.get("data"))
-            )
-        ]
-        return {"role": "assistant", "thinking_blocks": replayed} if replayed else None
-    thought = message.get("reasoning_content")
-    if _is_reasoning(thought):
-        return {"role": "assistant", "reasoning_content": thought}
-    return None
+    return any(carries_thought(message.get(key)) for key in REASONING_KEYS)
 
 
 def _talk_only(message: dict[str, Any]) -> dict[str, Any]:
@@ -308,9 +289,13 @@ def _calls_tokens(talk: list[dict[str, Any]]) -> int:
     return estimate_prompt_tokens(calls) if calls else 0
 
 
-def _reasoning_tokens(talk: list[dict[str, Any]]) -> int:
-    """The model's reasoning, measured on the reasoning alone."""
-    thoughts = [t for t in (_reasoning_only(m) for m in talk) if t]
+def _reasoning_tokens(talk: list[dict[str, Any]], carrier: str | None) -> int:
+    """The model's reasoning, measured as the destination replays it."""
+    thoughts = []
+    for message in talk:
+        fields = replayed_reasoning(message, carrier)
+        if fields:
+            thoughts.append({"role": "assistant", **fields})
     return estimate_prompt_tokens(thoughts) if thoughts else 0
 
 

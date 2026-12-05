@@ -1912,9 +1912,11 @@ The estimated prompt tokens for one request, divided into eight parts: system
 prompt, reasoning, tool prompt, tool traffic, conversation, files, memory and
 skills (`raven/agent/window/parts.py`). The provider reports a prompt total.
 Reasoning counts the model's thinking carried on assistant history separately
-from its conversation text. In history with Anthropic thinking blocks, signed
-thinking and redacted thinking with data account for the blocks eligible for
-replay. History stored as plain-text reasoning uses that text.
+from its conversation text. Which representation it counts follows the
+destination: an Anthropic request replays signed thinking and redacted
+thinking with data, and a request to any other model sends the plain-text
+reasoning. The measurement and the senders read that choice from one place
+(`raven/providers/replay.py`).
 The card's Tools group has two children. Tool prompt (`tools`) measures the
 schemas offered beside the messages. Tool traffic (`tool_calls`) measures the
 `tool_use` calls together with their `tool_result` replies. The group displays
@@ -1942,9 +1944,9 @@ off that same reply -- an older breakdown describes a prompt the newer reading
 did not measure.
 _Avoid_: "segments" for these — a Segment is a piece the context engine assembles
 the prompt from, not a share of the window.
-_Avoid_: "tools" for the tool calls or the tool output — the `tools` key and
+_Avoid_: "tools" for the tool calls or their output — the `tools` key and
 the Tool prompt row are the schemas sent beside the messages, while Tools is
-the group that adds the three.
+the group that adds its two children, Tool prompt and Tool traffic.
 
 **Consolidation**:
 The legacy path's lossy distillation: when the prompt outgrows the window, old

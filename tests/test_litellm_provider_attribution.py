@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+from raven.agent.window.parts import REASONING, measure_parts
 from raven.providers.litellm_provider import _ANTHROPIC_EXTRA_KEYS, LiteLLMProvider
+from raven.providers.replay import BLOCKS, reasoning_carrier
 
 
 def _make_provider(
@@ -67,6 +69,69 @@ def test_extra_msg_keys_matches_on_resolved_anthropic_prefix():
 
 def test_extra_msg_keys_non_anthropic_preserves_nothing():
     assert LiteLLMProvider._extra_msg_keys("gpt-4o", "gpt-4o") == frozenset()
+
+
+# --- reasoning replay branch of _sanitize_messages (keyless, no live call) ---
+# The request and the window measurement read providers.replay: an Anthropic
+# destination keeps the signed blocks, every other one keeps the text.
+
+REASONING_TEXT = "The reader wants the log."
+
+
+def test_sanitize_keeps_text_and_drops_blocks_for_a_non_anthropic_destination():
+    original = {
+        "role": "assistant",
+        "content": "ok",
+        "reasoning_content": REASONING_TEXT,
+        "thinking_blocks": [{"type": "thinking", "thinking": REASONING_TEXT, "signature": "sig"}],
+    }
+
+    clean = LiteLLMProvider._sanitize_messages(
+        [original], reasoning_carrier=reasoning_carrier("deepseek/deepseek-chat")
+    )
+
+    assert clean[0]["reasoning_content"] == REASONING_TEXT
+    assert "thinking_blocks" not in clean[0]
+
+
+def test_sanitize_keeps_only_replayable_blocks_for_an_anthropic_destination():
+    signed = {"type": "thinking", "thinking": REASONING_TEXT, "signature": "sig"}
+    redacted = {"type": "redacted_thinking", "data": "encrypted"}
+    unsigned = {"type": "thinking", "thinking": "cut before the signature"}
+    original = {
+        "role": "assistant",
+        "content": "ok",
+        "reasoning_content": REASONING_TEXT,
+        "thinking_blocks": [signed, redacted, unsigned],
+    }
+
+    clean = LiteLLMProvider._sanitize_messages(
+        [original],
+        extra_keys=_ANTHROPIC_EXTRA_KEYS,
+        reasoning_carrier=reasoning_carrier("anthropic/claude-opus-4-5"),
+    )
+
+    assert clean[0]["thinking_blocks"] == [signed, redacted]
+    assert "reasoning_content" not in clean[0]
+
+
+def test_the_measurement_charges_what_the_litellm_request_carries():
+    """One projection behind both: measuring the stored row for its destination
+    equals measuring the row the sender builds for it."""
+    signed = {"type": "thinking", "thinking": REASONING_TEXT, "signature": "sig"}
+    original = {
+        "role": "assistant",
+        "content": "ok",
+        "reasoning_content": REASONING_TEXT,
+        "thinking_blocks": [signed],
+    }
+
+    for model in ("deepseek/deepseek-chat", "anthropic/claude-opus-4-5"):
+        carrier = reasoning_carrier(model)
+        extra = _ANTHROPIC_EXTRA_KEYS if carrier == BLOCKS else frozenset()
+        sent = LiteLLMProvider._sanitize_messages([original], extra_keys=extra, reasoning_carrier=carrier)[0]
+
+        assert measure_parts([original], model=model)[REASONING] == measure_parts([sent])[REASONING]
 
 
 # --- orphan <think> recovery in _parse_response (keyless, no live call) ---

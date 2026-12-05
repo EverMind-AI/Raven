@@ -2505,7 +2505,15 @@ class TurnPathMixin:
                 # from: the stored reply carries it so a resume can draw the
                 # card's parts without a live report.
                 measured_parts = (
-                    measure_parts(call_messages, call_tools, self._last_window_parts) if context_used > 0 else None
+                    measure_parts(
+                        call_messages,
+                        call_tools,
+                        self._last_window_parts,
+                        provider=self.provider,
+                        model=call_model,
+                    )
+                    if context_used > 0
+                    else None
                 )
                 if context_used > 0:
                     window.last_context_used = context_used
@@ -2559,7 +2567,13 @@ class TurnPathMixin:
                 usage_sink["context_parts"] = (
                     measured_parts
                     if measured_parts is not None
-                    else measure_parts(call_messages, call_tools, self._last_window_parts)
+                    else measure_parts(
+                        call_messages,
+                        call_tools,
+                        self._last_window_parts,
+                        provider=self.provider,
+                        model=call_model,
+                    )
                 )
 
             # Recoveries that retry this iteration. The classifier on the response
