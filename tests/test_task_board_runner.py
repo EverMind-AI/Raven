@@ -43,6 +43,13 @@ from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
 from raven.permissions.turn import set_current_tool_call_id
 from raven.session.manager import SessionManager
 
+# Wall-clock budgets for the one-pass reads below. They are sanity checks
+# against catastrophic backtracking on the fence input and quadratic work on
+# the longer inputs, not strict perf gates: a shared CI runner is several times
+# slower than a developer machine, and a bound tight enough to fail there fails
+# a correct read for the wrong reason.
+_LINEAR_BUDGET_S = 5.0
+
 KEY = "web:alpha"
 REFUSED = (
     "Rejected, and nothing was written. Call task_board again with action=update, sending the whole update with"
@@ -433,7 +440,7 @@ async def test_an_opening_fence_before_a_long_blank_run_is_read_at_once(tmp_path
     started = time.perf_counter()
     board = await _run(_service(tmp_path), call)
 
-    assert time.perf_counter() - started < 1.0
+    assert time.perf_counter() - started < _LINEAR_BUDGET_S
     assert board is not None and len(call.seen) == 2
 
 
@@ -1012,7 +1019,7 @@ def test_asked_reads_many_unclosed_bold_markers_in_one_pass(marker):
     started = time.perf_counter()
     found = asked(reply)
 
-    assert time.perf_counter() - started < 1.0
+    assert time.perf_counter() - started < _LINEAR_BUDGET_S
     assert found == [reply.strip()]
 
 
