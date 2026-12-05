@@ -11,7 +11,7 @@ from pathlib import Path
 from raven.acp import protocol
 from raven.acp.methods import AcpMethodError
 from raven.acp.server import install_crash_handlers
-from raven.acp.stdio import claim_stdout
+from raven.acp.stdio import claim_stdin, claim_stdout
 from raven.cli.acp_commands import _open_stdin
 from raven.rpc.bootstrap import build_rpc_stack
 
@@ -159,8 +159,8 @@ async def main(path: Path, *, provider_factory=None):
     artifact = Artifact.model_validate(deployment["artifact"])
     os.chdir(baseline.workdir)
     install_crash_handlers()
-    with claim_stdout() as out:
-        async with _open_stdin() as reader:
+    with claim_stdin() as protocol_fd, claim_stdout() as out:
+        async with _open_stdin(protocol_fd) as reader:
             await serve_harness(
                 reader,
                 out,

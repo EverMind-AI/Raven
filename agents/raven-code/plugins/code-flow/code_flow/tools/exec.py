@@ -370,6 +370,7 @@ class CodeExecutor(DirectExecutor):
         spawn_env = await self._spawn_env(env)
         process = await asyncio.create_subprocess_shell(
             command,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
