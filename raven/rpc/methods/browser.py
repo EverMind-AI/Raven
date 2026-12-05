@@ -26,7 +26,7 @@ import time
 from typing import Any
 
 from raven import browser as browser_mod
-from raven.browser import BrowserUnavailableError
+from raven.browser import BrowserBusyError, BrowserUnavailableError
 
 
 def get_browser():
@@ -95,6 +95,8 @@ async def browser_open(params: dict[str, Any]) -> dict[str, Any]:
             return {"ok": False, "error": "url or action is required"}
     except BrowserUnavailableError as exc:
         return {"ok": False, "error": str(exc), "available": False}
+    except BrowserBusyError as exc:
+        return {"ok": False, "error": str(exc)}
     return {"ok": True, **state}
 
 

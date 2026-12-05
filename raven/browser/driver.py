@@ -30,10 +30,10 @@ import re
 import shlex
 import sys
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 from loguru import logger
 
@@ -129,6 +129,19 @@ def _profile_lock_path(profile: Path) -> Path:
 DEFAULT_VIEWPORT = (1280, 800)
 NAV_TIMEOUT_MS = 30_000
 ACT_TIMEOUT_MS = 10_000
+LOCK_WAIT_TIMEOUT_S = 45.0
+"""How long a caller waits for a page's act lock before the wait is the failure.
+
+One page's lock serialises every navigation and every action on it, so a
+caller's wait is queue time and the tool's ceiling counts it together with the
+work. A caller that waited out its share of the ceiling was cancelled with
+nothing said while the holder carried on, so the wait is bounded below the
+ceiling: a queued caller is told the page is busy, which is what it was waiting
+for."""
+LOCK_WAIT_LOG_S = 1.0
+"""A wait worth writing down. Below this the lock was free and nothing
+happened; above it, the queue is the story and belongs in the log next to the
+work it delayed."""
 MAX_REFS = 200
 MAX_TEXT_CHARS = 20_000
 MAX_TABS = 20
@@ -153,7 +166,43 @@ class BrowserUnavailableError(RuntimeError):
 
 
 class BrowserBusyError(RuntimeError):
-    """No tab can be given to this owner right now."""
+    """The browser is busy: no tab to give, or the page held by another call."""
+
+
+@asynccontextmanager
+async def _locked(lock: asyncio.Lock) -> AsyncIterator[None]:
+    """A page's act lock, with the queue time accounted for.
+
+    Every navigation and every action on a page takes that page's lock, so a
+    caller's wait is queue time and not execution time -- and the tool's
+    ceiling counts the two together. A caller that waited out its share of
+    that ceiling was cancelled without a word while the holder carried on, so
+    the wait is bounded here instead: past the bound the caller is told the
+    page is busy, which is the truth, and the work it never got to do is named
+    as somebody else's.
+    """
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(LOCK_WAIT_TIMEOUT_S):
+            await lock.acquire()
+    except TimeoutError:
+        # The acquire was cancelled, so the lock was never taken: the holder
+        # still has it, and the next caller queues behind them.
+        raise BrowserBusyError(
+            f"the browser page is busy: another call has held it for at least {LOCK_WAIT_TIMEOUT_S:.0f}s"
+        ) from None
+    waited = time.monotonic() - started
+    try:
+        yield
+    finally:
+        held = time.monotonic() - started - waited
+        lock.release()
+        if waited >= LOCK_WAIT_LOG_S:
+            logger.info(
+                "browser: waited {:.1f}s for the page lock and held it for {:.1f}s",
+                waited,
+                held,
+            )
 
 
 def _act_lock(page: Any) -> asyncio.Lock:
@@ -915,7 +964,7 @@ class Browser:
         except NavigationRefusedError as exc:
             return await self._state(error=str(exc))
         page = await self._page_for(owner)
-        async with _act_lock(page):
+        async with _locked(_act_lock(page)):
             try:
                 await page.goto(target, timeout=NAV_TIMEOUT_MS, wait_until="domcontentloaded")
             except Exception as exc:
@@ -924,7 +973,7 @@ class Browser:
 
     async def go(self, direction: str, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _act_lock(page):
+        async with _locked(_act_lock(page)):
             try:
                 if direction == "back":
                     await page.go_back(timeout=NAV_TIMEOUT_MS)
@@ -1139,7 +1188,7 @@ class Browser:
         owner: str | None = None,
     ) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _act_lock(page):
+        async with _locked(_act_lock(page)):
             try:
                 if ref:
                     loc = self._locate(page, ref)
@@ -1195,14 +1244,14 @@ class Browser:
         return await self._state(page=page)
 
     async def _landed_state(self, page: Any) -> dict[str, Any]:
-        async with _act_lock(page):
+        async with _locked(_act_lock(page)):
             return await self._settled_state(page)
 
     async def type_text(
         self, text: str, ref: str | None = None, submit: bool = False, *, owner: str | None = None
     ) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _act_lock(page):
+        async with _locked(_act_lock(page)):
             try:
                 if ref:
                     await self._locate(page, ref).fill(text, timeout=ACT_TIMEOUT_MS)
@@ -1221,7 +1270,7 @@ class Browser:
 
     async def press(self, key: str, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _act_lock(page):
+        async with _locked(_act_lock(page)):
             try:
                 await page.keyboard.press(key)
                 landed = await self._landed(page, owner)
@@ -1233,7 +1282,7 @@ class Browser:
 
     async def scroll(self, dx: int = 0, dy: int = 0, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _act_lock(page):
+        async with _locked(_act_lock(page)):
             try:
                 await page.mouse.wheel(dx, dy)
             except Exception as exc:
