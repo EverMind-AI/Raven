@@ -808,14 +808,7 @@ _TURN_TRANSIENT_KEYS = ("_recovery_synthetic", ATTACHED_IMAGE_KEY)
 # to say which one the reader got.
 _ITERATION_CAP_FROM_LOOP = object()
 
-# The reply room at or below which the wrap-up steps one rung down. 7389 is the
-# p95 of a recorded call's total output -- reasoning included, not just the
-# visible reply -- over 4437 ``llm.call`` events (see the note on
-# ``rates.MAX_OUTPUT_TOKENS_PER_ITERATION``), and 8192 is the next power of two
-# above it. A ceiling this size therefore leaves the calls past that mark almost
-# no headroom once the model has thought. It is a cheap pre-downgrade, not the
-# whole fix: the recorded wrap-up failure behind the empty-length retry below
-# spent all 32768 tokens of its room on reasoning, far above this line.
+# A tight window leaves less room for reasoning before the visible wrap-up.
 _TIGHT_SYNTHESIS_ROOM_TOKENS = 8_192
 
 #: Keys this loop adds to a row after that row may already be on disk. A
@@ -1246,21 +1239,6 @@ class TurnPathMixin:
             usage.update(input_tokens=None, output_tokens=None)
         return UsageSnapshot(model=model, session_key=session_key or None, **usage)
 
-    def _reply_room(self, messages: list[dict], tools: list[dict] | None, model: str | None) -> int | None:
-        """The ``max_tokens`` this request carries, or None to send it as before.
-
-        None while the model's whole output ceiling still fits beside the
-        prompt; see ``headroom.request_max_tokens`` for the arithmetic.
-        """
-        from raven.context_engine.headroom import request_max_tokens
-
-        return request_max_tokens(
-            window=self.context_window_tokens,
-            prompt_tokens=estimate_prompt_tokens(messages, tools),
-            ceiling=self._wire_output_ceiling(model),
-            floor=self.context_config.headroom.min_tokens,
-        )
-
     @trace.instrument("llm.call", extract=semconv.llm_call_stream)
     async def _llm_call_stream(
         self,
@@ -1361,27 +1339,19 @@ class TurnPathMixin:
         # which is the provider's own default rather than the copy it took at
         # boot (``gen_overrides`` in ``_run_agent_loop`` says why).
         effort_kwargs: dict[str, Any] = {"reasoning_effort": reasoning_effort}
-        # The wrap-up is asked for at the cliff edge, where the transcript is
-        # longest, so it is sized to the room beside it like any other call.
-        if reply_room := self._reply_room(synth_messages, None, model):
-            effort_kwargs["max_tokens"] = reply_room
         if synthesis_policy is not None:
             if synthesis_policy.reasoning_effort is not None:
                 effort_kwargs["reasoning_effort"] = synthesis_policy.reasoning_effort
             if synthesis_policy.max_tokens:
-                effort_kwargs["max_tokens"] = min(
-                    reply_room or synthesis_policy.max_tokens, synthesis_policy.max_tokens
-                )
+                effort_kwargs["max_tokens"] = synthesis_policy.max_tokens
         # What this model declares, the turn's own overlay included: a model
         # LiteLLM's table does not carry still declares the rungs it takes, and
         # a rung it does not declare is never sent to it.
         levels = self._model_effort_levels(model or "", getattr(self.provider, "provider_name", "") or "")
-        # The tight room is the ceiling this call carries: a product's own cap
-        # on the wrap-up can make it tight, and the room beside the transcript
-        # is only what the turn would have allowed. The effort it starts from
-        # is the one the call will send -- a product's, when it named one.
-        room = effort_kwargs.get("max_tokens")
-        if room is not None and room <= _TIGHT_SYNTHESIS_ROOM_TOKENS:
+        room = self.context_window_tokens - estimate_prompt_tokens(synth_messages)
+        if synthesis_policy is not None and synthesis_policy.max_tokens:
+            room = min(room, synthesis_policy.max_tokens)
+        if room <= _TIGHT_SYNTHESIS_ROOM_TOKENS:
             tighter = _step_down_synthesis_effort(self.provider, model, effort_kwargs["reasoning_effort"], levels)
             if tighter is not None:
                 effort_kwargs["reasoning_effort"] = tighter
@@ -1991,7 +1961,6 @@ class TurnPathMixin:
         pending_gen_overrides: dict[str, Any] | None = None
         # The overrides an output-limit continuation set, compared by identity: an unchanged
         # resend carries the same dict on, and a hook's rollback brings a dict of its own.
-        continuation_overrides: dict[str, Any] | None = None
 
         async def _announce_wait(detail: str) -> None:
             """Say the loop is waiting before it asks the model again, as the status line the next output replaces.
@@ -2323,20 +2292,6 @@ class TurnPathMixin:
             # shape the messages arrived in, and the prompt-cache prefix stays
             # stable because the same arrivals always fold the same way.
             call_messages = merge_mid_turn(call_messages, replay=True)
-            # Sized to the prompt it goes out beside, which is the room the
-            # history strategy's trigger holds back: near that line the model's
-            # whole ceiling no longer fits, and a provider that checks
-            # ``prompt + max_tokens <= window`` refuses the request outright. A
-            # hook's own ``max_tokens`` override stands; the doubled ceiling of an
-            # output-limit continuation does not, since the same refusal awaits it.
-            # Nor may that doubled ceiling pass the model's own: not every provider
-            # clamps what it is asked for.
-            continuing = call_overrides is not None and call_overrides is continuation_overrides
-            if continuing:
-                gen_overrides["max_tokens"] = self._wire_output_ceiling(call_model, pinned=gen_overrides["max_tokens"])
-            if "max_tokens" not in gen_overrides or continuing:
-                if reply_room := self._reply_room(call_messages, call_tools, call_model):
-                    gen_overrides["max_tokens"] = min(gen_overrides.get("max_tokens", reply_room), reply_room)
             # A reply that is a silence marker is shown to no one, so the start of one is
             # held until the loop has read the reply. A turn that reads the loose rule holds the
             # whole call, because its marker may close a report and only the end of the call
@@ -3451,15 +3406,12 @@ class TurnPathMixin:
                     # Cut at the ceiling with nothing in it: the model is told so
                     # and given more room. Effort is left alone -- there was no
                     # reasoning to blame. The ceiling doubles per continuation from
-                    # the one the first cut call carried; the call holds it to the
-                    # model's own output ceiling and to the room its prompt leaves
-                    # in the window.
+                    # the one the first cut call carried, when known.
                     recovery.continuations += 1
                     if recovery.max_tokens_base is None:
                         recovery.max_tokens_base = response.max_tokens
                     if recovery.max_tokens_base:
                         pending_gen_overrides = {"max_tokens": recovery.max_tokens_base * 2**recovery.continuations}
-                        continuation_overrides = pending_gen_overrides
                     logger.warning(
                         "empty-recovery: reply cut at the output ceiling with nothing in it; continuation {}/{} (max_tokens {})",
                         recovery.continuations,

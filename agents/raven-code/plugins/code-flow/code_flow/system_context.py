@@ -1,7 +1,7 @@
 """Size the product's system addition against the remaining prompt allowance.
 
-The host has already selected history. The allowance includes tools and the
-active model's full reply ceiling; the transcript is never shrunk to make room
+The host has already selected history. The allowance includes tools and local
+reply headroom; the transcript is never shrunk to make room
 for product instructions -- when they do not fit, they are truncated, and when
 even the notice cannot fit, the turn is ended with the fix named. The splice
 itself (and taking the previous iteration's addition back out) is the participant
@@ -13,8 +13,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from raven.context_engine.headroom import reply_headroom
 from raven.contracts.participant import Answer, Intake
-from raven.providers.base import send_max_tokens
 from raven.providers.binding import active_binding
 from raven.utils.tokens import estimate_prompt_tokens
 
@@ -69,19 +69,14 @@ def sized_addendum(
 
     binding = active_binding()
     if binding is not None:
-        # Production turns carry a binding. A standalone caller without one has
-        # no model ceiling to consult, so it retains half of its stated window.
         window = binding.context_window
     allowance = None
     if window:
         reserved = window // 2
         if binding is not None:
             provider = binding.provider
-            reserved = send_max_tokens(
-                getattr(provider, "generation", None),
-                getattr(provider, "wire_model_id", lambda model: model)(binding.model),
-                allow_fetch=False,
-            )
+            wire_id = getattr(provider, "wire_model_id", lambda model: model)(binding.model)
+            reserved = min(reserved, reply_headroom(wire_id, window=window))
         allowance = max(0, window - reserved - 32)
 
     def fits(text: str) -> bool:

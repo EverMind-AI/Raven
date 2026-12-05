@@ -228,6 +228,7 @@ class ChatDelta:
     `finish_reason` / `error_classification` ride the terminal delta of a
     stream (mirroring `LLMResponse`), except that a streamed refusal sets
     ``finish_reason="refusal"`` on the mid-stream delta that carries its text.
+    A terminal delta may also report the limit the transport sent in ``max_tokens``.
     """
 
     content: str | None
@@ -249,6 +250,7 @@ class ChatDelta:
     # headers and the serving backend are known once the stream opens, and the
     # accumulator has no other way to reach the wrapper they sit on.
     call_record: CallRecord | None = None
+    max_tokens: int | None = None
 
 
 @dataclass(frozen=True)

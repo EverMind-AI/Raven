@@ -527,7 +527,6 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             # at construction today; the callable keeps the seam uniform and
             # costs a lambda.
             compaction=lambda: self._compaction,
-            output_ceiling=self._wire_output_ceiling,
             headroom=lambda: self.context_config.headroom,
         )
 

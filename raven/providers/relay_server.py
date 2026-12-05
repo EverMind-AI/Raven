@@ -177,12 +177,7 @@ class RelayServer:
     def _turn(
         request: dict[str, Any], provider: LLMProvider, args: dict[str, Any]
     ) -> contextlib.AbstractContextManager:
-        """The agent's turn as far as sizing a call goes: its window, under the model the call names.
-
-        ``send_max_tokens`` reads the window from the active binding on both sides,
-        so the request body carries the ceiling the agent's loop reserved. No
-        window means the agent called outside a turn, and so does the host.
-        """
+        """Recreate the active model binding for a relayed call that has a window."""
         window = request.get("window")
         if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
             return contextlib.nullcontext()

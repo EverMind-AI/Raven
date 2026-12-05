@@ -51,7 +51,7 @@ from raven.context_engine.runtime_context import retell_notices, without_runtime
 from raven.contracts.assembled import TokenBudget
 from raven.contracts.harness import MemoryModule, ShrinkResult, WindowPressure, WindowState
 from raven.contracts.participant import AgentParticipant, StepView
-from raven.providers.base import send_max_tokens
+from raven.providers.rates import declared_max_output_tokens
 from raven.utils.tokens import estimate_prompt_tokens
 
 if TYPE_CHECKING:
@@ -72,17 +72,12 @@ class DefaultMemory:
         tool_definitions: Callable[[], list[dict[str, Any]]],
         system_prompt: Callable[[list[Any] | None], str],
         compaction: Callable[[], Any],
-        output_ceiling: Callable[[str | None], int],
         headroom: Callable[[], Any] | None = None,
     ) -> None:
         self._engine = engine
         # ``context.headroom``: the step a refusal teaches the reply room by.
         self._headroom = headroom
-        # The two the window's mid-turn moves read: the compaction settings
-        # (config-gated, factory-off) and the output ceiling a request for a
-        # model will carry, which sizes what the window must keep in reserve.
         self._compaction = compaction
-        self._output_ceiling = output_ceiling
         self._provider = provider
         self._model = model
         self._window = context_window_tokens
@@ -98,27 +93,17 @@ class DefaultMemory:
             return list(session.messages)
         return session.get_history(max_messages=0)
 
+    def _wire_model(self, model: str) -> str:
+        return getattr(self._provider(), "wire_model_id", lambda name: name)(model)
+
+    def _reply_headroom(self, model: str, window: int) -> int:
+        cfg = self._headroom() if self._headroom is not None else None
+        minimum = cfg.min_tokens if cfg is not None else headroom.DEFAULT_MIN_REPLY_HEADROOM_TOKENS
+        return headroom.reply_headroom(self._wire_model(model), window=window, minimum=minimum)
+
     def token_budget(self, selected_skills: list[Any] | None = None) -> TokenBudget:
-        provider = self._provider()
         window = self._window()
-        # allow_fetch=False for the reason construction passes it: this runs per
-        # turn on the loop's own thread and only needs a number to reserve, not
-        # the one a request will carry. The fallback under-reserves at worst.
-        ceiling = send_max_tokens(
-            getattr(provider, "generation", None),
-            # The id a request goes out under, so the reservation matches the
-            # ceiling that request will carry rather than the stored name's.
-            getattr(provider, "wire_model_id", lambda m: m)(self._model()),
-            allow_fetch=False,
-        )
-        # The whole ceiling, not a share of it. Requests no longer name a
-        # ceiling, so the one that applies is the model's own. Reserving less
-        # hands out a prompt the reply cannot coexist with: measured on this
-        # repo's default model, a share leaves the prompt 150000 of a 200000
-        # window against a reply allowed 64000, and the sum is refused at
-        # request time -- and the emergency shrink only elides tool bodies, so
-        # a history grown on conversation gets no retry from that refusal.
-        reserved_output = min(ceiling, window)
+        reserved_output = self._reply_headroom(self._model(), window)
         tool_tokens = estimate_prompt_tokens([], self._tool_definitions())
         system_tokens = estimate_prompt_tokens([{"role": "system", "content": self._system_prompt(selected_skills)}])
         return TokenBudget(
@@ -190,12 +175,13 @@ class DefaultMemory:
         self, messages: list[dict[str, Any]], model: str | None, cfg: Any
     ) -> tuple[list[dict[str, Any]], str]:
         chosen = model or self._model()
+        ceiling = declared_max_output_tokens(self._wire_model(chosen), allow_fetch=False)
         summarized, verdict = await shrink.summarize_head(
             messages,
             provider=self._provider(),
             model=chosen,
             window=self._window(),
-            ceiling=self._output_ceiling(chosen),
+            ceiling=ceiling or compaction.SUMMARY_MAX_TOKENS,
             cfg=cfg,
         )
         if verdict == "changed":
@@ -219,7 +205,7 @@ class DefaultMemory:
         if not (cfg.enabled and state.last_context_used):
             return ShrinkResult(messages, False)
         limit = self._window()
-        reserved = compaction.reserved_tokens(cfg.reserved_tokens, self._output_ceiling(model))
+        reserved = compaction.reserved_tokens(cfg.reserved_tokens, self._reply_headroom(model or self._model(), limit))
         if not compaction.should_compact(state.last_context_used, limit, reserved, cfg.trigger_ratio):
             return ShrinkResult(messages, False)
         changed = False
@@ -360,22 +346,11 @@ class DefaultMemory:
         return ShrinkResult(messages, False)
 
     def _learn_from_overflow(self, messages: list[dict[str, Any]], model: str | None, window: int) -> None:
-        provider = self._provider()
-        chosen = model or self._model()
-        wire = getattr(provider, "wire_model_id", lambda m: m)(chosen)
+        wire = self._wire_model(model or self._model())
         cfg = self._headroom() if self._headroom is not None else None
         step = cfg.overflow_backoff_tokens if cfg is not None else headroom.DEFAULT_OVERFLOW_BACKOFF_TOKENS
         prompt = estimate_prompt_tokens(messages, self._tool_definitions())
-        floor = cfg.min_tokens if cfg is not None else headroom.DEFAULT_MIN_REPLY_HEADROOM_TOKENS
-        # Asked the way the loop sized the refused request, so the lesson is
-        # drawn from what that request actually asked for.
-        narrowed = (
-            headroom.request_max_tokens(
-                window=window, prompt_tokens=prompt, ceiling=self._output_ceiling(chosen), floor=floor
-            )
-            is not None
-        )
-        learned = headroom.learn_from_overflow(wire, window=window, prompt_tokens=prompt, step=step, narrowed=narrowed)
+        learned = headroom.learn_from_overflow(wire, window=window, prompt_tokens=prompt, step=step)
         logger.info("Context overflow on {}: the reply room it needs is now {} token(s)", wire, learned)
 
     @staticmethod

@@ -209,7 +209,7 @@ def test_the_row_reaches_the_window_and_ceiling_resolvers() -> None:
     # The row's ceiling is where the resolver starts, not what it returns: a
     # declaration this far inside the window still outruns any one reply, so
     # what a request carries is the per-iteration bound.
-    assert rates.resolve_max_output_tokens("deepseek/deepseek-flash") == rates.MAX_OUTPUT_TOKENS_PER_ITERATION
+    assert rates.resolve_max_output_tokens("deepseek/deepseek-flash") == 393_216
 
 
 def test_a_row_the_installed_catalogue_already_has_is_left_alone(monkeypatch) -> None:

@@ -1166,27 +1166,11 @@ def test_metadata_lookup_can_ask_litellm_when_fetch_is_allowed(monkeypatch, look
 
 
 def test_a_model_the_catalogue_does_not_know_gets_the_one_fallback(monkeypatch):
-    """One number for every unknown model, claude or not.
-
-    The fallback used to be two: 16384 for OpenAI-compatible servers that clamp
-    and 64000 for claude, whose vendor cuts the answer at exactly what was
-    asked. 64000 for everyone retires the distinction -- a model cut at 16384
-    loses the rest of the file whoever serves it, which is what a measured deck
-    run spent 18m33s and 81920 output tokens proving, and the endpoint it ran
-    against accepts 64000 without refusing.
-
-    A model whose window is unknown too keeps ``MIN_PROMPT_TOKENS`` back for the
-    prompt, because the two fallbacks are otherwise free to collide: 64000 of
-    ceiling inside 65536 of window left 1536 for the prompt.
-    """
     _patch_table(monkeypatch, {})
 
-    assert rates.DEFAULT_MAX_OUTPUT_TOKENS == 64_000
-    assert not hasattr(rates, "CLAUDE_MAX_OUTPUT_TOKENS"), "the claude half of the fallback is gone, not renamed"
-    assert rates.DEFAULT_CONTEXT_WINDOW_TOKENS - rates.MIN_PROMPT_TOKENS == 183_616, (
-        "the reserve alone would leave this much, and the per-iteration bound is what actually answers"
-    )
-    assert rates.resolve_max_output_tokens("probe/unknown") == rates.MAX_OUTPUT_TOKENS_PER_ITERATION
+    assert rates.resolve_max_output_tokens("probe/unknown") == 64_000
+    assert send_max_tokens("probe/unknown", pinned=None) is None
+    assert send_max_tokens("probe/unknown", pinned=90_000) == 90_000
 
 
 def test_a_row_filing_its_window_as_the_ceiling_is_not_trusted(monkeypatch):
@@ -1202,7 +1186,7 @@ def test_a_row_filing_its_window_as_the_ceiling_is_not_trusted(monkeypatch):
     _patch_table(monkeypatch, {"probe/big": {"max_input_tokens": 1000000, "max_output_tokens": 1000000}})
 
     assert rates.declared_max_output_tokens("probe/big") is None, "the row declares nothing the guard will take"
-    assert rates.resolve_max_output_tokens("probe/big") == rates.MAX_OUTPUT_TOKENS_PER_ITERATION
+    assert rates.resolve_max_output_tokens("probe/big") == rates.DEFAULT_MAX_OUTPUT_TOKENS
 
 
 def test_the_same_row_shape_is_rejected_at_the_second_lookup_too(monkeypatch):
@@ -1212,24 +1196,7 @@ def test_the_same_row_shape_is_rejected_at_the_second_lookup_too(monkeypatch):
     _patch_table(monkeypatch, {}, info=lambda m: {"max_input_tokens": 1000000, "max_output_tokens": 1000000})
 
     assert rates.declared_max_output_tokens("probe/big") is None, "the second tier rejects the shape too"
-    assert rates.resolve_max_output_tokens("probe/big") == rates.MAX_OUTPUT_TOKENS_PER_ITERATION
-
-
-def test_a_small_suspicious_row_is_not_raised_past_its_own_number(monkeypatch):
-    """The shape 123 rows of the pinned table carry, and the reason the guard
-    needs no size condition to be safe.
-
-    The row is rejected like any other that files a window as a ceiling, and
-    the fallback that replaces it is then bounded by the same 4096-token
-    window -- so what a request carries is smaller than the row claimed, not
-    larger. Below twice the reserve the split is even, which is the only one
-    that leaves both sides something: 4096 of output inside a 4096 window is a
-    request with no room for the prompt it answers.
-    """
-    _patch_table(monkeypatch, {"probe/small": {"max_input_tokens": 4096, "max_output_tokens": 4096}})
-
-    assert rates.declared_max_output_tokens("probe/small") is None, "a window filed twice declares nothing"
-    assert rates.resolve_max_output_tokens("probe/small") == 2048
+    assert rates.resolve_max_output_tokens("probe/big") == rates.DEFAULT_MAX_OUTPUT_TOKENS
 
 
 def test_a_row_whose_ceiling_sits_below_its_window_is_left_alone(monkeypatch):
@@ -1240,50 +1207,15 @@ def test_a_row_whose_ceiling_sits_below_its_window_is_left_alone(monkeypatch):
     _patch_table(monkeypatch, {"probe/sane": {"max_input_tokens": 200000, "max_output_tokens": 64000}})
 
     assert rates.declared_max_output_tokens("probe/sane") == 64000
-    assert rates.resolve_max_output_tokens("probe/sane") == rates.MAX_OUTPUT_TOKENS_PER_ITERATION
+    assert rates.resolve_max_output_tokens("probe/sane") == rates.DEFAULT_MAX_OUTPUT_TOKENS
 
 
 def test_an_explicit_pin_is_still_the_caller_s_to_make(monkeypatch):
-    """A pin asks for a deliberately *short* answer, and every pin in the tree
-    is one: a summary call asks for 2048, the judge for 64. Those are the ones
-    that must keep arriving unchanged.
-
-    A pin is bounded above by the same resolution everything else is, because
-    this number is the loop's reservation as well as the request body's -- a pin
-    the loop did not reserve for is the two sides disagreeing.
-    """
     _patch_table(monkeypatch, {"probe/roomy": {"max_input_tokens": 200_000, "max_output_tokens": 64_000}})
 
-    assert send_max_tokens(None, "probe/roomy", pinned=2048) == 2048, "the summary pin is untouched"
-    assert send_max_tokens(None, "probe/roomy", pinned=64) == 64, "the judge's pin is untouched"
-    assert send_max_tokens(None, "probe/roomy", pinned=999_999) == rates.MAX_OUTPUT_TOKENS_PER_ITERATION
-
-
-def test_the_ceiling_leaves_the_prompt_room_inside_the_window(monkeypatch):
-    """The bound that keeps two numbers addable: the prompt grows into
-    ``window - reserved`` while the request asks for the ceiling, and both walls
-    a request can hit are stated as the sum.
-
-    Measured as a reserve rather than a fraction. A blanket half clamped 30.5%
-    of the OpenRouter rows and 33.1% of the LiteLLM rows whose declarations are
-    honoured -- ``x-ai/grok-4.3`` declares 900000 of a 1000000 window, which is
-    a vendor's own answer and not an implausible one, and half cut it to
-    500000.
-    """
-    _patch_table(monkeypatch, {"probe/snug": {"max_input_tokens": 40_000, "max_output_tokens": 38_000}})
-    assert send_max_tokens(None, "probe/snug") == 40_000 - rates.MIN_PROMPT_TOKENS, (
-        "declared 38000 would leave 2000 for the prompt, so the reserve bounds it"
-    )
-
-    _patch_table(monkeypatch, {"probe/tiny": {"max_input_tokens": 8_192, "max_output_tokens": 8_000}})
-    assert send_max_tokens(None, "probe/tiny") == 4_096, (
-        "below twice the reserve there is none to take, so the split is even"
-    )
-
-    _patch_table(monkeypatch, {"probe/roomy": {"max_input_tokens": 1_000_000, "max_output_tokens": 900_000}})
-    assert send_max_tokens(None, "probe/roomy") == rates.MAX_OUTPUT_TOKENS_PER_ITERATION, (
-        "the reserve leaves 983616 here, so it is the per-iteration bound that answers"
-    )
+    assert send_max_tokens("probe/roomy", pinned=2048) == 2048, "the summary pin is untouched"
+    assert send_max_tokens("probe/roomy", pinned=64) == 64, "the judge's pin is untouched"
+    assert send_max_tokens("probe/roomy", pinned=999_999) == rates.DEFAULT_MAX_OUTPUT_TOKENS
 
 
 def test_a_declaration_above_the_fallback_is_honoured(monkeypatch):
@@ -1302,7 +1234,7 @@ def test_a_declaration_above_the_fallback_is_honoured(monkeypatch):
     assert rates.declared_max_output_tokens("probe/roomy") == 131_072, "the declaration is read, not replaced"
 
     _patch_table(monkeypatch, {"probe/modest": {"max_input_tokens": 2_000_000, "max_output_tokens": 8_000}})
-    assert send_max_tokens(None, "probe/modest") == 8_000, (
+    assert send_max_tokens("probe/modest", pinned=16_000) == 8_000, (
         "a declaration under the per-iteration bound is what the request carries, which is what "
         "substituting the fallback used to lose"
     )
@@ -1324,7 +1256,7 @@ def test_a_row_filing_its_window_as_a_ceiling_still_gets_the_fallback(monkeypatc
     )
 
     assert rates.declared_max_output_tokens("probe/window_as_ceiling") is None
-    assert rates.resolve_max_output_tokens("probe/window_as_ceiling") == rates.MAX_OUTPUT_TOKENS_PER_ITERATION
+    assert rates.resolve_max_output_tokens("probe/window_as_ceiling") == rates.DEFAULT_MAX_OUTPUT_TOKENS
     assert rates.DEFAULT_MAX_OUTPUT_TOKENS == 64_000, "raising this raises what those rows are sent"
 
 
@@ -1344,50 +1276,6 @@ def test_an_endpoint_declaring_less_than_the_bound_lowers_it(monkeypatch):
     assert rates.declared_max_output_tokens("hosted_vllm/vendor/tiny", allow_fetch=False) is None, (
         "an id that does not name OpenRouter must not read OpenRouter's row"
     )
-
-
-def test_a_declaration_far_inside_its_window_is_still_bounded_per_iteration(monkeypatch):
-    """The bound the reserve cannot supply. ``MIN_PROMPT_TOKENS`` only bites
-    where the window is tight, so a declaration well inside a large window
-    passed untouched and reserved the whole of it for a reply no one iteration writes.
-
-    The declaration is still read -- this is a bound on it, not a substitution
-    for it -- which is what keeps the tier below from being lost.
-    """
-    _patch_table(monkeypatch, {"probe/wide": {"max_input_tokens": 1_048_576, "max_output_tokens": 943_718}})
-
-    assert rates.declared_max_output_tokens("probe/wide") == 943_718
-    assert rates.resolve_max_output_tokens("probe/wide") == rates.MAX_OUTPUT_TOKENS_PER_ITERATION
-
-
-def test_a_declaration_under_the_per_iteration_bound_is_untouched(monkeypatch):
-    """The bound is a ``min``, so everything already below it is unaffected --
-    the half of the catalogue that declares small, and every pin in the tree."""
-    for declared in (64, 2048, 4096, 16_384, 32_768):
-        _patch_table(monkeypatch, {"probe/short": {"max_input_tokens": 1_000_000, "max_output_tokens": declared}})
-        assert rates.resolve_max_output_tokens("probe/short") == declared
-
-
-def test_the_two_endpoints_that_returned_400_now_leave_the_prompt_room(monkeypatch):
-    """The defect, in the two shapes it was caught in. Both walls are stated as
-    the sum of prompt and reply, so a reply reserving nearly the whole window
-    leaves a prompt that cannot fit, and the refusal is ``invalid_request`` --
-    not retryable, so the turn dies rather than degrades.
-
-    The prompts are the ones the failing requests actually carried.
-    """
-    for name, window, declared, prompt_sent in (
-        ("probe/glm46", 204_800, 131_000, 73_878),
-        ("probe/glm53", 1_048_576, 943_718, 127_373),
-    ):
-        _patch_table(monkeypatch, {name: {"max_input_tokens": window, "max_output_tokens": declared}})
-
-        before = min(declared, max(window - rates.MIN_PROMPT_TOKENS, window // 2))
-        assert window - before < prompt_sent, "the shape that returned 400: the prompt did not fit beside the reply"
-
-        reserved = send_max_tokens(None, name)
-        assert reserved == rates.MAX_OUTPUT_TOKENS_PER_ITERATION
-        assert window - reserved >= prompt_sent, "the prompt now fits beside the reply the request asks for"
 
 
 # --- Hyphen/dot version spellings (OpenRouter files what vendors hyphenate) ---
@@ -1656,18 +1544,6 @@ def test_a_huggingface_id_is_never_handed_to_litellm_for_its_window(monkeypatch,
     assert not [c for c in asked if "huggingface" in c], f"handed over: {asked}"
 
 
-def rates_expected_ceiling(window: int) -> int:
-    """What ``resolve_max_output_tokens`` answers for a window nothing declares.
-
-    The documented fallback, bounded by the room the window leaves: written out
-    here rather than imported so a change to either constant shows up as this
-    test failing rather than as it silently agreeing with the code.
-    """
-    from raven.providers.rates import DEFAULT_MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS_PER_ITERATION, MIN_PROMPT_TOKENS
-
-    return min(DEFAULT_MAX_OUTPUT_TOKENS, max(window - MIN_PROMPT_TOKENS, window // 2), MAX_OUTPUT_TOKENS_PER_ITERATION)
-
-
 def _serve_ollama(monkeypatch, window: int | None = None, *, payload: dict | None = None):
     """Point LiteLLM's Ollama driver at a real socket, and count the asks.
 
@@ -1746,10 +1622,9 @@ def test_a_window_the_endpoint_reported_answers_a_later_cache_only_read(monkeypa
     # The ceiling is deliberately not remembered as the window. A daemon reports
     # one number for both fields, and a row whose ceiling equals its window is
     # one ``_trustworthy_ceiling`` rejects -- it is a window filed twice, not an
-    # output ceiling. The memo therefore hands the window over and lets the
-    # caller bound its own fallback by it, which is where the real number is.
+    # output ceiling. The memo retains the input window by itself.
     assert rates.declared_max_output_tokens("ollama/qwen2.5", allow_fetch=False) is None
-    assert rates.resolve_max_output_tokens("ollama/qwen2.5", allow_fetch=False) == rates_expected_ceiling(8192)
+    assert send_max_tokens("ollama/qwen2.5", pinned=None, allow_fetch=False) is None
 
 
 def test_a_configured_ollama_model_learns_its_window_and_reuses_it_without_fetching(monkeypatch):
@@ -1776,7 +1651,7 @@ def test_a_configured_ollama_model_learns_its_window_and_reuses_it_without_fetch
     assert rates.resolve_context_window(model, allow_fetch=False) == 8192
     assert rates.declared_max_output_tokens(model, allow_fetch=False) is None
     assert binding.context_window == 8192
-    assert rates.resolve_max_output_tokens(model, allow_fetch=False) == 4096
+    assert send_max_tokens(model, pinned=None, allow_fetch=False) is None
     assert hits == ["/api/show"], "the binding and cache-only lookups must reuse the first answer"
 
 
