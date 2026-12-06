@@ -28,7 +28,7 @@ from raven.context_engine.segments.render import RUNTIME_CONTEXT_TAG
 from raven.contracts.context import OverflowOutcome
 from raven.providers import rates
 from raven.providers.anthropic_messages_provider import AnthropicMessagesProvider
-from raven.providers.base import GenerationSettings, LLMProvider, LLMResponse, ToolCallRequest
+from raven.providers.base import ChatDelta, GenerationSettings, LLMProvider, LLMResponse, ToolCallRequest
 
 _WINDOW = 16_000
 _FILLER = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod " * 20
@@ -129,6 +129,63 @@ async def test_a_context_refusal_teaches_the_limit_the_request_carried(
 
     assert outcome.status == "error"
     assert [request["max_tokens"] for request in requests] == ([sent] if learned is None else [configured, sent])
+    assert headroom.required_headroom("stub") == headroom_needed
+
+
+class _WindowCut(LLMProvider):
+    def __init__(self, limit: int):
+        super().__init__(api_key="test")
+        self.limit = limit
+        self.calls: list[int | None] = []
+
+    def _cut(self) -> LLMResponse:
+        return LLMResponse(
+            content="",
+            finish_reason="length",
+            truncated=True,
+            truncation_reason="context_window",
+            max_tokens=self.limit,
+            usage={"completion_tokens": 0},
+        )
+
+    async def chat(self, messages, tools=None, model=None, max_tokens=4096, temperature=0.7, **kw):
+        self.calls.append(max_tokens)
+        return self._cut()
+
+    async def chat_stream(self, messages, tools=None, model=None, max_tokens=None, temperature=0.7, **kw):
+        self.calls.append(max_tokens)
+        yield ChatDelta(
+            content="",
+            finish_reason="length",
+            truncation_reason="context_window",
+            max_tokens=self.limit,
+            usage={"completion_tokens": 0},
+        )
+
+    def get_default_model(self) -> str:
+        return "stub"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("sent", "prompt_tokens", "headroom_needed"),
+    [(64_000, 197_000, 64_000), (32_768, 190_000, 32_768)],
+)
+async def test_a_context_window_cut_teaches_the_limit_the_request_carried(
+    workspace, monkeypatch, stream, sent, prompt_tokens, headroom_needed
+):
+    import raven.agent.harness.memory as memory_module
+
+    provider = _WindowCut(sent)
+    agent = _agent(workspace, provider, window=200_000)
+    monkeypatch.setattr(memory_module, "estimate_prompt_tokens", lambda *args, **kwargs: prompt_tokens)
+
+    async def on_token(_text):
+        pass
+
+    await agent._run_agent_loop(_prompt(1), on_token_delta=on_token if stream else None)
+
     assert headroom.required_headroom("stub") == headroom_needed
 
 
