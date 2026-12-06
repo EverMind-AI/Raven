@@ -15,7 +15,7 @@ import asyncio
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeVar
 
 import typer
 from rich.console import Console
@@ -216,6 +216,19 @@ def _resolve_session_key_or_report(
         raise
 
 
+_T = TypeVar("_T")
+
+
+def _guarded_setup(setup: Callable[[], _T], fail: Callable[[Exception], NoReturn]) -> _T:
+    """Run one local setup step, turning its OSError/ValueError into the
+    classified configuration failure instead of a traceback that skips the
+    requested result file."""
+    try:
+        return setup()
+    except (OSError, ValueError) as exc:
+        fail(exc)
+
+
 def _print_llm_error(content: str) -> str | None:
     """Render a provider error as a diagnosis + fix hint instead of a fake
     agent reply. Returns its category when handled.
@@ -410,7 +423,7 @@ def register(app: typer.Typer) -> None:
         except typer.Exit:
             setup_failure("configuration", AgentExitCode.CONFIGURATION)
             raise typer.Exit(AgentExitCode.CONFIGURATION) from None
-        except (ConfigReadError, OSError) as exc:
+        except (ConfigReadError, OSError, ValueError) as exc:
             configuration_failure(exc)
         sentinel_cfg = ec_config.sentinel
 
@@ -424,10 +437,12 @@ def register(app: typer.Typer) -> None:
             code = failure_exit_code(category)
             setup_failure(category, code)
             raise typer.Exit(code) from None
+        except (OSError, ValueError) as exc:
+            configuration_failure(exc)
         # Model routing (config.routing). Returns the provider unchanged when
         # routing is disabled, and wraps it for the knn backend so routed model
         # names reach their own endpoints.
-        router, provider = build_model_routing(config, provider)
+        router, provider = _guarded_setup(lambda: build_model_routing(config, provider), configuration_failure)
         try:
             session_manager, workdir_resolver = build_local_sessions(config, workspace=workspace)
         except ValueError as e:
@@ -454,20 +469,23 @@ def register(app: typer.Typer) -> None:
         if permission_mode is not None:
             from raven.permissions import set_session_mode
 
-            set_session_mode(session_id, permission_mode)
+            _guarded_setup(lambda: set_session_mode(session_id, permission_mode), configuration_failure)
 
         # Build Sentinel stack if enabled — same wiring gateway uses, so the two
         # processes share state via ~/.raven/sentinel/state.json. Discover
         # triggers are dispatcher-side: only the gateway has real channel
         # adapters, so this process must NOT drain them or feishu/slack triggers
         # get consumed without delivery.
-        sentinel_runner, sentinel_response_modifier, sentinel_on_user_inbound = build_sentinel_stack(
-            config,
-            sentinel_cfg,
-            session_manager,
-            provider,
-            now_fn=now_fn,
-            include_discover_triggers=False,
+        sentinel_runner, sentinel_response_modifier, sentinel_on_user_inbound = _guarded_setup(
+            lambda: build_sentinel_stack(
+                config,
+                sentinel_cfg,
+                session_manager,
+                provider,
+                now_fn=now_fn,
+                include_discover_triggers=False,
+            ),
+            configuration_failure,
         )
 
         if logs:
@@ -486,24 +504,27 @@ def register(app: typer.Typer) -> None:
         # runs a single time.
         from raven.core.runtime import build_runtime
 
-        runtime = build_runtime(
-            config,
-            ec_config,
-            provider=provider,
-            session_manager=session_manager,
-            router=router,
-            workdir_resolver=workdir_resolver,
-            policy=TurnPolicy(
-                now_fn=now_fn,
-                max_iterations=config.agents.defaults.max_tool_iterations,
-                empty_recovery=limits_from_defaults(config.agents.defaults),
-                interactive=False,
+        runtime = _guarded_setup(
+            lambda: build_runtime(
+                config,
+                ec_config,
+                provider=provider,
+                session_manager=session_manager,
+                router=router,
+                workdir_resolver=workdir_resolver,
+                policy=TurnPolicy(
+                    now_fn=now_fn,
+                    max_iterations=config.agents.defaults.max_tool_iterations,
+                    empty_recovery=limits_from_defaults(config.agents.defaults),
+                    interactive=False,
+                ),
+                host=HostWiring(
+                    notify=lambda m: console.print(m, style="yellow", markup=False),
+                    channels_config=config.channels,
+                    hooks=sentinel_hooks(sentinel_on_user_inbound, sentinel_response_modifier),
+                ),
             ),
-            host=HostWiring(
-                notify=lambda m: console.print(m, style="yellow", markup=False),
-                channels_config=config.channels,
-                hooks=sentinel_hooks(sentinel_on_user_inbound, sentinel_response_modifier),
-            ),
+            configuration_failure,
         )
         agent_loop = runtime.loop
         backend = runtime.backend

@@ -940,13 +940,14 @@ def test_a_one_shot_whose_mutations_were_refused_says_so_and_exits_3(
 
     ws = tmp_path / "chanwork"
     ws.mkdir()
+    path = tmp_path / "result.json"
 
     def refuse_twice() -> None:
         reason = "This call requires user approval (ask tier), but this turn is not interactive"
         note_refusal("write_file", "write_file path=report.md", reason, "unattended")
         note_refusal("write_file", "write_file path=report.md", "denied earlier", "denied_earlier")
 
-    r, _ = _invoke_agent_capturing_session(monkeypatch, ws, [], during_turn=refuse_twice)
+    r, _ = _invoke_agent_capturing_session(monkeypatch, ws, ["--result-json", str(path)], during_turn=refuse_twice)
 
     assert r.exit_code == 3, r.stdout
     assert "stub-response" in r.stdout
@@ -954,6 +955,8 @@ def test_a_one_shot_whose_mutations_were_refused_says_so_and_exits_3(
     assert "1 action(s) were refused" in r.stdout
     assert "write_file path=report.md" in r.stdout
     assert "--permission-mode full" in r.stdout
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["error_category"]) == ("completed", 3, "actions_refused")
 
 
 def test_a_one_shot_refused_only_by_a_deny_rule_reports_it_and_exits_0(
@@ -1081,7 +1084,8 @@ def test_result_json_keeps_failure_class_after_a_salvaged_reply(tmp_config, tmp_
         (None, ("auth", "empty"), 10, "auth"),
         (None, ("empty", "auth"), 10, "auth"),
         (None, ("salvaged_auth", "empty"), 10, "auth"),
-        (None, ("empty", "truncated"), 1, "truncated"),
+        (None, ("empty",), 0, None),
+        (None, ("empty", "truncated"), 0, None),
         ("empty", ("auth",), 10, "auth"),
         ("auth", ("empty",), 10, "auth"),
     ],
@@ -1190,6 +1194,41 @@ def test_result_json_covers_a_file_blocking_agent_home_setup(tmp_config, tmp_pat
     path = tmp_path / "result.json"
 
     result = runner.invoke(app, ["agent", "-m", "hi", "--home", str(home), "--result-json", str(path)])
+
+    assert result.exit_code == 15, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
+
+
+def test_result_json_covers_a_schema_invalid_config(tmp_config, tmp_path, monkeypatch):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    bad_config = tmp_path / "bad.json"
+    bad_config.write_text('{"agents": {"defaults": {"max_tool_iterations": "not-a-number"}}}', encoding="utf-8")
+    path = tmp_path / "result.json"
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch, ws, ["--config", str(bad_config), "--result-json", str(path)]
+    )
+
+    assert result.exit_code == 15, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
+
+
+def test_result_json_covers_a_runtime_setup_failure(tmp_config, tmp_path, monkeypatch):
+    from raven.core import runtime as runtime_module
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    path = tmp_path / "result.json"
+
+    def broken_runtime(*_args, **_kwargs):
+        raise OSError("plugin directory unreadable")
+
+    monkeypatch.setattr(runtime_module, "build_runtime", broken_runtime)
+
+    result, _ = _invoke_agent_capturing_session(monkeypatch, ws, ["--result-json", str(path)])
 
     assert result.exit_code == 15, result.output
     record = json.loads(path.read_text(encoding="utf-8"))

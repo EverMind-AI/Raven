@@ -76,6 +76,9 @@ def _turn_failure_can_grade(outcome: TurnOutcome | TurnFailed) -> bool:
 def _select_result_outcome(
     primary: TurnOutcome | TurnFailed | None, turn_failures: Sequence[TurnOutcome | TurnFailed]
 ) -> TurnOutcome | TurnFailed | None:
+    """The turn whose outcome the result reports. A follow-up failure that
+    blocks grading outranks a successful primary turn; a gradeable one leaves
+    the primary's own outcome in place."""
     if not turn_failures or primary is None or isinstance(primary, TurnFailed) and primary.cancelled:
         return primary
     primary_failed = isinstance(primary, TurnFailed) or primary.status == "error"
@@ -84,7 +87,7 @@ def _select_result_outcome(
     for failure in turn_failures:
         if not _turn_failure_can_grade(failure):
             return failure
-    return primary if primary_failed else turn_failures[-1]
+    return primary
 
 
 class AgentUsage(BaseModel):
