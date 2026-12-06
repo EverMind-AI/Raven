@@ -128,17 +128,39 @@ def test_falsy_non_bool_flag_counts_cache_like_the_agent_loop():
         assert usage_tokens({"usage": usage}) == 83_000
 
 
-def test_separately_reported_cache_prefers_the_providers_own_total():
-    # The four counters sum to 83,000; a reported total wins over that sum.
-    usage = {
+def test_reported_total_does_not_override_the_window_counters():
+    # Like the loop's _window_reading, the window is the counter sum on both
+    # paths; a reported total that disagrees with it is not the reading.
+    separate = {
         "prompt_tokens": 10_000,
         "completion_tokens": 1_000,
         "cache_read_input_tokens": 55_000,
         "cache_creation_input_tokens": 17_000,
-        "total_tokens": 90_000,
+        "total_tokens": 11_000,
         "prompt_tokens_include_cache": False,
     }
-    assert usage_tokens({"usage": usage}) == 90_000
+    assert usage_tokens({"usage": separate}) == 83_000
+
+    included = {
+        "prompt_tokens": 83_000,
+        "completion_tokens": 1_000,
+        "cache_read_input_tokens": 55_000,
+        "cache_creation_input_tokens": 17_000,
+        "total_tokens": 156_000,
+        "prompt_tokens_include_cache": True,
+    }
+    assert usage_tokens({"usage": included}) == 84_000
+
+
+def test_non_finite_cache_counter_counts_as_unreadable():
+    usage = {
+        "prompt_tokens": 10,
+        "completion_tokens": 1,
+        "cache_read_input_tokens": float("inf"),
+        "cache_creation_input_tokens": 17,
+        "prompt_tokens_include_cache": False,
+    }
+    assert usage_tokens({"usage": usage}) == 28
 
 
 def test_the_note_text_is_what_actually_changes():
