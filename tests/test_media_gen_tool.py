@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import math
 import wave
@@ -1206,6 +1207,32 @@ async def test_a_picture_overrides_only_what_it_names(monkeypatch, tmp_path) -> 
     assert len(out["paths"]) == 2
     sent = {body["prompt"]: (body["aspect_ratio"], body["quality"]) for body in seen}
     assert sent == {"wide": ("16:9", "low"), "tall": ("3:4", "high")}
+
+
+async def test_generated_images_carry_their_own_dimensions(monkeypatch, tmp_path) -> None:
+    """A batch can mix ratios, so the answer has to name each picture's geometry."""
+    from PIL import Image
+
+    pictures: dict[str, str] = {}
+    for prompt, size in {"wide": (320, 180), "tall": (180, 320)}.items():
+        payload = io.BytesIO()
+        Image.new("RGB", size, "white").save(payload, format="PNG")
+        pictures[prompt] = base64.b64encode(payload.getvalue()).decode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content)["prompt"]
+        return httpx.Response(200, json={"data": [{"b64_json": pictures[prompt], "media_type": "image/png"}]})
+
+    tool = _image_tool(monkeypatch, handler, model="openai/gpt-image-2", workspace=tmp_path / "ws")
+    out = json.loads(await tool.execute(prompts=[{"prompt": "wide"}, {"prompt": "tall", "aspect_ratio": "3:4"}]))
+
+    assert [(item["width"], item["height"]) for item in out["images"]] == [(320, 180), (180, 320)]
+    assert [result["images"] for result in out["results"]] == [
+        [{"path": out["paths"][0], "width": 320, "height": 180}],
+        [{"path": out["paths"][1], "width": 180, "height": 320}],
+    ]
+    single = json.loads(await tool.execute(prompt="wide", aspect_ratio="16:9"))
+    assert single["images"] == [{"path": single["paths"][0], "width": 320, "height": 180}]
 
 
 async def test_a_named_file_keeps_its_name_and_cannot_leave_the_output_dir(monkeypatch, tmp_path) -> None:

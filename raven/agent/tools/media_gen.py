@@ -568,6 +568,31 @@ def _image_mime(data: bytes) -> str:
     return "image/png"
 
 
+def _add_image_dimensions(answer: str) -> str:
+    """Add the geometry of every picture the answer saved."""
+    try:
+        body = json.loads(answer)
+    except (TypeError, ValueError):
+        return answer
+    if not isinstance(body, dict) or not isinstance(body.get("paths"), list):
+        return answer
+    from PIL import Image
+
+    images: list[dict[str, Any]] = []
+    for value in body["paths"]:
+        if not isinstance(value, str) or not value:
+            continue
+        try:
+            with Image.open(value) as image:
+                width, height = image.size
+        except (OSError, ValueError):
+            continue
+        images.append({"path": value, "width": width, "height": height})
+    if images:
+        body["images"] = images
+    return json.dumps(body, ensure_ascii=False)
+
+
 # How many of a batch are in flight at once. The deck engine settled on four for the
 # same call (plugins-dist/ppt-engine/raven_ppt/tools/generate_image.py): a batch is
 # waited on as a whole, so the ceiling only has to keep the slowest picture from
@@ -905,6 +930,7 @@ class ImageGenerateTool(_OpenRouterMediaTool):
         """
         results: list[dict[str, Any]] = []
         paths: list[str] = []
+        images: list[dict[str, Any]] = []
         for index, (spec, answer) in enumerate(zip(wanted, answers)):
             if isinstance(answer, BaseException):
                 logger.error("image_generate: picture {} failed: {}", index, answer)
@@ -919,6 +945,10 @@ class ImageGenerateTool(_OpenRouterMediaTool):
                 item["paths"] = reply["paths"]
                 if reply.get("errors"):
                     item["errors"] = reply["errors"]
+                reply_images = reply.get("images")
+                if isinstance(reply_images, list):
+                    item["images"] = reply_images
+                    images.extend(image for image in reply_images if isinstance(image, dict))
                 paths.extend(reply["paths"])
             else:
                 item["error"] = reply.get("error") or "no image returned"
@@ -949,6 +979,8 @@ class ImageGenerateTool(_OpenRouterMediaTool):
             "paths": paths,
             "results": results,
         }
+        if images:
+            answer_body["images"] = images
         if failed:
             answer_body["failed"] = len(failed)
             answer_body["note"] = (
@@ -976,7 +1008,7 @@ class ImageGenerateTool(_OpenRouterMediaTool):
         """
         config = self._config if config is None else config
         answer = await self._generate_one_answer(spec, stem, model, output_dir, config)
-        return self._explain_selection(answer, spec, model, config)
+        return _add_image_dimensions(self._explain_selection(answer, spec, model, config))
 
     def _explain_selection(
         self, answer: str, spec: dict[str, Any], model: str | None, config: "MediaToolConfig | None"

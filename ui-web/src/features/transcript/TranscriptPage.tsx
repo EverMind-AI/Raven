@@ -334,16 +334,26 @@ function mediaResult(res: string): MediaResult | null {
   if (!seen || typeof seen !== 'object') return null
   const bag = seen as {
     error?: unknown
+    images?: unknown
     next_step?: unknown
     ok?: unknown
     paths?: unknown
     results?: unknown
     success?: unknown
   }
+  const sizes = new Map<string, ImageSize>()
+  if (Array.isArray(bag.images)) {
+    for (const item of bag.images) {
+      if (!item || typeof item !== 'object') continue
+      const { path, width, height } = item as { path?: unknown; width?: unknown; height?: unknown }
+      const size = imageSize(width, height)
+      if (typeof path === 'string' && path && size) sizes.set(path, size)
+    }
+  }
   const images: MediaImage[] = []
   if (bag.success === true && Array.isArray(bag.paths)) {
     for (const path of bag.paths) {
-      if (typeof path === 'string' && path) images.push({ path })
+      if (typeof path === 'string' && path) images.push({ path, size: sizes.get(path) })
     }
   }
   if (bag.ok === true) {
@@ -383,6 +393,7 @@ function requestedRatio(value: unknown): number | undefined {
 function GeneratedShot({ path, size, ratio, batch }: MediaImage & { ratio?: number; batch: boolean }): ReactElement {
   const [state, setState] = useState((): 'unavailable' | 'loading' | 'ready' | 'error' =>
     readingImported() ? 'unavailable' : 'loading')
+  const [natural, setNatural] = useState<ImageSize>()
   const src = fileURL(path)
   const name = path.split('/').pop() || path
   const fallback = (
@@ -394,19 +405,24 @@ function GeneratedShot({ path, size, ratio, batch }: MediaImage & { ratio?: numb
   )
   if (state === 'unavailable') return fallback
   const pending = state === 'loading'
+  const frameSize = size ?? natural
   return (
     <span className={'pic shot transcript-generated-shot' + (pending ? ' skel' : '')}
-      style={shotStyle(size, batch ? 160 : 260, Infinity, ratio)}>
+      style={shotStyle(frameSize, batch ? 160 : 260, Infinity, ratio)}>
       {state === 'error' ? fallback : (
         <img
           alt={name}
-          width={size?.width}
-          height={size?.height}
+          width={frameSize?.width}
+          height={frameSize?.height}
           decoding="async"
           loading="lazy"
           onClick={() => lightbox.open(src, name)}
           onError={() => setState('error')}
-          onLoad={() => setState('ready')}
+          onLoad={(event) => {
+            const measured = imageSize(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)
+            if (measured) setNatural(measured)
+            setState('ready')
+          }}
           src={src}
           title={t('gui.img.open', { name })}
         />

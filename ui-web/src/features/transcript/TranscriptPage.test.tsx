@@ -393,6 +393,59 @@ describe('transcript island, history', () => {
     expect(document.querySelector('.gshots')!.className).toContain('set')
   })
 
+  it('uses each generated image size in a mixed batch', () => {
+    act(() => { mount.ask('生成两张比例不同的图') })
+    act(() => {
+      const step = mount.step()
+      step.tool('image_generate', {
+        aspect_ratio: '16:9',
+        prompts: [{ prompt: 'wide' }, { prompt: 'tall', aspect_ratio: '3:4' }],
+      }, null).done(
+        true,
+        JSON.stringify({
+          success: true,
+          paths: ['/w/gen/wide.png', '/w/gen/tall.png'],
+          images: [
+            { path: '/w/gen/wide.png', width: 200, height: 100 },
+            { path: '/w/gen/tall.png', width: 100, height: 200 },
+          ],
+          results: [
+            { index: 0, prompt: 'wide', paths: ['/w/gen/wide.png'] },
+            { index: 1, prompt: 'tall', paths: ['/w/gen/tall.png'] },
+          ],
+        }),
+        12,
+      )
+    })
+    openTurns()
+    openRows()
+
+    const frames = [...document.querySelectorAll<HTMLElement>('.transcript-generated-shot')]
+    expect(frames.map((frame) => frame.style.aspectRatio)).toEqual(['2 / 1', '0.5 / 1'])
+  })
+
+  it('adopts a legacy generated image size after it loads', () => {
+    act(() => { mount.ask('生成一张宽图') })
+    act(() => {
+      const step = mount.step()
+      step.tool('image_generate', { prompt: 'wide' }, null).done(
+        true,
+        JSON.stringify({ success: true, paths: ['/w/gen/wide.png'] }),
+        12,
+      )
+    })
+    openTurns()
+    openRows()
+
+    const frame = document.querySelector<HTMLElement>('.transcript-generated-shot')!
+    const image = frame.querySelector('img')!
+    Object.defineProperty(image, 'naturalWidth', { value: 300 })
+    Object.defineProperty(image, 'naturalHeight', { value: 100 })
+    act(() => { image.dispatchEvent(new Event('load')) })
+
+    expect(frame.style.aspectRatio).toBe('3 / 1')
+  })
+
   it('leaves a failed generate call reading as its own words', () => {
     /* `{"error": …}` is already the answer: what went wrong is the whole of what
        a reader needs then, and a gallery of nothing says less than the sentence
