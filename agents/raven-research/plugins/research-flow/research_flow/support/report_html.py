@@ -1151,6 +1151,22 @@ def _answer_lines(blocks: tuple[Block, ...]) -> tuple[Block, ...]:
     return tuple(out)
 
 
+def _is_figure(lead: str, *, expanded: bool) -> bool:
+    """Whether a bold numbered lead is a measurement rather than a subsection's name.
+
+    A lowercase lead is a figure when it opens with a unit ("1.5 ms of latency"); a capitalised one
+    only when it is nothing but the figure, so "1.3 W Series" or "2.1 CI/CD Pipeline" stay names,
+    and an all-capitals pair such as "A/B" or "I/O" is not read as a compound unit.
+    """
+    if expanded:
+        return _DECIMAL_UNIT_RE.match(lead) is not None
+    figure = _SUBHEAD_END_RE.sub("", lead)
+    if _DECIMAL_UNIT_RE.fullmatch(figure) is None:
+        return False
+    unit = figure.split(None, 1)[1]
+    return "/" not in unit or unit != unit.upper()
+
+
 def _subheaded(block: Block) -> list[Block]:
     """A paragraph that opens with a numbered subsection's name in bold, as that ``###`` heading and its text.
 
@@ -1164,7 +1180,7 @@ def _subheaded(block: Block) -> list[Block]:
     rest = hit.group("rest").strip()
     explicit = hit.group("colon") or lead.endswith((":", "\uff1a"))
     # A decimal with a unit is a figure, whatever the case of the unit: "1.5 ms", "1.5 V".
-    if not explicit and _DECIMAL_UNIT_RE.match(lead):
+    if not explicit and _is_figure(lead, expanded=hit.group("expanded") is not None):
         return [block]
     # Lowercase and adjacent CJK names need a colon before prose on the same line.
     if hit.group("expanded") is not None and not explicit and hit.group("rest").split("\n", 1)[0].strip():

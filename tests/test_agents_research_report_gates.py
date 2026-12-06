@@ -103,10 +103,27 @@ def test_bold_decimal_figure_with_uppercase_unit_stays_in_paragraph(unit):
     assert _subheaded(block) == [block]
 
 
-@pytest.mark.parametrize("lead", ["1.5 ms", "1.5 km/h", "1.5 V", "1.5 GB"])
+@pytest.mark.parametrize("lead", ["1.5 ms", "1.5 km/h", "1.5 V", "1.5 GB", "1.5 MB/s"])
 def test_bold_decimal_figure_alone_stays_in_paragraph(lead):
     block = Block("paragraph", f"**{lead}**")
     assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize(
+    "text, name, rest",
+    [
+        ("**2.1 CI/CD Pipeline**\nText.", "2.1 CI/CD Pipeline", "Text."),
+        ("**3.1 I/O Performance** text", "3.1 I/O Performance", "text"),
+        ("**1.2 TCP/IP Stack**", "1.2 TCP/IP Stack", ""),
+        ("**2.1 A/B Testing** Results vary.", "2.1 A/B Testing", "Results vary."),
+        ("**1.3 W Series**", "1.3 W Series", ""),
+        ("**2.2 A/B**", "2.2 A/B", ""),
+    ],
+)
+def test_bold_capitalised_subheading_that_opens_like_a_unit(text, name, rest):
+    assert _subheaded(Block("paragraph", text)) == [Block("heading", name, level=3)] + (
+        [Block("paragraph", rest)] if rest else []
+    )
 
 
 @pytest.mark.parametrize("name", ["1.1 overview", "1.1 Overview"])
