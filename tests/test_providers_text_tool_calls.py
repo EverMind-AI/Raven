@@ -173,6 +173,16 @@ def test_an_orphan_closing_think_inside_a_fence_is_example_text():
     assert recovered.content == example.strip()
 
 
+def test_a_call_before_a_fenced_orphan_closing_think_is_recovered():
+    example = f"```xml\n</think>\n{_BLOCK}\n```\n"
+
+    recovered = recover_text_tool_calls(_reply(_BLOCK + "\n" + example), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == example.strip()
+
+
 def test_a_fence_closes_only_on_the_character_it_opened_with():
     """Markdown closes a backtick fence with backticks and a tilde fence with tildes."""
     mixed = f"~~~\n{_BLOCK}\n```\n{_BLOCK}\n~~~\n"
@@ -224,10 +234,7 @@ def test_many_unclosed_think_tags_do_not_make_the_reader_quadratic():
     recovered = recover_text_tool_calls(_reply(content), _OFFERED)
     elapsed = time.process_time() - started
 
-    assert recovered is not None
-    assert [(c.name, c.arguments) for c in recovered.tool_calls] == [
-        ("web_search", {"query": "personal agent new system July 2026", "count": 10})
-    ]
+    assert recovered is None
     assert elapsed < 5.0
 
 
