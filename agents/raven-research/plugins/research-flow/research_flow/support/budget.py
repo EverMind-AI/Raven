@@ -12,13 +12,16 @@ from __future__ import annotations
 # counters are summed and a reported ``total_tokens`` is ignored, so a provider
 # whose total leaves the cache out cannot undercount the window here.
 # A cache counter that cannot be read (wrong type, numeric junk, non-finite)
-# counts as 0 on its own instead of blinding the whole reading.
+# (or negative, or boolean) counts as 0 on its own instead of blinding the
+# whole reading.
 _CACHE_COUNTERS = ("cache_read_input_tokens", "cache_creation_input_tokens")
 
 
 def _optional_int(value: object) -> int:
+    if isinstance(value, bool):
+        return 0
     try:
-        return int(value or 0)
+        return max(int(value or 0), 0)
     except (TypeError, ValueError, OverflowError):
         return 0
 

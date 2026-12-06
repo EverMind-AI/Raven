@@ -163,6 +163,17 @@ def test_non_finite_cache_counter_counts_as_unreadable():
     assert usage_tokens({"usage": usage}) == 28
 
 
+def test_negative_or_boolean_cache_counter_counts_as_unreadable():
+    usage = {
+        "prompt_tokens": 10_000,
+        "completion_tokens": 1_000,
+        "cache_read_input_tokens": -50_000,
+        "cache_creation_input_tokens": True,
+        "prompt_tokens_include_cache": False,
+    }
+    assert usage_tokens({"usage": usage}) == 11_000
+
+
 def test_the_note_text_is_what_actually_changes():
     """The defect is a sentence, not an estimate, so assert on the sentence.
 
