@@ -1350,16 +1350,32 @@ def test_a_vendors_own_id_reads_the_catalogue_row_filed_under_it(monkeypatch):
 
 def test_a_vendors_own_id_matches_the_row_whatever_case_it_is_spelled_in(monkeypatch):
     """The catalogue publishes every id in lower case; a routed id need not be.
-    Raven's own MiniMax shortlist stores ``minimax/MiniMax-M3``, which the
-    catalogue keys ``minimax/minimax-m3``, so an exact match on the string as
+    Raven's own MiniMax shortlist stores ``minimax/MiniMax-M2.5``, which the
+    catalogue keys ``minimax/minimax-m2.5``, so an exact match on the string as
     typed left a built-in vendor route on the fallback window while the row
     sat in the table.
     """
     _patch_litellm_blind(monkeypatch)
+    _seed_catalog(monkeypatch, {"minimax/minimax-m2.5": {"context_length": 1_048_576}})
+
+    assert rates.resolve_context_window("minimax/MiniMax-M2.5", allow_fetch=False) == 1_048_576
+    assert rates.resolve_context_window("openrouter/MiniMax/MiniMax-M2.5", allow_fetch=False) == 1_048_576
+
+
+def test_a_regional_route_reads_the_catalogue_row_filed_under_the_vendor_spelling(monkeypatch):
+    """The CN picker id names the route ``minimax-cn-api`` while the catalogue
+    files the model under ``minimax/...``. Reading only the string as typed
+    missed the row, so the route fell through to the default window.
+
+    The documented-window table answers first for M3, so the lookup is asked
+    directly: this is the candidate the regional route adds, not the value.
+    """
+    _patch_litellm_blind(monkeypatch)
     _seed_catalog(monkeypatch, {"minimax/minimax-m3": {"context_length": 1_048_576}})
 
-    assert rates.resolve_context_window("minimax/MiniMax-M3", allow_fetch=False) == 1_048_576
-    assert rates.resolve_context_window("openrouter/MiniMax/MiniMax-M3", allow_fetch=False) == 1_048_576
+    entry = rates._lookup_openrouter_entry("minimax-cn-api/MiniMax-M3", by_vendor=True, allow_fetch=False)
+
+    assert entry == {"context_length": 1_048_576}
 
 
 def test_a_direct_route_reads_the_window_its_vendor_documents(monkeypatch):
@@ -1374,6 +1390,19 @@ def test_a_direct_route_reads_the_window_its_vendor_documents(monkeypatch):
     assert rates.resolve_context_window("minimax/MiniMax-M3.1-Flash", allow_fetch=False) == 1_000_000
     assert rates.resolve_context_window("minimax-cn-api/MiniMax-M3.1-Flash", allow_fetch=False) == 1_000_000
     assert rates.resolve_context_window("openrouter/minimax/minimax-m3.1-flash", allow_fetch=False) == 1_048_576
+
+
+def test_a_direct_m3_route_reads_the_window_its_vendor_documents(monkeypatch):
+    """The same correction for MiniMax-M3, the CN shortlist's first model: both
+    regional guides state 1,000,000 where OpenRouter files 1,048,576. A trim
+    sized at the gateway figure would admit requests over the vendor's limit.
+    """
+    _patch_litellm_blind(monkeypatch)
+    _seed_catalog(monkeypatch, {"minimax/minimax-m3": {"context_length": 1_048_576}})
+
+    assert rates.resolve_context_window("minimax/MiniMax-M3", allow_fetch=False) == 1_000_000
+    assert rates.resolve_context_window("minimax-cn-api/MiniMax-M3", allow_fetch=False) == 1_000_000
+    assert rates.resolve_context_window("openrouter/minimax/minimax-m3", allow_fetch=False) == 1_048_576
 
 
 def test_a_deployment_named_after_somebody_elses_model_still_reads_nothing(monkeypatch):

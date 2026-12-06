@@ -146,6 +146,37 @@ def test_minimax_flash_curated_entry_resolves_its_window(
     assert rates.resolve_context_window(picker_id, allow_fetch=False) == 1_000_000
 
 
+@pytest.mark.parametrize(
+    ("provider", "picker_id"),
+    [("minimax", "minimax/MiniMax-M3.1-Flash"), ("minimax_cn_api", "minimax-cn-api/MiniMax-M3.1-Flash")],
+)
+def test_minimax_flash_declares_five_reasoning_effort_levels(provider: str, picker_id: str) -> None:
+    """MiniMax documents low/medium/high/xhigh/max for Flash, and defaults to
+    max. A picker that offers the model without them hides every effort choice.
+
+    The picker id is the stored one, so the global and CN routes are asked the
+    way the turn and the model picker ask: MiniMax's own spelling, not a
+    pre-mapped metadata id.
+    """
+    from raven.providers import effort_levels
+
+    expected = ("low", "medium", "high", "xhigh", "max")
+
+    assert effort_levels.levels_for(picker_id) == expected
+    assert effort_levels.levels_for(picker_id, provider=provider) == expected
+
+
+def test_minimax_flash_does_not_declare_minimal_through_per_level_flags() -> None:
+    """The declared ladder wins today, but a reader of the per-level flags must
+    not infer minimal from the absence of a flag either."""
+    from raven.providers import effort_levels
+    from raven.providers.litellm_setup import RAVEN_MODEL_ROWS
+
+    row = RAVEN_MODEL_ROWS["minimax/MiniMax-M3.1-Flash"]
+    assert row["supports_minimal_reasoning_effort"] is False
+    assert "minimal" not in effort_levels._derive(row)
+
+
 @pytest.mark.parametrize("provider", ["minimax", "minimax_cn_api"])
 def test_minimax_shortlist_ranks_are_unique(provider: str) -> None:
     ranks = [row.rank for row in curated_for(provider)]

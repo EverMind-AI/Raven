@@ -62,11 +62,12 @@ _FALLBACK_RATES: dict[str, tuple[float, float]] = {
 
 #: Context windows the vendor documents for a model it serves itself. A gateway
 #: catalogue states its own context length for the same model: OpenRouter files
-#: MiniMax-M3.1-Flash at 1,048,576 (1 MiB) where MiniMax's global and CN guides
-#: both state 1,000,000 (decimal 1M). A route that sends the request to the
-#: vendor is sized by the vendor's figure, not by another operator's. Keyed by
-#: the metadata id, case-folded like the catalogue lookup.
+#: MiniMax-M3 and MiniMax-M3.1-Flash at 1,048,576 (1 MiB) where MiniMax's global
+#: and CN guides both state 1,000,000 (decimal 1M). A route that sends the
+#: request to the vendor is sized by the vendor's figure, not by another
+#: operator's. Keyed by the metadata id, case-folded like the catalogue lookup.
 _DOCUMENTED_WINDOWS: dict[str, int] = {
+    "minimax/minimax-m3": 1_000_000,
     "minimax/minimax-m3.1-flash": 1_000_000,
 }
 
