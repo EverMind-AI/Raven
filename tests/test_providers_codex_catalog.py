@@ -393,5 +393,5 @@ def test_an_expired_answer_still_bounds_a_stale_pick(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(codex_catalog.time, "monotonic", lambda: real() + 301)
     levels = codex_catalog.account_efforts("gpt-5.6-sol")
     assert levels == ("low", "medium", "high", "xhigh", "max")
-    assert session_effort.downgrade("minimal", levels) is None
+    assert session_effort.downgrade("minimal", levels) == "low"
     assert session_effort.downgrade("high", levels) == "high"

@@ -10,12 +10,59 @@ ended. These pin the real streaming path -- one ``ChatDelta`` per
 from __future__ import annotations
 
 import json
+from functools import partial
 from typing import Any
 
+import httpx
 import pytest
 
 from raven.providers import openai_responses_provider as mod
 from raven.providers.base import GenerationSettings
+
+
+@pytest.mark.parametrize(("region", "host"), [("minimax", "api.minimax.io"), ("minimax_cn_api", "api.minimax.cn")])
+@pytest.mark.parametrize("effort", [None, "minimal", "low", "medium", "high", "xhigh", "max"])
+@pytest.mark.asyncio
+async def test_minimax_m4_region_and_effort_on_the_wire(monkeypatch, region, host, effort):
+    from raven.config.schema import Config
+    from raven.providers.factory import make_provider
+
+    model = f"{region.replace('_', '-')}/MiniMax-M4"
+    config = Config.model_validate(
+        {"providers": {region: {"apiKey": "test"}}, "agents": {"defaults": {"model": model}}}
+    )
+    provider = make_provider(config)
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, text='data: {"type":"response.completed","response":{"status":"completed"}}\n\n')
+
+    monkeypatch.setattr(mod.httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)))
+    image = "https://example.test/image.png"
+    messages = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": image}}]},
+        {"role": "assistant", "tool_calls": [{"id": "call_1", "function": {"name": "lookup", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "found"},
+    ]
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+    deltas = [d async for d in provider.chat_stream(messages, tools=tools, reasoning_effort=effort)]
+
+    assert deltas[-1].finish_reason == "stop"
+    (request,) = requests
+    assert str(request.url) == f"https://{host}/v1/responses"
+    body = json.loads(request.content)
+    assert body["model"] == "MiniMax-M4"
+    if effort is None:
+        assert "reasoning" not in body
+    else:
+        assert body["reasoning"] == {"effort": effort}
+    assert body["input"][0]["content"][0] == {"type": "input_image", "image_url": image, "detail": "auto"}
+    call, result = body["input"][1:]
+    assert call["type"] == "function_call" and call["name"] == "lookup"
+    assert result == {"type": "function_call_output", "call_id": call["call_id"], "output": "found"}
+    assert body["tools"][0]["name"] == "lookup"
+    assert body["tool_choice"] == "auto"
 
 
 class _SSEResponse:

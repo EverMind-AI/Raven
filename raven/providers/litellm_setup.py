@@ -106,6 +106,25 @@ _DEEPSEEK_FLASH_ROW = {
 RAVEN_MODEL_ROWS: dict[str, dict] = {
     "deepseek/deepseek-flash": _DEEPSEEK_FLASH_ROW,
     "deepseek-flash": _DEEPSEEK_FLASH_ROW,
+    # MiniMax publishes these as USD per million tokens on its global route;
+    # the CN endpoint bills in CNY, so the USD figure is an upper bound there.
+    "minimax/MiniMax-M4": {
+        "litellm_provider": "minimax",
+        "mode": "chat",
+        "max_input_tokens": 1_000_000,
+        "max_output_tokens": 262_144,
+        "max_tokens": 262_144,
+        "input_cost_per_token": 0.80 / 1_000_000,
+        "output_cost_per_token": 3.10 / 1_000_000,
+        "cache_read_input_token_cost": 0.05 / 1_000_000,
+        "input_cost_per_token_cache_hit": 0.05 / 1_000_000,
+        "supports_function_calling": True,
+        "supports_vision": True,
+        "supports_reasoning": True,
+        "supports_minimal_reasoning_effort": False,
+        "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"],
+        "source": "https://platform.minimax.io/docs/pricing/overview",
+    },
 }
 
 

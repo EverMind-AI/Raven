@@ -479,7 +479,8 @@ def test_a_declared_word_outside_the_ladder_falls_back_to_the_table(table):
 def test_a_fallback_downgrades_to_the_highest_level_the_hop_declares():
     assert effort_levels.downgrade("max", ("low", "high")) == "high"
     assert effort_levels.downgrade("high", ("minimal", "low")) == "low"
-    assert effort_levels.downgrade("minimal", ("medium", "high")) is None
+    assert effort_levels.downgrade("minimal", ("medium", "high")) == "medium"
+    assert effort_levels.downgrade("minimal", ("low", "medium", "high", "xhigh", "max")) == "low"
     assert effort_levels.downgrade("high", None) == "high"
 
 
