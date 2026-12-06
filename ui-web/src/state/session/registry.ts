@@ -443,16 +443,14 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
       .map((m) => (m && m.dag_run_id) || '')
       .filter((id): id is string => !!id)
     if (r.messages && r.messages.length) {
+      // The desk uses these changes to determine its inset before the transcript paints.
+      wsOnHistory(r.messages)
       renderHistory(r.messages)
       /* A search hit asked for a stored message: the history read that just
          ran recorded which row drew it. Consumed here, so a later reconnect
          replay does not scroll the reader away from where they are. */
       const target = jump.take(s.id)
       if (target !== null) revealHistoryMessage(jump.indexOf(r.messages, target))
-      /* Rebuild what the panel can from the replay. Stored messages keep the
-         tool name and its result but not the call arguments, so this recovers
-         the changed paths and counts the rest -- see wsOnHistory. */
-      wsOnHistory(r.messages)
     } else if (isImportedKey(s.id)) {
       /* Not the empty state: a package with no session record still has a
          trajectory, and the empty state is what takes the toggle to it away. */

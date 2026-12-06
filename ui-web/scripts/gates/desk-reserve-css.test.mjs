@@ -36,6 +36,11 @@ import { describe, expect, it } from 'vitest'
 import { css, rule } from './css.mjs'
 
 describe('the chat makes room for the anchored desk', () => {
+  it('applies a restored inset before the conversation paints', () => {
+    const body = rule(':root[data-desk-settling] .chat:not([data-fresh]) .scroll > *, :root[data-desk-settling] .chat:not([data-fresh]) .dock')
+    expect(body).toMatch(/transition:\s*none/)
+  })
+
   it('insets the scroller\'s two centred columns by the reserve', () => {
     /* Both cap and slide, or the column either overlaps the panel or slides
        off the scroller's left edge. */

@@ -30,7 +30,7 @@ function wire(needsWebsearch = false, withSource = true): void {
 }
 
 const host = (): HTMLElement => document.getElementById('bannerHost')!
-const banner = (): HTMLElement | null => host().querySelector('.banner')
+const banner = (): HTMLElement | null => document.querySelector('.chat .banner')
 
 afterEach(() => {
   /* A source, before the reset. `setFault` also draws, and a draw with no fault
@@ -57,7 +57,8 @@ describe('the banner strip', () => {
     setFault('disk full')
     draw()
     const b = banner()!
-    expect(b.className).toBe('banner bad')
+    expect(b.matches('.chat > .chrome-memory-banner[role="status"]')).toBe(true)
+    expect(host().children.length).toBe(0)
     expect(b.querySelector('b')!.textContent).toBe('gui.mem.down')
     expect(b.querySelector('span')!.textContent).toBe('disk full')
     /* The condition lasts until it is fixed; a dismissable one gets dismissed
@@ -111,8 +112,8 @@ describe('the banner strip', () => {
     wire(true)
     setFault('disk full')
     draw()
-    expect(host().querySelectorAll('.banner').length).toBe(1)
-    expect(banner()!.className).toBe('banner bad')
+    expect(document.querySelectorAll('.chat .banner').length).toBe(1)
+    expect(banner()?.classList.contains('chrome-memory-banner')).toBe(true)
   })
 
   it('draws one notice per draw, never two stacked', () => {
@@ -140,7 +141,7 @@ describe('the banner strip', () => {
   it('still draws a memory fault with no source installed', () => {
     wire(true, false)
     setFault('disk full')
-    expect(banner()!.className).toBe('banner bad')
+    expect(banner()?.classList.contains('chrome-memory-banner')).toBe(true)
     expect(banner()!.textContent).toContain('disk full')
   })
 

@@ -99,6 +99,38 @@ export interface Attachments {
   atts: string[]
 }
 
+export interface ImageSize {
+  width: number
+  height: number
+}
+
+export function imageSize(width: unknown, height: unknown): ImageSize | undefined {
+  if (typeof width !== 'number' || !Number.isSafeInteger(width) || width <= 0
+    || typeof height !== 'number' || !Number.isSafeInteger(height) || height <= 0) return undefined
+  return { width, height }
+}
+
+export function runtimeImageSizes(text: string): ReadonlyMap<string, ImageSize> | undefined {
+  if (!text.includes('[Image: ')) return undefined
+  let sizes: Map<string, ImageSize> | undefined
+  const pathMarker = ' (path: '
+  for (const line of text.split('\n')) {
+    const note = line.trim()
+    if (!note.startsWith('[Image: ') || !note.endsWith(']')) continue
+    const start = note.indexOf(pathMarker)
+    const end = note.lastIndexOf(') | ')
+    if (start < 0 || end <= start) continue
+    const match = /^(\d+)x(\d+)px(?:, downscaled from (\d+)x(\d+))?(?= |\])/.exec(note.slice(end + 4))
+    if (!match) continue
+    // The file preview reads the original, not the copy prepared for the model.
+    const size = imageSize(Number(match[3] ?? match[1]), Number(match[4] ?? match[2]))
+    if (!size) continue
+    sizes ??= new Map()
+    sizes.set(note.slice(start + pathMarker.length, end), size)
+  }
+  return sizes
+}
+
 /* Every spelling of the note's heading the catalogue carries, which is what
    the reader has to be handed: a message sent under one language is read back
    under whichever is in force. It lives here, beside the grammar that consumes

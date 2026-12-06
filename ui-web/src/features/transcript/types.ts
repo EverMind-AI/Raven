@@ -10,6 +10,7 @@
  * past the fold.
  */
 
+import type { ImageSize } from '../../lib/attachments'
 import type { SnapshotRow } from '../dag/nodes'
 import type { DagNode } from '../dag/types'
 
@@ -197,6 +198,7 @@ export interface AskData {
   midTurn?: boolean
   body: string
   atts: string[]
+  imageSizes?: ReadonlyMap<string, ImageSize>
   when: string
   /* When it was said, in epoch ms: what the date line between two questions
      far apart is measured from. 0 when the entry carried no usable stamp. */

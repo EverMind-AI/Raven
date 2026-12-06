@@ -236,6 +236,7 @@ export function ChatTop(): JSX.Element {
         <Header />
       </div>
       <div className="scroll" id="scroll" data-parked={parked ? '' : undefined}><Scroll /></div>
+      {parked ? null : <Banner floating />}
       {/* The trajectory island's box, handed over empty (features/trajectory/manifest.ts). */}
       <div id="trajHost" hidden={!parked} />
       {/* The other end of the quick-jump pair: the last question above what the

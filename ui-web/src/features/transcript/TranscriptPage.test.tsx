@@ -183,6 +183,24 @@ describe('transcript island, history', () => {
     expect($('.turn.me .achip')).toBeNull()
   })
 
+  it('reserves the stored image dimensions through an attachment fetch failure', () => {
+    act(() => {
+      mount.history([{
+        role: 'user',
+        text: `look\n\n${ATT_NOTE}\n- uploads/shot.png\n[Image: shot.png (path: /w/uploads/shot.png) | 320x160px]`,
+      }])
+    })
+    const frame = $<HTMLElement>('.transcript-ask-shot')!
+    const photo = $<HTMLImageElement>('.transcript-ask-shot img')!
+    expect(photo.getAttribute('width')).toBe('320')
+    expect(photo.getAttribute('height')).toBe('160')
+    expect(frame.style.aspectRatio).toBe('2 / 1')
+    act(() => { photo.dispatchEvent(new Event('error')) })
+    expect($('.transcript-ask-shot')).toBe(frame)
+    expect(frame.style.aspectRatio).toBe('2 / 1')
+    expect(frame.querySelector('button')?.textContent).toBe('shot.png')
+  })
+
   it('puts the pictures above the bubble and the files inside it', () => {
     /* The design's attachment bubble (Figma: Raven / UserMessage): a file is a
        tag heading the sentence it came with, and a picture stands above it. */
@@ -446,7 +464,7 @@ describe('transcript island, history', () => {
       const step = mount.step()
       step.tool('ppt_generate_image', { spec: 'a chart' }, null).done(
         true,
-        JSON.stringify({ ok: true, project: 'deck', model: 'm', path: '/w/deck/fig1.png', figure_id: 'f1' }),
+        JSON.stringify({ ok: true, project: 'deck', model: 'm', path: '/w/deck/fig1.png', width: 800, height: 400, figure_id: 'f1' }),
         12,
       )
     })
@@ -456,6 +474,8 @@ describe('transcript island, history', () => {
     const shot = document.querySelector<HTMLImageElement>('.gshots .pic.shot img')
     expect(shot).not.toBeNull()
     expect(shot!.getAttribute('src')).toContain(encodeURIComponent('/w/deck/fig1.png'))
+    expect(shot!.getAttribute('width')).toBe('800')
+    expect(shot!.getAttribute('height')).toBe('400')
   })
 
   it('renders the ppt engine batch shape', () => {
