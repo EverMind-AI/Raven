@@ -551,6 +551,8 @@ def load_config(config_path: Path | None = None) -> Config:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError(f"Config at {path} must be a JSON object")
             # Read the watermark before the migrations run, and let it gate
             # them: once stamped, this costs one small sidecar read per load
             # (the TUI RPC server reloads every turn) and nothing else.

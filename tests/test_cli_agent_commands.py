@@ -1216,6 +1216,42 @@ def test_result_json_covers_a_schema_invalid_config(tmp_config, tmp_path, monkey
     assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
 
 
+@pytest.mark.parametrize("config_contents", ["[]", "null", "42"])
+def test_result_json_covers_a_non_object_config(tmp_config, tmp_path, config_contents):
+    tmp_config.write_text(config_contents, encoding="utf-8")
+    path = tmp_path / "result.json"
+
+    result = runner.invoke(app, ["agent", "-m", "hi", "--config", str(tmp_config), "--result-json", str(path)])
+
+    assert result.exit_code == 15, result.output
+    assert "must be a JSON object" in result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
+    assert tmp_config.read_text(encoding="utf-8") == config_contents
+
+
+@pytest.mark.parametrize("option", ["--config", "--home"])
+def test_result_json_covers_an_unexpandable_setup_path(tmp_config, tmp_path, monkeypatch, option):
+    tmp_config.write_text("{}", encoding="utf-8")
+    unexpandable = Path("~missing-user") / "raven"
+    expanduser = Path.expanduser
+
+    def expand(path: Path) -> Path:
+        if path == unexpandable:
+            raise RuntimeError("Could not determine home directory.")
+        return expanduser(path)
+
+    monkeypatch.setattr(Path, "expanduser", expand)
+    path = tmp_path / "result.json"
+
+    result = runner.invoke(app, ["agent", "-m", "hi", option, str(unexpandable), "--result-json", str(path)])
+
+    assert result.exit_code == 15, result.output
+    assert "Could not determine home directory" in result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
+
+
 def test_result_json_covers_a_runtime_setup_failure(tmp_config, tmp_path, monkeypatch):
     from raven.core import runtime as runtime_module
 
