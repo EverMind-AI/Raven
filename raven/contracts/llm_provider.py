@@ -264,9 +264,9 @@ class GenerationSettings:
     """
 
     temperature: float = 0.7
-    #: ``None`` means "no opinion" -- the ceiling is resolved from the model's
-    #: own metadata at request time. A number pins it, which is what an
-    #: explicit ``chat(max_tokens=...)`` at a call site wants.
+    #: Optional output limit. When unset, adapters omit optional limit fields
+    #: and supply a model-specific default for protocols that require one.
+    #: A call may override this setting explicitly.
     max_tokens: int | None = None
     reasoning_effort: str | None = None
     timeout: float = 600.0

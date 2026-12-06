@@ -239,6 +239,7 @@ class ParticipantHook(AgentHook):
             tools=_readonly(getattr(ctx, "tools", None)),
             window=getattr(ctx, "context_window_tokens", None) or None,
             max_iterations=getattr(ctx, "max_iterations", None) or None,
+            min_reply_headroom_tokens=getattr(ctx, "min_reply_headroom_tokens", None),
         )
 
     @staticmethod

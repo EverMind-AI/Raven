@@ -36,6 +36,7 @@ def sized_addendum(
     concurrency: str,
     *,
     window: int | None = None,
+    min_reply_headroom_tokens: int | None = None,
     pending_note: str | None = None,
 ) -> Answer | None:
     """The system addition this call carries, sized to fit, or the reply that ends the turn.
@@ -72,11 +73,16 @@ def sized_addendum(
         window = binding.context_window
     allowance = None
     if window:
-        reserved = window // 2
+        wire_id = ""
         if binding is not None:
             provider = binding.provider
             wire_id = getattr(provider, "wire_model_id", lambda model: model)(binding.model)
-            reserved = min(reserved, reply_headroom(wire_id, window=window))
+        if min_reply_headroom_tokens is not None:
+            reserved = reply_headroom(wire_id, window=window, minimum=min_reply_headroom_tokens)
+        elif binding is not None:
+            reserved = min(window // 2, reply_headroom(wire_id, window=window))
+        else:
+            reserved = window // 2
         allowance = max(0, window - reserved - 32)
 
     def fits(text: str) -> bool:

@@ -7,8 +7,7 @@ contract: given one step of the turn, what does this agent say about it. The
 two are kept apart so that a timing change never rewrites an agent's
 judgement and an agent's judgement never reaches into the loop's mechanism.
 
-Nine verbs, all optional, each answered against a ``StepView``: fourteen
-read-only fields where the hook context had fourteen writable ones. What a
+Nine verbs, all optional, each answered against a read-only ``StepView``. What a
 participant returns is the whole of its effect -- a text to go in, a narrower tool
 array to go out, a note, a verdict, a salvaged reply, the reply to send -- and
 it holds no handle to the transcript, the window's state, or the loop.
@@ -66,6 +65,8 @@ class StepView:
     fallback for a caller with no active model binding to consult."""
     max_iterations: int | None = None
     """The loop's iteration cap this turn, for a participant that paces itself against it."""
+    min_reply_headroom_tokens: int | None = None
+    """The configured floor for reply headroom, in tokens."""
 
     @property
     def tools_ran(self) -> bool:

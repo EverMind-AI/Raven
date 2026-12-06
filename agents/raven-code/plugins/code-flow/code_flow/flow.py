@@ -206,6 +206,7 @@ class CodeParticipant(AgentParticipant):
             self._instructions[1],
             concurrency_notice(peers) if peers else "",
             window=step.window,
+            min_reply_headroom_tokens=step.min_reply_headroom_tokens,
             pending_note=self._pending_note,
         )
 

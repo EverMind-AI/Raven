@@ -1942,6 +1942,7 @@ class TurnPathMixin:
                 max_iterations=iteration_cap,
                 context_window_tokens=self.context_window_tokens,
                 metadata=turn_meta,
+                min_reply_headroom_tokens=self.context_config.headroom.min_tokens,
             )
             if len(self.hooks) > 0
             else None

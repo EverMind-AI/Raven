@@ -588,6 +588,43 @@ def test_anthropic_required_limit_fits_a_small_custom_window(monkeypatch, pinned
     assert body["max_tokens"] == 4096
 
 
+async def test_anthropic_fallback_keeps_the_configured_window(monkeypatch) -> None:
+    from raven.providers import rates
+    from raven.providers.binding import ModelBinding, use_binding
+    from raven.providers.lazy import LazyProvider
+
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: None)
+    seen: list[tuple[str, int]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append((body["model"], body["max_tokens"]))
+        if body["model"] == "custom-primary":
+            return httpx.Response(404, json={"error": {"message": "model not found"}})
+        return httpx.Response(
+            200,
+            json={"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"},
+        )
+
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs))
+    inner = AnthropicMessagesProvider(
+        api_key="test", api_base="https://example.test/v1", default_model="custom-primary"
+    )
+    provider = LazyProvider(lambda: inner, inner.default_model, inner.generation)
+    with use_binding(ModelBinding(provider, inner.default_model, configured_window=32_768)):
+        response = await provider.chat_with_retry(
+            [{"role": "user", "content": "hi"}], model=inner.default_model, fallback_models=["custom-fallback"]
+        )
+        generation = provider.request_generation(model="custom-fallback")
+
+    assert response.content == "ok"
+    assert seen == [("custom-primary", 16_384), ("custom-fallback", 16_384)]
+    assert response.max_tokens == generation["max_tokens"] == 16_384
+
+
 async def test_a_400_that_named_no_ceiling_teaches_none(monkeypatch) -> None:
     """A summary-shaped call pins max_tokens=2048; the model answers that its
     thinking mode is the other one. That repair leaves the pin in place, and

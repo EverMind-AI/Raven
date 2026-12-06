@@ -13,13 +13,11 @@ property: an engine that archives for itself wants the whole append-only log
 so it can decide what to evict, one that does not wants the post-consolidation
 slice so the view matches what the consolidator left behind.
 
-``token_budget`` sizes the prompt against the model's own ceiling, which is the
-window's arithmetic by definition -- and the five things it reads (provider,
-model, window, tool definitions, identity builder) are the same five the engine
-itself was constructed with, so this is the logic returning to the role that
-owns it rather than new coupling. All five are read through callables because
-all five move under a live ``/model`` switch or a hot config apply, and a value
-captured at assembly would answer for the retired one.
+``token_budget`` accounts for local reply headroom, the tool definitions and
+the system prompt before allocating room for history. Reply headroom combines
+the configured floor with what context refusals have taught us about the
+bound model. The inputs are read through callables so the budget follows the
+current model binding and generation settings.
 
 Still with the shell on purpose: the assembly orchestration around ``assemble``
 (building the TurnContext, save for the brief this role fills in; the
@@ -75,7 +73,6 @@ class DefaultMemory:
         headroom: Callable[[], Any] | None = None,
     ) -> None:
         self._engine = engine
-        # ``context.headroom``: the step a refusal teaches the reply room by.
         self._headroom = headroom
         self._compaction = compaction
         self._provider = provider

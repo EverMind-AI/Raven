@@ -291,10 +291,6 @@ class CompactingHistoryBuilder:
         state = self.store.load(ctx.session_key, revision, message_count=len(session))
         binding = resolve(None, self._fallback)
         window = self.context_window_tokens
-        # This strategy's own rule rather than the budget's: the Memory role
-        # reserves the model's whole output ceiling, while the trigger here is
-        # defined against the reply room the headroom policy has learned (see
-        # ``raven.context_engine.headroom``).
         headroom_tokens = self._reply_headroom(binding, window)
 
         prefix = ctx.prefix

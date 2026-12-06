@@ -161,6 +161,8 @@ class AgentHookContext:
     #: (a wake it armed runs a later turn on this session), so the layer keeps
     #: the ``session/prompt`` open until a later turn ends without the key.
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: Configured minimum reply headroom in tokens, populated with the window.
+    min_reply_headroom_tokens: int | None = None
 
 
 @dataclass
@@ -294,7 +296,8 @@ class AgentHook(ABC):
 
         Context fields populated: ``session_key``, ``iteration``,
         ``messages``, ``tools``, ``turn_question``, ``turn_base``,
-        ``session_history``, ``max_iterations``, ``context_window_tokens``.
+        ``session_history``, ``max_iterations``, ``context_window_tokens``,
+        ``min_reply_headroom_tokens``.
         """
         return HookDecision()
 
@@ -393,11 +396,12 @@ class AgentHook(ABC):
 #: 3: ``session_history`` at every phase, the turn's ``max_iterations`` and
 #: ``context_window_tokens`` on the iteration context, ``HookDecision.notes``
 #: chained by the composite, and the observers stamp moved to persist time,
-#: after the send fire; 4: ``after_send`` fires on a silent turn too). The
+#: after the send fire; 4: ``after_send`` fires on a silent turn too;
+#: 5: the iteration context carries the configured minimum reply headroom). The
 #: fingerprint test (tests/test_agent_hook_contract.py) pins the field and
 #: phase rosters to this number, so growth is a bump a reviewer -- and a
 #: product hook author -- sees, rather than a drift nobody counted.
-FACTORY_LOOP_SURFACE_VERSION = 4
+FACTORY_LOOP_SURFACE_VERSION = 5
 
 __tier__ = "factory_loop"
 __all__ = ["AgentHook", "AgentHookContext", "FACTORY_LOOP_SURFACE_VERSION", "HookDecision"]

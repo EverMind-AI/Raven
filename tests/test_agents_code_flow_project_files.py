@@ -9,8 +9,12 @@ from types import SimpleNamespace
 import pytest
 
 from raven.agent import workdir
+from raven.agent.loop import AgentLoop
+from raven.agent.loop.bundles import EngineWiring, HostWiring
+from raven.config.raven import ContextConfig, ContextHeadroomConfig
 from raven.contracts.loop_hooks import AgentHookContext
 from raven.plugins.context import PluginContext, ServiceLocator
+from raven.providers.base import LLMProvider, LLMResponse
 from raven.providers.binding import ModelBinding, use_binding
 from raven.providers.prompt_cache import STABLE_PREFIX_KEY
 from raven.utils.tokens import estimate_prompt_tokens
@@ -217,9 +221,9 @@ async def test_iteration_hook_preserves_the_host_prefix_and_never_duplicates_its
 
 
 @pytest.mark.asyncio
-async def test_hook_truncates_only_its_addition_and_reserves_tools_and_the_actual_reply_ceiling(tmp_path):
+async def test_hook_truncates_only_its_addition_and_reserves_tools_and_reply_headroom(tmp_path):
     root = _checkout(tmp_path, **{"AGENTS.md": "repository rule " * 6000})
-    provider = SimpleNamespace(generation=SimpleNamespace(max_tokens=512))
+    provider = SimpleNamespace()
     ctx = AgentHookContext(
         session_key="s1",
         messages=[{"role": "system", "content": "HOST_PREFIX"}, {"role": "user", "content": "history " * 400}],
@@ -234,7 +238,7 @@ async def test_hook_truncates_only_its_addition_and_reserves_tools_and_the_actua
     assert "Repository instructions truncated" in ctx.messages[0]["content"]
     assert ctx.messages[0]["content"].startswith("HOST_PREFIX")
     assert ctx.messages[1:] == original_history
-    assert estimate_prompt_tokens(ctx.messages, ctx.tools) + 512 <= 2048
+    assert estimate_prompt_tokens(ctx.messages, ctx.tools) + 1024 <= 2048
 
 
 @pytest.mark.asyncio
@@ -250,6 +254,44 @@ async def test_hook_reports_when_even_the_instruction_notice_cannot_fit(tmp_path
         decision = await _hook().before_iteration(ctx)
     assert "could not fit repository instructions" in decision.short_circuit_result
     assert ctx.messages == original
+
+
+@pytest.mark.asyncio
+async def test_iteration_addendum_preserves_the_configured_reply_headroom(tmp_path):
+    class RecordingProvider(LLMProvider):
+        def get_default_model(self) -> str:
+            return "test-code-flow-headroom"
+
+        async def chat(self, messages, tools=None, **kwargs):
+            self.prompt_tokens = estimate_prompt_tokens(messages, tools)
+            self.system_text = str(messages[0]["content"])
+            return LLMResponse(content="ok", finish_reason="stop")
+
+    root = _checkout(tmp_path, **{name: "rule " * 4_800 for name in PROJECT_FILES})
+    provider = RecordingProvider(api_key="test")
+    window, minimum = 32_000, 18_000
+    loop = AgentLoop(
+        provider=provider,
+        workspace=tmp_path,
+        host=HostWiring(hooks=[_hook()]),
+        engine=EngineWiring(
+            context_window_tokens=window,
+            context_config=ContextConfig(headroom=ContextHeadroomConfig(min_tokens=minimum)),
+        ),
+    )
+    with (
+        workdir.bind(root),
+        use_binding(ModelBinding(provider, provider.get_default_model(), configured_window=window)),
+    ):
+        reply, *_ = await loop._run_agent_loop(
+            [{"role": "system", "content": "HOST_PREFIX"}, {"role": "user", "content": "word " * 3_000}],
+            session_key="s1",
+        )
+
+    assert reply == "ok"
+    assert provider.prompt_tokens + minimum <= window
+    assert "Repository instructions truncated" in provider.system_text
+    assert provider.system_text.startswith("HOST_PREFIX")
 
 
 @pytest.mark.asyncio

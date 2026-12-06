@@ -946,7 +946,7 @@ class AnthropicMessagesProvider(LLMProvider):
 
     def _model_max_tokens(self, wire_id: str, *, allow_fetch: bool = True) -> int:
         binding = active_binding()
-        window = binding.configured_window if binding and self.wire_model_id(binding.model) == wire_id else None
+        window = binding.configured_window if binding is not None else None
         return resolve_max_output_tokens(wire_id, fallback_window=window, allow_fetch=allow_fetch)
 
     def request_generation(self, **asked: Any) -> dict[str, Any]:
