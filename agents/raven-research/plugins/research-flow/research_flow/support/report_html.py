@@ -1162,9 +1162,12 @@ def _subheaded(block: Block) -> list[Block]:
         return [block]
     lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
-    # Lowercase and adjacent CJK names need a colon before same-line prose.
     explicit = hit.group("colon") or lead.endswith((":", "\uff1a"))
-    if hit.group("expanded") is not None and not explicit and (rest or _DECIMAL_UNIT_RE.match(lead)):
+    # A decimal with a unit is a figure, whatever the case of the unit: "1.5 ms", "1.5 V".
+    if not explicit and _DECIMAL_UNIT_RE.match(lead):
+        return [block]
+    # Lowercase and adjacent CJK names need a colon before prose on the same line.
+    if hit.group("expanded") is not None and not explicit and hit.group("rest").split("\n", 1)[0].strip():
         return [block]
     name = _SUBHEAD_END_RE.sub("", lead)
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])

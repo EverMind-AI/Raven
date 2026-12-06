@@ -97,6 +97,27 @@ def test_bold_decimal_figure_with_unit_stays_in_paragraph(unit):
     assert _subheaded(block) == [block]
 
 
+@pytest.mark.parametrize("unit", ["V", "A", "W", "MHz", "GB", "\u00b0C"])
+def test_bold_decimal_figure_with_uppercase_unit_stays_in_paragraph(unit):
+    block = Block("paragraph", f"**1.5 {unit}** was measured.")
+    assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize("lead", ["1.5 ms", "1.5 km/h", "1.5 V", "1.5 GB"])
+def test_bold_decimal_figure_alone_stays_in_paragraph(lead):
+    block = Block("paragraph", f"**{lead}**")
+    assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize("name", ["1.1 overview", "1.1 Overview"])
+def test_bold_numbered_subheading_with_prose_on_the_next_line(name):
+    block = Block("paragraph", f"**{name}**\nDetails on the next line.")
+    assert _subheaded(block) == [
+        Block("heading", name, level=3),
+        Block("paragraph", "Details on the next line."),
+    ]
+
+
 @pytest.mark.parametrize("unit", ["bar", "psi"])
 def test_bold_decimal_pressure_stays_in_paragraph(unit):
     block = Block("paragraph", f"**1.5 {unit}** of pressure.")
