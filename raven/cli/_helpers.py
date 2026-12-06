@@ -52,7 +52,8 @@ def report_memory_write_outcome(outcome: DrainOutcome, out: Console | None = Non
 
 def load_runtime_config(config: str | None = None, home: str | None = None) -> Config:
     """The CLI face of :func:`raven.core.config_stack.load_runtime_config`: a
-    missing file is a red line and exit 1, a pinned file is announced."""
+    missing file is a red line and exit 1 (callers may remap it); a pinned file
+    is announced."""
     try:
         loaded = config_stack.load_runtime_config(config, home=home)
     except FileNotFoundError as exc:

@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import typer
 from rich.console import Console
@@ -176,6 +177,45 @@ def _print_agent_response(response: str, render_markdown: bool) -> None:
     console.print()
 
 
+def _parse_fake_now_or_report(
+    fake_now: str | None,
+    setup_failure: Callable[[str, AgentExitCode], None],
+):
+    try:
+        return parse_fake_now(fake_now)
+    except typer.BadParameter:
+        setup_failure("usage", AgentExitCode.USAGE)
+        raise
+
+
+def _resolve_session_or_report(
+    manager: Any,
+    value: str,
+    setup_failure: Callable[[str, AgentExitCode], None],
+) -> str:
+    from raven.cli.session_commands import resolve_session
+
+    try:
+        return resolve_session(manager, value)
+    except typer.Exit:
+        setup_failure("usage", AgentExitCode.USAGE)
+        raise typer.Exit(AgentExitCode.USAGE) from None
+
+
+def _resolve_session_key_or_report(
+    manager: Any,
+    value: str,
+    setup_failure: Callable[[str, AgentExitCode], None],
+) -> str:
+    from raven.cli.session_commands import resolve_session_cross_channel
+
+    try:
+        return resolve_session_cross_channel(manager, value)
+    except typer.BadParameter:
+        setup_failure("usage", AgentExitCode.USAGE)
+        raise
+
+
 def _print_llm_error(content: str) -> str | None:
     """Render a provider error as a diagnosis + fix hint instead of a fake
     agent reply. Returns its category when handled.
@@ -302,6 +342,11 @@ def register(app: typer.Typer) -> None:
             setup_failure("usage", AgentExitCode.USAGE)
             raise typer.BadParameter(detail)
 
+        def configuration_failure(exc: Exception) -> NoReturn:
+            Console(stderr=True).print(str(exc), style="red", markup=False)
+            setup_failure("configuration", AgentExitCode.CONFIGURATION)
+            raise typer.Exit(AgentExitCode.CONFIGURATION) from None
+
         if sum((session_id is not None, continue_, resume is not None)) > 1:
             bad_parameter("--session, --continue and --resume are mutually exclusive")
 
@@ -333,6 +378,8 @@ def register(app: typer.Typer) -> None:
             setup_failure("usage", AgentExitCode.USAGE)
             raise typer.Exit(AgentExitCode.USAGE)
 
+        now_fn = _parse_fake_now_or_report(fake_now, setup_failure)
+
         from loguru import logger
 
         from raven.agent.loop.bundles import HostWiring, TurnPolicy
@@ -356,18 +403,16 @@ def register(app: typer.Typer) -> None:
         try:
             config = load_runtime_config(config, home=home)
             ec_config = load_raven_config()
+            print_deprecated_memory_window_notice(config)
+            print_deprecated_allow_destructive_notice(config)
+            print_config_migration_notices()
+            sync_workspace_templates(config.workspace_path, notify=lambda m: console.print(f"  [dim]{m}[/dim]"))
         except typer.Exit:
             setup_failure("configuration", AgentExitCode.CONFIGURATION)
             raise typer.Exit(AgentExitCode.CONFIGURATION) from None
-        except ConfigReadError as exc:
-            Console(stderr=True).print(str(exc), style="red", markup=False)
-            setup_failure("configuration", AgentExitCode.CONFIGURATION)
-            raise typer.Exit(AgentExitCode.CONFIGURATION) from None
+        except (ConfigReadError, OSError) as exc:
+            configuration_failure(exc)
         sentinel_cfg = ec_config.sentinel
-        print_deprecated_memory_window_notice(config)
-        print_deprecated_allow_destructive_notice(config)
-        print_config_migration_notices()
-        sync_workspace_templates(config.workspace_path, notify=lambda m: console.print(f"  [dim]{m}[/dim]"))
 
         try:
             provider = make_provider(config)
@@ -387,12 +432,12 @@ def register(app: typer.Typer) -> None:
             session_manager, workdir_resolver = build_local_sessions(config, workspace=workspace)
         except ValueError as e:
             bad_parameter(str(e))
+        except OSError as exc:
+            configuration_failure(exc)
 
         # New-session-by-default: independent one-shots don't bleed into each other.
         if resume is not None:
-            from raven.cli.session_commands import resolve_session
-
-            session_id = resolve_session(session_manager, resume)
+            session_id = _resolve_session_or_report(session_manager, resume, setup_failure)
         elif continue_:
             # Scoped to this checkout: resuming must not reopen a conversation
             # started elsewhere just because it is the newer one.
@@ -404,9 +449,7 @@ def register(app: typer.Typer) -> None:
         elif session_id is None:
             session_id = f"cli:{new_chat_id()}"
         else:
-            from raven.cli.session_commands import resolve_session_cross_channel
-
-            session_id = resolve_session_cross_channel(session_manager, session_id)
+            session_id = _resolve_session_key_or_report(session_manager, session_id, setup_failure)
 
         if permission_mode is not None:
             from raven.permissions import set_session_mode
@@ -423,7 +466,7 @@ def register(app: typer.Typer) -> None:
             sentinel_cfg,
             session_manager,
             provider,
-            now_fn=parse_fake_now(fake_now),
+            now_fn=now_fn,
             include_discover_triggers=False,
         )
 
@@ -451,7 +494,7 @@ def register(app: typer.Typer) -> None:
             router=router,
             workdir_resolver=workdir_resolver,
             policy=TurnPolicy(
-                now_fn=parse_fake_now(fake_now),
+                now_fn=now_fn,
                 max_iterations=config.agents.defaults.max_tool_iterations,
                 empty_recovery=limits_from_defaults(config.agents.defaults),
                 interactive=False,
@@ -494,13 +537,9 @@ def register(app: typer.Typer) -> None:
 
         refusals: list = []
         unanswered: list = []
-        failure: TurnFailed | None = None
+        turn_failures: list[TurnOutcome | TurnFailed] = []
         strategies = getattr(agent_loop, "strategies", None)
         tracker = strategies.get("usage_tracker") if result_json is not None and strategies is not None else None
-
-        def remember_failure(event: TurnFailed) -> None:
-            nonlocal failure
-            failure = event
 
         async def run_once() -> TurnOutcome | TurnFailed | None:
             # Bring the memory-backend plugin online before any turn
@@ -526,7 +565,7 @@ def register(app: typer.Typer) -> None:
                     send_tool_hints=bool(ch.send_tool_hints) if ch else False,
                     on_refusals=refusals.extend,
                     on_unanswered=unanswered.extend,
-                    on_failure=remember_failure,
+                    on_failure=turn_failures.append,
                 )
                 # Wire submit so a sub-agent's completion can schedule its
                 # follow-up turn. There is no hard exit here: the one-shot
@@ -578,8 +617,6 @@ def register(app: typer.Typer) -> None:
             outcome = None
         refused = _report_refusals(refusals)
         _report_unanswered(unanswered)
-        if isinstance(outcome, TurnOutcome) and failure is not None:
-            outcome = failure
         code = write_result(
             AgentResult.from_outcome(
                 outcome,
@@ -587,6 +624,7 @@ def register(app: typer.Typer) -> None:
                 model=config.agents.defaults.model,
                 usage=AgentUsage.from_snapshot(tracker.snapshot()) if tracker is not None else None,
                 elapsed_ms=int((time.monotonic() - started) * 1000),
+                turn_failures=turn_failures,
             )
         )
         if code:

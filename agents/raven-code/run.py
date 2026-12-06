@@ -675,7 +675,7 @@ def extract_answer(path: Path, skip_lines: int = 0) -> str | None:
                 continue
             if not isinstance(row, dict) or row.get("_type") == "metadata":
                 continue
-            if row.get("role") != "assistant" or row.get("tool_calls") or row.get("turn_ended") or row.get("_silent"):
+            if row.get("role") != "assistant" or row.get("tool_calls") or row.get("turn_ended") or row.get("silent"):
                 continue
             content = row.get("content")
             if isinstance(content, str) and content.strip():
@@ -821,6 +821,9 @@ def run_task(args: argparse.Namespace) -> int:
         print(f"FAILED: {detail}", flush=True)
         return finish(AgentResult(status="error", exit_code=code, error_category=category, elapsed_ms=0), code)
 
+    if getattr(args, "mode", None) is not None:
+        return fail(AgentExitCode.USAGE, "usage", "--mode applies to --acp only")
+
     try:
         task = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else args.task
     except (OSError, UnicodeError) as exc:
@@ -920,7 +923,13 @@ def run_task(args: argparse.Namespace) -> int:
     result = result or _process_result(rc, required=result_path is not None)
     result.agent_exit_code = rc
     code = result.exit_code
-    if code and not timed_out and not (args.keep_going and result.can_grade()):
+    signal_number = -rc if rc is not None and rc < 0 else None
+    if (
+        code
+        and not timed_out
+        and not (signal_number is not None and committed)
+        and not (args.keep_going and result.can_grade())
+    ):
         category = f" ({result.error_category})" if result.error_category else ""
         print(f"FAILED: Raven-Code exited {code}{category}. See {_LOG_FILE}", flush=True)
         return finish(result, code, committed=committed)
@@ -948,10 +957,18 @@ def run_task(args: argparse.Namespace) -> int:
     out = [answer]
     if timed_out and committed:
         out.append(f"\n--- timed out: killed after {args.timeout}s, after this answer was committed")
+    if signal_number is not None and committed:
+        out.append(f"\n--- killed by signal {signal_number}: this answer was committed before the process died")
     if changes:
         out.append(f"\n--- {changes}")
     print("\n".join(out), flush=True)
-    return finish(result, AgentExitCode.TIMEOUT if timed_out else AgentExitCode.COMPLETED, committed=committed)
+    if timed_out:
+        final_code = AgentExitCode.TIMEOUT
+    elif signal_number is not None:
+        final_code = code
+    else:
+        final_code = AgentExitCode.COMPLETED
+    return finish(result, final_code, committed=committed)
 
 
 def main() -> int:
@@ -981,8 +998,6 @@ def main() -> int:
     parser.add_argument("--result-json", type=Path, help="write the one-turn result as JSON")
     parser.add_argument("--verbose", action="store_true", help="mirror diagnostics to stderr; never when spawned")
     args = parser.parse_args()
-    if args.mode and not args.acp:
-        raise SystemExit("error: --mode applies to --acp only; a one-turn CLI run has no session to put a tier on")
     if args.acp:
         if args.result_json is not None:
             parser.error("--result-json applies to one-turn CLI hosting only")

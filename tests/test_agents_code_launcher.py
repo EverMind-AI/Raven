@@ -782,7 +782,7 @@ def test_the_transcript_verdict_takes_the_last_committed_answer(grounded, tmp_pa
         {"role": "assistant", "content": "working", "tool_calls": [{"id": "1"}]},
         {"role": "assistant", "content": "the committed answer"},
         {"role": "assistant", "content": "turn failed", "turn_ended": {"status": "error"}},
-        {"role": "assistant", "content": "silent", "_silent": True},
+        {"role": "assistant", "content": "silent", "silent": True},
     ]
     transcript.write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert grounded.extract_answer(transcript) == "the committed answer"
@@ -876,6 +876,29 @@ def test_a_committed_answer_survives_the_timeout_kill(cli_run, tmp_path, capsys)
     assert "timed out: killed after 5s, after this answer was committed" in out
     record = json.loads(path.read_text(encoding="utf-8"))
     assert (record["status"], record["stopped_by"], record["answer_committed"]) == ("interrupted", "timeout", True)
+
+
+def test_a_committed_answer_survives_a_signal_kill(cli_run, tmp_path, capsys):
+    """A signal kill with an answer already committed still reports that answer,
+    as the deadline path does; the exit code stays 128 plus the signal."""
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "committed before the signal"
+    calls["rc"] = -15
+    path = tmp_path / "result.json"
+    rc = invoke(_cli_args(workspace, result_json=path))
+    assert rc == 143
+    out = capsys.readouterr().out
+    assert out.startswith("committed before the signal")
+    assert "killed by signal 15: this answer was committed before the process died" in out
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["stopped_by"], record["answer_committed"], record["exit_code"]) == (
+        "interrupted",
+        "signal",
+        True,
+        143,
+    )
 
 
 def test_unclassified_worker_exit_is_reported_without_guessing_the_cause(cli_run, tmp_path, capsys):
@@ -1431,13 +1454,22 @@ def test_a_mode_flag_starts_sessions_on_that_tier(grounded, monkeypatch):
     assert list(calls["rendered"]["acp"]["modes"]) == ["medium", "high", "max"]
 
 
-def test_the_mode_flag_is_refused_off_the_acp_path(grounded, monkeypatch):
+@pytest.mark.parametrize("write_result", [False, True])
+def test_the_mode_flag_is_refused_off_the_acp_path(grounded, monkeypatch, tmp_path, capsys, write_result):
     """A tier is a session-level choice the ACP client makes; the one-turn CLI
     path has no session to put it on, and accepting it there would be a flag
     that silently does nothing."""
-    monkeypatch.setattr(sys, "argv", ["run.py", "--task", "x", "--mode", "medium"])
-    with pytest.raises(SystemExit, match="--mode"):
-        grounded.main()
+    path = tmp_path / "result.json"
+    argv = ["run.py", "--task", "x", "--mode", "medium"]
+    if write_result:
+        argv.extend(["--result-json", str(path)])
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert grounded.main() == 2
+    assert "--mode applies to --acp only" in capsys.readouterr().out
+    if write_result:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 2, "usage")
 
 
 # --- the product's own settings: the supersede table and the conduct switches ----

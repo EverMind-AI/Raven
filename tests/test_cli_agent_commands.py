@@ -1075,6 +1075,73 @@ def test_result_json_keeps_failure_class_after_a_salvaged_reply(tmp_config, tmp_
     assert json.loads(path.read_text(encoding="utf-8"))["error_category"] == "billing"
 
 
+@pytest.mark.parametrize(
+    ("primary_failure", "follow_up_failures", "expected_code", "expected_category"),
+    [
+        (None, ("auth", "empty"), 10, "auth"),
+        (None, ("empty", "auth"), 10, "auth"),
+        (None, ("salvaged_auth", "empty"), 10, "auth"),
+        (None, ("empty", "truncated"), 1, "truncated"),
+        ("empty", ("auth",), 10, "auth"),
+        ("auth", ("empty",), 10, "auth"),
+    ],
+)
+def test_result_json_keeps_failures_that_prevent_grading(
+    tmp_config, tmp_path, monkeypatch, primary_failure, follow_up_failures, expected_code, expected_category
+):
+    from raven.cli import _one_shot_spine, agent_commands
+    from raven.spine import AnswerlessTurnError, ChatType, Origin, Source, TurnRequest
+
+    build_spine = _one_shot_spine.build_one_shot_spine
+    path = tmp_path / "result.json"
+    handles = []
+    failures = iter(follow_up_failures)
+    scheduler = None
+    turn_fields = {}
+
+    async def wait_for_follow_ups(*_args):
+        for handle in handles:
+            await handle.result()
+
+    def capture_scheduler(*args, **kwargs):
+        nonlocal scheduler
+        scheduler, hub, teardown = build_spine(*args, **kwargs)
+        monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait_for_follow_ups)
+        return scheduler, hub, teardown
+
+    def run_turn():
+        if handles:
+            failure = next(failures)
+            if failure == "salvaged_auth":
+                turn_fields.update(status="error", failure="auth")
+                return
+            raise AnswerlessTurnError("follow-up failed", failure=failure)
+        assert scheduler is not None
+        source = Source(channel="cli", chat_id="direct", sender_id="subagent", chat_type=ChatType.DM)
+        for _ in follow_up_failures:
+            handles.append(
+                scheduler.submit(
+                    TurnRequest(origin=Origin.SUBAGENT, source=source, text="follow-up", conversation="cli:direct")
+                )
+            )
+        if primary_failure:
+            raise AnswerlessTurnError("primary turn failed", failure=primary_failure)
+
+    monkeypatch.setattr(_one_shot_spine, "build_one_shot_spine", capture_scheduler)
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--session", "cli:direct", "--result-json", str(path)],
+        during_turn=run_turn,
+        turn_fields=turn_fields,
+    )
+
+    assert next(failures, None) is None
+    assert result.exit_code == expected_code, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["exit_code"], record["error_category"]) == (expected_code, expected_category)
+
+
 def test_agent_reply_cannot_set_a_provider_failure_code(tmp_config, tmp_path, monkeypatch):
     path = tmp_path / "result.json"
     reply = "Error calling LLM (auth): sample error text"
@@ -1112,6 +1179,23 @@ def test_result_json_for_usage_and_configuration_errors(tmp_config, tmp_path):
         assert (record["exit_code"], record["error_category"], record["usage"]) == (code, category, None)
 
 
+@pytest.mark.parametrize("blocked_directory", [".", "sessions"])
+def test_result_json_covers_a_file_blocking_agent_home_setup(tmp_config, tmp_path, monkeypatch, blocked_directory):
+    tmp_config.write_text("{}", encoding="utf-8")
+    home = tmp_path / "agent-home"
+    blocked = home / blocked_directory
+    blocked.parent.mkdir(exist_ok=True)
+    blocked.touch()
+    monkeypatch.setattr("raven.cli.agent_commands.make_provider", lambda _: object())
+    path = tmp_path / "result.json"
+
+    result = runner.invoke(app, ["agent", "-m", "hi", "--home", str(home), "--result-json", str(path)])
+
+    assert result.exit_code == 15, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
+
+
 def test_an_unwritable_result_path_fails_a_successful_turn(tmp_config, tmp_path, monkeypatch):
     path = tmp_path / "existing-directory"
     path.mkdir()
@@ -1119,6 +1203,48 @@ def test_an_unwritable_result_path_fails_a_successful_turn(tmp_config, tmp_path,
     assert result.exit_code == 15, result.output
     assert "Error writing --result-json" in result.output
     assert path.is_dir()
+
+
+def test_result_json_covers_an_invalid_fake_now(tmp_config, tmp_path, monkeypatch):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    path = tmp_path / "result.json"
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch, ws, ["--result-json", str(path), "--fake-now", "not-a-time"]
+    )
+    assert result.exit_code == 2, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["exit_code"], record["error_category"]) == (2, "usage")
+
+
+def test_result_json_covers_an_unresolved_resume(tmp_config, tmp_path, monkeypatch):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    path = tmp_path / "result.json"
+    result, _ = _invoke_agent_capturing_session(monkeypatch, ws, ["--result-json", str(path), "--resume", "deadbeef"])
+    assert result.exit_code == 2, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["exit_code"], record["error_category"]) == (2, "usage")
+
+
+def test_result_json_covers_an_ambiguous_session_prefix(tmp_config, tmp_path, monkeypatch):
+    from raven.session.manager import SessionManager
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    manager = SessionManager(ws)
+    for suffix in ("aaaaaa", "bbbbbb"):
+        session = manager.get_or_create(f"cli:20990101_000000_{suffix}")
+        session.add_message("user", "earlier turn")
+        manager.save(session)
+
+    path = tmp_path / "result.json"
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch, ws, ["--result-json", str(path), "--session", "20990101_000000"]
+    )
+    assert result.exit_code == 2, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["exit_code"], record["error_category"]) == (2, "usage")
 
 
 @pytest.mark.asyncio

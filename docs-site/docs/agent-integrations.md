@@ -205,13 +205,16 @@ tokens excluding cached tokens, lists cache counts separately, and uses
 | `12` | Provider connection, rate limit, or server failure. |
 | `13` / `14` / `15` | Model unavailable / context overflow / configuration failure. |
 | `124` / `130` | Launcher deadline expired / run cancelled. |
+| `128 + N` | The launcher saw the agent process killed by signal `N` (for example, `137` after `SIGKILL`). A committed answer is still printed. |
 
 Run the launcher with `--keep-going` to hand gradeable outcomes to an external
 verifier. It returns 0 for known answerless turns, context overflow, and
 unattended action refusals, while preserving the child exit code and error
-category in JSON. Provider failures and a launcher deadline still return a
-nonzero code. Use a fresh result path for each invocation. A process killed
-externally can exit before writing the result.
+category in JSON. A provider failure that blocks grading still returns a
+nonzero code if another turn in the same run has a gradeable failure. A
+launcher deadline also returns a nonzero code. Use a fresh result path for
+each invocation. Argument-parser exits such as `--help` or an unknown option,
+output write failures, and abrupt termination can leave the result unwritten.
 
 ## Connect external agents { #connect-external-agents }
 

@@ -1,5 +1,6 @@
 """Machine-readable one-shot agent results shared by the CLI and its launcher."""
 
+from collections.abc import Sequence
 from enum import IntEnum
 from pathlib import Path
 from typing import Literal, cast
@@ -53,6 +54,39 @@ def failure_exit_code(category: str | None) -> AgentExitCode:
     return _PROVIDER_EXIT_CODES.get(category or "", AgentExitCode.FAILED)
 
 
+def _failure_category(outcome: TurnOutcome | TurnFailed) -> str:
+    if outcome.failure:
+        return outcome.failure
+    if isinstance(outcome, TurnFailed) and not outcome.reported:
+        return "runtime_error"
+    return "turn_failed"
+
+
+def _can_grade(exit_code: int, category: str | None) -> bool:
+    return exit_code in (AgentExitCode.ACTIONS_REFUSED, AgentExitCode.CONTEXT_OVERFLOW) or (
+        exit_code == AgentExitCode.FAILED and category in _ANSWERLESS_CATEGORIES
+    )
+
+
+def _turn_failure_can_grade(outcome: TurnOutcome | TurnFailed) -> bool:
+    category = _failure_category(outcome)
+    return _can_grade(failure_exit_code(category), category)
+
+
+def _select_result_outcome(
+    primary: TurnOutcome | TurnFailed | None, turn_failures: Sequence[TurnOutcome | TurnFailed]
+) -> TurnOutcome | TurnFailed | None:
+    if not turn_failures or primary is None or isinstance(primary, TurnFailed) and primary.cancelled:
+        return primary
+    primary_failed = isinstance(primary, TurnFailed) or primary.status == "error"
+    if primary_failed and not _turn_failure_can_grade(primary):
+        return primary
+    for failure in turn_failures:
+        if not _turn_failure_can_grade(failure):
+            return failure
+    return primary if primary_failed else turn_failures[-1]
+
+
 class AgentUsage(BaseModel):
     """Observed model usage in this process, with fresh input counted separately."""
 
@@ -101,17 +135,16 @@ class AgentResult(BaseModel):
         model: str,
         usage: AgentUsage | None,
         elapsed_ms: int,
+        turn_failures: Sequence[TurnOutcome | TurnFailed] = (),
     ) -> "AgentResult":
+        outcome = _select_result_outcome(outcome, turn_failures)
         stopped_by = outcome.stopped_by if isinstance(outcome, TurnOutcome) else None
         if outcome is None or isinstance(outcome, TurnFailed) and outcome.cancelled:
             status, category, code = "cancelled", None, AgentExitCode.CANCELLED
             stopped_by = "cancelled"
-        elif isinstance(outcome, TurnFailed):
-            category = outcome.failure or ("turn_failed" if outcome.reported else "runtime_error")
+        elif isinstance(outcome, TurnFailed) or outcome.status == "error":
+            category = _failure_category(outcome)
             status, code = "error", failure_exit_code(category)
-        elif outcome.status == "error":
-            status, category = outcome.status, outcome.failure or "turn_failed"
-            code = failure_exit_code(category)
         elif refused:
             status, category, code = outcome.status, "actions_refused", AgentExitCode.ACTIONS_REFUSED
         else:
@@ -128,9 +161,7 @@ class AgentResult(BaseModel):
         )
 
     def can_grade(self) -> bool:
-        return self.exit_code in (AgentExitCode.ACTIONS_REFUSED, AgentExitCode.CONTEXT_OVERFLOW) or (
-            self.exit_code == AgentExitCode.FAILED and self.error_category in _ANSWERLESS_CATEGORIES
-        )
+        return _can_grade(self.exit_code, self.error_category)
 
     def write(self, path: Path | None) -> None:
         if path is not None:

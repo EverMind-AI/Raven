@@ -26,6 +26,7 @@ from raven.spine import (
     ToolPhase,
     TurnEvent,
     TurnFailed,
+    TurnOutcome,
     TurnRequest,
     session_key_for,
 )
@@ -155,8 +156,14 @@ class _OneShotTurnRunner(AgentTurnRunner):
     settled.
     """
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        on_failure: Callable[[TurnOutcome | TurnFailed], None] | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
+        self._on_failure = on_failure
         self.last_turn: Any = None
         self.turns: list[Any] = []
 
@@ -171,7 +178,10 @@ class _OneShotTurnRunner(AgentTurnRunner):
             turn_id=req.turn_id or "",
         )
         self.turns.append(self.last_turn)
-        return await super().run(req, emit, drain)
+        outcome = await super().run(req, emit, drain)
+        if self._on_failure is not None and outcome.status == "error":
+            self._on_failure(outcome)
+        return outcome
 
     def refusals(self) -> list[Any]:
         """What this run's turn had refused, in the order it refused it."""
@@ -279,7 +289,7 @@ def build_one_shot_spine(
     shutdown_grace: float = 0.0,
     on_refusals: Callable[[list[Any]], None] | None = None,
     on_unanswered: Callable[[list[Any]], None] | None = None,
-    on_failure: Callable[[TurnFailed], None] | None = None,
+    on_failure: Callable[[TurnOutcome | TurnFailed], None] | None = None,
 ) -> tuple[Scheduler, DeliveryHub, Callable[[], Awaitable[None]]]:
     """Wire the spine pieces a one-shot ``-m`` turn flows through: a hub with the
     channel's CliOutlet registered, and a Scheduler whose runner bridges the agent
@@ -301,7 +311,8 @@ def build_one_shot_spine(
     ``on_unanswered`` receives questions the run could not put to anyone, read
     at the same moment. A caller that omits it keeps that list off the report.
 
-    ``on_failure`` receives failures from the primary turn and any follow-up turns.
+    ``on_failure`` receives failures from all turns, including an error outcome
+    whose answer a terminal hook salvaged.
 
     The per-turn usage summary (cli.turn_summary) is wired here, at the
     CliOutlet's deliver tail, so it renders once right after the reply."""
@@ -317,7 +328,7 @@ def build_one_shot_spine(
             summary=summary,
         )
     )
-    inner: Any = _OneShotTurnRunner(agent_loop, stream=False)
+    inner: Any = _OneShotTurnRunner(agent_loop, stream=False, on_failure=on_failure)
     runner: Any = inner
     if summary is not None:
         runner = _SummaryTurnRunner(runner, summary)
