@@ -285,7 +285,7 @@ class DefaultMemory:
         when nothing is left to elide, summarize the head once per turn.
         Bounded by the shared retry budget."""
         window = self._window()
-        self._learn_from_overflow(messages, model, window)
+        self._learn_from_overflow(messages, model, window, state.refused_output_limit)
         if state.compress_retries >= shrink.MAX_COMPRESS_RETRIES:
             return ShrinkResult(messages, False)
         # Read with a default: an engine slotted in through the runtime door
@@ -342,19 +342,19 @@ class DefaultMemory:
                 return ShrinkResult(summarized, True)
         return ShrinkResult(messages, False)
 
-    def _learn_from_overflow(self, messages: list[dict[str, Any]], model: str | None, window: int) -> None:
+    def _learn_from_overflow(
+        self, messages: list[dict[str, Any]], model: str | None, window: int, refused_output_limit: int | None
+    ) -> None:
         wire = self._wire_model(model or self._model())
         cfg = self._headroom() if self._headroom is not None else None
         step = cfg.overflow_backoff_tokens if cfg is not None else headroom.DEFAULT_OVERFLOW_BACKOFF_TOKENS
         prompt = estimate_prompt_tokens(messages, self._tool_definitions())
-        required = getattr(self._provider(), "required_output_limit", None)
-        required_limit = required(model or self._model()) if callable(required) else None
         learned = headroom.learn_from_overflow(
             wire,
             window=window,
             prompt_tokens=prompt,
             step=step,
-            required_limit=required_limit,
+            required_limit=refused_output_limit,
         )
         logger.info("Context overflow on {}: the reply room it needs is now {} token(s)", wire, learned)
 

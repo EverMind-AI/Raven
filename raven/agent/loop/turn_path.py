@@ -121,6 +121,7 @@ from raven.agent.loop.recovery import (
     leaves_think_block_open,
     looped,
     next_step_down,
+    output_limit_retry_base,
     reasoning_excerpt,
     reply_kind,
     resend_budget,
@@ -1697,11 +1698,14 @@ class TurnPathMixin:
             session_key=session_key or "",
         )
 
-        async def _shrink(pressure: WindowPressure, at_model: str | None) -> ShrinkResult:
+        async def _shrink(
+            pressure: WindowPressure, at_model: str | None, *, refused_output_limit: int | None = None
+        ) -> ShrinkResult:
             # The log reads the list on both sides of the pass: before, so the
             # pass's copies of this turn's messages carry the log's stamp; after,
             # so the list it hands back is the one the log follows.
             log.follow(messages)
+            window.refused_output_limit = refused_output_limit
             result = await self.harness.memory.shrink(messages, pressure=pressure, state=window, model=at_model)
             log.follow(result.messages)
             return result
@@ -1962,6 +1966,7 @@ class TurnPathMixin:
         pending_gen_overrides: dict[str, Any] | None = None
         # The overrides an output-limit continuation set, compared by identity: an unchanged
         # resend carries the same dict on, and a hook's rollback brings a dict of its own.
+        output_limit_overrides: dict[str, Any] | None = None
 
         async def _announce_wait(detail: str) -> None:
             """Say the loop is waiting before it asks the model again, as the status line the next output replaces.
@@ -2293,6 +2298,9 @@ class TurnPathMixin:
             # shape the messages arrived in, and the prompt-cache prefix stays
             # stable because the same arrivals always fold the same way.
             call_messages = merge_mid_turn(call_messages, replay=True)
+            if call_overrides is not None and call_overrides is output_limit_overrides:
+                room = self.context_window_tokens - estimate_prompt_tokens(call_messages, call_tools)
+                gen_overrides["max_tokens"] = max(1, min(gen_overrides["max_tokens"], room))
             # A reply that is a silence marker is shown to no one, so the start of one is
             # held until the loop has read the reply. A turn that reads the loose rule holds the
             # whole call, because its marker may close a report and only the end of the call
@@ -2528,7 +2536,7 @@ class TurnPathMixin:
             refused = response.finish_reason == "error" and cls_ is not None
             retry_model = call_model or active_model
             if refused and cls_.should_compress:
-                shrunk = await _shrink(WindowPressure.OVERFLOW, retry_model)
+                shrunk = await _shrink(WindowPressure.OVERFLOW, retry_model, refused_output_limit=response.max_tokens)
                 messages = shrunk.messages
                 if shrunk.changed:
                     iteration -= 1
@@ -3404,20 +3412,18 @@ class TurnPathMixin:
                         status = "error"
                         failure = kind.name.lower()
                         break
-                    # Cut at the ceiling with nothing in it: the model is told so
-                    # and given more room. Effort is left alone -- there was no
-                    # reasoning to blame. The ceiling doubles per continuation from
-                    # the one the first cut call carried, when known.
+                    # The provider can omit usage when it truncates a reply. Even
+                    # then the recovery has to change the limit on the next call.
                     recovery.continuations += 1
                     if recovery.max_tokens_base is None:
-                        recovery.max_tokens_base = response.max_tokens
-                    if recovery.max_tokens_base:
-                        pending_gen_overrides = {"max_tokens": recovery.max_tokens_base * 2**recovery.continuations}
+                        recovery.max_tokens_base = output_limit_retry_base(response)
+                    retry_limit = recovery.max_tokens_base * 2**recovery.continuations
+                    pending_gen_overrides = output_limit_overrides = {"max_tokens": retry_limit}
                     logger.warning(
                         "empty-recovery: reply cut at the output ceiling with nothing in it; continuation {}/{} (max_tokens {})",
                         recovery.continuations,
                         MAX_CONTINUATIONS,
-                        (pending_gen_overrides or {}).get("max_tokens", "unchanged"),
+                        retry_limit,
                     )
                     # Same assistant-then-user shape as the nudge, for the same reason.
                     messages = self.context.add_assistant_message(messages, "(empty)")

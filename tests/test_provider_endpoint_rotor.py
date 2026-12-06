@@ -75,14 +75,6 @@ def _make_rotor(inners: list[_StubInner], strategy: str = "sticky") -> EndpointR
     )
 
 
-def test_required_output_limit_delegates_to_the_first_endpoints_inner():
-    e0 = _StubInner("e0")
-    e0.required_output_limit = lambda model=None: 64_000
-    rotor = _make_rotor([e0, _StubInner("e1")])
-
-    assert rotor.required_output_limit("m") == 64_000
-
-
 _FALLBACK_FATAL = ErrorClassification(category="model_unavailable", should_fallback=True)
 _NON_FALLBACK_FATAL = ErrorClassification(category="auth")
 

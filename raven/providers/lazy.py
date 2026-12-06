@@ -149,12 +149,6 @@ class LazyProvider(LLMProvider):
         """
         return model if self._provider is None else self._provider.wire_model_id(model)
 
-    def required_output_limit(self, model: str | None = None) -> int | None:
-        """Forwarded once the inner provider exists, like ``wire_model_id``: only it
-        knows whether its protocol requires the field, and by the time a refusal is
-        being learned from, the call that provoked it has built it."""
-        return None if self._provider is None else self._provider.required_output_limit(model)
-
     def request_generation(self, **asked: Any) -> dict[str, Any]:
         """Forwarded post-materialization, like ``wire_model_id``: only the inner
         provider knows the reasoning keys its wire takes, and the base answer

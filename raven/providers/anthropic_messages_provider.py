@@ -956,10 +956,6 @@ class AnthropicMessagesProvider(LLMProvider):
             limit = max(1, min(limit, window // 2))
         return limit
 
-    def required_output_limit(self, model: str | None = None) -> int | None:
-        """The Messages protocol refuses a request without ``max_tokens``; this is the number it carries."""
-        return self._model_max_tokens(self.wire_model_id(model or self.default_model), allow_fetch=False)
-
     def request_generation(self, **asked: Any) -> dict[str, Any]:
         """See ``LLMProvider.request_generation``; adds this wire's reasoning shape."""
         record = super().request_generation(**asked)
@@ -1071,6 +1067,7 @@ class AnthropicMessagesProvider(LLMProvider):
             stream=False,
         )
         relaxed_tool_choice = False
+        sent_limit = None
         try:
             # A non-streaming completion's first response byte and its last are
             # the same byte, so the wait stays on the whole-call budget; what is
@@ -1082,6 +1079,7 @@ class AnthropicMessagesProvider(LLMProvider):
                 timeout=httpx_timeout(self.generation) or self.generation.timeout, verify=self.tls_verify
             ) as client:
                 for _attempt in range(3):
+                    sent_limit = token_count(body["max_tokens"])
                     response = await asyncio.wait_for(
                         client.post(url, headers=build_headers(self.api_key or "", url, self.extra_headers), json=body),
                         self.generation.timeout,
@@ -1105,11 +1103,11 @@ class AnthropicMessagesProvider(LLMProvider):
                 detail = ": ".join(str(part) for part in (error.get("type"), error.get("message")) if part)
                 raise RuntimeError(f"Anthropic Messages returned an error: {detail or payload}")
             answer = self._parse_response(payload)
-            if isinstance(body["max_tokens"], int):
-                answer.max_tokens = body["max_tokens"]
+            answer.max_tokens = sent_limit
             return answer
         except Exception as exc:
             failed = self._error_response(exc)
+            failed.max_tokens = sent_limit
             if relaxed_tool_choice and failed.error_classification is not None:
                 failed.error_classification = forced_tool_choice.already_relaxed(failed.error_classification)
             return failed
@@ -1148,12 +1146,14 @@ class AnthropicMessagesProvider(LLMProvider):
         # client's own float bounded neither -- for a stream, waiting on the
         # response headers is a read, and httpx leaves read on the call budget.
         first_byte = stream_first_byte_budget(self.generation)
+        sent_limit = None
         try:
             async with httpx.AsyncClient(
                 timeout=httpx_timeout(self.generation) or self.generation.timeout, verify=self.tls_verify
             ) as client:
                 for _attempt in range(3):
                     async with contextlib.AsyncExitStack() as opened:
+                        sent_limit = token_count(body["max_tokens"])
                         response = await self._open_stream(opened, client, url, body, first_byte)
                         if response.status_code != 200:
                             detail = await _error_text_async(response)
@@ -1171,8 +1171,8 @@ class AnthropicMessagesProvider(LLMProvider):
                         # the call budget.
                         idle_timeout = getattr(self.generation, "stream_idle_timeout", None) or self.generation.timeout
                         async for delta in consume_message_stream(response, idle_timeout, first_byte=first_byte):
-                            if delta.finish_reason and isinstance(body["max_tokens"], int):
-                                delta.max_tokens = body["max_tokens"]
+                            if delta.finish_reason:
+                                delta.max_tokens = sent_limit
                             yield delta
                     break
         except asyncio.CancelledError:
@@ -1183,6 +1183,7 @@ class AnthropicMessagesProvider(LLMProvider):
                 content=format_llm_error(exc, classification, provider=self._provider_name),
                 finish_reason="error",
                 error_classification=classification,
+                max_tokens=sent_limit,
             )
 
     async def _open_stream(

@@ -53,12 +53,10 @@ def learn_from_overflow(
 ) -> int:
     """Reserve more than the room the refused request left, up to half the window.
 
-    ``required_limit`` is the output limit the provider's protocol puts on every
-    request, when the caller knows it. A refusal with less room than that is
-    explained by the limit itself -- the request could not fit beside it whatever
-    the prompt -- so the reservation reaches it in one step instead of walking up
-    by ``step``. None keeps the step-only learning for protocols whose requests
-    do not carry a limit.
+    ``required_limit`` is the output limit the refused request carried, when known.
+    When the refused prompt left less room than that, the reservation reaches
+    the limit in one step instead of walking up by ``step``. None keeps the
+    step-only learning when no limit is known.
     """
     key = model or ""
     room_left = window - prompt_tokens

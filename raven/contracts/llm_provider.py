@@ -198,7 +198,7 @@ class LLMResponse:
     # backend claims.
     truncated: bool = False
     truncation_reason: str | None = None
-    # The ceiling that produced it, for the message shown to the model.
+    # The output limit carried by the request, including when it was refused.
     max_tokens: int | None = None
     # How long this call spent thinking: the first reasoning delta to the first
     # non-reasoning output. Only a streamed call can know it -- a single-shot

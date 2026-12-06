@@ -1223,14 +1223,40 @@ async def test_a_window_cut_that_thought_shrinks_the_prompt_instead_of_refeeding
 
 
 @pytest.mark.asyncio
-async def test_a_server_limited_reply_does_not_invent_a_limit_for_the_retry(workspace, monkeypatch):
-    calls = _served(monkeypatch, [_reply("", finish="length"), _reply("completed")])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("default_limit", "reported_output", "window", "retry_limit"),
+    [(24_576, 24_576, None, 49_152), (16_384, 0, None, 32_768), (16_384, 16_384, 30_000, 25_000)],
+)
+async def test_a_server_limited_reply_retries_with_more_output_room(
+    workspace, monkeypatch, stream, default_limit, reported_output, window, retry_limit
+):
+    calls = []
 
-    result = await _litellm_agent(workspace)._process_message(_turn("write the report"), session_key="s1")
+    async def completion(**kwargs):
+        limit = kwargs.get("max_tokens")
+        calls.append(limit)
+        if (limit or default_limit) <= default_limit:
+            reply = _reply("", finish="length", completion=reported_output)
+            if not stream:
+                return reply
+            terminal = _chunk(finish_reason="length")
+            terminal.usage = reply.usage
+            return _Stream([terminal], received_finish_reason="length")
+        return _finished_stream("completed") if stream else _reply("completed")
 
-    assert result is not None and result[0] == "completed"
-    assert len(calls) == 2
-    assert all("max_tokens" not in call for call in calls)
+    monkeypatch.setattr("raven.providers.litellm_provider.acompletion", completion)
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *args, **kwargs: 64_000)
+
+    sink = _Sink()
+    agent = _litellm_agent(workspace)
+    if window is not None:
+        agent._default_binding = dataclasses.replace(agent._default_binding, configured_window=window)
+        monkeypatch.setattr(turn_path, "estimate_prompt_tokens", lambda *args, **kwargs: 5_000)
+    final, _, _, outcome = await agent._run_agent_loop(_seed(), on_token_delta=sink.delta if stream else None)
+
+    assert outcome.status == "completed" and final == "completed"
+    assert calls == [None, retry_limit]
 
 
 @pytest.mark.asyncio

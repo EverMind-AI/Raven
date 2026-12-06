@@ -224,6 +224,7 @@ class _Produced:
     reasoning_ms: int | None
     hand_back: bool
     finish_reason: str | None = None
+    max_tokens: int | None = None
 
 
 async def _hand_back(produced: _Produced, cause: str) -> LLMResponse | None:
@@ -319,6 +320,7 @@ async def _answer_to_error_delta(
         error_classification=error_classification,
         usage=produced.usage or {},
         call_record=produced.record,
+        max_tokens=produced.max_tokens,
     )
 
 
@@ -477,6 +479,7 @@ async def stream_llm_call(
             reasoning_ms,
             hand_back_partial,
             upstream_finish_reason,
+            upstream_max_tokens,
         )
 
     for attempt in range(max_reconnects + len(retry_delays) + 1):
@@ -500,6 +503,7 @@ async def stream_llm_call(
                         had_error = True
                         error_content = delta.content
                         error_classification = delta.error_classification
+                        upstream_max_tokens = getattr(delta, "max_tokens", None) or upstream_max_tokens
                         if getattr(delta, "call_record", None) is not None:
                             record = delta.call_record
                         if delta.usage is not None:

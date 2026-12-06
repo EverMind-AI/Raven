@@ -42,15 +42,6 @@ def test_pick_unknown_and_none_use_fallback():
     assert p._pick(None) is p._fallback
 
 
-def test_required_output_limit_comes_from_the_endpoint_that_would_serve_the_model():
-    fb = _fallback()
-    fb.required_output_limit.return_value = 64_000
-    p = PerModelProvider([], fallback=fb)
-
-    assert p.required_output_limit("fallback-model") == 64_000
-    assert _provider().required_output_limit("small") is None, "a routed LiteLLM endpoint requires no limit"
-
-
 def test_get_default_model_is_first_configured():
     assert _provider().get_default_model() == "small"
 

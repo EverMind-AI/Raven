@@ -24,15 +24,6 @@ def test_pick_routes_by_vendor():
     assert a is not d
 
 
-def test_required_output_limit_comes_from_the_picked_adapter(monkeypatch):
-    from types import SimpleNamespace
-
-    p = ResolvingProvider(_config())
-    monkeypatch.setattr(p, "_pick", lambda model: SimpleNamespace(required_output_limit=lambda model: 64_000))
-
-    assert p.required_output_limit("anthropic/claude-opus-4-5") == 64_000
-
-
 def test_pick_memoizes_per_vendor():
     p = ResolvingProvider(_config())
     assert p._pick("anthropic/claude-opus-4-5") is p._pick("anthropic/claude-opus-4-5")

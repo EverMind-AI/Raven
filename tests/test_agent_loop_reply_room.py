@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from raven.agent.loop import AgentLoop
@@ -24,7 +26,9 @@ from raven.context_engine.runtime_context import (
 )
 from raven.context_engine.segments.render import RUNTIME_CONTEXT_TAG
 from raven.contracts.context import OverflowOutcome
-from raven.providers.base import LLMProvider, LLMResponse, ToolCallRequest
+from raven.providers import rates
+from raven.providers.anthropic_messages_provider import AnthropicMessagesProvider
+from raven.providers.base import GenerationSettings, LLMProvider, LLMResponse, ToolCallRequest
 
 _WINDOW = 16_000
 _FILLER = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod " * 20
@@ -89,22 +93,43 @@ async def test_the_agent_leaves_the_api_output_limit_unset(workspace, window, wo
 
 
 @pytest.mark.asyncio
-async def test_a_mandatory_output_limit_teaches_the_headroom_in_one_refusal(workspace, monkeypatch):
-    class _MandatoryLimit(_Recording):
-        def required_output_limit(self, model=None):
-            return 64_000
-
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("configured", "learned", "sent", "prompt_tokens", "headroom_needed"),
+    [(None, None, 96_000, 190_000, 96_000), (4096, None, 4096, 190_000, 18_192), (4096, 2048, 2048, 197_000, 11_192)],
+)
+async def test_a_context_refusal_teaches_the_limit_the_request_carried(
+    workspace, monkeypatch, stream, configured, learned, sent, prompt_tokens, headroom_needed
+):
     import raven.agent.harness.memory as memory_module
 
-    provider = _MandatoryLimit([LLMResponse(content="ok", finish_reason="stop")])
+    requests = []
+
+    def refuse(request):
+        requests.append(json.loads(request.content))
+        if learned is not None and len(requests) == 1:
+            message = f"max_tokens: {configured} > {learned}"
+        else:
+            message = "This model's maximum context length was exceeded"
+        return httpx.Response(400, json={"error": {"message": message}})
+
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(refuse)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs))
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *args, **kwargs: 96_000)
+    provider = AnthropicMessagesProvider(api_key="test", api_base="https://example.test", default_model="stub")
+    provider.generation = GenerationSettings(max_tokens=configured)
     agent = _agent(workspace, provider, window=200_000)
-    memory = agent.harness.memory
-    monkeypatch.setattr(memory, "_tool_definitions", lambda: [])
-    monkeypatch.setattr(memory_module, "estimate_prompt_tokens", lambda *args, **kwargs: 190_000)
+    monkeypatch.setattr(memory_module, "estimate_prompt_tokens", lambda *args, **kwargs: prompt_tokens)
 
-    memory._learn_from_overflow(_prompt(1), "stub", 200_000)
+    async def on_token(_text):
+        pass
 
-    assert headroom.required_headroom("stub") == 64_000
+    _, _, _, outcome = await agent._run_agent_loop(_prompt(1), on_token_delta=on_token if stream else None)
+
+    assert outcome.status == "error"
+    assert [request["max_tokens"] for request in requests] == ([sent] if learned is None else [configured, sent])
+    assert headroom.required_headroom("stub") == headroom_needed
 
 
 @pytest.mark.asyncio

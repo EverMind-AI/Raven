@@ -616,18 +616,6 @@ def test_anthropic_declared_limit_is_bounded_by_the_configured_window(monkeypatc
     assert generation["max_tokens"] == generation["output_ceiling"] == 16_384
 
 
-def test_anthropic_reports_the_mandatory_limit_for_overflow_learning(monkeypatch) -> None:
-    from raven.providers import rates
-    from raven.providers.binding import ModelBinding, use_binding
-
-    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *args, **kwargs: 96_000)
-    provider = AnthropicMessagesProvider(api_key="k", default_model="claude-opus-4-1")
-
-    assert provider.required_output_limit() == 96_000
-    with use_binding(ModelBinding(provider=provider, model="claude-opus-4-1", configured_window=32_768)):
-        assert provider.required_output_limit() == 16_384
-
-
 async def test_anthropic_fallback_keeps_the_configured_window(monkeypatch) -> None:
     from raven.providers import rates
     from raven.providers.binding import ModelBinding, use_binding
