@@ -129,7 +129,7 @@ _SUBHEAD_LEAD_RE = re.compile(
 _DECIMAL_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
     r"(?:[numµμ]?s|min|h|[cmk]?m|[mk]?g|[kMG]?Hz|(?:[kMGT]i?)?B|[mkM]?W|m[AV]|m?L|°[CF]"
-    r"|bar|psi|rpm|fps|knots?|[A-Za-z]+/[A-Za-z]+|[AV](?=$|[/·^²³]))"
+    r"|bar|psi|rpm|fps|knots?|[A-Za-z]+/[A-Za-z]+|[AV](?=$|[/·^²³]|[ \t]+[a-z]))"
     r"(?=$|[ \t/·^²³])"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
@@ -1158,13 +1158,18 @@ def _is_figure(lead: str, *, expanded: bool) -> bool:
     only when it is nothing but the figure, so "1.3 W Series" or "2.1 CI/CD Pipeline" stay names,
     and an all-capitals pair such as "A/B" or "I/O" is not read as a compound unit.
     """
-    if expanded:
-        return _DECIMAL_UNIT_RE.match(lead) is not None
     figure = _SUBHEAD_END_RE.sub("", lead)
-    if _DECIMAL_UNIT_RE.fullmatch(figure) is None:
+    hit = _DECIMAL_UNIT_RE.match(figure)
+    if hit is None:
         return False
-    unit = figure.split(None, 1)[1]
-    return "/" not in unit or unit != unit.upper()
+    if expanded:
+        return True
+    unit = figure.split(None, 1)[1].split(None, 1)[0]
+    if "/" in unit and unit == unit.upper():
+        return False
+    # Nothing after the unit, or a lowercase qualifier ("1.5 V under load"), is still a figure.
+    tail = figure.split(None, 2)[2].strip() if len(figure.split(None, 2)) > 2 else ""
+    return not tail or tail[0].islower()
 
 
 def _subheaded(block: Block) -> list[Block]:
@@ -1180,7 +1185,7 @@ def _subheaded(block: Block) -> list[Block]:
     rest = hit.group("rest").strip()
     explicit = hit.group("colon") or lead.endswith((":", "\uff1a"))
     # A decimal with a unit is a figure, whatever the case of the unit: "1.5 ms", "1.5 V".
-    if not explicit and _is_figure(lead, expanded=hit.group("expanded") is not None):
+    if _is_figure(lead, expanded=hit.group("expanded") is not None):
         return [block]
     # Lowercase and adjacent CJK names need a colon before prose on the same line.
     if hit.group("expanded") is not None and not explicit and hit.group("rest").split("\n", 1)[0].strip():

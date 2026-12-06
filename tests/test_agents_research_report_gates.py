@@ -17,6 +17,7 @@ from research_flow.support.report_markdown import Block, Span, parse_blocks, par
         ("2,000 words\u4ee5\u5185", (None, 2000)),
         ("Compare Claude-3.5-4.0 words alone", None),
         ("within 2,000 words", (None, 2000)),
+        ("Compare Claude-3.5-4.0 words\u4ee5\u5185", None),
     ],
 )
 def test_length_bound_reads_whole_quantities(task, bound):
@@ -100,6 +101,21 @@ def test_bold_decimal_figure_with_unit_stays_in_paragraph(unit):
 @pytest.mark.parametrize("unit", ["V", "A", "W", "MHz", "GB", "\u00b0C"])
 def test_bold_decimal_figure_with_uppercase_unit_stays_in_paragraph(unit):
     block = Block("paragraph", f"**1.5 {unit}** was measured.")
+    assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**1.5 ms**: measured latency.",
+        "**1.5 ms:** measured latency.",
+        "**1.5 ms**\uff1a measured latency.",
+        "**1.5 V under load** was measured.",
+        "**1.5 ms under load** was measured.",
+    ],
+)
+def test_bold_decimal_figure_with_colon_or_qualifier_stays_in_paragraph(text):
+    block = Block("paragraph", text)
     assert _subheaded(block) == [block]
 
 
