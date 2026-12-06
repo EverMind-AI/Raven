@@ -102,7 +102,18 @@ def test_turn_failed_has_no_usage():
     # ``full_detail`` is the runner's long account of the failure, which the
     # lane copies off the exception it let out, and ``no_output`` says the model
     # produced nothing at all on every attempt.
-    assert fields == {"error", "cancelled", "conversation_id", "turn_id", "reported", "full_detail", "no_output"}
+    assert fields == {
+        "error",
+        "cancelled",
+        "conversation_id",
+        "turn_id",
+        "reported",
+        "full_detail",
+        "no_output",
+        "failure",
+        "iterations",
+        "model",
+    }
     assert TurnFailed(error="boom", cancelled=False).reported is False
     assert TurnFailed(error="boom", cancelled=False).full_detail is None
     assert TurnFailed(error="boom", cancelled=False).no_output is False

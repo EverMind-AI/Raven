@@ -3798,6 +3798,7 @@ class TurnPathMixin:
             status=status,
             stopped_by=stopped_by,
             failure=failure,
+            iterations=iteration,
             error=error_detail,
             error_full=error_full,
             no_output=no_output,
@@ -3862,6 +3863,7 @@ class TurnPathMixin:
         hook_sink: dict[str, str] | None = None,
         silence: dict[str, bool | str] | None = None,
         reply_awaited: bool = False,
+        outcome_sink: list[LoopOutcome] | None = None,
     ) -> tuple[str | None, list[str]] | None:
         """Process a single turn request and return its reply.
 
@@ -4473,6 +4475,7 @@ class TurnPathMixin:
             # .pptx is not, and only the turn knows which is which.
             with turn_tier(self.session_tier(key)), turn_attachments(req.media), spend.collecting():
                 final_content, _, turn_window, outcome = await _attempt(initial_messages, attempt_no)
+                iterations = outcome.iterations
                 # The conditional rerun. A dead turn has no answer to damage -- "empty
                 # implies wrong" is a scoring rule, so the count of right answers among
                 # dead turns starts at zero and a second attempt can only raise it. It
@@ -4503,6 +4506,9 @@ class TurnPathMixin:
                     final_content, _, turn_window, outcome = await _attempt(
                         _seed_for_the_rerun(live["log"].messages()), attempt_no
                     )
+                    iterations += outcome.iterations
+                if outcome_sink is not None:
+                    outcome_sink.append(replace(outcome, iterations=iterations))
                 # Here and not where the loop ends: an attempt a rerun discarded is not what
                 # the turn ended on, and the span is the turn's.
                 _record_turn_end(outcome)
@@ -4552,7 +4558,12 @@ class TurnPathMixin:
                 if not answered:
                     if outcome.error:
                         raise AnswerlessTurnError(
-                            outcome.error, full_detail=outcome.error_full, no_output=outcome.no_output
+                            outcome.error,
+                            full_detail=outcome.error_full,
+                            no_output=outcome.no_output,
+                            failure=outcome.failure,
+                            iterations=iterations,
+                            model=outcome.last_model,
                         )
                     if final_content is None:
                         # The other way a turn arrives here with nothing: recovery
@@ -4560,7 +4571,13 @@ class TurnPathMixin:
                         # and no budget was ever spent. Same fact as the exit above
                         # -- the model said nothing -- so it is reported the same
                         # way rather than dressed as a reply.
-                        raise AnswerlessTurnError(_NO_CONTENT_UNRECOVERED, no_output=True)
+                        raise AnswerlessTurnError(
+                            _NO_CONTENT_UNRECOVERED,
+                            no_output=True,
+                            failure=outcome.failure or "empty",
+                            iterations=iterations,
+                            model=outcome.last_model,
+                        )
         except asyncio.CancelledError:
             # A stop is not a failure, but it is also not amnesia: what already
             # streamed is work the reader saw, so it lands in the session with a
@@ -5803,6 +5820,7 @@ class TurnPathMixin:
         if req.origin is Origin.CRON and isinstance(cron_tool, CronTool):
             cron_token = cron_tool.set_cron_context(True)
 
+        outcome_sink: list[LoopOutcome] = []
         if usage_sink is None:
             usage_sink = {}
         try:
@@ -5853,6 +5871,7 @@ class TurnPathMixin:
                         hook_sink=hook_sink,
                         silence=silence,
                         reply_awaited=reply_awaited,
+                        outcome_sink=outcome_sink,
                     )
                 except AnswerlessTurnError:
                     # A turn the loop gave up on is not a crash: the executor and
@@ -5902,4 +5921,14 @@ class TurnPathMixin:
         # so it counts as an explicit reply too, and so do files a tool delivered.
         sent_by_tool = isinstance(message_tool, MessageTool) and message_tool.sent_in_turn
         replied_via_tool = sent_by_tool or silence.get("delivered_files") is True
-        return TurnOutcome(usage=usage, explicit_reply=out is not None or replied_via_tool, silent=silent)
+        outcome = outcome_sink[-1] if outcome_sink else None
+        return TurnOutcome(
+            usage=usage,
+            explicit_reply=out is not None or replied_via_tool,
+            silent=silent,
+            status=outcome.status if outcome else "completed",
+            stopped_by=outcome.stopped_by if outcome else None,
+            failure=outcome.failure if outcome else None,
+            iterations=outcome.iterations if outcome else None,
+            model=outcome.last_model if outcome else None,
+        )

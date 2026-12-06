@@ -45,9 +45,13 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
+from pydantic import ValidationError
+
+from raven.cli._agent_result import AgentExitCode, AgentResult
 from raven.config import product_render as render
 from raven.home import raven_home
 
@@ -135,18 +139,12 @@ REQUIRED_SECRETS = ("CODE_API_KEY",)
 
 _DEFAULT_HOST_WORKSPACE = "~/.raven/workspace"
 
-_EXIT_TIMEOUT = 124
-"""Exit code for a run the launcher killed on its own deadline.
-
-GNU ``timeout``'s convention, and its own code rather than 1 because the two
-are different terminal states: 1 is the agent reporting a config or credential
-error, or finishing without committing an answer -- both of which say the run
-*ran*. A kill says nothing about the work at all, and a caller that folds it
-into the same code has no way back to that distinction.
-"""
-
 _LOG_FILE: Path | None = None
 _VERBOSE = False
+
+
+class _MissingModelCredentials(SystemExit):
+    pass
 
 
 def env_value(name: str) -> str | None:
@@ -447,7 +445,7 @@ def render_config(
             # can run on a raven that predates inherit_refusal; that one refuses without the reason.
             explain = getattr(render, "inherit_refusal", None)
             reason = f" ({explain(config, host)})" if explain else ""
-            raise SystemExit(
+            raise _MissingModelCredentials(
                 f"error: {llm_key} is not set and the host's model cannot be inherited{reason}; "
                 f"put the key in {HERE / '.env'} (see .env.example), export it, or configure a "
                 f"provider in the host raven"
@@ -677,7 +675,7 @@ def extract_answer(path: Path, skip_lines: int = 0) -> str | None:
                 continue
             if not isinstance(row, dict) or row.get("_type") == "metadata":
                 continue
-            if row.get("role") != "assistant" or row.get("tool_calls"):
+            if row.get("role") != "assistant" or row.get("tool_calls") or row.get("turn_ended") or row.get("_silent"):
                 continue
             content = row.get("content")
             if isinstance(content, str) and content.strip():
@@ -770,6 +768,30 @@ def resolve_workspace(state_dir: Path, override: str | None) -> Path:
     return workspace
 
 
+def _read_agent_result(path: Path, returncode: int) -> AgentResult | None:
+    try:
+        result = AgentResult.model_validate_json(path.read_bytes())
+    except (OSError, ValidationError):
+        return None
+    return result if result.exit_code == returncode else None
+
+
+def _process_result(returncode: int | None, *, required: bool) -> AgentResult:
+    if returncode is None:
+        return AgentResult(status="interrupted", exit_code=AgentExitCode.TIMEOUT, stopped_by="timeout", elapsed_ms=0)
+    if returncode < 0:
+        return AgentResult(status="interrupted", exit_code=128 - returncode, stopped_by="signal", elapsed_ms=0)
+    if returncode == AgentExitCode.CANCELLED:
+        return AgentResult(status="cancelled", exit_code=returncode, stopped_by="cancelled", elapsed_ms=0)
+    if returncode:
+        return AgentResult(status="error", exit_code=returncode, error_category="agent_exit", elapsed_ms=0)
+    if required:
+        return AgentResult(
+            status="error", exit_code=AgentExitCode.FAILED, error_category="missing_result", elapsed_ms=0
+        )
+    return AgentResult(status="completed", exit_code=AgentExitCode.COMPLETED, elapsed_ms=0)
+
+
 def run_task(args: argparse.Namespace) -> int:
     """Host one adjudicated CLI turn on installed raven's ``raven agent -m``.
 
@@ -781,26 +803,47 @@ def run_task(args: argparse.Namespace) -> int:
     than a launcher concern, so nothing is lost by their absence (verdict
     D5, re-read when the skill lane opened).
     """
-    if args.prompt_file:
-        task = Path(args.prompt_file).read_text(encoding="utf-8").strip()
-    elif args.task:
-        task = args.task.strip()
-    else:
-        raise SystemExit("error: pass --task or --prompt-file")
-    if not task:
-        raise SystemExit("error: the task is empty")
+    started = time.monotonic()
+    result_path = getattr(args, "result_json", None)
 
-    conversation = args.session or args.job or f"run-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    instance = f"instance-{safe_name(conversation)}"
-    state_dir = (state_root() / instance).resolve()
-    state_dir.mkdir(parents=True, exist_ok=True)
+    def finish(result: AgentResult, code: int, *, committed: bool = False) -> int:
+        result.exit_code = code
+        result.answer_committed = committed
+        result.elapsed_ms = int((time.monotonic() - started) * 1000)
+        try:
+            result.write(result_path)
+        except OSError as exc:
+            print(f"FAILED: could not write --result-json: {exc}", flush=True)
+            return code or AgentExitCode.CONFIGURATION
+        return code
+
+    def fail(code: AgentExitCode, category: str, detail: str) -> int:
+        print(f"FAILED: {detail}", flush=True)
+        return finish(AgentResult(status="error", exit_code=code, error_category=category, elapsed_ms=0), code)
+
+    try:
+        task = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else args.task
+    except (OSError, UnicodeError) as exc:
+        return fail(AgentExitCode.USAGE, "usage", f"could not read --prompt-file: {exc}")
+    if not task or not (task := task.strip()):
+        return fail(AgentExitCode.USAGE, "usage", "pass a non-empty --task or --prompt-file")
 
     global _LOG_FILE, _VERBOSE
-    _VERBOSE = args.verbose
-    _LOG_FILE = state_dir / "launcher.log"
-
-    rendered = render_config(Path(args.config).resolve(), state_dir, unattended=True, timeout=args.timeout)
-    workspace = resolve_workspace(state_dir, args.workspace)
+    rendered = None
+    try:
+        conversation = args.session or args.job or f"run-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        state_dir = (state_root() / f"instance-{safe_name(conversation)}").resolve()
+        state_dir.mkdir(parents=True, exist_ok=True)
+        _VERBOSE = args.verbose
+        _LOG_FILE = state_dir / "launcher.log"
+        rendered = render_config(Path(args.config).resolve(), state_dir, unattended=True, timeout=args.timeout)
+        workspace = resolve_workspace(state_dir, args.workspace)
+    except _MissingModelCredentials as exc:
+        return fail(AgentExitCode.AUTH, "auth", str(exc))
+    except (OSError, ValueError, SystemExit) as exc:
+        if rendered is not None:
+            rendered.unlink(missing_ok=True)
+        return fail(AgentExitCode.CONFIGURATION, "configuration", str(exc))
 
     transcript = session_file(state_dir, workspace, conversation)
     pre_lines = count_lines(transcript)
@@ -823,45 +866,41 @@ def run_task(args: argparse.Namespace) -> int:
         "--session",
         f"cli:{conversation}",
         "--no-markdown",
-        "-m",
-        build_task(task, workspace, resuming=resuming),
     ]
     log(
         f"[run] workspace={workspace} cwd={Path.cwd()} turn={'resume' if resuming else 'first'} "
         f"timeout={args.timeout or 'none'} transcript={transcript}"
     )
 
-    started = time.time()
     timed_out = False
+    result = None
+    rc = None
     try:
-        proc = subprocess.run(
-            argv,
-            cwd=str(workspace),
-            timeout=args.timeout or None,
-            capture_output=True,
-            text=True,
-        )
-        rc: int | None = proc.returncode
-        stderr_tail = (proc.stderr or "").strip().splitlines()[-5:]
+        with tempfile.TemporaryDirectory(dir=state_dir) as result_dir:
+            child_result = Path(result_dir) / "result.json"
+            proc = subprocess.run(
+                [*argv, "--result-json", str(child_result), "-m", build_task(task, workspace, resuming=resuming)],
+                cwd=str(workspace),
+                timeout=args.timeout or None,
+                capture_output=True,
+                text=True,
+            )
+            rc = proc.returncode
+            result = _read_agent_result(child_result, rc)
+            stderr_tail = (proc.stderr or "").strip().splitlines()[-5:]
     except subprocess.TimeoutExpired:
-        # Its own flag rather than `rc is None` read back at each later
-        # branch: what the launcher owes the caller after a kill differs from
-        # what it owes after an exit, and recovering that distinction from a
-        # sentinel exit code is how the two came to be conflated once.
         timed_out = True
-        rc, stderr_tail = None, ["timed out"]
+        stderr_tail = ["timed out"]
+    except KeyboardInterrupt:
+        rc, stderr_tail = AgentExitCode.CANCELLED, []
+    except OSError as exc:
+        return fail(AgentExitCode.CONFIGURATION, "configuration", f"could not start Raven: {exc}")
     finally:
         rendered.unlink(missing_ok=True)
-    elapsed = int(time.time() - started)
+    elapsed = int(time.monotonic() - started)
     log(f"[run] exit={rc} elapsed={elapsed}s")
     for line in stderr_tail:
         log(f"[run]   {line}")
-
-    if rc == 1:
-        # The only documented non-zero exit: config or credential error.
-        log("[run] FAILED: config/credential error")
-        print(f"FAILED: Raven-Code exited 1 (config or credential error). See {_LOG_FILE}", flush=True)
-        return 1
 
     answer = None
     if transcript.is_file():
@@ -878,42 +917,41 @@ def run_task(args: argparse.Namespace) -> int:
     # answer, and only that one can be described as having been committed.
     committed = answer is not None
     log(f"[run] answer_chars={len(answer or '')}")
+    result = result or _process_result(rc, required=result_path is not None)
+    result.agent_exit_code = rc
+    code = result.exit_code
+    if code and not timed_out and not (args.keep_going and result.can_grade()):
+        category = f" ({result.error_category})" if result.error_category else ""
+        print(f"FAILED: Raven-Code exited {code}{category}. See {_LOG_FILE}", flush=True)
+        return finish(result, code, committed=committed)
 
     changes = describe_changes(workspace) if (workspace / ".git").exists() else ""
     if changes:
         log(f"[run] {changes.splitlines()[0]}")
 
     if answer is None and timed_out:
-        # A terminal state of its own, with its own exit code: the run was cut
-        # short, which is not the same claim as the agent having finished
-        # without an answer, and only the caller can decide whether to rerun
-        # it with a longer deadline or take the work elsewhere.
         log(f"[run] TIMEOUT: killed after {args.timeout}s with nothing committed")
-        if not args.keep_going:
-            print(
-                f"TIMEOUT: Raven-Code was killed after {args.timeout}s before it committed an answer. See {_LOG_FILE}",
-                flush=True,
-            )
-            return _EXIT_TIMEOUT
-        answer = f"(killed after {args.timeout}s with nothing committed)"
+        print(
+            f"TIMEOUT: Raven-Code was killed after {args.timeout}s before it committed an answer. See {_LOG_FILE}",
+            flush=True,
+        )
+        return finish(result, AgentExitCode.TIMEOUT)
     elif answer is None:
         log("[run] FAILED: no answer was committed")
+        if not code and result.status == "completed":
+            result.status, result.error_category = "error", "no_answer"
         if not args.keep_going:
             print(f"FAILED: Raven-Code produced no answer (no answer was committed). See {_LOG_FILE}", flush=True)
-            return 1
+            return finish(result, AgentExitCode.FAILED)
         answer = "(no answer committed)"
 
     out = [answer]
     if timed_out and committed:
-        # The answer above is the agent's own -- it reached the transcript
-        # before the kill landed. But the run did not finish, so whatever it
-        # would have done next is gone; returning 0 without saying so is how
-        # a timed-out run once reported as a clean success.
         out.append(f"\n--- timed out: killed after {args.timeout}s, after this answer was committed")
     if changes:
         out.append(f"\n--- {changes}")
     print("\n".join(out), flush=True)
-    return 0
+    return finish(result, AgentExitCode.TIMEOUT if timed_out else AgentExitCode.COMPLETED, committed=committed)
 
 
 def main() -> int:
@@ -939,12 +977,15 @@ def main() -> int:
         default=0,
         help="seconds; 0 (default) means no time limit and no tool-iteration cap",
     )
-    parser.add_argument("--keep-going", action="store_true", help="do not fail when no answer was committed")
+    parser.add_argument("--keep-going", action="store_true", help="exit 0 for task failures so a verifier can grade")
+    parser.add_argument("--result-json", type=Path, help="write the one-turn result as JSON")
     parser.add_argument("--verbose", action="store_true", help="mirror diagnostics to stderr; never when spawned")
     args = parser.parse_args()
     if args.mode and not args.acp:
         raise SystemExit("error: --mode applies to --acp only; a one-turn CLI run has no session to put a tier on")
     if args.acp:
+        if args.result_json is not None:
+            parser.error("--result-json applies to one-turn CLI hosting only")
         return serve(args)
     return run_task(args)
 

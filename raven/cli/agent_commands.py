@@ -12,7 +12,9 @@ and exits non-zero.
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 from rich.console import Console
@@ -20,6 +22,7 @@ from rich.markdown import Markdown
 from rich.text import Text
 
 from raven import __logo__
+from raven.cli._agent_result import AgentExitCode, AgentResult, AgentUsage, failure_exit_code
 from raven.cli._helpers import (
     load_runtime_config,
     parse_fake_now,
@@ -35,23 +38,13 @@ from raven.utils.workspace import sync_workspace_templates
 console = Console()
 
 
-# One-shot ``-m`` exit code: set by the error renderer, checked after the
-# turn. Module-level because the render callback runs inside the delivery
-# hub's worker task, where raising typer.Exit would be swallowed.
-_ONE_SHOT_EXIT = {"code": 0}
-
-# A run that finished but had calls refused because nobody could approve them.
-# Not 1: the turn did not fail, and a driver needs to tell "the model could not
-# run" from "the model ran without the mutations it asked for".
-EXIT_ACTIONS_REFUSED = 3
-
 #: How long a quiet moment has to last before the launcher calls the work done.
 _BACKGROUND_SETTLE_S = 2.0
 #: How often the launcher asks whether that work is still there.
 _BACKGROUND_POLL_S = 1.0
 
 
-def _report_refusals(refusals: list) -> None:
+def _report_refusals(refusals: list) -> bool:
     """Say which calls the gate turned down, once, after the reply.
 
     Deduplicated by action: a refused call the model repeats is refused again
@@ -67,7 +60,7 @@ def _report_refusals(refusals: list) -> None:
     for refusal in refusals:
         seen.setdefault((refusal.tool_name, refusal.action), refusal)
     if not seen:
-        return
+        return False
     unattended = [r for r in refusals if r.source == DecisionSource.UNATTENDED.value]
     console.print()
     console.print(f"[yellow]{len(seen)} action(s) were refused in this run:[/yellow]")
@@ -80,7 +73,7 @@ def _report_refusals(refusals: list) -> None:
             "[yellow]A one-shot run has nobody to approve a call. Re-run with "
             "--permission-mode full to allow what needed approval.[/yellow]"
         )
-        _ONE_SHOT_EXIT["code"] = _ONE_SHOT_EXIT["code"] or EXIT_ACTIONS_REFUSED
+    return bool(unattended)
 
 
 def _report_unanswered(questions: list) -> None:
@@ -155,8 +148,7 @@ async def _wait_for_background_work(agent_loop, scheduler, conversation: str) ->
 
 
 def _print_turn_failure(text: str) -> None:
-    """A turn the runtime gave up on: drawn as a failure rather than as the
-    reply, and a failed command for the exit code."""
+    """Render a failed turn without the reply banner."""
     from rich.markup import escape
 
     if _print_llm_error(text):
@@ -164,7 +156,6 @@ def _print_turn_failure(text: str) -> None:
     console.print()
     console.print(f"[red]Error: turn failed: {escape(text[:200])}[/red]")
     console.print()
-    _ONE_SHOT_EXIT["code"] = 1
 
 
 def _print_agent_response(response: str, render_markdown: bool) -> None:
@@ -176,8 +167,6 @@ def _print_agent_response(response: str, render_markdown: bool) -> None:
     inside a JSON string literal, and the reply stops being parseable at all.
     """
     content = response or ""
-    if _print_llm_error(content):
-        return
     console.print()
     console.print(f"[cyan]{__logo__} Raven[/cyan]")
     if render_markdown:
@@ -187,10 +176,9 @@ def _print_agent_response(response: str, render_markdown: bool) -> None:
     console.print()
 
 
-def _print_llm_error(content: str) -> bool:
+def _print_llm_error(content: str) -> str | None:
     """Render a provider error as a diagnosis + fix hint instead of a fake
-    agent reply. Returns True when handled; marks the one-shot path to exit
-    non-zero.
+    agent reply. Returns its category when handled.
 
     The detail is printed whole: it arrives already cut to
     ``providers.base.LLM_ERROR_DETAIL_MAX`` by the sentence's own constructor,
@@ -202,7 +190,7 @@ def _print_llm_error(content: str) -> bool:
 
     parsed = parse_llm_error(content)
     if parsed is None:
-        return False
+        return None
     category, provider, detail = parsed
     console.print()
     if category == "auth":
@@ -217,8 +205,7 @@ def _print_llm_error(content: str) -> bool:
     if hint:
         console.print(escape(hint))
     console.print()
-    _ONE_SHOT_EXIT["code"] = 1
-    return True
+    return category
 
 
 # ---------------------------------------------------------------------------
@@ -276,6 +263,7 @@ def register(app: typer.Typer) -> None:
             help="Agent home directory (memory, skills, transcripts)",
         ),
         config: str | None = typer.Option(None, "--config", help="Config file path"),
+        result_json: Path | None = typer.Option(None, "--result-json", help="Write the one-shot result as JSON."),
         markdown: bool = typer.Option(True, "--markdown/--no-markdown", help="Render assistant output as Markdown"),
         logs: bool = typer.Option(False, "--logs/--no-logs", help="Show Raven runtime logs during chat"),
         fake_now: str | None = typer.Option(
@@ -289,18 +277,43 @@ def register(app: typer.Typer) -> None:
         ),
     ):
         """Run a one-shot agent turn (requires -m); interactive chat lives in `raven tui`."""
+        started = time.monotonic()
+
+        def write_result(result: AgentResult) -> int:
+            try:
+                result.write(result_json)
+            except OSError as exc:
+                Console(stderr=True).print(f"Error writing --result-json: {exc}", style="red", markup=False)
+                return result.exit_code or AgentExitCode.CONFIGURATION
+            return result.exit_code
+
+        def setup_failure(category: str, code: AgentExitCode) -> None:
+            if result_json is not None:
+                write_result(
+                    AgentResult(
+                        status="error",
+                        exit_code=code,
+                        error_category=category,
+                        elapsed_ms=int((time.monotonic() - started) * 1000),
+                    )
+                )
+
+        def bad_parameter(detail: str) -> NoReturn:
+            setup_failure("usage", AgentExitCode.USAGE)
+            raise typer.BadParameter(detail)
+
         if sum((session_id is not None, continue_, resume is not None)) > 1:
-            raise typer.BadParameter("--session, --continue and --resume are mutually exclusive")
+            bad_parameter("--session, --continue and --resume are mutually exclusive")
 
         if message is not None and message_file is not None:
-            raise typer.BadParameter("--message and --message-file are mutually exclusive")
+            bad_parameter("--message and --message-file are mutually exclusive")
         if message_file is not None:
             try:
                 message = message_file.read_text(encoding="utf-8")
-            except OSError as error:
-                raise typer.BadParameter(f"--message-file: {error}") from error
+            except (OSError, UnicodeError) as error:
+                bad_parameter(f"--message-file: {error}")
             if not message.strip():
-                raise typer.BadParameter(f"--message-file: {message_file} is empty")
+                bad_parameter(f"--message-file: {message_file} is empty")
 
         if permission_mode is not None:
             from raven.contracts.permissions import PermissionMode
@@ -309,7 +322,7 @@ def register(app: typer.Typer) -> None:
                 permission_mode = PermissionMode(permission_mode.strip().lower()).value
             except ValueError:
                 allowed = ", ".join(mode.value for mode in PermissionMode)
-                raise typer.BadParameter(f"--permission-mode: expected one of {allowed}") from None
+                bad_parameter(f"--permission-mode: expected one of {allowed}")
 
         if message is None:
             console.print(
@@ -317,12 +330,14 @@ def register(app: typer.Typer) -> None:
                 'for interactive chat, or [bold]raven agent -m "..."[/bold] for a '
                 "one-shot turn.[/yellow]"
             )
-            raise typer.Exit(code=2)
+            setup_failure("usage", AgentExitCode.USAGE)
+            raise typer.Exit(AgentExitCode.USAGE)
 
         from loguru import logger
 
         from raven.agent.loop.bundles import HostWiring, TurnPolicy
         from raven.agent.loop.recovery import limits_from_defaults
+        from raven.config.loader import ConfigReadError
         from raven.config.raven import load_raven_config
         from raven.core.engine_stack import build_local_sessions
         from raven.core.proactive_stack import (
@@ -331,21 +346,39 @@ def register(app: typer.Typer) -> None:
             build_sentinel_stack,
             sentinel_hooks,
         )
+        from raven.providers.errors import MissingCredentialsError
         from raven.session.manager import new_chat_id
 
         # load_runtime_config must run FIRST: it calls set_config_path() so
         # that subsequent load_raven_config() reads from --config, not the
         # default ~/.raven/config.json. Otherwise skill_forge / sentinel
         # from --config are silently ignored.
-        config = load_runtime_config(config, home=home)
-        ec_config = load_raven_config()
+        try:
+            config = load_runtime_config(config, home=home)
+            ec_config = load_raven_config()
+        except typer.Exit:
+            setup_failure("configuration", AgentExitCode.CONFIGURATION)
+            raise typer.Exit(AgentExitCode.CONFIGURATION) from None
+        except ConfigReadError as exc:
+            Console(stderr=True).print(str(exc), style="red", markup=False)
+            setup_failure("configuration", AgentExitCode.CONFIGURATION)
+            raise typer.Exit(AgentExitCode.CONFIGURATION) from None
         sentinel_cfg = ec_config.sentinel
         print_deprecated_memory_window_notice(config)
         print_deprecated_allow_destructive_notice(config)
         print_config_migration_notices()
         sync_workspace_templates(config.workspace_path, notify=lambda m: console.print(f"  [dim]{m}[/dim]"))
 
-        provider = make_provider(config)
+        try:
+            provider = make_provider(config)
+        except MissingCredentialsError as exc:
+            console.print(f"Error: {exc.summary}.", style="red", markup=False)
+            if exc.remedy:
+                console.print(exc.remedy, markup=False)
+            category = "configuration" if exc.category in {"address", "other", "not_configured"} else "auth"
+            code = failure_exit_code(category)
+            setup_failure(category, code)
+            raise typer.Exit(code) from None
         # Model routing (config.routing). Returns the provider unchanged when
         # routing is disabled, and wraps it for the knn backend so routed model
         # names reach their own endpoints.
@@ -353,7 +386,7 @@ def register(app: typer.Typer) -> None:
         try:
             session_manager, workdir_resolver = build_local_sessions(config, workspace=workspace)
         except ValueError as e:
-            raise typer.BadParameter(str(e)) from e
+            bad_parameter(str(e))
 
         # New-session-by-default: independent one-shots don't bleed into each other.
         if resume is not None:
@@ -457,12 +490,19 @@ def register(app: typer.Typer) -> None:
         # renders via the CliOutlet, gated by the same two config flags the
         # gateway honors (send_progress / send_tool_hints).
         from raven.cli._one_shot_spine import build_one_shot_spine
-        from raven.spine import ChatType, Origin, Source, TurnRequest
+        from raven.spine import ChatType, Origin, Source, TurnFailed, TurnOutcome, TurnRequest
 
         refusals: list = []
         unanswered: list = []
+        failure: TurnFailed | None = None
+        strategies = getattr(agent_loop, "strategies", None)
+        tracker = strategies.get("usage_tracker") if result_json is not None and strategies is not None else None
 
-        async def run_once():
+        def remember_failure(event: TurnFailed) -> None:
+            nonlocal failure
+            failure = event
+
+        async def run_once() -> TurnOutcome | TurnFailed | None:
             # Bring the memory-backend plugin online before any turn
             # runs. ``backend`` is ``None`` when no plugin is wired.
             if backend is not None:
@@ -486,6 +526,7 @@ def register(app: typer.Typer) -> None:
                     send_tool_hints=bool(ch.send_tool_hints) if ch else False,
                     on_refusals=refusals.extend,
                     on_unanswered=unanswered.extend,
+                    on_failure=remember_failure,
                 )
                 # Wire submit so a sub-agent's completion can schedule its
                 # follow-up turn. There is no hard exit here: the one-shot
@@ -507,11 +548,12 @@ def register(app: typer.Typer) -> None:
                             conversation=session_id,
                         )
                     )
-                    await handle.result()
+                    outcome = await handle.result()
                     await _wait_for_background_work(agent_loop, scheduler, session_id)
                 await hub.wait_idle("cli")  # render barrier: CliOutlet caught up
                 await teardown()
                 await agent_loop.close_mcp()
+                return outcome
             finally:
                 # The loop's skill watcher is a daemon thread parked inside
                 # watchfiles' Rust watch(); left running, Py_FinalizeEx tears
@@ -522,20 +564,33 @@ def register(app: typer.Typer) -> None:
                     try:
                         # Drain queued writes first: stopping the backend
                         # closes the HTTP client they still need.
-                        outcome = await agent_loop.drain_backend_stores()
-                        report_memory_write_outcome(outcome, console)
+                        drain_outcome = await agent_loop.drain_backend_stores()
+                        report_memory_write_outcome(drain_outcome, console)
                         await backend.stop()
                     except Exception:
                         logger.exception(
                             "memory backend stop failed; continuing shutdown",
                         )
 
-        _ONE_SHOT_EXIT["code"] = 0
-        asyncio.run(run_once())
-        _report_refusals(refusals)
+        try:
+            outcome = asyncio.run(run_once())
+        except KeyboardInterrupt:
+            outcome = None
+        refused = _report_refusals(refusals)
         _report_unanswered(unanswered)
-        if _ONE_SHOT_EXIT["code"]:
-            raise typer.Exit(_ONE_SHOT_EXIT["code"])
+        if isinstance(outcome, TurnOutcome) and failure is not None:
+            outcome = failure
+        code = write_result(
+            AgentResult.from_outcome(
+                outcome,
+                refused=refused,
+                model=config.agents.defaults.model,
+                usage=AgentUsage.from_snapshot(tracker.snapshot()) if tracker is not None else None,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+            )
+        )
+        if code:
+            raise typer.Exit(code)
 
 
 __all__ = ["register"]

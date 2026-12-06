@@ -8,6 +8,7 @@ Smoke-level coverage: ``--help`` works, options are surfaced, the
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -41,6 +42,7 @@ def test_agent_help_works() -> None:
     assert "--workspace" in r.stdout
     assert "--config" in r.stdout
     assert "--markdown" in r.stdout
+    assert "--result-json" in r.stdout
 
 
 def test_home_flag_moves_agent_home(tmp_config: Path, tmp_path: Path):
@@ -134,6 +136,8 @@ def _invoke_agent_capturing_session(
     drain_outcome: object | None = None,
     message_args: list[str] | None = None,
     during_turn: Callable[[], None] | None = None,
+    turn_fields: dict | None = None,
+    reply: str = "stub-response",
 ) -> tuple[object, dict[str, str]]:
     """Run ``agent -m`` with the provider and AgentLoop stubbed out, capturing
     the session_id that reaches the spine turn (req.conversation is the session
@@ -177,8 +181,8 @@ def _invoke_agent_capturing_session(
             captured["text"] = str(getattr(req, "text", ""))
             if during_turn is not None:
                 during_turn()
-            await emit(Text(content="stub-response", source=req.source))
-            return TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True)
+            await emit(Text(content=reply, source=req.source))
+            return TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True, **(turn_fields or {}))
 
         async def await_pending_extractions(self, **_kw) -> None:
             pass
@@ -516,7 +520,7 @@ def test_agent_auth_error_exit_nonzero_with_guidance(
     """
     from raven.config.loader import save_config
     from raven.config.schema import Config
-    from raven.spine import Text, TurnOutcome, Usage
+    from raven.spine import AnswerlessTurnError, TurnOutcome
 
     cfg = Config()
     cfg.providers.openrouter.api_key = "sk-or-v1-stub-invalid"
@@ -563,8 +567,13 @@ def test_agent_auth_error_exit_nonzero_with_guidance(
                 provider_name="openrouter",
             )
             resp = await provider.chat_with_retry(messages=[{"role": "user", "content": req.text}])
-            await emit(Text(content=resp.content or "", source=req.source))
-            return TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True)
+            assert resp.error_classification is not None
+            raise AnswerlessTurnError(
+                resp.content,
+                failure=resp.error_classification.category,
+                iterations=1,
+                model="anthropic/claude-opus-4-5",
+            )
 
         async def await_pending_extractions(self, **_kw) -> None:
             pass
@@ -579,9 +588,15 @@ def test_agent_auth_error_exit_nonzero_with_guidance(
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    result = runner.invoke(app, ["agent", "-m", "hi", "-w", str(ws)])
+    path = tmp_path / "result.json"
+    result = runner.invoke(app, ["agent", "-m", "hi", "-w", str(ws), "--result-json", str(path)])
 
-    assert result.exit_code != 0
+    assert result.exit_code == 10, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["error_category"] == "auth"
+    assert record["exit_code"] == 10
+    assert record["iterations"] == 1
+    assert "User not found" not in path.read_text(encoding="utf-8")
     assert result.output.count("AuthenticationError") <= 1
     assert "raven provider" in result.output
     assert '{"error"' not in result.output
@@ -593,32 +608,23 @@ def test_print_turn_failure_draws_a_failure_not_a_reply(capsys: pytest.CaptureFi
     other text is marked as an error rather than drawn under the answer banner."""
     from raven.cli import agent_commands
 
-    agent_commands._ONE_SHOT_EXIT["code"] = 0
-    try:
-        agent_commands._print_turn_failure("APIError: OpenrouterException - Cannot connect to host")
-        out = capsys.readouterr().out
-        assert "Error: turn failed: APIError: OpenrouterException - Cannot connect to host" in out
-        assert "Raven" not in out
-        assert agent_commands._ONE_SHOT_EXIT["code"] == 1
+    agent_commands._print_turn_failure("APIError: OpenrouterException - Cannot connect to host")
+    out = capsys.readouterr().out
+    assert "Error: turn failed: APIError: OpenrouterException - Cannot connect to host" in out
+    assert "Raven" not in out
 
-        # Provider text is not markup: a bracketed path must print, not raise.
-        agent_commands._print_turn_failure("APIError: bad value [/v1/chat] rejected")
-        out = capsys.readouterr().out
-        assert "[/v1/chat]" in out
+    agent_commands._print_turn_failure("APIError: bad value [/v1/chat] rejected")
+    assert "[/v1/chat]" in capsys.readouterr().out
 
-        agent_commands._ONE_SHOT_EXIT["code"] = 0
-        agent_commands._print_turn_failure("Error calling LLM (network@openrouter): connection refused")
-        out = capsys.readouterr().out
-        assert "Error: turn failed" not in out
-        assert "connection refused" in out
-        assert agent_commands._ONE_SHOT_EXIT["code"] == 1
-    finally:
-        agent_commands._ONE_SHOT_EXIT["code"] = 0
+    agent_commands._print_turn_failure("Error calling LLM (network@openrouter): connection refused")
+    out = capsys.readouterr().out
+    assert "Error: turn failed" not in out
+    assert "connection refused" in out
 
 
-def test_print_llm_error_renders_diagnosis_and_marks_exit(capsys: pytest.CaptureFixture) -> None:
+def test_print_llm_error_renders_diagnosis_and_returns_category(capsys: pytest.CaptureFixture) -> None:
     """``_print_llm_error`` turns the canonical error content into a
-    diagnosis + fix hint and marks the one-shot exit code; ordinary reply
+    diagnosis + fix hint and returns its category; ordinary reply
     content is left for the normal renderer."""
     from raven.cli import agent_commands
     from raven.providers.base import LLMProvider, format_llm_error
@@ -632,22 +638,14 @@ def test_print_llm_error_renders_diagnosis_and_marks_exit(capsys: pytest.Capture
     )
     content = format_llm_error(exc, LLMProvider.classify_error(exc), provider="openrouter")
 
-    agent_commands._ONE_SHOT_EXIT["code"] = 0
-    try:
-        assert agent_commands._print_llm_error(content) is True
-        out = capsys.readouterr().out
-        assert "provider rejected the credentials" in out
-        assert "openrouter" in out
-        assert "User not found." in out
-        assert "raven provider test openrouter" in out
-        assert '{"error"' not in out
-        assert agent_commands._ONE_SHOT_EXIT["code"] == 1
-
-        agent_commands._ONE_SHOT_EXIT["code"] = 0
-        assert agent_commands._print_llm_error("just a normal reply") is False
-        assert agent_commands._ONE_SHOT_EXIT["code"] == 0
-    finally:
-        agent_commands._ONE_SHOT_EXIT["code"] = 0
+    assert agent_commands._print_llm_error(content) == "auth"
+    out = capsys.readouterr().out
+    assert "provider rejected the credentials" in out
+    assert "openrouter" in out
+    assert "User not found." in out
+    assert "raven provider test openrouter" in out
+    assert '{"error"' not in out
+    assert agent_commands._print_llm_error("just a normal reply") is None
 
 
 def test_print_llm_error_auth_does_not_fabricate_a_status_code(capsys: pytest.CaptureFixture) -> None:
@@ -665,17 +663,12 @@ def test_print_llm_error_auth_does_not_fabricate_a_status_code(capsys: pytest.Ca
     assert classification.category == "auth"
     content = format_llm_error(exc, classification, provider="openrouter")
 
-    agent_commands._ONE_SHOT_EXIT["code"] = 0
-    try:
-        assert agent_commands._print_llm_error(content) is True
-        out = capsys.readouterr().out
-        assert "401" not in out
-        assert "provider rejected the credentials (openrouter)" in out
-        assert "no access to anthropic/claude-opus-4-5" in out
-        assert "raven provider test openrouter" in out
-        assert agent_commands._ONE_SHOT_EXIT["code"] == 1
-    finally:
-        agent_commands._ONE_SHOT_EXIT["code"] = 0
+    assert agent_commands._print_llm_error(content) == "auth"
+    out = capsys.readouterr().out
+    assert "401" not in out
+    assert "provider rejected the credentials (openrouter)" in out
+    assert "no access to anthropic/claude-opus-4-5" in out
+    assert "raven provider test openrouter" in out
 
 
 def test_print_llm_error_non_auth_categories_get_apt_hint_not_key_guidance(
@@ -696,26 +689,19 @@ def test_print_llm_error_non_auth_categories_get_apt_hint_not_key_guidance(
         "billing": "account",
         "protocol_mismatch": "does not speak this provider's protocol",
     }
-    try:
-        for category, expected in cases.items():
-            agent_commands._ONE_SHOT_EXIT["code"] = 0
-            content = f"Error calling LLM ({category}@openrouter): something went wrong"
-            assert agent_commands._print_llm_error(content) is True, category
-            out = capsys.readouterr().out
-            assert "raven provider test" not in out, category
-            assert "raven onboard" not in out, category
-            assert expected in out, f"{category}: missing apt hint in {out!r}"
-            assert agent_commands._ONE_SHOT_EXIT["code"] == 1, category
-
-        agent_commands._ONE_SHOT_EXIT["code"] = 0
-        assert agent_commands._print_llm_error("Error calling LLM (unknown): boom") is True
+    for category, expected in cases.items():
+        content = f"Error calling LLM ({category}@openrouter): something went wrong"
+        assert agent_commands._print_llm_error(content) == category
         out = capsys.readouterr().out
-        assert "raven provider test" not in out
-        assert "Fix:" not in out
-        assert "Hint:" not in out
-        assert agent_commands._ONE_SHOT_EXIT["code"] == 1
-    finally:
-        agent_commands._ONE_SHOT_EXIT["code"] = 0
+        assert "raven provider test" not in out, category
+        assert "raven onboard" not in out, category
+        assert expected in out, f"{category}: missing apt hint in {out!r}"
+
+    assert agent_commands._print_llm_error("Error calling LLM (unknown): boom") == "unknown"
+    out = capsys.readouterr().out
+    assert "raven provider test" not in out
+    assert "Fix:" not in out
+    assert "Hint:" not in out
 
 
 # ---------------------------------------------------------------------------
@@ -1025,6 +1011,114 @@ def test_a_one_shot_with_nothing_refused_prints_no_report(
     r, _ = _invoke_agent_capturing_session(monkeypatch, ws, [])
     assert r.exit_code == 0, r.stdout
     assert "were refused" not in r.stdout
+
+
+@pytest.mark.parametrize(
+    ("category", "code"),
+    [
+        ("billing", 11),
+        ("rate_limit", 12),
+        ("network", 12),
+        ("server", 12),
+        ("model_unavailable", 13),
+        ("context_overflow", 14),
+        ("thinking_only", 1),
+    ],
+)
+def test_result_json_distinguishes_turn_failures(tmp_config, tmp_path, monkeypatch, category, code):
+    from raven.spine import AnswerlessTurnError
+
+    path = tmp_path / "result.json"
+
+    def fail():
+        raise AnswerlessTurnError("provider diagnostics", failure=category, iterations=4)
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=fail,
+    )
+    assert result.exit_code == code, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["error_category"], record["iterations"]) == ("error", category, 4)
+    assert record["schema_version"] == 1
+    assert "provider diagnostics" not in path.read_text(encoding="utf-8")
+
+
+def test_result_json_identifies_wall_clock_wrap_up(tmp_config, tmp_path, monkeypatch):
+    path = tmp_path / "result.json"
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        turn_fields={"status": "interrupted", "stopped_by": "wall_clock", "iterations": 7, "model": "test-model"},
+    )
+    assert result.exit_code == 0, result.output
+    assert "stub-response" in result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["stopped_by"], record["iterations"]) == ("interrupted", "wall_clock", 7)
+    assert record["model"] == "test-model"
+    assert record["elapsed_ms"] >= 0
+
+
+def test_result_json_keeps_failure_class_after_a_salvaged_reply(tmp_config, tmp_path, monkeypatch):
+    path = tmp_path / "result.json"
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        turn_fields={"status": "error", "failure": "billing", "iterations": 4},
+    )
+    assert result.exit_code == 11, result.output
+    assert "stub-response" in result.output
+    assert json.loads(path.read_text(encoding="utf-8"))["error_category"] == "billing"
+
+
+def test_agent_reply_cannot_set_a_provider_failure_code(tmp_config, tmp_path, monkeypatch):
+    path = tmp_path / "result.json"
+    reply = "Error calling LLM (auth): sample error text"
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch, tmp_path, ["--no-markdown", "--result-json", str(path)], reply=reply
+    )
+    assert result.exit_code == 0, result.output
+    assert reply in result.output
+    assert json.loads(path.read_text(encoding="utf-8"))["error_category"] is None
+
+
+def test_result_json_reports_missing_provider_credentials(tmp_config, tmp_path, monkeypatch):
+    from raven.providers.errors import MissingCredentialsError
+
+    def no_key(_config):
+        raise MissingCredentialsError("Missing provider key", provider="custom")
+
+    monkeypatch.setattr("raven.cli.agent_commands.make_provider", no_key)
+    path = tmp_path / "result.json"
+    result = runner.invoke(app, ["agent", "-m", "hi", "--home", str(tmp_path), "--result-json", str(path)])
+    assert result.exit_code == 10, result.output
+    assert "Missing provider key" in result.output
+    assert json.loads(path.read_text(encoding="utf-8"))["error_category"] == "auth"
+
+
+def test_result_json_for_usage_and_configuration_errors(tmp_config, tmp_path):
+    path = tmp_path / "result.json"
+    for args, code, category in (
+        (["--permission-mode", "invalid"], 2, "usage"),
+        (["--config", str(tmp_path / "missing-config.json")], 15, "configuration"),
+    ):
+        result = runner.invoke(app, ["agent", "-m", "hi", "--result-json", str(path), *args])
+        assert result.exit_code == code, result.output
+        record = json.loads(path.read_text(encoding="utf-8"))
+        assert (record["exit_code"], record["error_category"], record["usage"]) == (code, category, None)
+
+
+def test_an_unwritable_result_path_fails_a_successful_turn(tmp_config, tmp_path, monkeypatch):
+    path = tmp_path / "existing-directory"
+    path.mkdir()
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, ["--result-json", str(path)])
+    assert result.exit_code == 15, result.output
+    assert "Error writing --result-json" in result.output
+    assert path.is_dir()
 
 
 @pytest.mark.asyncio

@@ -247,6 +247,19 @@ async def test_the_outcome_names_the_clock_the_hook_record_names(tmp_path):
     assert outcome.failure is None
 
 
+async def test_spine_outcome_preserves_the_wall_clock_stop(tmp_path):
+    agent = _loop(tmp_path, _Scripted(_answers("Partial answer.")), [_Budgeted(wall_clock_seconds=0.0001)])
+
+    async def emit(_event):
+        pass
+
+    outcome = await agent.run_turn(_req(), emit, list, stream=False)
+
+    assert (outcome.status, outcome.stopped_by, outcome.failure) == ("interrupted", "wall_clock", None)
+    assert outcome.explicit_reply
+    assert outcome.iterations is not None
+
+
 async def test_the_outcome_names_the_cap_the_hook_record_names(tmp_path):
     thinks = LLMResponse(content="", reasoning_content="thinking it over", finish_reason="stop")
     agent = _loop(tmp_path, _Scripted(thinks), [_Present()], max_iterations=2)
@@ -387,9 +400,11 @@ async def test_the_turn_span_names_what_stopped_the_turn(tmp_path):
 async def test_the_turn_span_names_the_failure_of_a_turn_that_errored(tmp_path):
     agent = _loop(tmp_path, _Scripted(*_DEAD), [_Present()])
 
-    with pytest.raises(AnswerlessTurnError):
+    with pytest.raises(AnswerlessTurnError) as failure:
         await agent._process_message(_req(), session_key="s1")
 
+    assert failure.value.failure == "empty"
+    assert failure.value.iterations is not None
     closing = _closing_turn_span()
     assert closing["attributes"]["turn.failure"] == "empty"
     assert closing["status"]["code"] == "ERROR"

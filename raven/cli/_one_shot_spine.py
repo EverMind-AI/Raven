@@ -279,6 +279,7 @@ def build_one_shot_spine(
     shutdown_grace: float = 0.0,
     on_refusals: Callable[[list[Any]], None] | None = None,
     on_unanswered: Callable[[list[Any]], None] | None = None,
+    on_failure: Callable[[TurnFailed], None] | None = None,
 ) -> tuple[Scheduler, DeliveryHub, Callable[[], Awaitable[None]]]:
     """Wire the spine pieces a one-shot ``-m`` turn flows through: a hub with the
     channel's CliOutlet registered, and a Scheduler whose runner bridges the agent
@@ -299,6 +300,8 @@ def build_one_shot_spine(
 
     ``on_unanswered`` receives questions the run could not put to anyone, read
     at the same moment. A caller that omits it keeps that list off the report.
+
+    ``on_failure`` receives failures from the primary turn and any follow-up turns.
 
     The per-turn usage summary (cli.turn_summary) is wired here, at the
     CliOutlet's deliver tail, so it renders once right after the reply."""
@@ -321,11 +324,9 @@ def build_one_shot_spine(
     hub_sink = make_hub_sink(hub)
 
     async def sink(event: TurnEvent) -> None:
-        # The hub sink drops lifecycle events and nothing on this path reads the
-        # turn's outcome, so a failed turn printed nothing and exited clean. Its
-        # own words are the one report a one-shot reader gets, drawn after
-        # whatever the turn had already delivered.
         if isinstance(event, TurnFailed) and not event.cancelled:
+            if on_failure is not None:
+                on_failure(event)
             await hub.wait_idle(channel)
             (render_error or render)(event.error)
             return

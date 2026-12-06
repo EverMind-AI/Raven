@@ -188,6 +188,31 @@ background jobs read [Long-running work (Oncall)](oncall.md). See the
 [implementation case study](building-agent.md#case-study-raven-code) for the
 launcher and harness details.
 
+For unattended callers, both `raven agent -m` and the Raven-Code launcher
+accept `--result-json PATH`. The JSON includes `schema_version`, `status`,
+`stopped_by`, `error_category`, `exit_code`, `iterations`, `model`,
+`elapsed_ms`, and observed `usage` when available. Usage counts input
+tokens excluding cached tokens, lists cache counts separately, and uses
+`null` for unavailable measurements. The launcher also reports
+`agent_exit_code` and `answer_committed`.
+
+| Code | Meaning |
+| --- | --- |
+| `0` | The turn returned, including a partial answer after a turn budget expired. Use `status` and `stopped_by` to identify that case. |
+| `1` | The turn or agent process failed. See `error_category`. |
+| `2` / `3` | Invalid invocation / actions refused because approval was unavailable. |
+| `10` / `11` | Credentials rejected or missing / billing or quota failure. |
+| `12` | Provider connection, rate limit, or server failure. |
+| `13` / `14` / `15` | Model unavailable / context overflow / configuration failure. |
+| `124` / `130` | Launcher deadline expired / run cancelled. |
+
+Run the launcher with `--keep-going` to hand gradeable outcomes to an external
+verifier. It returns 0 for known answerless turns, context overflow, and
+unattended action refusals, while preserving the child exit code and error
+category in JSON. Provider failures and a launcher deadline still return a
+nonzero code. Use a fresh result path for each invocation. A process killed
+externally can exit before writing the result.
+
 ## Connect external agents { #connect-external-agents }
 
 The following presets are declared in the current source. This is a list of

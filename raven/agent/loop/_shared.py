@@ -357,6 +357,7 @@ class LoopOutcome:
     status: str = "completed"  # "completed" | "interrupted" | "error"
     stopped_by: str | None = None
     failure: str | None = None
+    iterations: int = 0
     error: str | None = None
     error_full: str | None = None
     no_output: bool = False

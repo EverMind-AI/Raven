@@ -161,6 +161,16 @@ Raven-Code 的 `code-flow` 提供的不只是身份 prompt。每个任务都应�
 追问协作见[与子 Agent 协作](agent-collaboration.md)，后台长任务见[长任务托管（Oncall）](oncall.md)。
 启动器和 harness 细节见[实现案例](building-agent.md#case-study-raven-code)。
 
+无人值守运行时，`raven agent -m` 和 Raven-Code 启动器都支持
+`--result-json PATH`。JSON 记录回合状态、停止原因、错误类别、退出码、迭代数、
+模型、耗时和已观测到的用量。输入 token 与缓存 token 分列，未知值为
+`null`。启动器还记录子进程退出码和回复是否已写入会话。
+
+退出码 `10` 到 `15` 依次表示鉴权、计费或配额、模型服务故障、模型不可用、
+上下文超限和配置错误。启动器到达硬截止时间时返回 `124`，取消返回
+`130`。使用 `--keep-going` 可以让部分任务失败继续进入评分，同时在 JSON
+中保留失败类别。每次运行请使用新的结果文件路径，外部强制终止可能使结果文件未写入。
+
 ## 接入外部 Agent { #connect-external-agents }
 
 以下是当前源码声明的预设，表示支持的配置路径，**不代表**每个供应商版本或你的本地

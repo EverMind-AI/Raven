@@ -674,6 +674,7 @@ def _cli_args(workspace: Path, session: str = "conv-1", **overrides):
         "timeout": 0,
         "keep_going": False,
         "verbose": False,
+        "result_json": None,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -689,7 +690,7 @@ def cli_run(grounded, tmp_path, monkeypatch):
     ``calls['raise_timeout']`` kills the run the way a deadline does.
     """
     real_run = subprocess.run
-    calls = {"answer": None, "raise_timeout": False, "rc": 0, "argv": None}
+    calls = {"answer": None, "raise_timeout": False, "rc": 0, "argv": None, "result": None}
 
     def fake_run(argv, cwd=None, timeout=None, capture_output=False, text=False, **kwargs):
         if not (argv and argv[0] == sys.executable and argv[1:4] == ["-m", "raven", "agent"]):
@@ -709,6 +710,9 @@ def cli_run(grounded, tmp_path, monkeypatch):
                 stream.write(json.dumps({"role": "assistant", "content": calls["answer"]}) + "\n")
         if calls["raise_timeout"]:
             raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout or 0)
+        if calls["result"] is not None:
+            path = Path(argv[argv.index("--result-json") + 1])
+            path.write_text(json.dumps(calls["result"]), encoding="utf-8")
         return SimpleNamespace(returncode=calls["rc"], stderr="")
 
     monkeypatch.setattr(grounded.subprocess, "run", fake_run)
@@ -777,6 +781,8 @@ def test_the_transcript_verdict_takes_the_last_committed_answer(grounded, tmp_pa
         {"role": "user", "content": "fix it"},
         {"role": "assistant", "content": "working", "tool_calls": [{"id": "1"}]},
         {"role": "assistant", "content": "the committed answer"},
+        {"role": "assistant", "content": "turn failed", "turn_ended": {"status": "error"}},
+        {"role": "assistant", "content": "silent", "_silent": True},
     ]
     transcript.write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert grounded.extract_answer(transcript) == "the committed answer"
@@ -862,21 +868,78 @@ def test_a_committed_answer_survives_the_timeout_kill(cli_run, tmp_path, capsys)
     workspace.mkdir()
     calls["answer"] = "committed before the kill"
     calls["raise_timeout"] = True
-    rc = invoke(_cli_args(workspace, timeout=5))
-    assert rc == 0
+    path = tmp_path / "result.json"
+    rc = invoke(_cli_args(workspace, timeout=5, keep_going=True, result_json=path))
+    assert rc == 124
     out = capsys.readouterr().out
     assert out.startswith("committed before the kill")
     assert "timed out: killed after 5s, after this answer was committed" in out
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["stopped_by"], record["answer_committed"]) == ("interrupted", "timeout", True)
 
 
-def test_exit_1_is_a_config_or_credential_error(cli_run, tmp_path, capsys):
+def test_unclassified_worker_exit_is_reported_without_guessing_the_cause(cli_run, tmp_path, capsys):
     invoke, calls = cli_run
     workspace = tmp_path / "repo"
     workspace.mkdir()
     calls["rc"] = 1
-    rc = invoke(_cli_args(workspace))
+    rc = invoke(_cli_args(workspace, keep_going=True))
     assert rc == 1
-    assert "config or credential error" in capsys.readouterr().out
+    assert "Raven-Code exited 1 (agent_exit)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("category", "worker_code", "launcher_code"),
+    [
+        ("thinking_only", 1, 0),
+        ("billing", 11, 11),
+        ("context_overflow", 14, 0),
+        ("runtime_error", 1, 1),
+    ],
+)
+def test_launcher_reports_child_outcome_when_grading(cli_run, tmp_path, category, worker_code, launcher_code):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["rc"] = worker_code
+    calls["result"] = {
+        "status": "error",
+        "exit_code": worker_code,
+        "error_category": category,
+        "iterations": 3,
+        "elapsed_ms": 8,
+    }
+    path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, keep_going=True, result_json=path)) == launcher_code
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["exit_code"], record["agent_exit_code"], record["error_category"]) == (
+        launcher_code,
+        worker_code,
+        category,
+    )
+    assert record["iterations"] == 3
+
+
+def test_launcher_rejects_a_mismatched_child_result(cli_run, tmp_path):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "committed"
+    calls["result"] = {"schema_version": 1, "status": "error", "exit_code": 1, "elapsed_ms": 0}
+    path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, keep_going=True, result_json=path)) == 1
+    assert json.loads(path.read_text(encoding="utf-8"))["error_category"] == "missing_result"
+
+
+def test_launcher_reports_an_agent_killed_by_signal(cli_run, tmp_path):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["rc"] = -15
+    path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, keep_going=True, result_json=path)) == 143
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["stopped_by"], record["agent_exit_code"]) == ("interrupted", "signal", -15)
 
 
 def test_keep_going_reports_instead_of_failing(cli_run, tmp_path, capsys):
