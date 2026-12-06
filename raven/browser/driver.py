@@ -173,7 +173,7 @@ class BrowserBusyError(RuntimeError):
 async def _locked(lock: asyncio.Lock) -> AsyncIterator[None]:
     """A page's act lock, with the queue time accounted for.
 
-    Every navigation and every action on a page takes that page's lock, so a
+    Navigation and several actions take the page's lock, so a
     caller's wait is queue time and not execution time -- and the tool's
     ceiling counts the two together. A caller that waited out its share of
     that ceiling was cancelled without a word while the holder carried on, so
@@ -189,7 +189,7 @@ async def _locked(lock: asyncio.Lock) -> AsyncIterator[None]:
         # The acquire was cancelled, so the lock was never taken: the holder
         # still has it, and the next caller queues behind them.
         raise BrowserBusyError(
-            f"the browser page is busy: another call has held it for at least {LOCK_WAIT_TIMEOUT_S:.0f}s"
+            f"the browser page is busy: waited {LOCK_WAIT_TIMEOUT_S:g}s for the page lock"
         ) from None
     waited = time.monotonic() - started
     try:

@@ -1195,11 +1195,11 @@ async def test_a_caller_that_waits_too_long_is_told_the_page_is_busy(monkeypatch
     await lock.acquire()
     try:
         with pytest.raises(BrowserBusyError) as caught:
-            await b.goto("https://busy.test/", owner="run:a")
+            await asyncio.wait_for(b.goto("https://busy.test/", owner="run:a"), timeout=1.0)
     finally:
         lock.release()
 
-    assert "busy" in str(caught.value)
+    assert str(caught.value) == "the browser page is busy: waited 0.05s for the page lock"
 
 
 async def test_a_wait_that_gave_up_leaves_the_page_lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1220,7 +1220,7 @@ async def test_a_wait_that_gave_up_leaves_the_page_lock_free(monkeypatch: pytest
     await lock.acquire()
     try:
         with pytest.raises(BrowserBusyError):
-            await b.goto("https://busy.test/", owner="run:a")
+            await asyncio.wait_for(b.goto("https://busy.test/", owner="run:a"), timeout=1.0)
     finally:
         lock.release()
 
@@ -1228,6 +1228,33 @@ async def test_a_wait_that_gave_up_leaves_the_page_lock_free(monkeypatch: pytest
 
     assert "error" not in out
     assert page.acts == [("goto", "https://ok.test/")]
+
+
+async def test_a_timed_out_waiter_does_not_block_the_next_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    lock = asyncio.Lock()
+    acquired = asyncio.Event()
+    release = asyncio.Event()
+
+    async def holder() -> None:
+        async with driver_module._locked(lock):
+            acquired.set()
+            await release.wait()
+
+    async def waiter() -> None:
+        async with driver_module._locked(lock):
+            pass
+
+    task = asyncio.create_task(holder())
+    try:
+        await asyncio.wait_for(acquired.wait(), timeout=1.0)
+        with pytest.raises(driver_module.BrowserBusyError):
+            await asyncio.wait_for(waiter(), timeout=1.0)
+    finally:
+        release.set()
+        await asyncio.wait_for(task, timeout=1.0)
+    await asyncio.wait_for(waiter(), timeout=1.0)
+    assert not lock.locked()
 
 
 async def test_the_wait_for_the_page_lock_is_written_down(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1251,7 +1278,7 @@ async def test_the_wait_for_the_page_lock_is_written_down(monkeypatch: pytest.Mo
     finally:
         logger.remove(sink)
 
-    assert any("page lock" in line for line in lines), lines
+    assert any("waited " in line and "s for the page lock and held it for " in line for line in lines), lines
 
 
 async def test_history_moves_go_where_they_are_asked() -> None:
