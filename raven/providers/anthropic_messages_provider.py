@@ -947,7 +947,18 @@ class AnthropicMessagesProvider(LLMProvider):
     def _model_max_tokens(self, wire_id: str, *, allow_fetch: bool = True) -> int:
         binding = active_binding()
         window = binding.configured_window if binding is not None else None
-        return resolve_max_output_tokens(wire_id, fallback_window=window, allow_fetch=allow_fetch)
+        limit = resolve_max_output_tokens(wire_id, fallback_window=window, allow_fetch=allow_fetch)
+        if window:
+            # A pinned window is the operator's statement about the endpoint. An
+            # undeclared fallback and the learned reply headroom already cap
+            # themselves at half of it, and a mandatory field above that leaves no
+            # room for the prompt it must fit beside.
+            limit = max(1, min(limit, window // 2))
+        return limit
+
+    def required_output_limit(self, model: str | None = None) -> int | None:
+        """The Messages protocol refuses a request without ``max_tokens``; this is the number it carries."""
+        return self._model_max_tokens(self.wire_model_id(model or self.default_model), allow_fetch=False)
 
     def request_generation(self, **asked: Any) -> dict[str, Any]:
         """See ``LLMProvider.request_generation``; adds this wire's reasoning shape."""

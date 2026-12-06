@@ -114,6 +114,22 @@ def test_a_refusal_backs_off_past_the_room_that_was_tried() -> None:
     assert reply_headroom("m", window=131_072) == learned
 
 
+def test_a_required_limit_is_reached_in_one_refusal() -> None:
+    """A protocol that always sends ``max_tokens`` explains its own refusal: the
+    request could not fit beside that limit whatever the prompt, so one refusal
+    teaches the whole reservation instead of walking up by the backoff step."""
+    learned = learn_from_overflow("m", window=200_000, prompt_tokens=190_000, required_limit=64_000)
+
+    assert learned == 64_000
+    assert reply_headroom("m", window=200_000) == 64_000
+
+
+def test_a_required_limit_still_leaves_the_half_window_cap() -> None:
+    learned = learn_from_overflow("m", window=100_000, prompt_tokens=90_000, required_limit=64_000)
+
+    assert learned == 50_000
+
+
 def test_a_second_refusal_always_moves() -> None:
     """Otherwise a provider that keeps refusing would settle on one number and
     the retry budget would burn on identical prompts."""

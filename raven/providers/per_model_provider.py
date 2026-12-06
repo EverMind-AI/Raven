@@ -104,6 +104,12 @@ class PerModelProvider(LLMProvider):
         one whose wire decides the id -- the same routing that ``chat`` uses."""
         return self._pick(model).wire_model_id(model)
 
+    def required_output_limit(self, model: str | None = None) -> int | None:
+        """Asked of whichever endpoint would serve this model, like
+        ``wire_model_id``: that is the one whose protocol decides whether the
+        field is required."""
+        return self._pick(model).required_output_limit(model)
+
     def supports_prompt_caching(self, model: str) -> bool:
         """Asked of the endpoint that would serve this model, for the same reason
         as ``wire_model_id``: the field rides on that endpoint's wire, and the

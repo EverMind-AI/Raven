@@ -815,6 +815,17 @@ class LLMProvider(_LLMProviderPaper):
 
         return last_response  # type: ignore[return-value]  # loop always returns on the last attempt
 
+    def required_output_limit(self, model: str | None = None) -> int | None:
+        """The output limit this provider's protocol requires on every request, if any.
+
+        A protocol whose limit field is optional answers ``None``: the request
+        chooses its own limit, or names none. An adapter that must fill the field
+        answers the number its request would carry, so overflow recovery can
+        size the prompt beside a limit the request cannot omit.
+        """
+        del model
+        return None
+
     def request_generation(
         self,
         *,

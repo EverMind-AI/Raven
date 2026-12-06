@@ -49,15 +49,28 @@ def learn_from_overflow(
     window: int,
     prompt_tokens: int,
     step: int = DEFAULT_OVERFLOW_BACKOFF_TOKENS,
+    required_limit: int | None = None,
 ) -> int:
-    """Reserve more than the room the refused request left, up to half the window."""
+    """Reserve more than the room the refused request left, up to half the window.
+
+    ``required_limit`` is the output limit the provider's protocol puts on every
+    request, when the caller knows it. A refusal with less room than that is
+    explained by the limit itself -- the request could not fit beside it whatever
+    the prompt -- so the reservation reaches it in one step instead of walking up
+    by ``step``. None keeps the step-only learning for protocols whose requests
+    do not carry a limit.
+    """
     key = model or ""
     room_left = window - prompt_tokens
     with _lock:
         previous = _required.get(key, 0)
         if room_left <= 0:
             return previous
-        learned = min(max(previous, room_left) + step, window // 2)
+        if required_limit is not None and room_left < required_limit:
+            proposed = max(previous + step, required_limit)
+        else:
+            proposed = max(previous, room_left) + step
+        learned = min(proposed, window // 2)
         _required[key] = learned
         return learned
 

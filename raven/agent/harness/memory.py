@@ -347,7 +347,15 @@ class DefaultMemory:
         cfg = self._headroom() if self._headroom is not None else None
         step = cfg.overflow_backoff_tokens if cfg is not None else headroom.DEFAULT_OVERFLOW_BACKOFF_TOKENS
         prompt = estimate_prompt_tokens(messages, self._tool_definitions())
-        learned = headroom.learn_from_overflow(wire, window=window, prompt_tokens=prompt, step=step)
+        required = getattr(self._provider(), "required_output_limit", None)
+        required_limit = required(model or self._model()) if callable(required) else None
+        learned = headroom.learn_from_overflow(
+            wire,
+            window=window,
+            prompt_tokens=prompt,
+            step=step,
+            required_limit=required_limit,
+        )
         logger.info("Context overflow on {}: the reply room it needs is now {} token(s)", wire, learned)
 
     @staticmethod

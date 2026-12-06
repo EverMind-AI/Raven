@@ -33,8 +33,9 @@ from raven.utils.wire import WIRE_REPLAYED_MARK
 
 SUMMARY_MARKER = "[Context summary — earlier steps were compacted to fit the context window]"
 
-# Room the trigger leaves for the model's reply: the configured reserve, else
-# the resolved output budget capped at 20k.
+# Room kept free below the window: the configured reserve, else the caller's
+# headroom number capped at 20k. The trigger passes the local reply headroom;
+# the summary tail passes the output ceiling its own call may write.
 _RESERVED_CAP = 20_000
 
 # Verbatim tail kept through a summary compaction: 25% of the usable window,
@@ -104,11 +105,15 @@ SUMMARY_INSTRUCTIONS = (
 )
 
 
-def reserved_tokens(configured: int | None, max_output_tokens: int) -> int:
-    """Output headroom the trigger keeps free below the window."""
+def reserved_tokens(configured: int | None, headroom: int) -> int:
+    """Room kept free below the window: the configured reserve, else ``headroom`` capped.
+
+    The trigger passes the local reply headroom; the summary tail passes the
+    output ceiling its own call may write.
+    """
     if configured is not None:
         return configured
-    return min(_RESERVED_CAP, max_output_tokens)
+    return min(_RESERVED_CAP, headroom)
 
 
 def tail_budget(configured: int | None, limit: int, reserved: int) -> int:

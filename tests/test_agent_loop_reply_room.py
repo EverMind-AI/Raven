@@ -89,6 +89,25 @@ async def test_the_agent_leaves_the_api_output_limit_unset(workspace, window, wo
 
 
 @pytest.mark.asyncio
+async def test_a_mandatory_output_limit_teaches_the_headroom_in_one_refusal(workspace, monkeypatch):
+    class _MandatoryLimit(_Recording):
+        def required_output_limit(self, model=None):
+            return 64_000
+
+    import raven.agent.harness.memory as memory_module
+
+    provider = _MandatoryLimit([LLMResponse(content="ok", finish_reason="stop")])
+    agent = _agent(workspace, provider, window=200_000)
+    memory = agent.harness.memory
+    monkeypatch.setattr(memory, "_tool_definitions", lambda: [])
+    monkeypatch.setattr(memory_module, "estimate_prompt_tokens", lambda *args, **kwargs: 190_000)
+
+    memory._learn_from_overflow(_prompt(1), "stub", 200_000)
+
+    assert headroom.required_headroom("stub") == 64_000
+
+
+@pytest.mark.asyncio
 async def test_every_answered_request_is_reported_to_the_engine(workspace, monkeypatch):
     provider = _Recording(
         [

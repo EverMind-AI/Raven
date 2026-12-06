@@ -187,3 +187,8 @@ class ResolvingProvider(LLMProvider):
         catalogue files with different numbers.
         """
         return self._pick(model).wire_model_id(model)
+
+    def required_output_limit(self, model: str | None = None) -> int | None:
+        """Forwarded: the adapter that would serve this model is the one that knows
+        whether its protocol requires the field."""
+        return self._pick(model).required_output_limit(model)

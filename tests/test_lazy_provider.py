@@ -23,6 +23,9 @@ class _FakeProvider:
     def emits_unparsed_reasoning(self) -> bool:
         return self._emits_unparsed_reasoning
 
+    def required_output_limit(self, model: str | None = None) -> int | None:
+        return 64_000
+
     async def chat(self, *args, **kwargs) -> str:
         return "chat"
 
@@ -59,6 +62,16 @@ def test_first_chat_builds_and_memoizes() -> None:
     assert calls == [1]
     assert asyncio.run(lp.chat([])) == "chat"
     assert calls == [1]  # not rebuilt
+
+
+def test_required_output_limit_forwards_only_once_the_provider_is_built() -> None:
+    calls: list = []
+    lp = _lazy(calls)
+
+    assert lp.required_output_limit("cfg-model") is None, "no protocol to ask before the build"
+    asyncio.run(lp.chat([]))
+
+    assert lp.required_output_limit("cfg-model") == 64_000
 
 
 def test_chat_stream_and_retry_delegate() -> None:

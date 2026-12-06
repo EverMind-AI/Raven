@@ -356,6 +356,12 @@ class EndpointRotorProvider(LLMProvider):
         endpoint under one rotor shares it."""
         return self._inners[0].wire_model_id(model)
 
+    def required_output_limit(self, model: str | None = None) -> int | None:
+        """Delegates to the first endpoint's inner, same reasoning as ``can_serve``:
+        whether the protocol requires the field is a property of the section every
+        endpoint was built from, not of the endpoint that happens to answer."""
+        return self._inners[0].required_output_limit(model)
+
     def supports_prompt_caching(self, model: str) -> bool:
         """Delegates to the first endpoint's inner, same reasoning as ``can_serve``:
         whether the wire can carry the field is a property of the section every
