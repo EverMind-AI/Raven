@@ -1235,6 +1235,12 @@ async def test_generated_images_carry_their_own_dimensions(monkeypatch, tmp_path
     assert single["images"] == [{"path": single["paths"][0], "width": 320, "height": 180}]
 
 
+def test_image_dimension_metadata_ignores_unusable_answers() -> None:
+    assert media_gen._add_image_dimensions("not json") == "not json"
+    answer = json.dumps({"success": True, "paths": ["", 7]})
+    assert json.loads(media_gen._add_image_dimensions(answer)) == {"success": True, "paths": ["", 7]}
+
+
 async def test_a_named_file_keeps_its_name_and_cannot_leave_the_output_dir(monkeypatch, tmp_path) -> None:
     """A batch of eight uuid-named files tells the caller nothing about which is
     which. The name is the model's, so a directory inside it is dropped."""
