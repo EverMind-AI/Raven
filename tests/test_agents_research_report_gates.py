@@ -134,6 +134,8 @@ def test_bold_decimal_figure_alone_stays_in_paragraph(lead):
         ("**2.1 A/B Testing** Results vary.", "2.1 A/B Testing", "Results vary."),
         ("**1.3 W Series**", "1.3 W Series", ""),
         ("**2.2 A/B**", "2.2 A/B", ""),
+        ("**2.1 A brief history** Text", "2.1 A brief history", "Text"),
+        ("**3.2 A new approach**: text", "3.2 A new approach", "text"),
     ],
 )
 def test_bold_capitalised_subheading_that_opens_like_a_unit(text, name, rest):

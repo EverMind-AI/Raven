@@ -126,10 +126,12 @@ _SUBHEAD_LEAD_RE = re.compile(
     re.DOTALL,
 )
 # Common unit symbols can also start a decimal figure in bold, including compound units.
+# V and A accept a bare or compound form; only V also accepts a lowercase qualifier, because
+# "A" followed by a lowercase word is the English article ("2.1 A brief history").
 _DECIMAL_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
     r"(?:[numµμ]?s|min|h|[cmk]?m|[mk]?g|[kMG]?Hz|(?:[kMGT]i?)?B|[mkM]?W|m[AV]|m?L|°[CF]"
-    r"|bar|psi|rpm|fps|knots?|[A-Za-z]+/[A-Za-z]+|[AV](?=$|[/·^²³]|[ \t]+[a-z]))"
+    r"|bar|psi|rpm|fps|knots?|[A-Za-z]+/[A-Za-z]+|A(?=$|[/·^²³])|V(?=$|[/·^²³]|[ \t]+[a-z]))"
     r"(?=$|[ \t/·^²³])"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
