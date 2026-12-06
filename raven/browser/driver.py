@@ -188,9 +188,7 @@ async def _locked(lock: asyncio.Lock) -> AsyncIterator[None]:
     except TimeoutError:
         # The acquire was cancelled, so the lock was never taken: the holder
         # still has it, and the next caller queues behind them.
-        raise BrowserBusyError(
-            f"the browser page is busy: waited {LOCK_WAIT_TIMEOUT_S:g}s for the page lock"
-        ) from None
+        raise BrowserBusyError(f"the browser page is busy: waited {LOCK_WAIT_TIMEOUT_S:g}s for the page lock") from None
     waited = time.monotonic() - started
     try:
         yield
