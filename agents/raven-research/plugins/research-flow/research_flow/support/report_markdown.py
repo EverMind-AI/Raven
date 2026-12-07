@@ -342,10 +342,20 @@ class _Scan:
         if self._code_starts is None:
             self._code_starts = []
             scan = 0
+            # Where each link's "](target)" starts and ends: a backtick in a target opens nothing.
+            targets: dict[int, int] = {}
             while scan < len(self.text):
                 char = self.text[scan]
-                if char == "\\":
+                if scan in targets:
+                    scan = targets[scan]
+                elif char == "\\":
                     scan += 2
+                elif char == "[":
+                    if (link := _link(self, scan)) is not None:
+                        targets[scan + 1 + len(link[0])] = link[2]
+                    scan += 1
+                elif char == "<" and (angle := _ANGLE_URL_RE.match(self.text, scan)):
+                    scan = angle.end()
                 elif char == "`":
                     width = _run(self.text, scan, "`")
                     close = self.closing_ticks(scan + width, width)

@@ -213,7 +213,7 @@ def measure_report(text: str) -> dict[str, Any]:
 # of length is one CJK character or one other word, the way the count below reads a
 # mixed Chinese report. A length the parse cannot place gets no verdict.
 _NUMBER = r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([kK\u5343wW\u4e07])?"
-_UNIT = r"(?:\u5b57\u7b26|\u5b57|\u8bcd|characters?|chars?|words?)"
+_UNIT = r"(?:\u5b57\u7b26|\u5b57|\u8bcd|(?:characters?|chars?|words?)(?![a-zA-Z]))"
 _RANGE_RE = re.compile(
     r"(?<![a-zA-Z0-9_.,-])"
     + _NUMBER
@@ -227,10 +227,12 @@ _AT_LEAST_RE = re.compile(
     r"(?:\u4e0d\u5c11\u4e8e|\u81f3\u5c11|\u4e0d\u4f4e\u4e8e|at least|no fewer than)\s*" + _NUMBER + r"\s*" + _UNIT, re.I
 )
 _AT_MOST_RE = re.compile(
-    r"(?:\u4e0d\u8d85\u8fc7|\u4e0d\u591a\u4e8e|\u6700\u591a|at most|no more than|up to|within)\s*"
+    r"(?:\u4e0d\u8d85\u8fc7|\u4e0d\u591a\u4e8e|\u6700\u591a|at most|no more than|up to|(?P<within>within))\s*"
     + _NUMBER
     + r"\s*"
-    + _UNIT,
+    + _UNIT
+    # "within 10 words of the marker" places something; it sets no length.
+    + r"(?(within)(?!\s+(?:of|from|after|before|apart|on either side|each other)\b))",
     re.I,
 )
 _WITHIN_RE = re.compile(
@@ -257,7 +259,7 @@ def length_bound(task: str) -> tuple[int | None, int | None] | None:
     if hit := _AT_LEAST_RE.search(task or ""):
         return _amount(hit.group(1), hit.group(2)), None
     if hit := _AT_MOST_RE.search(task or "") or _WITHIN_RE.search(task or ""):
-        return None, _amount(hit.group(1), hit.group(2))
+        return None, _amount(*hit.groups()[-2:])
     return None
 
 

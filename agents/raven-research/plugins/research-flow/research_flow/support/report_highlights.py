@@ -93,7 +93,7 @@ class _Report:
     """The report, or a part of it, as a reader sees it, in units a pair of strings must share."""
 
     def __init__(self, blocks: tuple[Block, ...]) -> None:
-        self._units = [_squeeze(unit) for unit in plain_units(blocks)]
+        self._units = plain_units(blocks)
 
     def holds(self, *texts: str) -> bool:
         """Whether one unit of the report holds every one of ``texts``."""
@@ -101,7 +101,8 @@ class _Report:
         patterns = [
             re.compile(
                 (r"(?<!\d)(?<!\d[.,])" if text[:1].isdigit() else "")
-                + re.escape(text)
+                # Spacing is free inside the text, and still bounds the number around it.
+                + r"\s*".join(map(re.escape, text))
                 + (r"(?!\d|[.,]\d)" if text[-1:].isdigit() else "")
             )
             for text in wanted

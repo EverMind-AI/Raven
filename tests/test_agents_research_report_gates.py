@@ -7,7 +7,7 @@ from research_flow.support.report_bold import body_spans
 from research_flow.support.report_file import _headings, body_length, length_bound, length_verdict, measure_report
 from research_flow.support.report_highlights import _Report
 from research_flow.support.report_html import _subheaded
-from research_flow.support.report_markdown import Block, Span, parse_blocks, parse_inline
+from research_flow.support.report_markdown import Block, Span, parse_blocks, parse_inline, span_text
 
 
 @pytest.mark.parametrize(
@@ -282,3 +282,40 @@ def test_unclosed_inline_code_runs_scan_in_linear_time():
     start = time.perf_counter()
     parse_inline(text)
     assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize("lead", ["1.5 volts:", "1.5 volts", "1.5 mmol of glucose", "1.5 megahertz", "1.5 points"])
+@pytest.mark.parametrize("rest", ["", "\nDetails on the next line."])
+def test_bold_decimal_quantity_outside_the_unit_list_stays_in_paragraph(lead, rest):
+    block = Block("paragraph", f"**{lead}**{rest}")
+    assert _subheaded(block) == [block]
+
+
+def test_bold_sentence_case_name_that_opens_like_a_unit_is_a_heading():
+    assert _subheaded(Block("paragraph", "**1.3 W series compatibility**\nDetails.")) == [
+        Block("heading", "1.3 W series compatibility", level=3),
+        Block("paragraph", "Details."),
+    ]
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Find mentions within 10 words of the marker and write a detailed analysis",
+        "Split the input into at most 512 wordpieces",
+    ],
+)
+def test_length_bound_ignores_proximity_and_longer_words(task):
+    assert length_bound(task) is None
+
+
+@pytest.mark.parametrize("link", ["<https://example.com/a`b>", "[a](https://example.com/a`b)"])
+def test_link_target_backtick_does_not_open_a_code_span(link):
+    spans = parse_inline(f"**{link}** followed by `code`.")
+    assert "**" not in span_text(spans)
+
+
+def test_numeric_highlight_is_bounded_before_spacing_is_ignored():
+    held = _Report(parse_blocks("| Edition | Year | Event |\n|---|---|---|\n| 3 | 2024 | Product launches |"))
+    assert held.holds("2024", "Product launches")
+    assert not held.holds("202", "Product launches")

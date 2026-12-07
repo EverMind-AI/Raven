@@ -125,20 +125,23 @@ _SUBHEAD_LEAD_RE = re.compile(
     r"[ \t]*(?:(?P<colon>[:\uff1a])[ \t]*)?(?P<rest>.*)\Z",
     re.DOTALL,
 )
-# Common unit symbols can also start a decimal figure in bold, including compound units.
-# V and A accept a bare or compound form; V also accepts any lowercase qualifier, A only a few
-# ("1.5 A under load"), because "A" followed by another lowercase word is the English article
-# ("2.1 A brief history"; per/peak/max/min after it stay a heading: "2.1 A per-capita view").
+# A lowercase word after a decimal opens a quantity far more often than a name ("1.5 volts",
+# "1.5 points"), and units have no closed list: only these words make it a subsection's name.
+_SUBHEAD_WORDS = frozenset(
+    "abstract analysis applications approach architecture assessment background benchmarks comparison "
+    "conclusion conclusions context data definitions design discussion evaluation findings goals history "
+    "implementation implications introduction limitations method methodology methods motivation objectives "
+    "outlook overview purpose recommendations results risks scope setup summary".split()
+)
+# Unit symbols that a capitalised or non-ASCII lead can open with. A and V accept a bare or compound
+# form, or a qualifier, because "A" is also the English article and "V Series" is a name.
 _DECIMAL_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
-    r"(?:[numµμ]?s|min|h|[cmk]?m|[mk]?g|[kMGT]?Hz|(?:[kKMGT]i?)?B|[mkM]?W|m[AV]|m?[lL]|°[CF]"
-    r"|bar|psi|rpm|fps|knots?|(?:kilo|centi|milli)?(?:meter|metre|gram|liter|litre)s?|miles?|seconds?|minutes?|hours?"
-    r"|thousand|million|billion|trillion|times"
-    r"|percent|(?:kilo|mega)?watts?|(?:kilo|mega|giga|tera)?bytes?|secs?|mins|to|and"
-    r"|[A-Za-z]+/[A-Za-z]+|A(?=$|[/·^²³]|[ \t]+(?:under|at|over|rms)\b)"
-    r"|V(?=$|[/·^²³]|[ \t]+[a-z]))"
+    r"(?:[µμ][sm]|[MGT]Hz|(?:[KMGT]i?)?B|M?W|°[CF]|[A-Za-z]+/[A-Za-z]+|[AV])"
     r"(?=$|[ \t/·^²³])"
 )
+# The lowercase words that carry a unit on into a measurement ("1.5 V under load").
+_UNIT_QUALIFIERS = frozenset("across at during for from in of on over per rms to under was".split())
 # A figure written against a CJK unit with no space, whatever follows the unit (a particle, a
 # currency). A name that opens with a unit character stays prose, the safer of the two readings.
 _DECIMAL_CJK_UNIT_RE = re.compile(
@@ -1167,27 +1170,22 @@ def _answer_lines(blocks: tuple[Block, ...]) -> tuple[Block, ...]:
     return tuple(out)
 
 
-def _is_figure(lead: str, *, expanded: bool) -> bool:
+def _is_figure(lead: str) -> bool:
     """Whether a bold numbered lead is a measurement rather than a subsection's name.
 
-    A lowercase lead is a figure when it opens with a unit ("1.5 ms of latency"); a capitalised one
-    only when it is nothing but the figure, so "1.3 W Series" or "2.1 CI/CD Pipeline" stay names,
-    and an all-capitals pair such as "A/B" or "I/O" is not read as a compound unit.
+    A lead that opens with a unit is a figure when nothing but a qualifier of the measurement
+    follows, so "1.3 W Series" and "1.3 W series compatibility" stay names, and an all-capitals
+    pair such as "A/B" or "I/O" is not read as a compound unit.
     """
     figure = _SUBHEAD_END_RE.sub("", lead)
     if _DECIMAL_CJK_UNIT_RE.match(figure):
         return True
-    hit = _DECIMAL_UNIT_RE.match(figure)
-    if hit is None:
+    if _DECIMAL_UNIT_RE.match(figure) is None:
         return False
-    if expanded:
-        return True
-    unit = figure.split(None, 1)[1].split(None, 1)[0]
-    if "/" in unit and unit == unit.upper():
+    words = figure.split()
+    if "/" in words[1] and words[1] == words[1].upper():
         return False
-    # Nothing after the unit, or a lowercase qualifier ("1.5 V under load"), is still a figure.
-    tail = figure.split(None, 2)[2].strip() if len(figure.split(None, 2)) > 2 else ""
-    return not tail or tail[0].islower()
+    return len(words) == 2 or words[2] in _UNIT_QUALIFIERS
 
 
 def _subheaded(block: Block) -> list[Block]:
@@ -1202,13 +1200,17 @@ def _subheaded(block: Block) -> list[Block]:
     lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
     # A decimal with a unit is a figure, whatever the case of the unit: "1.5 ms", "1.5 V".
-    if _is_figure(lead, expanded=hit.group("expanded") is not None):
+    if _is_figure(lead):
         return [block]
     # A lowercase or adjacent CJK name is a heading only on its own line: before prose, with or
     # without a colon, a decimal is more often a quantity than a name.
     if hit.group("expanded") is not None and hit.group("rest").split("\n", 1)[0].strip():
         return [block]
     name = _SUBHEAD_END_RE.sub("", lead)
+    if hit.group("expanded") is not None:
+        word = name.split()[1:2]
+        if word and word[0].isascii() and word[0] not in _SUBHEAD_WORDS:
+            return [block]
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])
 
 
