@@ -34,13 +34,12 @@ from raven.agent.task_board.notes import Note, add_move_on, add_note, load_notes
 from raven.agent.task_board.store import (
     LEGACY_BOARD_FILENAME,
     WriteResult,
-    ignore_question,
+    ignore_question_with_group,
     load_board,
-    load_group,
     remove_embeddings,
     reset_board,
     save_board,
-    set_group_status,
+    set_group_status_with_group,
 )
 
 if TYPE_CHECKING:
@@ -241,8 +240,7 @@ class TaskBoardService:
             now_ms = self.now_ms()
 
             def change() -> tuple[WriteResult, TaskGroup | None, str | None]:
-                result = ignore_question(session_dir, group_id, step_id, question, now_ms=now_ms)
-                group = load_group(session_dir, group_id) if result.upserted else None
+                result, group = ignore_question_with_group(session_dir, group_id, step_id, question, now_ms=now_ms)
                 return result, group, group.title if group is not None else None
 
             return await _finish_write(self._apply_reader_change(session_key, session_dir, change, question))
@@ -256,13 +254,9 @@ class TaskBoardService:
             now_ms = self.now_ms()
 
             def change() -> tuple[WriteResult, TaskGroup | None, str | None]:
-                before = load_group(session_dir, group_id)
-                result = set_group_status(session_dir, group_id, status, now_ms=now_ms)
-                group = load_group(session_dir, group_id)
+                result, group, prior_status = set_group_status_with_group(session_dir, group_id, status, now_ms=now_ms)
                 # Ignore on a waiting group with no question sets the whole group aside.
-                title = (
-                    before.title if before is not None and before.status == "needs_you" and status == "idle" else None
-                )
+                title = group.title if prior_status == "needs_you" and status == "idle" else None
                 return result, group, title
 
             return await _finish_write(self._apply_reader_change(session_key, session_dir, change))

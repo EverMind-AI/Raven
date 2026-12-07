@@ -215,6 +215,27 @@ describe('an action drawn before its write answers', () => {
     expect(store.get().board!.groups[0]).toEqual(completed)
   })
 
+  it('keeps a second pending optimistic edit intact when the first edit s delta lands', async () => {
+    const g = group('a', 1, 'needs_you')
+    g.steps[0] = { ...g.steps[0]!, questions: ['Which fix?', 'Clear it too?'] }
+    answers.s1 = answer([g], 1)
+    await store.refreshBoard()
+
+    const withdrawFirst = store.applyIgnoreLocally('a', 's_a', 'Which fix?', 99)
+    const withdrawSecond = store.applyIgnoreLocally('a', 's_a', 'Clear it too?', 100)
+
+    const afterFirst = { ...g, updated_at: 101, steps: [{ ...g.steps[0]!, questions: ['Clear it too?'] }] }
+    withdrawFirst()
+    store.onBoardUpdated(delta(2, [afterFirst]))
+    expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual([])
+    expect(store.get().board!.groups[0]!.status).toBe('idle')
+
+    const afterSecond = { ...g, status: 'idle' as const, updated_at: 102, steps: [{ ...g.steps[0]!, questions: [] }] }
+    withdrawSecond()
+    store.onBoardUpdated(delta(3, [afterSecond]))
+    expect(store.get().board!.groups[0]).toEqual(afterSecond)
+  })
+
   it('leaves the change_seq counters where they were, so the write s delta still applies', async () => {
     answers.s1 = answer([group('g_1', 1)], 1)
     await store.refreshBoard()

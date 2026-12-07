@@ -129,12 +129,13 @@ async function setStatus(group: TaskGroup, status: 'completed' | 'idle'): Promis
   if (!src?.setGroupStatus || !key) return
   const withdraw = store.applyStatusLocally(group.id, status, Date.now())
   try {
-    store.onBoardUpdated(await src.setGroupStatus(key, group.id, status))
+    const delta = await src.setGroupStatus(key, group.id, status)
+    withdraw()
+    store.onBoardUpdated(delta)
   } catch {
     withdraw()
     return rereadAfterRefusal(key)
   }
-  withdraw()
 }
 
 async function setAside(group: TaskGroup, step: ProgressStep, question: string): Promise<void> {
@@ -143,12 +144,13 @@ async function setAside(group: TaskGroup, step: ProgressStep, question: string):
   if (!src?.ignoreQuestion || !key) return
   const withdraw = store.applyIgnoreLocally(group.id, step.id, question, Date.now())
   try {
-    store.onBoardUpdated(await src.ignoreQuestion(key, group.id, step.id, question))
+    const delta = await src.ignoreQuestion(key, group.id, step.id, question)
+    withdraw()
+    store.onBoardUpdated(delta)
   } catch {
     withdraw()
     return rereadAfterRefusal(key)
   }
-  withdraw()
 }
 
 /* What a thread's controls do. The sidebar's act on the conversation on

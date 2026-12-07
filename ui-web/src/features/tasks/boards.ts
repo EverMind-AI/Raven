@@ -179,8 +179,8 @@ export function toggleCard(card: TaskBoardCard): void {
 /* The reader's writes on an unfolded card go to that card's conversation,
    which need not be the one on screen. The delta they answer with lands in the
    sidebar when that conversation is the one open there; the thread is read
-   whole again -- a delta carries no steps -- and the cards as well, for where
-   the group stands. */
+   whole again -- a delta carries only the touched group, not the whole board
+   or lineage -- and the cards as well, for where the group stands. */
 async function adopt(sessionKey: string, delta: TasksBoardUpdatedPayload): Promise<void> {
   tasks.onBoardUpdated({ ...delta, session_key: sessionKey })
   await readThread(sessionKey)

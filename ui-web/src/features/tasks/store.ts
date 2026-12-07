@@ -221,8 +221,14 @@ export function applyDelta(p: TasksBoardUpdatedPayload): void {
   const upserted = new Map<string, TaskGroup>()
   for (const id of removed) groupEdits.delete(id)
   for (const group of p.upserted_groups) {
-    groupEdits.delete(group.id)
-    if (!removed.has(group.id)) upserted.set(group.id, group)
+    if (removed.has(group.id)) continue
+    const edits = groupEdits.get(group.id)
+    if (edits) {
+      edits.confirmed = group
+      upserted.set(group.id, [...edits.pending].reduce((g, apply) => apply(g), group))
+    } else {
+      upserted.set(group.id, group)
+    }
   }
   const groups = board.groups.filter((g) => !removed.has(g.id)).map((g) => upserted.get(g.id) ?? g)
   for (const [id, g] of upserted) if (!groups.some((x) => x.id === id)) groups.push(g)

@@ -1637,3 +1637,88 @@ def test_a_unc_session_board_reads_and_copies(tmp_path):
         assert store.load_group(session, board.groups[0].id) == loaded.groups[0]
         copy_board(session, tmp_path / "copy")
         assert board_to_dict(load_board(tmp_path / "copy"), revisions=True) == board_to_dict(board, revisions=True)
+
+
+def test_a_failed_first_write_cleans_up_the_empty_database_and_keeps_legacy_stamp(tmp_path, monkeypatch):
+    board = _two_groups()
+    _write_legacy(tmp_path, board)
+    legacy = tmp_path / LEGACY_BOARD_FILENAME
+    mtime = legacy.stat().st_mtime_ns
+    real_read = store.files.read_text
+
+    def denied(path):
+        if path == legacy:
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_read(path)
+
+    monkeypatch.setattr(store.files, "read_text", denied)
+    with pytest.raises(OSError, match="could not be read"):
+        save_board(tmp_path, board)
+
+    assert not (tmp_path / BOARD_DB_FILENAME).exists()
+    assert store.board_stamp(tmp_path) == ("json", mtime)
+
+    # An uninitialized database file mid-first-open also falls back to the legacy mtime.
+    (tmp_path / BOARD_DB_FILENAME).write_bytes(b"")
+    assert store.board_stamp(tmp_path) == ("json", mtime)
+
+
+def test_a_read_error_on_an_initialized_database_does_not_fall_back_to_legacy_json(tmp_path, monkeypatch):
+    legacy = _one_group()
+    _write_legacy(tmp_path, legacy)
+    updated = copy.deepcopy(legacy)
+    updated.groups[0].title = "Migrated"
+    save_board(tmp_path, updated, previous=legacy)
+
+    def locked(_path):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "_connect_ro", locked)
+
+    with pytest.raises(OSError, match="could not be read"):
+        load_board_with_seq(tmp_path)
+    with pytest.raises(OSError, match="could not be read"):
+        store.load_group(tmp_path, updated.groups[0].id)
+    with pytest.raises(OSError, match="could not be read"):
+        store.scan_board(tmp_path)
+
+
+def test_save_board_without_previous_reports_removed_groups(tmp_path):
+    two = _two_groups()
+    save_board(tmp_path, two)
+
+    result = save_board(tmp_path, Board([two.groups[1]], []))
+
+    assert result.removed == ("g_a",)
+    assert result.upserted == ("g_b",)
+    assert [group.id for group in load_board(tmp_path).groups] == ["g_b"]
+
+
+def test_dirty_detects_same_length_revision_content_change(tmp_path):
+    before = _one_group()
+    before.groups[0].revisions = [GroupRevision("T1", {"title": "old"}, {"title": "a"})]
+    save_board(tmp_path, before)
+
+    after = copy.deepcopy(before)
+    after.groups[0].revisions = [GroupRevision("T1", {"title": "old"}, {"title": "b"})]
+    result = save_board(tmp_path, after, previous=before)
+
+    assert result.upserted == (before.groups[0].id,)
+    assert load_board(tmp_path).groups[0].revisions == after.groups[0].revisions
+
+
+def test_set_group_status_and_ignore_question_with_group_read_within_one_transaction(tmp_path):
+    board = _one_group(status="needs_you")
+    save_board(tmp_path, board)
+    gid, sid = board.groups[0].id, board.groups[0].steps[0].id
+
+    ignore_res, ignored_group = store.ignore_question_with_group(tmp_path, gid, sid, ASKED[0], now_ms=10)
+    assert ignore_res.upserted == (gid,)
+    assert ignored_group is not None
+    assert ignored_group.steps[0].questions == [ASKED[1]]
+
+    status_res, updated_group, prior_status = store.set_group_status_with_group(tmp_path, gid, "idle", now_ms=11)
+    assert status_res.upserted == (gid,)
+    assert prior_status == "needs_you"
+    assert updated_group.status == "idle"
+    assert updated_group.updated_at == 11
