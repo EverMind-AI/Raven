@@ -110,21 +110,13 @@ class ContextHeadroomConfig(_Base):
     """
 
     min_tokens: int = 4_096
-    """Floor, applied before anything has been learned.
-
-    Flat on purpose. The alternative -- reserving the model's whole output
-    ceiling -- costs a share of the window that grows as the window shrinks
-    (half of 32768 against a 16384 ceiling, an eighth of 128000), so the
-    deployments with the least room to spare paid the most for a reply that
-    almost never arrives.
-    """
+    """Minimum reply headroom in tokens. Overflow recovery can raise the reservation."""
 
     overflow_backoff_tokens: int = 8_192
-    """Extra room added per refusal the model's own ceiling did not explain.
+    """Step used to increase reply headroom after a context refusal.
 
-    A provider that validates ``prompt + ceiling <= window`` is answered in
-    one refusal by the ceiling itself; this is what the stricter ones back off
-    by, each time, until they stop refusing.
+    When the refused request left room, add this step to the larger of that
+    room and the previous learned headroom, capped at half the window.
     """
 
 

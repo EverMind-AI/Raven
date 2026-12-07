@@ -85,7 +85,6 @@ def _modules(engine=None, registry=None, **over):
         context_window_tokens=lambda: 200_000,
         system_prompt=lambda skills: "SYSTEM",
         compaction=lambda: SimpleNamespace(enabled=False),
-        output_ceiling=lambda model=None: 4096,
     )
     kwargs.update(over)
     return default_harness_modules(engine, lambda: registry, **kwargs)
@@ -149,14 +148,11 @@ def test_the_candidate_view_is_a_copy_the_engine_may_not_mutate_back():
     assert memory.candidate_messages(session) is not messages
 
 
-def test_the_budget_reserves_the_models_whole_output_ceiling():
-    """Not a share of the window: a request no longer names a ceiling, so the
-    one that applies is the model's own, and reserving less hands out a prompt
-    the reply cannot coexist with."""
+def test_the_budget_reserves_local_reply_headroom():
     memory = _modules(context_window_tokens=lambda: 200_000).memory
     budget = memory.token_budget()
     assert budget.context_length == 200_000
-    assert budget.reserved_output > 0
+    assert budget.reserved_output == 4096
     assert budget.available_history == (
         200_000 - budget.reserved_output - budget.reserved_tools - budget.reserved_system
     )
@@ -346,7 +342,6 @@ def test_a_memory_built_by_hand_is_the_same_role_the_loop_binds():
         tool_definitions=lambda: [],
         system_prompt=lambda skills: "S",
         compaction=lambda: SimpleNamespace(enabled=False),
-        output_ceiling=lambda model=None: 4096,
     )
     assert isinstance(bind_memory(memory), MemoryModule)
 
@@ -360,7 +355,6 @@ def _window_memory(*, compaction=None):
         tool_definitions=lambda: [],
         system_prompt=lambda skills: "S",
         compaction=lambda: compaction or SimpleNamespace(enabled=False),
-        output_ceiling=lambda model=None: 256,
     )
 
 
@@ -496,7 +490,6 @@ def test_the_engine_is_handed_a_turn_memory_briefed_from_the_charter():
         tool_definitions=lambda: [],
         system_prompt=lambda skills: "S",
         compaction=lambda: SimpleNamespace(enabled=False),
-        output_ceiling=lambda model=None: 256,
     )
     budget = TokenBudget(
         context_length=8000, reserved_output=1000, reserved_tools=0, reserved_system=0, available_history=7000
@@ -535,7 +528,6 @@ def _compacting_memory(provider: Any) -> DefaultMemory:
         tool_definitions=lambda: [],
         system_prompt=lambda skills: "S",
         compaction=lambda: CompactionConfig(enabled=True, prune=False, preserve_recent_tokens=2_500),
-        output_ceiling=lambda model=None: 4_000,
     )
 
 
@@ -777,7 +769,6 @@ def test_compaction_disabled_leaves_the_transcript_alone():
         tool_definitions=lambda: [],
         system_prompt=lambda skills: "S",
         compaction=lambda: CompactionConfig(enabled=False),
-        output_ceiling=lambda model=None: 4_000,
     )
     block = f"{RUNTIME_CONTEXT_TAG}\n{MCP_NOTICE_HEADER}\n{_AUTH}"
     messages = _pressured_turn(_question(), block)
@@ -802,7 +793,6 @@ def test_pruning_tool_results_alone_touches_no_notice_blocks():
         tool_definitions=lambda: [],
         system_prompt=lambda skills: "S",
         compaction=lambda: CompactionConfig(enabled=True, prune=True, preserve_recent_tokens=2_500),
-        output_ceiling=lambda model=None: 4_000,
     )
     block = f"{RUNTIME_CONTEXT_TAG}\n{MCP_NOTICE_HEADER}\n{_AUTH}"
     question = _question()

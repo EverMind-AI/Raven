@@ -233,64 +233,15 @@ def parse_llm_error(content: str | None) -> tuple[str, str | None, str] | None:
     return m.group("category"), m.group("provider"), m.group("detail").strip()
 
 
-def send_max_tokens(generation: Any, model: str | None, *, pinned: int | None = None, allow_fetch: bool = True) -> int:
-    """The output ceiling a request will actually carry.
+def send_max_tokens(model: str | None, *, pinned: int | None, allow_fetch: bool = True) -> int | None:
+    """Bound an explicit request by any known model limit."""
+    if pinned is None:
+        return None
 
-    One function for both the request body and the agent loop's ceiling check.
-    Computed separately the two would drift the moment either side grew a
-    bound, and the check would stop firing without ever failing.
+    from raven.providers.rates import declared_max_output_tokens
 
-    A pin is a call site asking for a deliberately short answer, so it wins --
-    but never above what the model accepts. Every pin in the tree today is far
-    below any real ceiling, which is exactly why the bound has to be written
-    down: the first pin that is not would be a rejected request, and nothing
-    about the call site would say why.
-
-    ``pinned`` is the per-call argument (``judge`` asks for 64, a summarising
-    compaction for its configured ceiling); the settings object carries the
-    per-provider one. The argument has
-    to arrive here rather than bypass the function, or the two ways of asking
-    for a short answer are bounded by different rules and only one of them is
-    the number truncation is judged against.
-
-    ``allow_fetch=False`` is for callers that only need a reservation and must
-    not stall on the catalogue's importing tier (~2-7s in a fresh process);
-    they get whatever is already loaded, then the fixed fallback. A caller
-    about to build a request wants the default.
-
-    Absent a pin the answer is ``resolve_max_output_tokens`` -- what the model
-    itself declares, bounded to leave room for the prompt beside it. How much
-    of the window a turn holds back for its reply is the budget's business, and
-    it reserves exactly this number, so the prompt has to fit beside the
-    ceiling the request carries.
-
-    The window handed to the resolver is the running turn's own, not a
-    catalogue lookup, so the bound works for a provider no catalogue lists: an
-    operator who pinned ``contextWindowTokens`` for a custom OpenAI-compatible
-    endpoint sized this ceiling too, rather than having it fall to the
-    unknown-model default. Outside a turn there is no binding and the resolver
-    falls back to the catalogue on its own.
-
-    ``model`` must be the id the request will go out under, not the spelling it
-    is configured with. The two differ (``z-ai/glm-5.3-flash`` against
-    ``openrouter/z-ai/glm-5.3-flash``) and only the second reaches the
-    OpenRouter tier, so passing the configured name is what had the loop
-    reserve 32768 against a request carrying 64000. Callers holding a provider
-    should pass ``provider.wire_model_id(model)``.
-    """
-    from raven.providers.binding import active_binding
-    from raven.providers.rates import resolve_max_output_tokens
-
-    binding = active_binding()
-    ceiling = resolve_max_output_tokens(
-        model,
-        window=binding.context_window if binding is not None else None,
-        allow_fetch=allow_fetch,
-    )
-    pin = pinned if pinned is not None else getattr(generation, "max_tokens", None)
-    if pin:
-        return min(int(pin), ceiling)
-    return ceiling
+    ceiling = declared_max_output_tokens(model, allow_fetch=allow_fetch)
+    return max(1, min(pinned, ceiling) if ceiling is not None else pinned)
 
 
 class LLMProvider(_LLMProviderPaper):
@@ -443,6 +394,7 @@ class LLMProvider(_LLMProviderPaper):
             finish_reason=response.finish_reason,
             error_classification=response.error_classification,
             call_record=response.call_record,
+            max_tokens=response.max_tokens,
         )
 
     @staticmethod
@@ -873,13 +825,6 @@ class LLMProvider(_LLMProviderPaper):
     ) -> dict[str, Any]:
         """What a call asks the model for, resolved the way the request resolves it.
 
-        The record's side of ``chat_with_retry``: sentinels fall back to
-        ``self.generation`` and the ceiling is resolved from the wire id, so the
-        answer is the number the request carries rather than the number a call
-        site happened to type. ``allow_fetch=False`` because a record must never
-        stall -- by the time this is asked the request has already resolved the
-        same ceiling, so the catalogue is in hand.
-
         Parameters only, never credentials: the api key, the authorization header
         and the base URL are not among the fields, and the provider fence is read
         one key deep rather than copied whole, so nothing else an operator put in
@@ -893,16 +838,10 @@ class LLMProvider(_LLMProviderPaper):
         if reasoning_effort is self._SENTINEL:
             reasoning_effort = getattr(gen, "reasoning_effort", None)
         wire_id = self.wire_model_id(model or getattr(self, "default_model", "") or "")
-        ceiling = send_max_tokens(gen, wire_id, pinned=max_tokens, allow_fetch=False)
+        sent = send_max_tokens(wire_id, pinned=max_tokens if isinstance(max_tokens, int) else None, allow_fetch=False)
         record: dict[str, Any] = {
-            # What the body carries. A request names a ceiling only where a caller or
-            # the settings pinned one; otherwise it names none and the model's own
-            # applies, so recording the resolved number here would claim a cap that
-            # never went out -- which is how 16384 came to look like a gateway limit.
-            "max_tokens": None if max_tokens is None else ceiling,
-            # The number the request was sized against either way, which is what a
-            # turn cut short has to be compared with.
-            "output_ceiling": ceiling,
+            "max_tokens": sent,
+            "output_ceiling": sent,
             "temperature": temperature if isinstance(temperature, (int, float)) else None,
             "reasoning_effort": reasoning_effort if isinstance(reasoning_effort, str) and reasoning_effort else None,
         }
@@ -999,24 +938,8 @@ class LLMProvider(_LLMProviderPaper):
             # sending Anthropic's markers on to Gemini is what doubled a prompt.
             if idx and not prompt_cache.accepts_cache_control(current_model or ""):
                 messages, tools = prompt_cache.strip(messages, tools)
-            # One id for both the bound below and the check further down, and
-            # the Wire Model this request goes out under rather than the Model Ref --
-            # a gateway spelling is its own catalogue row with its own ceiling.
-            wire_id = self.wire_model_id(current_model or "")
-            # Bounded here rather than inside each provider: a pin is per call
-            # but a ceiling is per model, so a fallback hop can change it.
-            # Named on every request, including the one nobody pinned. Left as
-            # ``None`` nothing reached the wire (captured) and the far side
-            # bounded the answer by a number of its own: a deck run's calls
-            # were cut at exactly 16384 while a request that named 40000 was
-            # served in full. Which component chose 16384 was never identified,
-            # and cannot be after the fact -- the gateway's own response id is
-            # not kept, so a call cannot be traced to the host that served it.
-            # It was not a small-ceiling host either: that run's requests did
-            # carry their provider fence (captured), so only three hosts could
-            # answer and all three declare 131072. A bound we do not send is
-            # one we can neither move nor report.
-            sent = send_max_tokens(self.generation, wire_id, pinned=max_tokens)
+            wire_id = self.wire_model_id(current_model or getattr(self, "default_model", "") or "")
+            sent = send_max_tokens(wire_id, pinned=max_tokens if isinstance(max_tokens, int) else None)
             hop_effort = reasoning_effort
             if idx and isinstance(reasoning_effort, str) and reasoning_effort:
                 # A fallback is another model, often another vendor; the
@@ -1055,7 +978,7 @@ class LLMProvider(_LLMProviderPaper):
                 from raven.providers.truncation import flag_truncation
 
                 response.max_tokens, response.truncated = flag_truncation(
-                    sent=sent,
+                    sent=response.max_tokens if response.max_tokens is not None else sent,
                     finish_reason=response.finish_reason,
                     usage=response.usage,
                     tool_calls=response.tool_calls,

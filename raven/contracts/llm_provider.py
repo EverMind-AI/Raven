@@ -198,7 +198,7 @@ class LLMResponse:
     # backend claims.
     truncated: bool = False
     truncation_reason: str | None = None
-    # The ceiling that produced it, for the message shown to the model.
+    # The output limit carried by the request, including when it was refused.
     max_tokens: int | None = None
     # How long this call spent thinking: the first reasoning delta to the first
     # non-reasoning output. Only a streamed call can know it -- a single-shot
@@ -228,6 +228,7 @@ class ChatDelta:
     `finish_reason` / `error_classification` ride the terminal delta of a
     stream (mirroring `LLMResponse`), except that a streamed refusal sets
     ``finish_reason="refusal"`` on the mid-stream delta that carries its text.
+    A terminal delta may also report the limit the transport sent in ``max_tokens``.
     """
 
     content: str | None
@@ -249,6 +250,7 @@ class ChatDelta:
     # headers and the serving backend are known once the stream opens, and the
     # accumulator has no other way to reach the wrapper they sit on.
     call_record: CallRecord | None = None
+    max_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -262,9 +264,9 @@ class GenerationSettings:
     """
 
     temperature: float = 0.7
-    #: ``None`` means "no opinion" -- the ceiling is resolved from the model's
-    #: own metadata at request time. A number pins it, which is what an
-    #: explicit ``chat(max_tokens=...)`` at a call site wants.
+    #: Optional output limit. When unset, adapters omit optional limit fields
+    #: and supply a model-specific default for protocols that require one.
+    #: A call may override this setting explicitly.
     max_tokens: int | None = None
     reasoning_effort: str | None = None
     timeout: float = 600.0

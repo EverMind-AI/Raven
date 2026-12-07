@@ -74,7 +74,6 @@ from raven.providers.base import (
     LLMProvider,
     LLMResponse,
     ToolCallRequest,
-    send_max_tokens,
 )
 from raven.providers.litellm_provider import LiteLLMProvider
 from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE
@@ -1050,17 +1049,13 @@ async def test_no_request_asks_minimal_when_a_head_is_summarized(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_cut_reply_with_nothing_in_it_is_continued_with_more_room(workspace, monkeypatch):
-    monkeypatch.setattr(rates, "resolve_max_output_tokens", lambda *_a, **_k: 32_768)
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *_a, **_k: 32_768)
     calls = _served(monkeypatch, [_reply("", finish="length")] * 4)
     agent = _litellm_agent(workspace, max_tokens=4096)
     agent.set_session_policy("s1", reasoning_effort="medium")
 
     failed = await _fail(agent)
 
-    gen, wire = agent.provider.generation, agent.provider.wire_model_id(_MODEL)
-    assert [call["max_tokens"] for call in calls] == [4096] + [
-        send_max_tokens(gen, wire, pinned=4096 * 2**k) for k in (1, 2, 3)
-    ]
     assert [call["max_tokens"] for call in calls] == [4096, 8192, 16384, 32768]
     assert [call["messages"][-1]["content"] for call in calls[1:]] == [OUTPUT_LIMIT_CONTINUATION] * 3
     assert _efforts(calls) == ["medium"] * 4, "there was no reasoning to blame, so the effort is left alone"
@@ -1138,7 +1133,7 @@ async def test_context_window_cut_shrinks_prompt_without_doubling_max_tokens(wor
 @pytest.mark.asyncio
 async def test_a_cut_reply_names_its_cut_once_recovery_is_spent(workspace, monkeypatch):
     """``failure`` is the word a program branches on where ``error`` is the sentence a reader is shown."""
-    monkeypatch.setattr(rates, "resolve_max_output_tokens", lambda *_a, **_k: 32_768)
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *_a, **_k: 32_768)
     _served(monkeypatch, [_reply("", finish="length")] * 4)
     agent = _litellm_agent(workspace, max_tokens=4096)
 
@@ -1228,75 +1223,40 @@ async def test_a_window_cut_that_thought_shrinks_the_prompt_instead_of_refeeding
 
 
 @pytest.mark.asyncio
-async def test_a_continuation_near_the_window_asks_no_more_room_than_the_prompt_leaves(workspace, monkeypatch):
-    """Near the window a call is sized to the room beside its prompt, and a provider that checks
-    ``prompt + max_tokens <= window`` refuses anything larger, so the doubled ceiling of a
-    continuation is held to that room as well."""
-    monkeypatch.setattr(rates, "resolve_max_output_tokens", lambda *_a, **_k: 32_768)
-    calls = _served(monkeypatch, [_reply("", finish="length")] * 4)
-    agent = _litellm_agent(workspace, max_tokens=4096)
-    agent._reply_room = lambda messages, tools, model: 3000
-
-    await _fail(agent)
-
-    assert len(calls) == 4, "the cut reply was continued"
-    assert [call["max_tokens"] for call in calls] == [3000] * 4
-
-
-@pytest.mark.asyncio
-async def test_a_continuation_keeps_doubling_until_the_room_beside_its_prompt_runs_out(workspace, monkeypatch):
-    """The room only ever lowers the doubled ceiling: while it is wider, the continuation asks
-    for the doubled value, not for the whole room."""
-    monkeypatch.setattr(rates, "resolve_max_output_tokens", lambda *_a, **_k: 32_768)
-    calls = _served(monkeypatch, [_reply("", finish="length")] * 4)
-    agent = _litellm_agent(workspace, max_tokens=4096)
-    rooms = iter([None, 20_000, 20_000, 20_000])
-    agent._reply_room = lambda messages, tools, model: next(rooms)
-
-    await _fail(agent)
-
-    assert [call["max_tokens"] for call in calls] == [4096, 8192, 16384, 20_000]
-
-
-class _UnclampedCuts:
-    """A provider that sends the ``max_tokens`` it is asked for as it stands, with no clamp of its own,
-    and whose every reply is cut at that ceiling with nothing in it. Asked for none, it sends
-    ``default``."""
-
-    def __init__(self, default: int) -> None:
-        self.default = default
-        self.asked: list[int] = []
-
-    async def chat_with_retry(self, messages, tools=None, model=None, fallback_models=None, max_tokens=None, **_kw):
-        sent = max_tokens if isinstance(max_tokens, int) else self.default
-        self.asked.append(sent)
-        return LLMResponse(content="", finish_reason="length", truncated=True, max_tokens=sent)
-
-    def get_default_model(self) -> str:
-        return "stub"
-
-
-@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
-    "default,asked",
-    [
-        pytest.param(32_768, [32_768] * 4, id="the_first_call_already_asked_the_ceiling"),
-        pytest.param(4096, [4096, 8192, 16_384, 32_768], id="doubling_up_to_the_ceiling"),
-        pytest.param(12_000, [12_000, 24_000, 32_768, 32_768], id="held_once_it_would_pass_it"),
-    ],
+    ("default_limit", "reported_output", "window", "retry_limit"),
+    [(24_576, 24_576, None, 49_152), (16_384, 0, None, 32_768), (16_384, 16_384, 30_000, 25_000)],
 )
-async def test_a_continuation_never_asks_more_than_the_models_own_ceiling(workspace, monkeypatch, default, asked):
-    """The doubled ceiling is held to the model's output ceiling, not only to the room beside the
-    prompt: a provider that does not clamp would send twice its maximum and be refused."""
-    monkeypatch.setattr(rates, "resolve_max_output_tokens", lambda *_a, **_k: 32_768)
-    provider = _UnclampedCuts(default)
-    agent = _make_agent(workspace, provider, RecoveryLimits())
-    agent._reply_room = lambda messages, tools, model: None
+async def test_a_server_limited_reply_retries_with_more_output_room(
+    workspace, monkeypatch, stream, default_limit, reported_output, window, retry_limit
+):
+    calls = []
 
-    _final, _used, _messages, outcome = await agent._run_agent_loop(_seed())
+    async def completion(**kwargs):
+        limit = kwargs.get("max_tokens")
+        calls.append(limit)
+        if (limit or default_limit) <= default_limit:
+            reply = _reply("", finish="length", completion=reported_output)
+            if not stream:
+                return reply
+            terminal = _chunk(finish_reason="length")
+            terminal.usage = reply.usage
+            return _Stream([terminal], received_finish_reason="length")
+        return _finished_stream("completed") if stream else _reply("completed")
 
-    assert outcome.status == "error"
-    assert provider.asked == asked
+    monkeypatch.setattr("raven.providers.litellm_provider.acompletion", completion)
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *args, **kwargs: 64_000)
+
+    sink = _Sink()
+    agent = _litellm_agent(workspace)
+    if window is not None:
+        agent._default_binding = dataclasses.replace(agent._default_binding, configured_window=window)
+        monkeypatch.setattr(turn_path, "estimate_prompt_tokens", lambda *args, **kwargs: 5_000)
+    final, _, _, outcome = await agent._run_agent_loop(_seed(), on_token_delta=sink.delta if stream else None)
+
+    assert outcome.status == "completed" and final == "completed"
+    assert calls == [None, retry_limit]
 
 
 @pytest.mark.asyncio

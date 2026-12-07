@@ -1,18 +1,13 @@
-"""The loop's half of the reply room and of a refused prompt.
-
-Each request carries a ``max_tokens`` sized to the room beside its prompt once
-the model's whole ceiling no longer fits there; a refusal is learned from and
-offered to the history strategy before the loop elides anything; every
-answered request is reported to the engine so a strategy can replay it; and the
-in-turn window passes leave what a strategy marked alone.
-"""
+"""Agent request limits and context overflow recovery."""
 
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from raven.agent.loop import AgentLoop
@@ -31,11 +26,11 @@ from raven.context_engine.runtime_context import (
 )
 from raven.context_engine.segments.render import RUNTIME_CONTEXT_TAG
 from raven.contracts.context import OverflowOutcome
-from raven.providers.base import LLMProvider, LLMResponse, ToolCallRequest
-from raven.utils.tokens import estimate_prompt_tokens
+from raven.providers import rates
+from raven.providers.anthropic_messages_provider import AnthropicMessagesProvider
+from raven.providers.base import ChatDelta, GenerationSettings, LLMProvider, LLMResponse, ToolCallRequest
 
 _WINDOW = 16_000
-_CEILING = 8_192
 _FILLER = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod " * 20
 _BUILDER_WINDOW = 32_768
 
@@ -67,9 +62,7 @@ def _forget_learned_headroom():
     headroom.reset()
 
 
-def _agent(
-    workspace: Path, provider: LLMProvider, monkeypatch, iterations: int = 4, window: int = _WINDOW
-) -> AgentLoop:
+def _agent(workspace: Path, provider: LLMProvider, iterations: int = 4, window: int = _WINDOW) -> AgentLoop:
     agent = AgentLoop(
         provider=provider,
         workspace=workspace,
@@ -81,7 +74,6 @@ def _agent(
             runtime_config=RuntimeConfig(checkpoint=CheckpointConfig(policy="never")),
         ),
     )
-    monkeypatch.setattr(agent, "_wire_output_ceiling", lambda model=None: _CEILING)
     return agent
 
 
@@ -90,30 +82,111 @@ def _prompt(words: int) -> list[dict[str, Any]]:
 
 
 @pytest.mark.asyncio
-async def test_a_short_prompt_goes_out_with_the_ceiling_it_always_had(workspace, monkeypatch):
-    from raven.providers.base import send_max_tokens
-
+@pytest.mark.parametrize(("window", "words"), [(200_000, 10), (_WINDOW, 10_000)])
+async def test_the_agent_leaves_the_api_output_limit_unset(workspace, window, words):
     provider = _Recording([LLMResponse(content="ok", finish_reason="stop")])
-    # Wide, because the default tool surface alone is several thousand tokens.
-    agent = _agent(workspace, provider, monkeypatch, window=200_000)
+    agent = _agent(workspace, provider, window=window)
 
-    await agent._run_agent_loop(_prompt(10))
+    await agent._run_agent_loop(_prompt(words))
 
-    assert provider.calls[0]["max_tokens"] == send_max_tokens(provider.generation, "stub", allow_fetch=False)
+    assert provider.calls[0]["max_tokens"] is None
 
 
 @pytest.mark.asyncio
-async def test_a_prompt_near_the_window_carries_the_room_beside_it(workspace, monkeypatch):
-    provider = _Recording([LLMResponse(content="ok", finish_reason="stop")])
-    agent = _agent(workspace, provider, monkeypatch)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("configured", "learned", "sent", "prompt_tokens", "headroom_needed"),
+    [(None, None, 96_000, 190_000, 96_000), (4096, None, 4096, 190_000, 18_192), (4096, 2048, 2048, 197_000, 11_192)],
+)
+async def test_a_context_refusal_teaches_the_limit_the_request_carried(
+    workspace, monkeypatch, stream, configured, learned, sent, prompt_tokens, headroom_needed
+):
+    import raven.agent.harness.memory as memory_module
 
-    await agent._run_agent_loop(_prompt(10_000))
+    requests = []
 
-    call = provider.calls[0]
-    estimate = estimate_prompt_tokens(call["messages"], call["tools"])
-    expected = max(4_096, _WINDOW - int(estimate * 1.05))
-    assert expected < _CEILING, "the prompt has to be near enough the window for this to test anything"
-    assert call["max_tokens"] == expected
+    def refuse(request):
+        requests.append(json.loads(request.content))
+        if learned is not None and len(requests) == 1:
+            message = f"max_tokens: {configured} > {learned}"
+        else:
+            message = "This model's maximum context length was exceeded"
+        return httpx.Response(400, json={"error": {"message": message}})
+
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(refuse)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs))
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *args, **kwargs: 96_000)
+    provider = AnthropicMessagesProvider(api_key="test", api_base="https://example.test", default_model="stub")
+    provider.generation = GenerationSettings(max_tokens=configured)
+    agent = _agent(workspace, provider, window=200_000)
+    monkeypatch.setattr(memory_module, "estimate_prompt_tokens", lambda *args, **kwargs: prompt_tokens)
+
+    async def on_token(_text):
+        pass
+
+    _, _, _, outcome = await agent._run_agent_loop(_prompt(1), on_token_delta=on_token if stream else None)
+
+    assert outcome.status == "error"
+    assert [request["max_tokens"] for request in requests] == ([sent] if learned is None else [configured, sent])
+    assert headroom.required_headroom("stub") == headroom_needed
+
+
+class _WindowCut(LLMProvider):
+    def __init__(self, limit: int):
+        super().__init__(api_key="test")
+        self.limit = limit
+        self.calls: list[int | None] = []
+
+    def _cut(self) -> LLMResponse:
+        return LLMResponse(
+            content="",
+            finish_reason="length",
+            truncated=True,
+            truncation_reason="context_window",
+            max_tokens=self.limit,
+            usage={"completion_tokens": 0},
+        )
+
+    async def chat(self, messages, tools=None, model=None, max_tokens=4096, temperature=0.7, **kw):
+        self.calls.append(max_tokens)
+        return self._cut()
+
+    async def chat_stream(self, messages, tools=None, model=None, max_tokens=None, temperature=0.7, **kw):
+        self.calls.append(max_tokens)
+        yield ChatDelta(
+            content="",
+            finish_reason="length",
+            truncation_reason="context_window",
+            max_tokens=self.limit,
+            usage={"completion_tokens": 0},
+        )
+
+    def get_default_model(self) -> str:
+        return "stub"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("sent", "prompt_tokens", "headroom_needed"),
+    [(64_000, 197_000, 64_000), (32_768, 190_000, 32_768)],
+)
+async def test_a_context_window_cut_teaches_the_limit_the_request_carried(
+    workspace, monkeypatch, stream, sent, prompt_tokens, headroom_needed
+):
+    import raven.agent.harness.memory as memory_module
+
+    provider = _WindowCut(sent)
+    agent = _agent(workspace, provider, window=200_000)
+    monkeypatch.setattr(memory_module, "estimate_prompt_tokens", lambda *args, **kwargs: prompt_tokens)
+
+    async def on_token(_text):
+        pass
+
+    await agent._run_agent_loop(_prompt(1), on_token_delta=on_token if stream else None)
+
+    assert headroom.required_headroom("stub") == headroom_needed
 
 
 @pytest.mark.asyncio
@@ -124,7 +197,7 @@ async def test_every_answered_request_is_reported_to_the_engine(workspace, monke
             LLMResponse(content="done", finish_reason="stop"),
         ]
     )
-    agent = _agent(workspace, provider, monkeypatch)
+    agent = _agent(workspace, provider)
     heard: list[tuple[str, int, str, object]] = []
     monkeypatch.setattr(
         agent.context_engine,
@@ -150,7 +223,7 @@ def _overflow() -> LLMResponse:
 @pytest.mark.asyncio
 async def test_a_refusal_is_learned_and_the_strategys_reclaim_is_retried(workspace, monkeypatch):
     provider = _Recording([_overflow(), LLMResponse(content="answered", finish_reason="stop")])
-    agent = _agent(workspace, provider, monkeypatch)
+    agent = _agent(workspace, provider)
     asked: list[tuple[str, int]] = []
 
     async def reclaim(key, messages, *, attempt, window):
@@ -181,7 +254,7 @@ async def test_a_strategy_that_declines_leaves_the_refusal_to_the_loops_elision(
             LLMResponse(content="answered", finish_reason="stop"),
         ]
     )
-    agent = _agent(workspace, provider, monkeypatch, iterations=8)
+    agent = _agent(workspace, provider, iterations=8)
     asked: list[int] = []
 
     async def decline(key, messages, *, attempt, window):
@@ -248,7 +321,7 @@ async def test_a_failing_engine_hook_costs_its_say_not_the_turn(workspace, monke
             LLMResponse(content="answered", finish_reason="stop"),
         ]
     )
-    agent = _agent(workspace, provider, monkeypatch, iterations=8)
+    agent = _agent(workspace, provider, iterations=8)
 
     async def broken(*a, **k):
         raise RuntimeError("the strategy broke")
@@ -299,40 +372,14 @@ def test_a_long_retrieved_body_that_opens_on_a_ref_is_still_given_up():
 
 
 @pytest.mark.asyncio
-async def test_the_overflow_tells_the_lesson_whether_the_refused_request_was_narrowed(workspace, monkeypatch):
-    from raven.contracts.harness import WindowPressure, WindowState
-
-    agent = _agent(workspace, _Recording([]), monkeypatch)
-    memory = agent.harness.memory
-    monkeypatch.setattr(memory, "_output_ceiling", lambda model=None: _CEILING)
-    # The prompt alone decides it here: the default tool surface is several
-    # thousand tokens, which on this window would narrow every request.
-    monkeypatch.setattr(memory, "_tool_definitions", lambda: [])
-    lessons: list[bool] = []
-    real = headroom.learn_from_overflow
-
-    def spy(*a, narrowed=False, **k):
-        lessons.append(narrowed)
-        return real(*a, narrowed=narrowed, **k)
-
-    monkeypatch.setattr(headroom, "learn_from_overflow", spy)
-    for words in (10, 10_000):
-        await memory.shrink(
-            _prompt(words), pressure=WindowPressure.OVERFLOW, state=WindowState(image_window=2), model="stub"
-        )
-
-    assert lessons == [False, True]
-
-
-@pytest.mark.asyncio
-async def test_the_wrap_up_on_an_exhausted_turn_is_sized_like_any_call(workspace, monkeypatch):
+async def test_the_wrap_up_leaves_the_api_output_limit_unset(workspace):
     provider = _Recording([LLMResponse(content="wrapped up", finish_reason="stop")])
-    agent = _agent(workspace, provider, monkeypatch)
+    agent = _agent(workspace, provider)
 
     await agent._synthesize_final_on_exhaustion(_prompt(10_000), "stub", None, fallback="static")
 
     call = provider.calls[0]
-    assert call["max_tokens"] < _CEILING, "near the window the wrap-up asks only for the room beside it"
+    assert call["max_tokens"] is None
 
 
 def test_the_after_turn_pipeline_reads_the_envelope_without_its_recall():
@@ -371,7 +418,7 @@ async def test_a_reclaim_that_drops_the_turns_question_is_refused(workspace, mon
             LLMResponse(content="answered", finish_reason="stop"),
         ]
     )
-    agent = _agent(workspace, provider, monkeypatch, iterations=8)
+    agent = _agent(workspace, provider, iterations=8)
 
     async def drops_the_question(key, messages, *, attempt, window):
         return OverflowOutcome(messages=[m for m in messages if m.get("role") != "user"], reclaimed_tokens=50)
@@ -401,7 +448,7 @@ async def test_a_reclaim_that_swaps_the_question_for_another_is_refused(workspac
             LLMResponse(content="answered", finish_reason="stop"),
         ]
     )
-    agent = _agent(workspace, provider, monkeypatch, iterations=8)
+    agent = _agent(workspace, provider, iterations=8)
 
     async def swaps(key, messages, *, attempt, window):
         return OverflowOutcome(
@@ -431,7 +478,7 @@ async def test_a_reclaim_that_retells_the_question_is_still_kept(workspace, monk
     }
     question = {"role": "user", "content": with_runtime_context(lines, "and now?"), RUNTIME_CONTEXT_KEY: lines}
     provider = _Recording([_overflow(), LLMResponse(content="answered", finish_reason="stop")])
-    agent = _agent(workspace, provider, monkeypatch)
+    agent = _agent(workspace, provider)
 
     async def reclaim(key, messages, *, attempt, window):
         return OverflowOutcome(messages=retell_notices(messages, [messages[0], messages[-1]]), reclaimed_tokens=100)
@@ -465,7 +512,7 @@ async def test_a_reclaim_that_retells_a_question_behind_a_recovery_notice_is_ret
         RUNTIME_CONTEXT_KEY: lines,
     }
     provider = _Recording([_overflow(), LLMResponse(content="answered", finish_reason="stop")])
-    agent = _agent(workspace, provider, monkeypatch)
+    agent = _agent(workspace, provider)
 
     async def reclaim(key, messages, *, attempt, window):
         return OverflowOutcome(messages=retell_notices(messages, [messages[0], messages[-1]]), reclaimed_tokens=100)
@@ -497,7 +544,7 @@ async def test_a_real_reclaim_that_retells_the_question_is_retried(workspace, mo
     lines = f"{RUNTIME_CONTEXT_TAG}\nChat ID: x"
     question = {"role": "user", "content": with_runtime_context(lines, "and now?"), RUNTIME_CONTEXT_KEY: lines}
     provider = _Recording([_overflow(), LLMResponse(content="answered", finish_reason="stop")])
-    agent = _agent(workspace, provider, monkeypatch, window=_BUILDER_WINDOW)
+    agent = _agent(workspace, provider, window=_BUILDER_WINDOW)
     builder = CompactingHistoryBuilder(
         workspace, ContextConfig(), provider, "stub", _BUILDER_WINDOW, agent.tools.get_definitions
     )

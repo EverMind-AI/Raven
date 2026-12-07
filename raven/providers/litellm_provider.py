@@ -554,11 +554,8 @@ class LiteLLMProvider(LiteLLMShape):
             "stream_options": {"include_usage": True},
             "timeout": httpx_timeout(self.generation) or self.generation.timeout,
         }
-        # Named even when nobody pinned: a silent request is bounded by the far
-        # side, at a number this repo can neither report nor move. See
-        # ``send_max_tokens``.
-        ceiling = send_max_tokens(self.generation, self.wire_model_id(original_model), pinned=max_tokens)
-        kwargs["max_tokens"] = max(1, ceiling)
+        if isinstance(max_tokens, int):
+            kwargs["max_tokens"] = send_max_tokens(self.wire_model_id(original_model), pinned=max_tokens)
 
         self._apply_model_overrides(model, kwargs)
 

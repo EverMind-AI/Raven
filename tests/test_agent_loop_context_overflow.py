@@ -26,7 +26,6 @@ from raven.agent.window import compaction, shrink
 from raven.config.raven import CheckpointConfig, RuntimeConfig
 from raven.config.schema import AgentDefaults, CompactionConfig
 from raven.providers.base import LLMProvider, LLMResponse, ToolCallRequest
-from raven.providers.rates import resolve_max_output_tokens
 from raven.spine.message import ChatType, Source
 from raven.spine.turn import Origin, TurnRequest
 from raven.utils.tokens import estimate_prompt_tokens
@@ -501,11 +500,10 @@ async def test_a_compaction_does_not_produce_what_it_would_have_to_compact_again
 
     await agent._run_agent_loop(_initial(seed_rounds=6))
 
-    ceiling = resolve_max_output_tokens("stub", allow_fetch=False)
     (budget,) = provider.summary_budgets
     asked = estimate_prompt_tokens(provider.summary_calls[0]) + budget
     assert asked <= 16_000, f"the summary request has to fit the window it compacts for: {asked} of 16000"
-    assert 0 < budget < min(compaction.SUMMARY_MAX_TOKENS, ceiling), (
+    assert 0 < budget < compaction.SUMMARY_MAX_TOKENS, (
         "with this much head in a 16000 window it is the window that binds, not the ceiling"
     )
 

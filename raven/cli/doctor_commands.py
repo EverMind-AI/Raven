@@ -61,7 +61,7 @@ class PathsInfo:
 class RoutingInfo:
     model: str
     provider: Optional[str]
-    max_tokens: int
+    max_tokens: Optional[int]
     context_window_tokens: Optional[int]
 
 
@@ -633,16 +633,13 @@ def _gather_static_checks() -> DoctorReport:
     paths.workspace_path = str(workspace)
     paths.workspace_exists = workspace.exists()
 
-    from raven.providers.rates import resolve_max_output_tokens
+    from raven.providers.rates import declared_max_output_tokens
 
     defaults = config.agents.defaults
     report.routing = RoutingInfo(
         model=defaults.model,
         provider=config.get_provider_name(),
-        # What a request will actually carry, resolved the same way the
-        # provider resolves it -- doctor reporting a configured number that
-        # no longer exists would be reporting a setting, not the behaviour.
-        max_tokens=resolve_max_output_tokens(defaults.model),
+        max_tokens=declared_max_output_tokens(defaults.model),
         context_window_tokens=defaults.context_window_tokens,
     )
 
@@ -943,7 +940,8 @@ def _render_human_output(report: DoctorReport) -> None:
             console.print(f"  Routes to:    {routing.provider}")
         else:
             console.print("  Routes to:    [red]<unresolved>[/red]")
-        console.print(f"  Max tokens:   {routing.max_tokens}")
+        output_limit = routing.max_tokens if routing.max_tokens is not None else "unknown"
+        console.print(f"  Model output limit: {output_limit}")
         console.print(f"  Context win:  {_describe_window(routing)}")
 
     features = report.features
