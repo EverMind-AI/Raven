@@ -1642,7 +1642,8 @@ async def test_the_entry_serves_stdin_until_it_closes_on_the_host_it_finds(
     reader.feed_eof()
 
     @contextlib.asynccontextmanager
-    async def fake_stdin():
+    async def fake_stdin(protocol_fd):
+        assert protocol_fd == 42
         yield reader
 
     assert host.address is not None
@@ -1651,12 +1652,12 @@ async def test_the_entry_serves_stdin_until_it_closes_on_the_host_it_finds(
     monkeypatch.setenv("RAVEN_MIRASIM_HOST", str(host.address.port))
     monkeypatch.setenv("MIRASIM_HOME", str(tmp_path / "mirasim"))
     out = io.BytesIO()
-    await server_mod._main(argparse.Namespace(agent="claude", verbose=False), out)
+    await server_mod._main(argparse.Namespace(agent="claude", verbose=False), 42, out)
     answer = json.loads(out.getvalue().splitlines()[0])["result"]
     assert answer["agentInfo"] == {"name": "mirasim-claude", "title": "claude (Mirasim)", "version": "0.0.537"}
 
 
-def test_main_wires_the_logger_the_stdout_claim_and_the_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_wires_the_logger_the_descriptor_claims_and_the_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     import contextlib
     import io
 
@@ -1670,8 +1671,13 @@ def test_main_wires_the_logger_the_stdout_claim_and_the_runner(monkeypatch: pyte
             calls.append(f"add {level}")
 
     @contextlib.contextmanager
-    def claim():
-        calls.append("claim")
+    def claim_input():
+        calls.append("claim stdin")
+        yield 42
+
+    @contextlib.contextmanager
+    def claim_output():
+        calls.append("claim stdout")
         yield io.BytesIO()
 
     def run(coro: Any) -> int:
@@ -1680,10 +1686,11 @@ def test_main_wires_the_logger_the_stdout_claim_and_the_runner(monkeypatch: pyte
         return 0
 
     monkeypatch.setattr(server_mod, "logger", Logger())
-    monkeypatch.setattr(server_mod, "claim_stdout", claim)
+    monkeypatch.setattr(server_mod, "claim_stdin", claim_input)
+    monkeypatch.setattr(server_mod, "claim_stdout", claim_output)
     monkeypatch.setattr(server_mod.asyncio_runner, "run", run)
     assert server_mod.main(["--agent", "claude", "--verbose"]) == 0
-    assert calls == ["remove", "add INFO", "claim", "run"]
+    assert calls == ["remove", "add INFO", "claim stdin", "claim stdout", "run"]
     calls.clear()
     assert server_mod.main(["--installed"]) == 0
     assert calls == ["run"]

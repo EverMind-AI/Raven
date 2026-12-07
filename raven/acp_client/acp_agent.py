@@ -3367,21 +3367,16 @@ class AcpAgentBackend:
         """The session to prompt, and whether it continues an earlier one."""
 
         async def request_or_busy(method: str, params: dict[str, Any]) -> Any:
-            # Busy and broken demand opposite recoveries, and upstream can only
-            # act on the message it gets: measured 2026-09-02, session opens
-            # timing out behind one long-running turn were judged transport
-            # failures, and the re-dispatch loop ran seven adjudication rounds
-            # against an agent working correctly the whole time.
+            # Keep the connection while a turn may still be making progress.
             try:
                 return await client.request(method, params, timeout=budget)
             except AcpTimeoutError:
                 if getattr(client, "prompting", False) or (in_flight is not None and in_flight()):
                     raise AcpBusyError(
-                        f"acp agent {self.name!r}: {method} waited {budget:.0f}s behind a turn "
-                        f"already running on this agent's one connection. The agent is busy, not "
-                        f"broken: nothing failed and the transport needs no fixing. Wait for the "
-                        f"running turn to end and submit this work again -- re-dispatching now "
-                        f"only queues another wait behind the same turn."
+                        f"acp agent {self.name!r}: {method} timed out after {budget:.0f}s with a turn "
+                        f"still pending on this connection. The agent may be busy. Wait for the turn to end "
+                        f"before re-dispatching. If the turn stalls or requests still time out, check the "
+                        f"agent logs and connection."
                     ) from None
                 # Idle the whole budget and silent: nobody is home on this
                 # connection, and a retry against it would wait out the same
