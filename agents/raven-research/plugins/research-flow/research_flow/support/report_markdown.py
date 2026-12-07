@@ -130,7 +130,8 @@ def _at(lines: list[str], index: int) -> str | None:
 def _table_opens(line: str, following: str | None) -> bool:
     if "|" not in line or following is None or "|" not in following or not _DELIMITER_RE.match(following):
         return False
-    return len(_cells(following)) == len(_cells(line))
+    width = len(_cells(following))
+    return len(_cells(line, width)) == width
 
 
 def _interrupts(line: str, following: str | None) -> bool:
@@ -191,7 +192,7 @@ def _quote(lines: list[str], at: int, out: list[Block], depth: int) -> int:
     return at
 
 
-def _cells(line: str) -> tuple[str, ...]:
+def _cells(line: str, width: int = 0) -> tuple[str, ...]:
     body = line.strip()
     if body.startswith("|"):
         body = body[1:]
@@ -205,6 +206,11 @@ def _cells(line: str) -> tuple[str, ...]:
             cells.append(body[start : pipe.start()])
             start = pipe.end()
     cells.append(body[start:])
+    # A span that leaves the row short of the table's columns paired backticks of two cells.
+    if len(cells) < width:
+        plain = _CELL_SPLIT_RE.split(body)
+        if len(plain) >= width:
+            cells = plain
     return tuple(cell.strip().replace("\\|", "|") for cell in cells)
 
 
@@ -214,13 +220,13 @@ def _align(cell: str) -> str:
 
 
 def _table(lines: list[str], at: int, out: list[Block]) -> int:
-    header = _cells(lines[at])
-    width = len(header)
     aligns = tuple(_align(cell) for cell in _cells(lines[at + 1]))
+    header = _cells(lines[at], len(aligns))
+    width = len(header)
     rows = [header]
     at += 2
     while at < len(lines) and lines[at].strip() and "|" in lines[at] and not _HEADING_RE.match(lines[at]):
-        rows.append((_cells(lines[at]) + ("",) * width)[:width])
+        rows.append((_cells(lines[at], width) + ("",) * width)[:width])
         at += 1
     out.append(Block("table", rows=tuple(rows), aligns=aligns))
     return at

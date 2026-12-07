@@ -62,13 +62,17 @@ def test_heading_after_table_ends_the_table():
     assert heading == Block("heading", "A | B", level=2)
 
 
-def test_deep_quote_preserves_text():
-    (block,) = parse_blocks(">" * 500 + " body")
-    first = block
-    while block.kind == "quote":
-        (block,) = block.children
-    assert first.kind == "quote"
-    assert block.text.endswith("body")
+@pytest.mark.parametrize(("kind", "mark"), [("quote", "> "), ("list", "- ")])
+@pytest.mark.parametrize("count", [63, 64, 65, 500])
+def test_deep_nesting_stops_at_the_limit_and_keeps_the_rest(kind, mark, count):
+    (block,) = parse_blocks(mark * count + "body")
+    depth = 0
+    while block.kind == kind:
+        (block,) = block.children if kind == "quote" else block.items[0]
+        depth += 1
+    kept = min(count, 64)
+    assert depth == kept
+    assert block == Block("paragraph", (mark * (count - kept) + "body").strip())
 
 
 @pytest.mark.parametrize(("value", "embedded"), [("5%", "15%"), ("202", "2024")])
@@ -362,3 +366,35 @@ def test_unmatched_backtick_in_a_link_label_stays_in_the_label():
     assert table.rows[1:] == (("[API `v1](https://example.com)", "`sample code`"),)
     spans = parse_inline("**[API `v1](https://example.com)** and `sample code`.")
     assert "**" not in span_text(spans)
+
+
+@pytest.mark.parametrize("numbers", ["1,000-1,200", "1000-1200"])
+@pytest.mark.parametrize("tail", ["of the marker", "either side of the marker", "surrounding the marker"])
+def test_search_range_does_not_override_the_report_ceiling(numbers, tail):
+    task = f"Find terms within {numbers} words {tail}. Keep the report at most 500 words."
+    assert length_bound(task) == (None, 500)
+
+
+@pytest.mark.parametrize("task", ["Stay within 1,000-1,200 words.", "Within 1,000-1,200 words, cover it."])
+def test_range_closed_by_punctuation_still_bounds_the_report(task):
+    assert length_bound(task) == (1000, 1200)
+
+
+def test_unmatched_backtick_stays_in_its_table_cell():
+    (table,) = parse_blocks("| A | B |\n| --- | --- |\n| Unmatched `marker | `ready` |\n| `a|b` | works |")
+    assert table.rows[1:] == (("Unmatched `marker", "`ready`"), ("`a|b`", "works"))
+    (table,) = parse_blocks("| Unmatched `marker | `ready` |\n| --- | --- |")
+    assert table.rows == (("Unmatched `marker", "`ready`"),)
+
+
+@pytest.mark.parametrize(
+    "lead", ["1.2\u5428", "1.2\u5428\u8d27\u7269\uff1a", "1.2\u74e6", "1.2 V under sustained load"]
+)
+def test_standalone_quantity_stays_prose(lead):
+    block = Block("paragraph", f"**{lead}**")
+    assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize("name", ["1.2 V in Popular Culture", "1.2 W in Typography"])
+def test_title_after_a_unit_shaped_letter_is_a_heading(name):
+    assert _subheaded(Block("paragraph", f"**{name}**")) == [Block("heading", name, level=3)]

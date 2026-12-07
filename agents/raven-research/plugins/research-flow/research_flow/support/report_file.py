@@ -223,6 +223,10 @@ _RANGE_RE = re.compile(
     + _UNIT,
     re.I,
 )
+# A "within" range that runs on into more words measures a distance ("within 10-20 words of
+# the marker"), not the report.
+_WITHIN_BEFORE_RE = re.compile(r"\bwithin\s*\Z", re.I)
+_RUNS_ON_RE = re.compile(r"[ \t]+[a-z]", re.I)
 _AT_LEAST_RE = re.compile(
     r"(?:\u4e0d\u5c11\u4e8e|\u81f3\u5c11|\u4e0d\u4f4e\u4e8e|at least|no fewer than)\s*" + _NUMBER + r"\s*" + _UNIT, re.I
 )
@@ -244,7 +248,9 @@ def _amount(number: str, scale: str | None) -> int:
 
 def length_bound(task: str) -> tuple[int | None, int | None] | None:
     """The (floor, ceiling) of length the task sets, either side None when open; None when it sets none."""
-    if hit := _RANGE_RE.search(task or ""):
+    for hit in _RANGE_RE.finditer(task or ""):
+        if _RUNS_ON_RE.match(hit.string, hit.end()) and _WITHIN_BEFORE_RE.search(hit.string[: hit.start()][-16:]):
+            continue
         high = _amount(hit.group(3), hit.group(4))
         low = _amount(hit.group(1), hit.group(2))
         # "5-7.5k": the scale written once, after the second number, covers both.
