@@ -263,7 +263,7 @@ configure in Mira (formerly Mirasim). New entries use names such as
 `Claude Code-Mira`. Existing entries retain their configured names. Raven ships
 the adapter in `raven/acp/mirasim/` and launches it with its own Python interpreter.
 Start the desktop app or `mirasim serve`, or reconnect from the Mira app that
-installed the host over SSH. [Download Mira](https://mira.pro/download)
+installed the host over SSH. Download Mira from https://mira.pro/download.
 
 Raven groups each agent's model menu under the agent's own name (your agent
 account), `Mira` (platform credit), and `Own key` (keys configured in Mira).

@@ -213,7 +213,8 @@ Kiro 和 Pi 也有预设。Antigravity 使用已安装 CLI 的 `agy acp`；需�
 Codex、Kimi Code、Antigravity、Qwen Code、Grok Build、DSH、Pi 和 ZCode CLI。
 新接入的默认名称形如 `Claude Code-Mira`，已接入的条目保留配置中的名称。
 适配器随 Raven 发布（`raven/acp/mirasim/`），由 Raven 自己的 Python 解释器启动。
-打开桌面应用、运行 `mirasim serve`，或从安装远程 host 的 Mira 应用重新通过 SSH 连接。[下载 Mira](https://mira.pro/download)
+打开桌面应用、运行 `mirasim serve`，或从安装远程 host 的 Mira 应用重新通过 SSH 连接。可从
+https://mira.pro/download 下载 Mira。
 
 Raven 将每个 Agent 的模型菜单按额度来源分组。Agent 名下使用你自己的账号，`Mira` 使用平台额度，
 `Own key` 使用你在 Mira 中添加的密钥。Claude Code、Codex、Kimi Code 和 ZCode CLI 的同一模型
