@@ -217,3 +217,34 @@ def test_explicit_subheading_can_precede_a_question(separator):
         Block("heading", "1.1 overview", level=3),
         Block("paragraph", "is the current design sufficient?"),
     ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**1.5 meters:** wide.",
+        "**2.1 million users:** active.",
+        "**1.5 KB:** per request.",
+        "**1.5 THz:** band.",
+        "**1.5 A under load:** drawn.",
+        "**1.5 mA:** idle.",
+        "**1.5 W:** drawn.",
+    ],
+)
+def test_bold_decimal_quantity_before_a_colon_stays_in_paragraph(text):
+    block = Block("paragraph", text)
+    assert _subheaded(block) == [block]
+
+
+def test_bold_decimal_name_before_a_colon_is_still_a_heading():
+    assert _subheaded(Block("paragraph", "**1.1 overview:** The scope.")) == [
+        Block("heading", "1.1 overview", level=3),
+        Block("paragraph", "The scope."),
+    ]
+
+
+def test_unclosed_inline_code_runs_scan_in_linear_time():
+    text = " ".join("`" * width + "a" for width in range(1, 400))
+    start = time.perf_counter()
+    parse_inline(text)
+    assert time.perf_counter() - start < 0.5

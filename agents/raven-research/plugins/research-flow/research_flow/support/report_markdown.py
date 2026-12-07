@@ -320,8 +320,22 @@ class _Scan:
         self._breaks: list[int] | None = None
         self._code_starts: list[int] | None = None
         self._code_ends: list[int] = []
+        self._tick_runs: dict[int, list[int]] | None = None
         #: Per mark, the position up to which no later opening of it can close.
         self.unclosed: dict[str, int] = {}
+
+    def closing_ticks(self, start: int, ticks: int) -> int:
+        """Where the next backtick run of exactly ``ticks`` begins at or after ``start``, or -1.
+
+        The runs are listed once, so an opener with no match does not read the rest of the text again.
+        """
+        if self._tick_runs is None:
+            self._tick_runs = {}
+            for run in _TICK_RUN_RE.finditer(self.text):
+                self._tick_runs.setdefault(len(run.group()), []).append(run.start())
+        starts = self._tick_runs.get(ticks, [])
+        index = bisect_left(starts, start)
+        return starts[index] if index < len(starts) else -1
 
     def code_end(self, at: int) -> int | None:
         """The end of a code span covering this position, if there is one."""
@@ -334,7 +348,7 @@ class _Scan:
                     scan += 2
                 elif char == "`":
                     width = _run(self.text, scan, "`")
-                    close = _closing_ticks(self.text, scan + width, width)
+                    close = self.closing_ticks(scan + width, width)
                     if close == -1:
                         scan += width
                     else:
@@ -414,7 +428,7 @@ def parse_inline(text: str) -> tuple[Span, ...]:
             at += 2
         elif char == "`":
             ticks = _run(text, at, "`")
-            close = _closing_ticks(text, at + ticks, ticks)
+            close = state.closing_ticks(at + ticks, ticks)
             if close == -1:
                 plain.append(text[at : at + ticks])
                 at += ticks
@@ -443,21 +457,14 @@ def parse_inline(text: str) -> tuple[Span, ...]:
     return tuple(spans)
 
 
+_TICK_RUN_RE = re.compile("`+")
+
+
 def _run(text: str, at: int, char: str) -> int:
     end = at
     while end < len(text) and text[end] == char:
         end += 1
     return end - at
-
-
-def _closing_ticks(text: str, start: int, ticks: int) -> int:
-    at = start
-    while (found := text.find("`", at)) != -1:
-        run = _run(text, found, "`")
-        if run == ticks:
-            return found
-        at = found + run
-    return -1
 
 
 def _trim_url(url: str) -> str:
