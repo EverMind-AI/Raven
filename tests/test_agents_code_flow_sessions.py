@@ -1,11 +1,14 @@
-"""The code flow's session ledger and the concurrency notice it drives.
+"""The code flow's session ledger.
 
 Parallel raven-code DAG nodes are sessions of ONE raven-code process on ONE
 working directory (the host's connection pool keeps one process per agent
 name and mints each node its own session). Nothing locks that directory any
-more, so a session is told -- at the start of its turn, in its own prompt --
-how many other sessions are working beside it, and only then: a lone session
-gets no notice.
+more, so the ledger records who works where and who has shared a tree with
+whom. It still marks a session in flight and expires a mark no turn
+refreshed; nothing counts those marks, and no session is told about its
+neighbours, because a number that moves with every neighbour's turn rewrites
+the system prompt and invalidates the cached prefix of every session reading
+it.
 """
 
 import subprocess
@@ -67,60 +70,31 @@ async def _sent(hook: CodeFlowHook, key: str, cwd: Path) -> HookDecision:
 
 
 @pytest.mark.asyncio
-async def test_a_lone_session_gets_no_notice(tmp_path):
+async def test_every_session_is_told_to_re_read_before_writing(tmp_path):
+    """The write-safety half of the retired notice, kept as a fixed sentence:
+    parallel sessions still share an unlocked tree, and nothing else tells one
+    to re-read before it writes."""
     hook = CodeFlowHook(ledger=SessionLedger(clock=_Clock()))
-    text = await _system(hook, "s1", tmp_path)
-    assert text == ""
+    first = await _system(hook, "s1", tmp_path)
+    second = await _system(hook, "s2", tmp_path)
+
+    for text in (first, second):
+        assert "Re-read a file immediately before every write" in text
+        assert "stop writing and report it" in text
+    assert first == second, "the sentence is fixed, so a neighbour's turn cannot change it"
+    assert not any(character.isdigit() for character in second), "no count rides along"
 
 
 @pytest.mark.asyncio
-async def test_a_second_session_on_the_same_directory_is_told_about_the_first(tmp_path):
+async def test_no_session_is_told_how_many_peers_it_has(tmp_path):
+    """A live peer count in the system prompt would change the prompt's bytes
+    every time a neighbour started or finished a turn, and the whole
+    conversation after it would miss the provider's prefix cache."""
     hook = CodeFlowHook(ledger=SessionLedger(clock=_Clock()))
     await _system(hook, "s1", tmp_path)
-    text = await _system(hook, "s2", tmp_path, "fix the parser")
-    assert text != ""
-    assert text.startswith("# Workspace concurrency")
-    assert "1 other Raven-Code session" in text
-    assert "fix the parser" not in text, "the task stays in the user message"
-
-
-@pytest.mark.asyncio
-async def test_the_notice_counts_every_other_session_in_flight(tmp_path):
-    hook = CodeFlowHook(ledger=SessionLedger(clock=_Clock()))
-    await _system(hook, "s1", tmp_path)
-    await _system(hook, "s2", tmp_path)
-    text = await _system(hook, "s3", tmp_path)
-    assert "2 other Raven-Code sessions" in text
-
-
-@pytest.mark.asyncio
-async def test_sessions_on_different_directories_do_not_hear_about_each_other(tmp_path):
-    hook = CodeFlowHook(ledger=SessionLedger(clock=_Clock()))
-    await _system(hook, "s1", tmp_path / "one")
-    text = await _system(hook, "s2", tmp_path / "two")
-    assert text == ""
-
-
-@pytest.mark.asyncio
-async def test_a_session_that_finished_its_turn_no_longer_counts(tmp_path):
-    hook = CodeFlowHook(ledger=SessionLedger(clock=_Clock()))
-    await _system(hook, "s1", tmp_path)
-    await _sent(hook, "s1", tmp_path)
     text = await _system(hook, "s2", tmp_path)
-    assert text == ""
-
-
-@pytest.mark.asyncio
-async def test_a_session_that_never_reported_back_expires_after_the_ttl(tmp_path):
-    """A failed or cancelled turn fires no after_send, so its in-flight mark
-    would otherwise stick forever and every later session would be warned
-    about a ghost."""
-    clock = _Clock()
-    hook = CodeFlowHook(ledger=SessionLedger(clock=clock, ttl_s=60.0))
-    await _system(hook, "s1", tmp_path)
-    clock.now += 61.0
-    text = await _system(hook, "s2", tmp_path)
-    assert text == ""
+    assert not any(character.isdigit() for character in text), "no count rides along"
+    assert "right now" not in text, "the sentence states no live fact about the neighbours"
 
 
 @pytest.mark.asyncio
@@ -129,19 +103,7 @@ async def test_a_deleted_session_is_forgotten(tmp_path):
     hook = CodeFlowHook(ledger=ledger)
     await _system(hook, "s1", tmp_path)
     make_session_forget(ledger).on_session_deleted("s1", True)
-    text = await _system(hook, "s2", tmp_path)
-    assert text == ""
     assert ledger.record("s1") is None
-
-
-@pytest.mark.asyncio
-async def test_the_notice_does_not_need_a_git_repository(tmp_path):
-    """Nothing here reads git to decide: two sessions in a plain directory
-    are as concurrent as two in a checkout."""
-    hook = CodeFlowHook(ledger=SessionLedger(clock=_Clock()))
-    await _system(hook, "s1", tmp_path)
-    text = await _system(hook, "s2", tmp_path)
-    assert text != ""
 
 
 @pytest.mark.asyncio
@@ -217,21 +179,6 @@ async def test_a_predecessor_still_on_the_ledger_counts_as_having_shared(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_long_turn_that_keeps_iterating_stays_counted_past_the_ttl(tmp_path):
-    """The ttl is for a turn that stopped reporting. One that is still
-    iterating refreshes its mark at every iteration, so a session working for
-    longer than the ttl is still announced to a newcomer."""
-    clock = _Clock()
-    hook = CodeFlowHook(ledger=SessionLedger(clock=clock, ttl_s=60.0))
-    await _system(hook, "s1", tmp_path)
-    clock.now += 50.0
-    await hook.before_iteration(AgentHookContext(session_key="s1"))
-    clock.now += 50.0
-    text = await _system(hook, "s2", tmp_path)
-    assert text != "", "100s after its start the still-iterating s1 was forgotten"
-
-
-@pytest.mark.asyncio
 async def test_an_iteration_of_an_unknown_or_finished_session_refreshes_nothing(tmp_path):
     clock = _Clock()
     ledger = SessionLedger(clock=clock, ttl_s=60.0)
@@ -243,3 +190,32 @@ async def test_an_iteration_of_an_unknown_or_finished_session_refreshes_nothing(
     clock.now += 10.0
     await hook.before_iteration(AgentHookContext(session_key="s1"))
     assert ledger.record("s1").in_flight is False
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_never_reported_back_expires_after_the_ttl(tmp_path):
+    """A failed or cancelled turn fires no after_send, so its in-flight mark
+    would otherwise stick forever."""
+    clock = _Clock()
+    ledger = SessionLedger(clock=clock, ttl_s=60.0)
+    hook = CodeFlowHook(ledger=ledger)
+    await _system(hook, "s1", tmp_path)
+    assert ledger.record("s1").in_flight is True
+    clock.now += 61.0
+    await _system(hook, "s2", tmp_path)
+    assert ledger.record("s1").in_flight is False
+
+
+@pytest.mark.asyncio
+async def test_a_long_turn_that_keeps_iterating_keeps_its_mark_past_the_ttl(tmp_path):
+    """The ttl is for a turn that stopped reporting. One that is still
+    iterating refreshes its mark at every iteration."""
+    clock = _Clock()
+    ledger = SessionLedger(clock=clock, ttl_s=60.0)
+    hook = CodeFlowHook(ledger=ledger)
+    await _system(hook, "s1", tmp_path)
+    clock.now += 50.0
+    await hook.before_iteration(AgentHookContext(session_key="s1"))
+    clock.now += 50.0
+    await _system(hook, "s2", tmp_path)
+    assert ledger.record("s1").in_flight is True, "100s after its start the still-iterating s1 was forgotten"

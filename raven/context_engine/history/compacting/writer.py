@@ -738,10 +738,11 @@ class CheckpointWriter:
             # -- the fold at least says it does not know.
             # An output bound, not an input one: a shorter replay buys no more
             # room to answer in, so this is the one failure that gets no retry.
+            ceiling = getattr(response, "max_tokens", None) or self.cfg.max_tokens
             logger.warning(
-                "Summarising reply was cut off at its {}-token ceiling "
-                "(context.history.compacting.summary.maxTokens); compaction folds instead",
-                getattr(response, "max_tokens", None) or self.cfg.max_tokens,
+                "Summarising reply was cut off at its {}-token ceiling ({}); compaction folds instead",
+                ceiling or "output",
+                "context.history.compacting.summary.maxTokens" if self.cfg.max_tokens else "the model's own",
             )
             return None, SummaryFailure.CUT_OFF, cost
         text = getattr(response, "content", None) or ""

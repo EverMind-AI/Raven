@@ -43,7 +43,7 @@ DEFAULTS = [
     ("summary.fold", _COMPACTING.summary.fold, True),
     ("summary.foldMaxMessages", _COMPACTING.summary.fold_max_messages, 20),
     ("summary.refsInline", _COMPACTING.summary.refs_inline, True),
-    ("summary.maxTokens", _COMPACTING.summary.max_tokens, 4_096),
+    ("summary.maxTokens", _COMPACTING.summary.max_tokens, None),
     ("summary.timeoutSeconds", _COMPACTING.summary.timeout_seconds, 120.0),
     ("summary.maxInputTokens", _COMPACTING.summary.max_input_tokens, 0),
     ("summary.retryOnEmpty", _COMPACTING.summary.retry_on_empty, True),

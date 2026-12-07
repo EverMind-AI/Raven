@@ -112,15 +112,12 @@ def delegated_usage(
     until: datetime | None = None,
     telemetry_dir: Path | None = None,
 ) -> UsageSnapshot:
-    """What sub-agents in other processes spent for ``root`` in ``[since, until)``.
+    """What sub-agents spent for ``root`` in ``[since, until)``.
 
-    A product sub-agent runs as its own ACP process with its own tracker, so
-    none of its calls reach the tracker in the process that delegated to it; the
-    one account of them is the rows that process writes, named for the root it
-    was handed. Those are the rows here: billed to ``root`` but recorded under
-    another session. The root's own calls are excluded on purpose -- the caller
-    already has them from its own tracker, and counting the file too would count
-    them twice.
+    An ACP child uses its own tracker, and an in-process backend writes its
+    delegated calls under the child's session. Both paths bill the parent
+    through the root on those rows. The caller reads the root's own calls
+    from its tracker.
 
     Cost follows ``session.usage``: only a provider-reported price (schema
     version 2) counts, and anything else is a call with unknown cost.
@@ -171,6 +168,7 @@ async def record_delegated_usage(
     root: str,
     task_id: str,
     counts_known: bool = True,
+    finish_reason: str | None = None,
 ) -> None:
     """Persist one delegated call under its delegation root.
 
@@ -188,7 +186,7 @@ async def record_delegated_usage(
         normalized.update(input_tokens=None, output_tokens=None)
     tracker = UsageTracker()
     await tracker.after_llm_call(
-        {},
+        {"finish_reason": finish_reason},
         UsageSnapshot(
             model=model,
             session_key=f"{root}:subagent:{task_id}",

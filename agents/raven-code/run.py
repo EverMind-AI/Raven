@@ -23,8 +23,9 @@ fork launcher's own pair:
 The fork's coding conduct rides the rendered config now, not the process
 environment: ``plugins.dirs`` names the code-flow plugin and its slice flips
 the flow on (per D6). Worktree isolation retired with the write gate: nothing
-locks a checkout, and a session learns from the flow when other sessions are
-working beside it. The launch contract is otherwise the fork launcher's: refuse
+locks a checkout, and the flow tells every session so, with the standing rule
+to re-read a file immediately before writing it. The launch contract is
+otherwise the fork launcher's: refuse
 without any LLM key before any process starts, seed the fork's TOOLS.md
 wording into the state partition, refresh untouched seeds, keep secrets out of
 the published config and in a 0600 rendered copy whose parent decides the data dir.

@@ -27,6 +27,7 @@ from code_flow.flow import (  # noqa: E402
     PROJECT_FILE_MAX_CHARS,
     PROJECT_FILES,
     PROJECT_INSTRUCTIONS_HEAD,
+    WORKSPACE_SAFETY,
     CodeFlowHook,
     make_flow_hook,
     project_instructions,
@@ -83,23 +84,25 @@ async def test_the_named_files_enter_system_in_the_slices_order(tmp_path):
 
 @pytest.mark.asyncio
 async def test_nothing_bound_reads_nothing(tmp_path):
-    """Unbound, these names would resolve against the agent's own home."""
+    """Unbound, these names would resolve against the agent's own home. The
+    guidance is not one of them: it rides every turn whatever the directory
+    holds."""
     text = await _system(_hook(), None)
-    assert text == ""
+    assert text == WORKSPACE_SAFETY
 
 
 @pytest.mark.asyncio
 async def test_an_empty_list_reads_nothing(tmp_path):
     root = _checkout(tmp_path, **{"AGENTS.md": "run the tests with make test"})
     text = await _system(_hook([]), root)
-    assert text == ""
+    assert text == WORKSPACE_SAFETY
 
 
 @pytest.mark.asyncio
 async def test_a_checkout_without_the_files_passes_the_task_through(tmp_path):
     root = _checkout(tmp_path, **{"README.md": "hello"})
     text = await _system(_hook(), root)
-    assert text == ""
+    assert text == WORKSPACE_SAFETY
 
 
 def test_a_file_is_capped_and_says_so(tmp_path):
@@ -163,7 +166,7 @@ def test_a_symlink_loop_does_not_prevent_reading_other_instruction_files(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_repository_instructions_and_concurrency_enter_system_together(tmp_path):
+async def test_repository_instructions_enter_system_for_a_second_session_too(tmp_path):
     root = _checkout(tmp_path, **{"AGENTS.md": "run the tests with make test"})
     ledger = SessionLedger()
     first = CodeFlowHook(ledger, project_files=PROJECT_FILES)
@@ -171,7 +174,7 @@ async def test_repository_instructions_and_concurrency_enter_system_together(tmp
     await _system(first, root, key="s1")
     text = await _system(second, root, key="s2")
     assert text is not None
-    assert text.index(PROJECT_INSTRUCTIONS_HEAD) < text.index("# Workspace concurrency")
+    assert text.index(PROJECT_INSTRUCTIONS_HEAD) < text.index(WORKSPACE_SAFETY)
     assert TASK not in text
 
 
@@ -188,7 +191,9 @@ async def test_the_factory_reads_the_names_from_the_slice(tmp_path):
     named = make_flow_hook(_ctx(tmp_path, {"enabled": True, "projectFiles": ["AGENTS.md"]}))
     unnamed = make_flow_hook(_ctx(tmp_path, {"enabled": True}))
     assert "make test" in (await _system(named, root))
-    assert (await _system(unnamed, root)) == ""
+    without_files = await _system(unnamed, root)
+    assert "make test" not in without_files
+    assert without_files == WORKSPACE_SAFETY
 
 
 @pytest.mark.asyncio
@@ -236,6 +241,7 @@ async def test_hook_truncates_only_its_addition_and_reserves_tools_and_reply_hea
         decision = await hook.before_iteration(ctx)
     assert decision.short_circuit_result is None
     assert "Repository instructions truncated" in ctx.messages[0]["content"]
+    assert WORKSPACE_SAFETY in ctx.messages[0]["content"], "the guidance is kept whole"
     assert ctx.messages[0]["content"].startswith("HOST_PREFIX")
     assert ctx.messages[1:] == original_history
     assert estimate_prompt_tokens(ctx.messages, ctx.tools) + 1024 <= 2048
@@ -295,6 +301,29 @@ async def test_iteration_addendum_preserves_the_configured_reply_headroom(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("minimum", [None, 12_000])
+async def test_workspace_guidance_respects_reply_headroom(tmp_path, minimum):
+    provider = SimpleNamespace()
+    ctx = AgentHookContext(
+        session_key="s1",
+        messages=[{"role": "system", "content": "HOST_PREFIX"}, {"role": "user", "content": "history " * 22_400}],
+        min_reply_headroom_tokens=minimum,
+    )
+    window = 32_768
+    with workdir.bind(tmp_path), use_binding(ModelBinding(provider, "test-model", configured_window=window)):
+        decision = await _hook([]).before_iteration(ctx)
+
+    if minimum is not None:
+        assert "could not fit" in decision.short_circuit_result
+        assert ctx.messages[0]["content"] == "HOST_PREFIX"
+        return
+
+    assert decision.short_circuit_result is None
+    assert WORKSPACE_SAFETY in ctx.messages[0]["content"]
+    assert estimate_prompt_tokens(ctx.messages) + 4_096 <= window
+
+
+@pytest.mark.asyncio
 async def test_repeated_injection_does_not_remove_matching_text_from_the_host_prefix(tmp_path):
     root = _checkout(tmp_path, **{"AGENTS.md": "REPOSITORY_RULE"})
     base = "HOST_PREFIX\n\n" + project_instructions(root, PROJECT_FILES) + "\nHOST_SUFFIX"
@@ -317,7 +346,7 @@ async def test_pending_checklist_restore_is_counted_before_sizing_repository_ins
     store = TodoStore(tmp_path / "home")
     store.bind("s1", root)
     store.replace(normalize_todos([{"content": "work item " * 200, "status": "pending"}]))
-    provider = SimpleNamespace(generation=SimpleNamespace(max_tokens=512))
+    provider = SimpleNamespace()
     ctx = AgentHookContext(
         session_key="s1", messages=[{"role": "system", "content": "HOST_PREFIX"}, {"role": "user", "content": TASK}]
     )
@@ -328,7 +357,7 @@ async def test_pending_checklist_restore_is_counted_before_sizing_repository_ins
     assert decision.append_note
     assert "truncated" in ctx.messages[0]["content"]
     ctx.messages[-1]["content"] += "\n\n" + decision.append_note
-    assert estimate_prompt_tokens(ctx.messages, ctx.tools) + 512 <= 2048
+    assert estimate_prompt_tokens(ctx.messages, ctx.tools) + 1024 <= 2048
 
 
 @pytest.mark.asyncio
