@@ -24,6 +24,7 @@ const BRANDED = [
   'longcat', 'modelscope', 'qiniu', 'bigmodel',
   'ai302', 'burncloud', 'ppio', 'sophnet', 'tokenhub', 'radeon_cloud',
   'opper',
+  'worldrouter',
 ]
 
 /* Every provider carries a mark now, so no provider is left to pin here. The

@@ -470,6 +470,14 @@
       "volcengine/zz-probe-1": "volcengine/zz-probe-1",
       "zz-probe-1": "volcengine/zz-probe-1"
     },
+    "worldrouter": {
+      "openai/zz-probe-1": "openai/zz-probe-1",
+      "vendorx/zz-probe-1": "openai/vendorx/zz-probe-1",
+      "worldrouter-probe": "openai/worldrouter-probe",
+      "worldrouter/vendorx/zz-probe-1": "openai/vendorx/zz-probe-1",
+      "worldrouter/zz-probe-1": "openai/zz-probe-1",
+      "zz-probe-1": "openai/zz-probe-1"
+    },
     "xai": {
       "openrouter/zz-probe-1": "openrouter/zz-probe-1",
       "vendorx/zz-probe-1": "vendorx/zz-probe-1",
