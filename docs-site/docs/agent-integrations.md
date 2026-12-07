@@ -205,7 +205,18 @@ tokens excluding cached tokens, lists cache counts separately, and uses
 | `12` | Provider connection, rate limit, or server failure. |
 | `13` / `14` / `15` | Model unavailable / context overflow / configuration failure. |
 | `124` / `130` | Launcher deadline expired / run cancelled. |
-| `128 + N` | The launcher saw the agent process killed by signal `N` (for example, `137` after `SIGKILL`). A committed answer is still printed. |
+| `128 + N` | On POSIX, the launcher saw the agent process killed by signal `N` (for example, `137` after `SIGKILL`). A committed answer is still printed. |
+
+On Windows, the launcher reports console interruption (`0xC000013A`) as
+cancellation (`130`) and prints any committed answer. When another nonzero
+Windows exit has no matching child result, the launcher reports `1` with
+`error_category: agent_exit` and preserves the original status in
+`agent_exit_code`. Windows can use the same status for a normal exit and
+external termination.
+
+A Raven-Code launcher used with an older Raven core can still serve ACP and
+run ordinary one-shot tasks. Requesting `--result-json` requires a core that
+supports one-shot result records.
 
 Run the launcher with `--keep-going` to hand gradeable outcomes to an external
 verifier. It returns 0 for known answerless turns, context overflow, and

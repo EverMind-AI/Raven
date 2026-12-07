@@ -23,6 +23,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -909,6 +910,152 @@ def test_unclassified_worker_exit_is_reported_without_guessing_the_cause(cli_run
     rc = invoke(_cli_args(workspace, keep_going=True))
     assert rc == 1
     assert "Raven-Code exited 1 (agent_exit)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("child_code", [15, 0xC0000005, 0xC000013A, 130])
+def test_windows_child_exit_keeps_native_status(cli_run, grounded, tmp_path, monkeypatch, capsys, child_code):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "committed before interruption"
+    calls["rc"] = child_code
+    path = tmp_path / "result.json"
+    monkeypatch.setattr(grounded, "sys", SimpleNamespace(**(vars(sys) | {"platform": "win32"})))
+
+    cancelled = child_code in (0xC000013A, 130)
+    assert invoke(_cli_args(workspace, result_json=path, keep_going=True)) == (130 if cancelled else 1)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["agent_exit_code"] == child_code
+    assert record["answer_committed"] is True
+    if cancelled:
+        assert (record["status"], record["stopped_by"], record["error_category"]) == ("cancelled", "cancelled", None)
+        assert "committed before interruption" in capsys.readouterr().out
+    else:
+        assert (record["status"], record["stopped_by"], record["error_category"]) == ("error", None, "agent_exit")
+        assert "Raven-Code exited 1 (agent_exit)" in capsys.readouterr().out
+
+
+def test_windows_uses_matching_child_configuration_result(cli_run, grounded, tmp_path, monkeypatch):
+    invoke, calls = cli_run
+    calls["rc"] = 15
+    calls["result"] = {"status": "error", "error_category": "configuration", "exit_code": 15, "elapsed_ms": 0}
+    path = tmp_path / "result.json"
+    monkeypatch.setattr(grounded, "sys", SimpleNamespace(**(vars(sys) | {"platform": "win32"})))
+
+    assert invoke(_cli_args(tmp_path, result_json=path)) == 15
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["agent_exit_code"], record["error_category"]) == (15, "configuration")
+
+
+def test_posix_keeps_gradeable_exit_when_child_result_is_missing(cli_run, grounded, tmp_path, monkeypatch):
+    invoke, calls = cli_run
+    calls["answer"] = "committed"
+    calls["rc"] = 3
+    path = tmp_path / "result.json"
+    monkeypatch.setattr(grounded, "sys", SimpleNamespace(**(vars(sys) | {"platform": "linux"})))
+
+    assert invoke(_cli_args(tmp_path, result_json=path, keep_going=True)) == 0
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["exit_code"], record["agent_exit_code"], record["error_category"]) == (0, 3, "agent_exit")
+
+
+def test_launcher_preserves_child_result_when_scratch_cleanup_is_denied(cli_run, grounded, tmp_path, monkeypatch):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "done"
+    calls["result"] = {"status": "completed", "exit_code": 0, "elapsed_ms": 0, "model": "stub"}
+    result_path = tmp_path / "result.json"
+    blocked: list[Path] = []
+
+    class BlockedCleanup(tempfile.TemporaryDirectory):
+        def cleanup(self):
+            target = Path(self.name)
+            super().cleanup()
+            blocked.append(target)
+            raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(grounded, "tempfile", SimpleNamespace(TemporaryDirectory=BlockedCleanup))
+    assert invoke(_cli_args(workspace, result_json=result_path)) == 0
+    assert blocked
+    record = json.loads(result_path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["model"]) == ("completed", 0, "stub")
+
+
+@pytest.mark.parametrize("option", ["workspace", "state_root", "host_home", "config"])
+def test_launcher_classifies_unexpandable_paths(cli_run, grounded, tmp_path, monkeypatch, option):
+    invoke, calls = cli_run
+    unexpandable = Path("~missing-user") / "raven"
+    expanduser = Path.expanduser
+
+    def expand(path):
+        if path == unexpandable:
+            raise RuntimeError("Could not determine home directory.")
+        return expanduser(path)
+
+    monkeypatch.setattr(Path, "expanduser", expand)
+    workspace = tmp_path / "repo"
+    overrides = {}
+    if option == "workspace":
+        workspace = unexpandable
+    elif option == "state_root":
+        monkeypatch.setenv("CODE_STATE_ROOT", str(unexpandable))
+    elif option == "host_home":
+        monkeypatch.delenv("CODE_STATE_ROOT")
+        monkeypatch.setattr(
+            grounded.render, "host_config", lambda: {"agents": {"defaults": {"workspace": str(unexpandable)}}}
+        )
+    else:
+        overrides["config"] = str(unexpandable)
+
+    result_path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, result_json=result_path, **overrides)) == 15
+    record = json.loads(result_path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
+    assert calls["argv"] is None
+    assert not list(tmp_path.rglob(".config.rendered.*.json"))
+
+
+@pytest.mark.parametrize("contents", ["[]", "null", "42"])
+def test_launcher_classifies_non_object_config_before_auth(cli_run, grounded, tmp_path, monkeypatch, contents):
+    invoke, calls = cli_run
+    monkeypatch.setattr(
+        grounded, "env_value", lambda key: str(tmp_path / "state") if key == "CODE_STATE_ROOT" else None
+    )
+    config = tmp_path / "config.json"
+    config.write_text(contents, encoding="utf-8")
+    result_path = tmp_path / "result.json"
+
+    assert invoke(_cli_args(tmp_path, config=str(config), result_json=result_path)) == 15
+    assert json.loads(result_path.read_text(encoding="utf-8"))["error_category"] == "configuration"
+
+    config.write_text("{}", encoding="utf-8")
+    assert invoke(_cli_args(tmp_path, config=str(config), result_json=result_path)) == 10
+    assert json.loads(result_path.read_text(encoding="utf-8"))["error_category"] == "auth"
+    assert calls["argv"] is None
+    assert not list(tmp_path.rglob(".config.rendered.*.json"))
+
+
+def test_legacy_core_accepts_normal_one_shot_without_child_result_flag(cli_run, tmp_path, monkeypatch):
+    invoke, calls = cli_run
+    monkeypatch.setitem(sys.modules, "raven.cli._agent_result", None)
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "legacy answer"
+
+    assert invoke(_cli_args(workspace)) == 0
+    assert "--result-json" not in calls["argv"]
+
+
+def test_legacy_core_reports_unsupported_result_before_launch(cli_run, tmp_path, monkeypatch, capsys):
+    invoke, calls = cli_run
+    monkeypatch.setitem(sys.modules, "raven.cli._agent_result", None)
+    path = tmp_path / "result.json"
+
+    assert invoke(_cli_args(tmp_path, result_json=path)) == 15
+    assert "--result-json requires" in capsys.readouterr().out
+    assert json.loads(path.read_text(encoding="utf-8"))["error_category"] == "configuration"
+    assert calls["argv"] is None
 
 
 @pytest.mark.parametrize(

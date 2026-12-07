@@ -1,4 +1,4 @@
-"""On native Windows, a relative launcher starts in the row's own directory.
+"""Native Windows working-directory and process-status behavior for CLI launchers.
 
 ``CreateProcess`` resolves a program that names a directory in the *caller's*
 own directory -- raven's -- and never in the directory the child is given, so a
@@ -15,7 +15,9 @@ the answer names the one that ran.
 from __future__ import annotations
 
 import os
+import runpy
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -28,7 +30,7 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(
         sys.platform != "win32",
-        reason="Windows resolves a relative program in the caller's own directory",
+        reason="Native Windows process behavior",
     ),
 ]
 
@@ -71,3 +73,23 @@ async def test_a_relative_launcher_starts_in_the_rows_own_directory(
     reply = await backend.run("task", task_id="t1", workspace=tmp_path, executor=None)
 
     assert _MARKER in reply
+
+
+@pytest.mark.parametrize(("native_code", "expected_code", "status"), [(0xC000013A, 130, "cancelled"), (15, 1, "error")])
+def test_raven_code_classifies_the_status_of_a_terminated_child(native_code, expected_code, status):
+    import _winapi
+
+    launcher = Path(__file__).resolve().parents[2] / "agents" / "raven-code" / "run.py"
+    classify = runpy.run_path(str(launcher))["_process_result"]
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        _winapi.TerminateProcess(child._handle, native_code)
+        child_code = child.wait(timeout=10)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+
+    assert child_code == native_code
+    result = classify(child_code, required=True)
+    assert (result.exit_code, result.status) == (expected_code, status)

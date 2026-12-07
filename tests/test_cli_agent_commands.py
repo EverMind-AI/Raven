@@ -1255,6 +1255,27 @@ def test_result_json_covers_an_unexpandable_setup_path(tmp_config, tmp_path, mon
     assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
 
 
+def test_result_json_covers_an_unexpandable_working_directory(tmp_config, tmp_path, monkeypatch):
+    unexpandable = Path("~missing-user") / "raven"
+    expanduser = Path.expanduser
+
+    def expand(path: Path) -> Path:
+        if path == unexpandable:
+            raise RuntimeError("Could not determine home directory.")
+        return expanduser(path)
+
+    monkeypatch.setattr(Path, "expanduser", expand)
+    path = tmp_path / "result.json"
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch, tmp_path / "agent-home", ["--workspace", str(unexpandable), "--result-json", str(path)]
+    )
+
+    assert result.exit_code == 2, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 2, "usage")
+
+
 def test_result_json_covers_a_runtime_setup_failure(tmp_config, tmp_path, monkeypatch):
     from raven.core import runtime as runtime_module
 

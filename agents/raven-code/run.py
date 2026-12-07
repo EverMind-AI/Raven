@@ -48,12 +48,16 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from pydantic import ValidationError
 
-from raven.cli._agent_result import AgentExitCode, AgentResult
 from raven.config import product_render as render
 from raven.home import raven_home
+from raven.utils.atomic_io import atomic_replace
+
+if TYPE_CHECKING:
+    from raven.cli._agent_result import AgentResult
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_CONFIG = HERE / "config.json"
@@ -138,6 +142,13 @@ OWN_WEB_KEYS = {"serper": "CODE_SERPER_API_KEY", "jina": "CODE_JINA_API_KEY"}
 REQUIRED_SECRETS = ("CODE_API_KEY",)
 
 _DEFAULT_HOST_WORKSPACE = "~/.raven/workspace"
+_EXIT_FAILED = 1
+_EXIT_USAGE = 2
+_EXIT_AUTH = 10
+_EXIT_CONFIGURATION = 15
+_EXIT_TIMEOUT = 124
+_EXIT_CANCELLED = 130
+_WINDOWS_STATUS_CONTROL_C_EXIT = 0xC000013A
 
 _LOG_FILE: Path | None = None
 _VERBOSE = False
@@ -150,6 +161,14 @@ class _MissingModelCredentials(SystemExit):
 def env_value(name: str) -> str | None:
     """This product's settings lookup: the process environment, then ``.env``."""
     return render.env_value(name, env_file=HERE / ".env")
+
+
+def _expand_path(value: str, setting: str, *, resolve: bool = False) -> Path:
+    try:
+        path = Path(value).expanduser()
+        return path.resolve() if resolve else path
+    except RuntimeError as exc:
+        raise ValueError(f"Invalid {setting} path {value!r}: {exc}") from exc
 
 
 def host_agent_home() -> Path:
@@ -166,7 +185,7 @@ def host_agent_home() -> Path:
         configured = raw.strip()
         if configured == _DEFAULT_HOST_WORKSPACE:
             return raven_home() / "workspace"
-        return Path(configured).expanduser()
+        return _expand_path(configured, "Agent home")
     return raven_home() / "workspace"
 
 
@@ -174,7 +193,7 @@ def state_root() -> Path:
     """Everything this product persists lands here, never in this folder."""
     raw = env_value("CODE_STATE_ROOT")
     if raw:
-        override = Path(raw).expanduser()
+        override = _expand_path(raw, "CODE_STATE_ROOT")
         return override if override.is_absolute() else host_agent_home() / override
     return host_agent_home() / "subagent_sessions" / PRODUCT
 
@@ -426,6 +445,8 @@ def render_config(
     margin, so the loop stops itself instead of being killed mid-call.
     """
     config = json.loads(source.read_text(encoding="utf-8"))
+    if not isinstance(config, dict):
+        raise ValueError(f"Config at {source} must be a JSON object")
     host = render.host_config()
 
     render.apply_secret_slots(config, host, slots=SECRET_SLOTS, required=REQUIRED_SECRETS, lookup=env_value)
@@ -752,7 +773,7 @@ def resolve_workspace(state_dir: Path, override: str | None) -> Path:
     recorded = pointer.read_text(encoding="utf-8").strip() if pointer.is_file() else None
 
     if override:
-        workspace = Path(override).expanduser().resolve()
+        workspace = _expand_path(override, "--workspace", resolve=True)
         if recorded and recorded != str(workspace):
             raise SystemExit(
                 f"error: this conversation is already bound to {recorded}; {workspace} would be a "
@@ -769,6 +790,8 @@ def resolve_workspace(state_dir: Path, override: str | None) -> Path:
 
 
 def _read_agent_result(path: Path, returncode: int) -> AgentResult | None:
+    from raven.cli._agent_result import AgentResult
+
     try:
         result = AgentResult.model_validate_json(path.read_bytes())
     except (OSError, ValidationError):
@@ -776,20 +799,27 @@ def _read_agent_result(path: Path, returncode: int) -> AgentResult | None:
     return result if result.exit_code == returncode else None
 
 
-def _process_result(returncode: int | None, *, required: bool) -> AgentResult:
+class _ProcessResult(NamedTuple):
+    status: Literal["completed", "interrupted", "error", "cancelled"]
+    exit_code: int
+    stopped_by: str | None = None
+    error_category: str | None = None
+
+
+def _process_result(returncode: int | None, *, required: bool) -> _ProcessResult:
     if returncode is None:
-        return AgentResult(status="interrupted", exit_code=AgentExitCode.TIMEOUT, stopped_by="timeout", elapsed_ms=0)
+        return _ProcessResult("interrupted", _EXIT_TIMEOUT, stopped_by="timeout")
     if returncode < 0:
-        return AgentResult(status="interrupted", exit_code=128 - returncode, stopped_by="signal", elapsed_ms=0)
-    if returncode == AgentExitCode.CANCELLED:
-        return AgentResult(status="cancelled", exit_code=returncode, stopped_by="cancelled", elapsed_ms=0)
+        return _ProcessResult("interrupted", 128 - returncode, stopped_by="signal")
+    if returncode == _EXIT_CANCELLED or (sys.platform == "win32" and returncode == _WINDOWS_STATUS_CONTROL_C_EXIT):
+        return _ProcessResult("cancelled", _EXIT_CANCELLED, stopped_by="cancelled")
     if returncode:
-        return AgentResult(status="error", exit_code=returncode, error_category="agent_exit", elapsed_ms=0)
+        # Windows permits the same status for an ordinary exit and external termination.
+        code = _EXIT_FAILED if sys.platform == "win32" else returncode
+        return _ProcessResult("error", code, error_category="agent_exit")
     if required:
-        return AgentResult(
-            status="error", exit_code=AgentExitCode.FAILED, error_category="missing_result", elapsed_ms=0
-        )
-    return AgentResult(status="completed", exit_code=AgentExitCode.COMPLETED, elapsed_ms=0)
+        return _ProcessResult("error", _EXIT_FAILED, error_category="missing_result")
+    return _ProcessResult("completed", 0)
 
 
 def run_task(args: argparse.Namespace) -> int:
@@ -805,31 +835,64 @@ def run_task(args: argparse.Namespace) -> int:
     """
     started = time.monotonic()
     result_path = getattr(args, "result_json", None)
+    # A launcher copied to Raven home can also be used by an older checkout.
+    try:
+        import raven.cli._agent_result as result_module
+    except ModuleNotFoundError as exc:
+        if exc.name != "raven.cli._agent_result":
+            raise
+        result_module = None
+    rc: int | None = None
 
-    def finish(result: AgentResult, code: int, *, committed: bool = False) -> int:
-        result.exit_code = code
-        result.answer_committed = committed
-        result.elapsed_ms = int((time.monotonic() - started) * 1000)
+    def finish(result: AgentResult | _ProcessResult, code: int, *, committed: bool = False) -> int:
+        if result_path is None:
+            return code
+        fields = {
+            "exit_code": code,
+            "agent_exit_code": rc,
+            "answer_committed": committed,
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
+        }
         try:
-            result.write(result_path)
+            if not isinstance(result, _ProcessResult):
+                result.model_copy(update=fields).write(result_path)
+            elif result_module is not None:
+                result_module.AgentResult(**(result._asdict() | fields)).write(result_path)
+            else:
+                record = {
+                    "schema_version": 1,
+                    "iterations": None,
+                    "model": None,
+                    "usage": None,
+                    **result._asdict(),
+                    **fields,
+                }
+                atomic_replace(result_path, json.dumps(record, indent=2) + "\n", mode=0o600)
         except OSError as exc:
             print(f"FAILED: could not write --result-json: {exc}", flush=True)
-            return code or AgentExitCode.CONFIGURATION
+            return code or _EXIT_CONFIGURATION
         return code
 
-    def fail(code: AgentExitCode, category: str, detail: str) -> int:
+    def fail(code: int, category: str, detail: str) -> int:
         print(f"FAILED: {detail}", flush=True)
-        return finish(AgentResult(status="error", exit_code=code, error_category=category, elapsed_ms=0), code)
+        return finish(_ProcessResult("error", code, error_category=category), code)
+
+    if result_path is not None and result_module is None:
+        return fail(
+            _EXIT_CONFIGURATION,
+            "configuration",
+            "--result-json requires a Raven core that supports one-shot result records",
+        )
 
     if getattr(args, "mode", None) is not None:
-        return fail(AgentExitCode.USAGE, "usage", "--mode applies to --acp only")
+        return fail(_EXIT_USAGE, "usage", "--mode applies to --acp only")
 
     try:
         task = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else args.task
     except (OSError, UnicodeError) as exc:
-        return fail(AgentExitCode.USAGE, "usage", f"could not read --prompt-file: {exc}")
+        return fail(_EXIT_USAGE, "usage", f"could not read --prompt-file: {exc}")
     if not task or not (task := task.strip()):
-        return fail(AgentExitCode.USAGE, "usage", "pass a non-empty --task or --prompt-file")
+        return fail(_EXIT_USAGE, "usage", "pass a non-empty --task or --prompt-file")
 
     global _LOG_FILE, _VERBOSE
     rendered = None
@@ -839,17 +902,18 @@ def run_task(args: argparse.Namespace) -> int:
         state_dir.mkdir(parents=True, exist_ok=True)
         _VERBOSE = args.verbose
         _LOG_FILE = state_dir / "launcher.log"
-        rendered = render_config(Path(args.config).resolve(), state_dir, unattended=True, timeout=args.timeout)
+        source = _expand_path(args.config, "--config", resolve=True)
+        rendered = render_config(source, state_dir, unattended=True, timeout=args.timeout)
         workspace = resolve_workspace(state_dir, args.workspace)
+        transcript = session_file(state_dir, workspace, conversation)
+        pre_lines = count_lines(transcript)
     except _MissingModelCredentials as exc:
-        return fail(AgentExitCode.AUTH, "auth", str(exc))
+        return fail(_EXIT_AUTH, "auth", str(exc))
     except (OSError, ValueError, SystemExit) as exc:
         if rendered is not None:
             rendered.unlink(missing_ok=True)
-        return fail(AgentExitCode.CONFIGURATION, "configuration", str(exc))
+        return fail(_EXIT_CONFIGURATION, "configuration", str(exc))
 
-    transcript = session_file(state_dir, workspace, conversation)
-    pre_lines = count_lines(transcript)
     resuming = pre_lines > 0
 
     argv = [
@@ -876,30 +940,41 @@ def run_task(args: argparse.Namespace) -> int:
     )
 
     timed_out = False
-    result = None
-    rc = None
+    child_outcome = None
+    scratch = None
     try:
-        with tempfile.TemporaryDirectory(dir=state_dir) as result_dir:
-            child_result = Path(result_dir) / "result.json"
-            proc = subprocess.run(
-                [*argv, "--result-json", str(child_result), "-m", build_task(task, workspace, resuming=resuming)],
-                cwd=str(workspace),
-                timeout=args.timeout or None,
-                capture_output=True,
-                text=True,
-            )
-            rc = proc.returncode
-            result = _read_agent_result(child_result, rc)
-            stderr_tail = (proc.stderr or "").strip().splitlines()[-5:]
+        child_result = None
+        if result_module is not None:
+            scratch = tempfile.TemporaryDirectory(dir=state_dir)
+            child_result = Path(scratch.name) / "result.json"
+            argv.extend(("--result-json", str(child_result)))
+        proc = subprocess.run(
+            [*argv, "-m", build_task(task, workspace, resuming=resuming)],
+            cwd=str(workspace),
+            timeout=args.timeout or None,
+            capture_output=True,
+            text=True,
+        )
+        rc = proc.returncode
+        if child_result is not None:
+            child_outcome = _read_agent_result(child_result, rc)
+        stderr_tail = (proc.stderr or "").strip().splitlines()[-5:]
     except subprocess.TimeoutExpired:
         timed_out = True
         stderr_tail = ["timed out"]
     except KeyboardInterrupt:
-        rc, stderr_tail = AgentExitCode.CANCELLED, []
+        rc, stderr_tail = _EXIT_CANCELLED, []
     except OSError as exc:
-        return fail(AgentExitCode.CONFIGURATION, "configuration", f"could not start Raven: {exc}")
+        return fail(_EXIT_CONFIGURATION, "configuration", f"could not start Raven: {exc}")
     finally:
-        rendered.unlink(missing_ok=True)
+        try:
+            rendered.unlink(missing_ok=True)
+        finally:
+            if scratch is not None:
+                try:
+                    scratch.cleanup()
+                except OSError as exc:
+                    log(f"[run] could not remove the temporary child result directory: {exc}")
     elapsed = int(time.monotonic() - started)
     log(f"[run] exit={rc} elapsed={elapsed}s")
     for line in stderr_tail:
@@ -920,15 +995,17 @@ def run_task(args: argparse.Namespace) -> int:
     # answer, and only that one can be described as having been committed.
     committed = answer is not None
     log(f"[run] answer_chars={len(answer or '')}")
-    result = result or _process_result(rc, required=result_path is not None)
-    result.agent_exit_code = rc
+    result = child_outcome or _process_result(rc, required=result_path is not None)
+    if result_module is not None and isinstance(result, _ProcessResult):
+        result = result_module.AgentResult(**result._asdict(), elapsed_ms=0)
     code = result.exit_code
     signal_number = -rc if rc is not None and rc < 0 else None
+    windows_cancelled = sys.platform == "win32" and result.status == "cancelled"
     if (
         code
         and not timed_out
-        and not (signal_number is not None and committed)
-        and not (args.keep_going and result.can_grade())
+        and not (committed and (signal_number is not None or windows_cancelled))
+        and not (args.keep_going and not isinstance(result, _ProcessResult) and result.can_grade())
     ):
         category = f" ({result.error_category})" if result.error_category else ""
         print(f"FAILED: Raven-Code exited {code}{category}. See {_LOG_FILE}", flush=True)
@@ -944,14 +1021,17 @@ def run_task(args: argparse.Namespace) -> int:
             f"TIMEOUT: Raven-Code was killed after {args.timeout}s before it committed an answer. See {_LOG_FILE}",
             flush=True,
         )
-        return finish(result, AgentExitCode.TIMEOUT)
+        return finish(result, code)
     elif answer is None:
         log("[run] FAILED: no answer was committed")
         if not code and result.status == "completed":
-            result.status, result.error_category = "error", "no_answer"
+            if isinstance(result, _ProcessResult):
+                result = result._replace(status="error", error_category="no_answer")
+            else:
+                result.status, result.error_category = "error", "no_answer"
         if not args.keep_going:
             print(f"FAILED: Raven-Code produced no answer (no answer was committed). See {_LOG_FILE}", flush=True)
-            return finish(result, AgentExitCode.FAILED)
+            return finish(result, _EXIT_FAILED)
         answer = "(no answer committed)"
 
     out = [answer]
@@ -959,15 +1039,12 @@ def run_task(args: argparse.Namespace) -> int:
         out.append(f"\n--- timed out: killed after {args.timeout}s, after this answer was committed")
     if signal_number is not None and committed:
         out.append(f"\n--- killed by signal {signal_number}: this answer was committed before the process died")
+    if windows_cancelled and committed:
+        out.append("\n--- cancelled: this answer was committed before the process stopped")
     if changes:
         out.append(f"\n--- {changes}")
     print("\n".join(out), flush=True)
-    if timed_out:
-        final_code = AgentExitCode.TIMEOUT
-    elif signal_number is not None:
-        final_code = code
-    else:
-        final_code = AgentExitCode.COMPLETED
+    final_code = code if timed_out or signal_number is not None or windows_cancelled else 0
     return finish(result, final_code, committed=committed)
 
 
