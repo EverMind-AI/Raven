@@ -369,14 +369,24 @@ def test_unmatched_backtick_in_a_link_label_stays_in_the_label():
 
 
 @pytest.mark.parametrize("numbers", ["1,000-1,200", "1000-1200"])
-@pytest.mark.parametrize("tail", ["of the marker", "either side of the marker", "surrounding the marker"])
+@pytest.mark.parametrize(
+    "tail", ["of the marker", "either side of the marker", "surrounding the marker", "on each side of it"]
+)
 def test_search_range_does_not_override_the_report_ceiling(numbers, tail):
     task = f"Find terms within {numbers} words {tail}. Keep the report at most 500 words."
     assert length_bound(task) == (None, 500)
 
 
-@pytest.mark.parametrize("task", ["Stay within 1,000-1,200 words.", "Within 1,000-1,200 words, cover it."])
-def test_range_closed_by_punctuation_still_bounds_the_report(task):
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Stay within 1,000-1,200 words.",
+        "Within 1,000-1,200 words, cover it.",
+        "Write a report within 1000-1200 words on the market.",
+        "Keep it within 1,000-1,200 words in total",
+    ],
+)
+def test_within_range_without_a_proximity_word_still_bounds_the_report(task):
     assert length_bound(task) == (1000, 1200)
 
 
