@@ -1497,6 +1497,8 @@ def test_sandbox_install_hint_survives_long_interpreter_paths(
             return self._a
 
     monkeypatch.setattr(questionary, "select", lambda *a, **kw: _FQ(next(answers)))
+    # The hint is the non-Windows guidance; Windows installs the SDK from the step.
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr("sys.executable", "/home/someone/.local/share/uv/tools/raven/bin/python")
     monkeypatch.setattr(onboard_commands, "_probe_openshell", lambda: (False, "missing"))
     monkeypatch.setattr(onboard_commands, "_failure_choice", lambda options, *, non_interactive: "skip")
@@ -1580,6 +1582,8 @@ def test_sandbox_unreachable_gateway_prints_install_guidance(
             return self._a
 
     monkeypatch.setattr(questionary, "select", lambda *a, **kw: _FQ("openshell"))
+    # The docs link belongs to the non-Windows guidance; Windows has its own text.
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(onboard_commands, "_probe_openshell", lambda: (False, "unreachable"))
     monkeypatch.setattr(onboard_commands, "_failure_choice", lambda options, *, non_interactive: "skip")
 

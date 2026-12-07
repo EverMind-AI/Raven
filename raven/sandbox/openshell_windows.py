@@ -196,6 +196,10 @@ class WindowsOpenShellExecutor(OpenShellExecutor):
                 "read_only": [str(path) for path in readonly],
                 "read_write": [str(path) for path in readwrite],
             },
+            # MXC's Win32k lockdown kills console processes at DLL init; the
+            # graphical UI grant is what lets busybox start, and the two
+            # restrictive grants keep clipboard and input injection closed.
+            "ui": {"allow_graphical_ui": True, "clipboard": "none", "allow_input_injection": False},
             "network_policies": self._gateway_network_rules(network_policies),
         }
         return _SandboxLaunch(

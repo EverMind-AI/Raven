@@ -111,11 +111,18 @@ def test_windows_sdk_launch_uses_a_detached_workload(windows_paths):
     pytest.importorskip("openshell")
     executor = windows.WindowsOpenShellExecutor(image="unused", workspace=windows_paths.workspace)
     launch = executor._launch({})
+    assert launch.policy["ui"] == {
+        "allow_graphical_ui": True,
+        "clipboard": "none",
+        "allow_input_injection": False,
+    }
     spec = build_sandbox_spec(
         image=launch.image, policy=launch.policy, driver_config=launch.driver_config, resources=launch.resources
     )
     assert list(spec.command) == launch.driver_config["mxc"]["command"]
     assert not spec.tty
+    # SandboxPolicy.ui is field 7: UiPolicy{allow_graphical_ui: true, clipboard: NONE}.
+    assert spec.policy.SerializeToString().endswith(b"\x3a\x04\x08\x01\x10\x01")
 
 
 @pytest.fixture
@@ -195,7 +202,10 @@ def test_gateway_registration_rejects_a_directory_symlink_outside_the_root(tmp_p
     outside.mkdir()
     gateways = root / "gateways"
     gateways.mkdir(parents=True)
-    (gateways / "escaped").symlink_to(outside, target_is_directory=True)
+    try:
+        (gateways / "escaped").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this Windows account cannot create a symlink")
     with pytest.raises(SandboxInitError, match="outside the OpenShell config directory"):
         windows._connect_gateway("escaped", root, 5.0)
 

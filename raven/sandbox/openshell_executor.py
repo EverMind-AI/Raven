@@ -962,11 +962,37 @@ class OpenShellExecutor(SandboxExecutor):
             _release_plane(plane)
 
 
+# The gateway's ``SandboxPolicy`` gained a ``ui`` field the pinned Python SDK's
+# ``sandbox.proto`` predates. MXC's Win32k lockdown otherwise kills console
+# processes at DLL init, so the Windows launch names the policy and it is
+# encoded below as the unknown field the gateway still decodes.
+_UI_POLICY_FIELD = 7
+_UI_CLIPBOARD_ACCESS = {"none": 1, "read": 2, "write": 3, "all": 4}
+
+
+def _ui_policy_bytes(ui: dict) -> bytes:
+    """Encode ``SandboxPolicy.ui`` (the gateway's ``UiPolicy``) as protobuf."""
+    payload = b""
+    if ui.get("allow_graphical_ui"):
+        payload += b"\x08\x01"
+    clipboard = _UI_CLIPBOARD_ACCESS.get(ui.get("clipboard", "none"))
+    if clipboard is None:
+        raise SandboxInitError(f"Unknown OpenShell UI clipboard policy: {ui.get('clipboard')!r}")
+    payload += bytes((0x10, clipboard))
+    if ui.get("allow_input_injection"):
+        payload += b"\x18\x01"
+    if len(payload) > 0x7F:
+        raise SandboxInitError("The OpenShell UI policy is too large to encode.")
+    return bytes(((_UI_POLICY_FIELD << 3) | 2, len(payload))) + payload
+
+
 def build_sandbox_spec(*, image: str, policy: dict, driver_config: dict, resources: dict) -> Any:
     """The ``SandboxSpec`` proto for one sandbox; ``ParseDict`` fills the Struct-typed fields from dicts."""
     from google.protobuf.json_format import ParseDict
     from openshell._proto import openshell_pb2
 
+    policy = dict(policy)
+    ui = policy.pop("ui", None)
     spec = ParseDict(
         {
             "template": {"image": image, "driver_config": driver_config, "resources": resources},
@@ -974,6 +1000,8 @@ def build_sandbox_spec(*, image: str, policy: dict, driver_config: dict, resourc
         },
         openshell_pb2.SandboxSpec(),
     )
+    if ui:
+        spec.policy.ParseFromString(spec.policy.SerializeToString() + _ui_policy_bytes(ui))
     if mxc := driver_config.get("mxc"):
         # An omitted command makes the gateway request a login TTY.
         spec.command.extend(mxc["command"])
