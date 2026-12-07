@@ -38,7 +38,7 @@ loguru; TypeScript + React (vite/vitest) in `ui-web`; OpenRPC codegen for both U
   migration source and is never deleted by migration.
 - `tasks.board` keeps returning the whole board. No `include_completed` parameter and no
   lazy Completed fold (owner ruling, 2026-12-03).
-- The board export verb is `raven session board export <id>`; completed groups are not
+- The board export verb is `raven sessions board export <id>`; completed groups are not
   capped or archived in this change (owner ruling, 2026-12-03).
 
 ## Review Focus
@@ -685,7 +685,7 @@ npm run lint:rpc --prefix ui-tui
 
 **Interfaces:**
 - Consumes: `save_board(..., previous=)` (Task 1); `service.reset` (Task 3).
-- Produces: `raven session board export <id> [-o PATH]`; clear keeps the database and its
+- Produces: `raven sessions board export <id> [-o PATH]`; clear keeps the database and its
   `change_seq`; delete removes the files.
 
 - [ ] **Step 1: Write the failing tests**

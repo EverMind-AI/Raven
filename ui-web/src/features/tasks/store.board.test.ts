@@ -198,6 +198,23 @@ describe('an action drawn before its write answers', () => {
     expect(store.get().board!.groups[0]!.status).toBe('idle')
   })
 
+  it('withdraws only the refused edit and leaves an authoritative update intact', async () => {
+    const g = group('a', 1, 'needs_you')
+    g.steps[0] = { ...g.steps[0]!, questions: ['Which fix?', 'Clear it too?'] }
+    answers.s1 = answer([g], 1)
+    await store.refreshBoard()
+
+    const withdrawFirst = store.applyIgnoreLocally('a', 's_a', 'Which fix?', 99)
+    const withdrawSecond = store.applyIgnoreLocally('a', 's_a', 'Clear it too?', 100)
+    withdrawFirst()
+    expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Which fix?'])
+
+    const completed = { ...g, status: 'completed' as const, updated_at: 101 }
+    store.onBoardUpdated(delta(2, [completed]))
+    withdrawSecond()
+    expect(store.get().board!.groups[0]).toEqual(completed)
+  })
+
   it('leaves the change_seq counters where they were, so the write s delta still applies', async () => {
     answers.s1 = answer([group('g_1', 1)], 1)
     await store.refreshBoard()

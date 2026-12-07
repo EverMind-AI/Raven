@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -804,25 +805,24 @@ def reset_board(session_dir: Path) -> None:
 def copy_board(src: Path, dst: Path) -> None:
     source, target = Path(src), Path(dst)
     source_db = source / BOARD_DB_FILENAME
+    copied_db = False
     if source_db.is_file():
-        for name in (BOARD_DB_FILENAME, f"{BOARD_DB_FILENAME}-wal", f"{BOARD_DB_FILENAME}-shm"):
-            files.remove(target / name)
-        target.mkdir(parents=True, exist_ok=True)
         try:
-            source_connection = _connect_ro(source_db)
-            try:
-                target_connection = sqlite3.connect(target / BOARD_DB_FILENAME)
-                try:
-                    source_connection.backup(target_connection)
-                finally:
-                    target_connection.close()
-            finally:
-                source_connection.close()
+            with closing(_connect_ro(source_db)) as connection:
+                # A first writer creates the file before its schema and legacy import commit.
+                if _has_schema(connection):
+                    for name in (BOARD_DB_FILENAME, f"{BOARD_DB_FILENAME}-wal", f"{BOARD_DB_FILENAME}-shm"):
+                        files.remove(target / name)
+                    target.mkdir(parents=True, exist_ok=True)
+                    with closing(sqlite3.connect(target / BOARD_DB_FILENAME)) as destination:
+                        connection.backup(destination)
+                    copied_db = True
         except sqlite3.Error as exc:
             raise OSError(f"task board database could not be copied: {exc}") from exc
-    elif (legacy := source / LEGACY_BOARD_FILENAME).is_file():
+    if not copied_db:
+        legacy = source / LEGACY_BOARD_FILENAME
+        if not legacy.is_file():
+            return
         files.write_bytes(target / LEGACY_BOARD_FILENAME, files.read_bytes(legacy))
-    else:
-        return
     if (notes := source / NOTES_FILENAME).is_file():
         files.write_bytes(target / NOTES_FILENAME, files.read_bytes(notes))

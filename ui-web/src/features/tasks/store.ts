@@ -81,6 +81,7 @@ export function _resetForTests(): void {
   maxSeenSeq = 0
   resetGeneration += 1
   leavingKey = null
+  groupEdits.clear()
 }
 
 const patch = (p: Partial<TasksState>): void => { store.set({ ...store.get(), ...p }) }
@@ -102,6 +103,7 @@ export function reset(nextKey?: string | null): void {
      the one arrived at. */
   appliedSeq = 0
   maxSeenSeq = 0
+  groupEdits.clear()
   /* A board read still out was asked for the conversation being left, and the
      switch resets this store before it moves the pointer: by the session guard
      alone, that answer would still be taken for this one's. */
@@ -168,6 +170,7 @@ let boardFailed = false
 
 function showBoard(board: TaskBoard | null, lineage: Record<string, string> | undefined): void {
   boardFailed = false
+  groupEdits.clear()
   patch({ board, lineage: lineage || {}, boardLoaded: true })
 }
 
@@ -216,7 +219,11 @@ export function applyDelta(p: TasksBoardUpdatedPayload): void {
   if (!board || p.change_seq !== appliedSeq + 1) { void refreshBoard(); return }
   const removed = new Set(p.removed_groups)
   const upserted = new Map<string, TaskGroup>()
-  for (const g of p.upserted_groups) if (!removed.has(g.id)) upserted.set(g.id, g)
+  for (const id of removed) groupEdits.delete(id)
+  for (const group of p.upserted_groups) {
+    groupEdits.delete(group.id)
+    if (!removed.has(group.id)) upserted.set(group.id, group)
+  }
   const groups = board.groups.filter((g) => !removed.has(g.id)).map((g) => upserted.get(g.id) ?? g)
   for (const [id, g] of upserted) if (!groups.some((x) => x.id === id)) groups.push(g)
   const next: TaskBoard = { ...board, groups }
@@ -233,11 +240,11 @@ export function onBoardUpdated(p: TasksBoardUpdatedPayload): void {
 
 /* The reader's own action, drawn before its write answers: the question leaves
    its step and, on a needs_you group whose latest step now asks nothing, the
-   group goes idle. The write's delta replaces the group whole; a refused write
-   re-reads the board. `appliedSeq` is left alone -- this is a guess about the
-   next state, not one the server has confirmed. */
-export function applyIgnoreLocally(groupId: string, stepId: string, question: string, nowMs: number): void {
-  patchGroup(groupId, (g) => {
+   group goes idle. The write's delta replaces the group whole. A refusal
+   withdraws its edit and re-reads the board. Only server updates advance
+   `appliedSeq`. */
+export function applyIgnoreLocally(groupId: string, stepId: string, question: string, nowMs: number): () => void {
+  return editGroup(groupId, (g) => {
     const step = g.steps.find((s) => s.id === stepId)
     if (!step || !step.questions.includes(question)) return g
     const at = step.questions.indexOf(question)
@@ -250,14 +257,32 @@ export function applyIgnoreLocally(groupId: string, stepId: string, question: st
 }
 
 /** The card's own status button, drawn before its write answers. */
-export function applyStatusLocally(groupId: string, status: 'completed' | 'idle', nowMs: number): void {
-  patchGroup(groupId, (g) => ({ ...g, status, updated_at: nowMs }))
+export function applyStatusLocally(groupId: string, status: 'completed' | 'idle', nowMs: number): () => void {
+  return editGroup(groupId, (g) => ({ ...g, status, updated_at: nowMs }))
 }
 
-function patchGroup(groupId: string, fn: (g: TaskGroup) => TaskGroup): void {
+type GroupEdit = (group: TaskGroup) => TaskGroup
+const groupEdits = new Map<string, { confirmed: TaskGroup; pending: Set<GroupEdit> }>()
+
+function editGroup(groupId: string, edit: GroupEdit): () => void {
+  const current = store.get().board?.groups.find((group) => group.id === groupId)
+  if (!current) return () => {}
+  const edits = groupEdits.get(groupId) ?? { confirmed: current, pending: new Set<GroupEdit>() }
+  groupEdits.set(groupId, edits)
+  edits.pending.add(edit)
+  drawGroup(groupId, edit(current))
+  return () => {
+    if (groupEdits.get(groupId) !== edits || !edits.pending.delete(edit)) return
+    if (edits.pending.size === 0) groupEdits.delete(groupId)
+    const restored = [...edits.pending].reduce((group, apply) => apply(group), edits.confirmed)
+    drawGroup(groupId, restored)
+  }
+}
+
+function drawGroup(groupId: string, next: TaskGroup): void {
   const board = store.get().board
   if (!board) return
-  patch({ board: { ...board, groups: board.groups.map((g) => (g.id === groupId ? fn(g) : g)) } })
+  patch({ board: { ...board, groups: board.groups.map((group) => (group.id === groupId ? next : group)) } })
 }
 
 export function onBoardUpdating(p: TasksBoardUpdatingPayload): void {

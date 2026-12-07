@@ -114,11 +114,9 @@ function Chip({ linked, openTask }: { linked: LinkedRow; openTask: OpenTask }): 
   )
 }
 
-/* A refused write re-reads the board. That read is dropped when a pushed delta
-   raised `maxSeenSeq` while it was out (`refreshBoard` answers false), which
-   would leave the optimistic guess on screen for good -- so ask again, bounded. */
-async function rereadAfterRefusal(): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+/* A pushed delta can overtake the board read used to reconcile a refusal. */
+async function rereadAfterRefusal(key: string): Promise<void> {
+  for (let attempt = 0; attempt < 3 && sessionCurrent() === key; attempt += 1) {
     if (await store.refreshBoard()) break
   }
 }
@@ -129,24 +127,28 @@ async function setStatus(group: TaskGroup, status: 'completed' | 'idle'): Promis
   const src = store.source()
   const key = sessionCurrent()
   if (!src?.setGroupStatus || !key) return
-  store.applyStatusLocally(group.id, status, Date.now())
+  const withdraw = store.applyStatusLocally(group.id, status, Date.now())
   try {
     store.onBoardUpdated(await src.setGroupStatus(key, group.id, status))
   } catch {
-    await rereadAfterRefusal()
+    withdraw()
+    return rereadAfterRefusal(key)
   }
+  withdraw()
 }
 
 async function setAside(group: TaskGroup, step: ProgressStep, question: string): Promise<void> {
   const src = store.source()
   const key = sessionCurrent()
   if (!src?.ignoreQuestion || !key) return
-  store.applyIgnoreLocally(group.id, step.id, question, Date.now())
+  const withdraw = store.applyIgnoreLocally(group.id, step.id, question, Date.now())
   try {
     store.onBoardUpdated(await src.ignoreQuestion(key, group.id, step.id, question))
   } catch {
-    await rereadAfterRefusal()
+    withdraw()
+    return rereadAfterRefusal(key)
   }
+  withdraw()
 }
 
 /* What a thread's controls do. The sidebar's act on the conversation on

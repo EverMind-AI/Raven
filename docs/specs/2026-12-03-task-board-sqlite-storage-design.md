@@ -185,8 +185,8 @@ rows; the store does.
 - `reset_board` removes `task_board.sqlite`, `-wal` and `-shm`, and the legacy
   `task_board.json`; the existing Windows retry (`files._held_off`) covers a reader still
   holding the file.
-- `copy_board` uses `sqlite3.Connection.backup()` for a consistent copy while the source
-  may be open. A source with only the legacy JSON copies the JSON, as today.
+- `copy_board` uses `sqlite3.Connection.backup()` once the SQLite schema is committed.
+  During the first migration or after it rolls back, it copies the legacy JSON.
 
 ### 7.3 Migration
 
@@ -213,9 +213,10 @@ rows; the store does.
   applies.
 - WAL readers (the page's scan, a reload with no agent loop) see a consistent snapshot
   without blocking the writer.
-- Targeted writes stay on the event loop (measured budget above). Whole-board reads
-  (~20 ms on the measured board) and the cross-session scan stay on a worker thread, as
-  `tasks.boards` already does.
+- Host board writes run on worker threads so SQLite lock contention leaves the event loop
+  responsive. The session write lock covers the transaction and delta announcement, even
+  when its caller is cancelled. Whole-board RPC reads and the cross-session scan also
+  run on worker threads.
 
 ### 7.5 The scan cache stamp
 
@@ -323,10 +324,9 @@ keep their current behavior unchanged.
 - when the group is `needs_you` and its latest step now asks nothing, set the group `idle`;
 - bump the group's `updated_at` (the panel's time line).
 
-Then it sends `tasks.ignore_question`. On success it applies the returned delta (idempotent
-with the local change). On refusal it calls `refreshBoard()`, which restores the question,
-and shows the existing failure path. The group-level Ignore (`set_group_status` to `idle`)
-gets the same treatment.
+Then it sends `tasks.ignore_question`. On success it applies the returned delta. On refusal it
+withdraws that action's local edit and calls `refreshBoard()` to reconcile. This also restores
+the question if the read fails. Status changes use the same recovery path.
 
 Two clicks in flight are safe: the writes serialize on the server's lock, and the deltas
 carry increasing `change_seq`.
@@ -376,7 +376,7 @@ Docs:
 - The legacy JSON is never deleted by the migration; it is the pre-migration snapshot and
   the fallback for a reader that has not migrated.
 - Downgrade: old code reads the JSON, which is stale after the first post-migration write.
-  A small `raven session board export <id>` verb (JSON to stdout or a path) is recommended
+  The `raven sessions board export <id>` command writes JSON to stdout or a path
   so a downgrade or a debugging session can restore it. Open question 2.
 - Per-session migration is lazy: a conversation's board is imported the first time it is
   written after the upgrade. Sessions never opened cost nothing.
@@ -448,7 +448,7 @@ Manual acceptance:
 
 ## 14. Decisions (owner, 2026-12-03)
 
-1. Ship `raven session board export <id>` for downgrade and debugging: yes.
+1. Ship `raven sessions board export <id>` for downgrade and debugging: yes.
 2. Cap or archive completed groups in this change: no. Once writes are row-shaped and
    events are deltas, board size no longer matters to the click; a cap needs its own
    product decision (the page, recall and undo all read completed history).

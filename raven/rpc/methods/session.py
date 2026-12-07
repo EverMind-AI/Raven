@@ -30,7 +30,7 @@ import asyncio
 import json
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -1241,33 +1241,22 @@ async def session_delete(
     removed = False
     still_on_disk = False
     if session_key:
-        if turn_module.is_session_busy(session_key):
-            raise TurnInProgressError(
-                f"session {session_key!r} has an active turn; interrupt it before deleting",
-                data={"session_key": session_key},
-            )
         agent_loop = _safe_invoke_factory(agent_loop_factory)
-        config = load_config()
-        mgr = manager_for(agent_loop, config)
-        # Found while the transcript is there to find it by, as the store finds it for
-        # its observers.
-        board_dir = mgr.session_dir(session_key)
-        removed = mgr.delete(session_key)
-        # ``delete`` answers False both for a session that had no file -- an
-        # unknown key, or one created and never saved -- and for a removal the
-        # filesystem refused, and a client must treat those oppositely: the
-        # first is the caller's own goal, the second leaves a session that is
-        # still there to list. Asking the store again is what separates them.
-        still_on_disk = not removed and mgr.exists(session_key)
-        # A channel's key comes back with the chat's next message, so where no board service
-        # heard the delete the board goes here, on the terms its observer keeps.
-        remove_unheard(_task_board(agent_loop), session_key, board_dir, transcript_kept=still_on_disk)
-        if agent_loop is not None:
-            # Not gated on ``removed``: a session that switched model before its
-            # first save has a binding in memory and no file on disk, and
-            # ``delete`` answers False for exactly that case. Clearing what is
-            # not there costs nothing; leaving it behind leaks for the life of
-            # the process.
+        board = _task_board(agent_loop)
+        async with board.lock(session_key) if board is not None else nullcontext():
+            if turn_module.is_session_busy(session_key):
+                raise TurnInProgressError(
+                    f"session {session_key!r} has an active turn; interrupt it before deleting",
+                    data={"session_key": session_key},
+                )
+            config = load_config()
+            mgr = manager_for(agent_loop, config)
+            # Resolve the board directory while the transcript still identifies it.
+            board_dir = mgr.session_dir(session_key)
+            removed = mgr.delete(session_key)
+            still_on_disk = not removed and mgr.exists(session_key)
+            remove_unheard(board, session_key, board_dir, transcript_kept=still_on_disk)
+            # An unsaved session can have a binding even when delete returns False.
             clear = getattr(agent_loop, "clear_session_binding", None)
             if callable(clear):
                 clear(session_key)

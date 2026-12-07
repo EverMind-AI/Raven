@@ -1474,7 +1474,7 @@ def test_two_first_writers_import_one_legacy_board(tmp_path):
     assert board_to_dict(load_board(tmp_path), revisions=True) == board_to_dict(board, revisions=True)
 
 
-def test_a_read_during_the_legacy_import_answers_the_legacy_board(tmp_path, monkeypatch):
+def test_a_read_or_copy_during_the_legacy_import_uses_the_legacy_board(tmp_path, monkeypatch):
     board = _two_groups()
     _write_legacy(tmp_path, board)
     inside, release = threading.Event(), threading.Event()
@@ -1496,14 +1496,19 @@ def test_a_read_during_the_legacy_import_answers_the_legacy_board(tmp_path, monk
 
     writer = threading.Thread(target=write)
     writer.start()
-    assert inside.wait(10)
-    during, seq = load_board_with_seq(tmp_path)
-    release.set()
-    writer.join()
+    child = tmp_path / "child"
+    try:
+        assert inside.wait(10)
+        during, seq = load_board_with_seq(tmp_path)
+        copy_board(tmp_path, child)
+    finally:
+        release.set()
+        writer.join()
 
     assert errors == []
     assert seq == 0
     assert board_to_dict(during, revisions=True) == board_to_dict(board, revisions=True)
+    assert board_to_dict(load_board(child), revisions=True) == board_to_dict(board, revisions=True)
     stored, stored_seq = load_board_with_seq(tmp_path)
     assert board_to_dict(stored, revisions=True) == board_to_dict(board, revisions=True)
     assert stored_seq == 1
@@ -1526,6 +1531,9 @@ def test_a_legacy_board_that_cannot_be_read_refuses_the_first_write(tmp_path, mo
     assert legacy.is_file(), "the legacy board is left where it is"
 
     monkeypatch.setattr(store.files, "read_text", real_read)
+    child = tmp_path / "child"
+    copy_board(tmp_path, child)
+    assert (child / LEGACY_BOARD_FILENAME).read_bytes() == legacy.read_bytes()
     save_board(tmp_path, board)
     assert board_to_dict(load_board(tmp_path), revisions=True) == board_to_dict(board, revisions=True)
 

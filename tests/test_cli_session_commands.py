@@ -514,7 +514,7 @@ def test_board_export_prints_the_board_json(patched_workspace: Path, manager: Se
     _seed(manager, f"tui:{cid}")
     _save_one_group(manager, f"tui:{cid}")
 
-    r = runner.invoke(session_app, ["board", "export", cid])
+    r = runner.invoke(app, ["sessions", "board", "export", cid])
 
     assert r.exit_code == 0, r.output
     assert json.loads(r.stdout)["groups"][0]["title"] == "Fix bug A"

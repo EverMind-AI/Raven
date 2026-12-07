@@ -386,6 +386,19 @@ describe('the task board', () => {
     expect(document.querySelector('.tkq')).not.toBeNull()
   })
 
+  it('restores a refused Ignore even when all the resync reads fail', async () => {
+    tasksSource.ignoreQuestion = async () => { throw new Error('write refused') }
+    board.groups = [asking(group('a', NOW - 3e6, 'needs_you'), ['Which fix?'])]
+    await draw()
+
+    const read = vi.fn(async () => { throw new Error('read refused') })
+    tasksSource.board = read
+    await act(async () => { fireEvent.click(document.querySelector('.tkqignore') as HTMLElement) })
+
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(document.querySelector('.tkqtext')?.textContent).toBe('Which fix?')
+  })
+
   /* A refused write re-reads the board, but a read that a pushed delta outran
      answers an older change_seq and is dropped (store.refreshBoard) -- one
      attempt would leave the optimistic removal on screen for good. */

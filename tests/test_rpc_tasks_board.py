@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from pathlib import Path
@@ -326,6 +327,74 @@ async def test_ignore_question_answers_the_delta(workspace):
     assert group["steps"][-1]["questions"] == ["Clear the session too?"]
     assert loop.heard == [{"type": "tasks.board_updated", "payload": answer}]
     TasksIgnoreQuestionResult.model_validate(answer)
+
+
+async def test_a_reader_write_does_not_block_the_loop_on_a_sqlite_lock(workspace):
+    loop = _Loop(workspace)
+    directory = _dir(workspace)
+    board = _board()
+    save_board(directory, board)
+    gid = board.groups[0].id
+
+    connection = sqlite3.connect(directory / BOARD_DB_FILENAME)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        write = asyncio.create_task(
+            tasks_set_group_status(
+                {"session_key": KEY, "group_id": gid, "status": "completed"}, agent_loop_factory=lambda: loop
+            )
+        )
+        await asyncio.sleep(0)
+        connection.rollback()
+        result = await asyncio.wait_for(write, timeout=5)
+    finally:
+        connection.close()
+
+    assert result["change_seq"] == 2
+    assert load_board(directory).groups[0].status == "completed"
+
+
+async def test_delete_waits_for_a_cancelled_reader_write_to_finish(workspace, monkeypatch):
+    loop = _Loop(workspace)
+    loop.sessions.set_delete_observers((loop.task_board,))
+    session = loop.sessions.get_or_create(KEY)
+    session.add_message("user", "hello")
+    loop.sessions.save(session)
+    directory = loop.sessions.session_dir(KEY)
+    board = _board()
+    save_board(directory, board)
+    gid = board.groups[0].id
+
+    started = asyncio.Event()
+    event_loop = asyncio.get_running_loop()
+    open_writer = board_store._open_writer
+
+    def signal_writer_open(path):
+        connection = open_writer(path)
+        event_loop.call_soon_threadsafe(started.set)
+        return connection
+
+    monkeypatch.setattr(board_store, "_open_writer", signal_writer_open)
+    connection = sqlite3.connect(directory / BOARD_DB_FILENAME)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        write = asyncio.create_task(loop.task_board.set_status(KEY, gid, "completed"))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        write.cancel()
+        delete = asyncio.create_task(session_delete({"session_id": KEY}, agent_loop_factory=lambda: loop))
+        await asyncio.sleep(0)
+        assert not write.done()
+        assert not delete.done()
+        connection.rollback()
+        connection.close()
+        with pytest.raises(asyncio.CancelledError):
+            await write
+        assert await delete == {"deleted": KEY, "still_on_disk": False}
+    finally:
+        connection.close()
+
+    assert [event["payload"]["change_seq"] for event in loop.heard] == [2]
+    assert not (directory / BOARD_DB_FILENAME).exists()
 
 
 async def test_set_group_status_answers_the_delta(workspace):
