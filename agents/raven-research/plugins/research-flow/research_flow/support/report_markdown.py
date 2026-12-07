@@ -192,25 +192,56 @@ def _quote(lines: list[str], at: int, out: list[Block], depth: int) -> int:
     return at
 
 
+def _unclosed_tick_width(text: str) -> int | None:
+    """Width of the first unclosed backtick run in ``text``, or None when all runs balance."""
+    runs = [len(run.group()) for run in _TICK_RUN_RE.finditer(text)]
+    index = 0
+    while index < len(runs):
+        width = runs[index]
+        try:
+            index = runs.index(width, index + 1) + 1
+        except ValueError:
+            return width
+    return None
+
+
 def _cells(line: str, width: int = 0) -> tuple[str, ...]:
     body = line.strip()
     if body.startswith("|"):
         body = body[1:]
     if body.endswith("|") and not body.endswith("\\|"):
         body = body[:-1]
-    state = _Scan(body)
-    cells: list[str] = []
-    start = 0
-    for pipe in _CELL_SPLIT_RE.finditer(body):
-        if state.code_end(pipe.start()) is None:
-            cells.append(body[start : pipe.start()])
-            start = pipe.end()
-    cells.append(body[start:])
-    # A span that leaves the row short of the table's columns paired backticks of two cells.
-    if len(cells) < width:
-        plain = _CELL_SPLIT_RE.split(body)
-        if len(plain) >= width:
-            cells = plain
+    parts = _CELL_SPLIT_RE.split(body)
+    if "`" not in body:
+        cells = parts
+    else:
+        cells = []
+        index = 0
+        while index < len(parts):
+            open_width = _unclosed_tick_width(parts[index])
+            if open_width is None:
+                cells.append(parts[index])
+                index += 1
+                continue
+            merged = None
+            for end in range(index + 1, len(parts)):
+                runs = [len(run.group()) for run in _TICK_RUN_RE.finditer(parts[end])]
+                count = runs.count(open_width)
+                if count == 0:
+                    continue
+                # A later segment with an even count of matching runs is already balanced on its own.
+                if count % 2 == 1:
+                    merged = end
+                break
+            if merged is not None:
+                cells.append("|".join(parts[index : merged + 1]))
+                index = merged + 1
+            else:
+                cells.append(parts[index])
+                index += 1
+        # A stray tick in two adjacent cells can still pair across a pipe and leave the row short.
+        if len(cells) < width and len(parts) >= width:
+            cells = parts
     return tuple(cell.strip().replace("\\|", "|") for cell in cells)
 
 

@@ -150,7 +150,7 @@ _DECIMAL_CJK_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}(?:\u500d"
     r"|(?:\u5206\u949f|\u5c0f\u65f6|\u6beb\u79d2|\u5343\u7c73|\u516c\u91cc|\u5398\u7c73"
     r"|\u6beb\u7c73|\u5343\u514b|\u516c\u65a4"
-    r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929\u5ea6\u5428\u74e6\u4f0f\u65a4\u4ea9])"
+    r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929\u5468\u5ea6\u5428\u74e6\u4f0f\u65a4\u4ea9])"
     r")"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
@@ -1188,9 +1188,10 @@ def _is_figure(lead: str) -> bool:
     if "/" in words[1] and words[1] == words[1].upper():
         return False
     qualifiers = _AMPERE_QUALIFIERS if words[1] == "A" else _UNIT_QUALIFIERS
-    # "1.2 V in Popular Culture": the longer words after the qualifier are cased as a title's.
+    # "1.2 V in Popular Culture" / "1.2 V in Roman numerals": a capitalised word after the qualifier
+    # marks a title rather than a measurement.
     title = [word for word in words[3:] if len(word) > 3]
-    if title and all(word[0].isupper() for word in title):
+    if any(word[0].isupper() for word in title):
         return False
     return len(words) == 2 or words[2] in qualifiers
 
@@ -1215,9 +1216,10 @@ def _subheaded(block: Block) -> list[Block]:
         return [block]
     name = _SUBHEAD_END_RE.sub("", lead)
     if hit.group("expanded") is not None:
-        word = name.split()[1:2]
-        if word and word[0].isascii() and word[0] not in _SUBHEAD_WORDS:
-            return [block]
+        words = name.split()
+        if len(words) >= 2 and words[1].isascii():
+            if words[1] not in _SUBHEAD_WORDS or (len(words) >= 3 and words[2] in _UNIT_QUALIFIERS):
+                return [block]
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])
 
 

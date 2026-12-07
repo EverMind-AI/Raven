@@ -213,7 +213,7 @@ def measure_report(text: str) -> dict[str, Any]:
 # of length is one CJK character or one other word, the way the count below reads a
 # mixed Chinese report. A length the parse cannot place gets no verdict.
 _NUMBER = r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([kK\u5343wW\u4e07])?"
-_UNIT = r"(?:\u5b57\u7b26|\u5b57|\u8bcd|(?:characters?|chars?|words?)(?![a-zA-Z0-9_]))"
+_UNIT = r"(?:\u5b57\u7b26|\u5b57|\u8bcd|(?:characters?|chars?|words?)(?![a-zA-Z0-9_]|-[a-zA-Z0-9_]))"
 _RANGE_RE = re.compile(
     r"(?<![a-zA-Z0-9_.,-])"
     + _NUMBER
@@ -227,8 +227,11 @@ _RANGE_RE = re.compile(
 # the marker"), not the report.
 _WITHIN_BEFORE_RE = re.compile(r"\bwithin\s*\Z", re.I)
 _PROXIMITY_RE = re.compile(
-    r"[ \t]+(?:of|from|around|surrounding|near|after|before|apart|away"
-    r"|(?:(?:on|in)[ \t]+)?(?:either|each|both)[ \t]+(?:sides?|directions?))\b",
+    r"(?:,\s*|\s+)(?:"
+    r"of\s+(?:(?:the|a|an|this|that|these|those|each|every|any|one|it|them)\b|['\"`])"
+    r"|(?:from|around|surrounding|near|after|before|apart|away)\b"
+    r"|(?:(?:on|in|to)\s+)?(?:either|each|both)\s+(?:sides?|directions?)\b"
+    r")",
     re.I,
 )
 _AT_LEAST_RE = re.compile(

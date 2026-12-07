@@ -405,6 +405,53 @@ def test_standalone_quantity_stays_prose(lead):
     assert _subheaded(block) == [block]
 
 
-@pytest.mark.parametrize("name", ["1.2 V in Popular Culture", "1.2 W in Typography"])
+@pytest.mark.parametrize("name", ["1.2 V in Popular Culture", "1.2 W in Typography", "1.2 V in Roman numerals"])
 def test_title_after_a_unit_shaped_letter_is_a_heading(name):
     assert _subheaded(Block("paragraph", f"**{name}**")) == [Block("heading", name, level=3)]
+
+
+def test_within_range_of_analysis_keeps_report_bound():
+    assert length_bound("Write within 1000-1200 words of analysis.") == (1000, 1200)
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Find sentences within 1000-1200 words to either side of the marker. Keep the report at most 500 words.",
+        "Find terms within 1000-1200 words\nof the marker. Keep the report at most 500 words.",
+        "Find terms within 1000-1200 words, before or after the marker. Keep the report at most 500 words.",
+    ],
+)
+def test_proximity_range_with_newline_comma_or_to_either_side_is_skipped(task):
+    assert length_bound(task) == (None, 500)
+
+
+@pytest.mark.parametrize(
+    ("task", "expected"),
+    [
+        ("Take at most 512 word-pieces for the search.", None),
+        ("Take at most 512 word-pieces for the search. Keep the report at most 500 words.", (None, 500)),
+    ],
+)
+def test_hyphenated_unit_lookalike_is_ignored(task, expected):
+    assert length_bound(task) == expected
+
+
+def test_unmatched_backtick_in_table_with_surplus_column_or_balanced_code_pipe():
+    (table,) = parse_blocks("| Note | Status |\n| --- | --- |\n| Before `open | `ready` | surplus |")
+    assert table.rows[1:] == (("Before `open", "`ready`"),)
+    (table,) = parse_blocks("| Expr | Note | Status |\n| --- | --- | --- |\n| `a | b` | Before `open | `ready` |")
+    assert table.rows[1:] == (("`a | b`", "Before `open", "`ready`"),)
+
+
+@pytest.mark.parametrize("lead", ["1.7 results per query", "1.7\u5468\u7684\u5ef6\u8fdf"])
+def test_standalone_decimal_measurement_with_heading_word_or_cjk_unit_stays_prose(lead):
+    block = Block("paragraph", f"**{lead}**")
+    assert _subheaded(block) == [block]
+
+
+def test_numeric_highlight_does_not_span_separate_table_cells():
+    report = _Report(parse_blocks("| Event | A | B |\n| --- | --- | --- |\n| Launch | 20 | 24 |"))
+    assert not report.holds("Launch", "2024")
+    real = _Report(parse_blocks("| Event | Year |\n| --- | --- |\n| Launch | 2024 |"))
+    assert real.holds("Launch", "2024")

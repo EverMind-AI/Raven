@@ -101,8 +101,8 @@ class _Report:
         patterns = [
             re.compile(
                 (r"(?<!\d)(?<!\d[.,])" if text[:1].isdigit() else "")
-                # Spacing is free inside the text, and still bounds the number around it.
-                + r"\s*".join(map(re.escape, text))
+                # Spacing is free between tokens, while digits stay within one contiguous number.
+                + r"\s*".join(map(re.escape, re.findall(r"\d+|.", text)))
                 + (r"(?!\d|[.,]\d)" if text[-1:].isdigit() else "")
             )
             for text in wanted
