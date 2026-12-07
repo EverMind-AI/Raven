@@ -344,7 +344,11 @@ class _Scan:
             scan = 0
             # Where each link's "](target)" starts and ends: a backtick in a target opens nothing.
             targets: dict[int, int] = {}
+            # Where each open link label ends: a code span opened in a label closes inside it.
+            labels: list[int] = []
             while scan < len(self.text):
+                while labels and scan >= labels[-1]:
+                    labels.pop()
                 char = self.text[scan]
                 if scan in targets:
                     scan = targets[scan]
@@ -352,14 +356,15 @@ class _Scan:
                     scan += 2
                 elif char == "[":
                     if (link := _link(self, scan)) is not None:
-                        targets[scan + 1 + len(link[0])] = link[2]
+                        labels.append(scan + 1 + len(link[0]))
+                        targets[labels[-1]] = link[2]
                     scan += 1
                 elif char == "<" and (angle := _ANGLE_URL_RE.match(self.text, scan)):
                     scan = angle.end()
                 elif char == "`":
                     width = _run(self.text, scan, "`")
                     close = self.closing_ticks(scan + width, width)
-                    if close == -1:
+                    if close == -1 or (labels and close >= labels[-1]):
                         scan += width
                     else:
                         self._code_starts.append(scan)

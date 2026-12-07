@@ -16,7 +16,7 @@ from research_flow.support.report_markdown import Block, Span, parse_blocks, par
         ("1,500-2000 words", (1500, 2000)),
         ("2,000 words\u4ee5\u5185", (None, 2000)),
         ("Compare Claude-3.5-4.0 words alone", None),
-        ("within 2,000 words", (None, 2000)),
+        ("within 2,000 words", None),
         ("Compare Claude-3.5-4.0 words\u4ee5\u5185", None),
     ],
 )
@@ -319,6 +319,10 @@ def test_bold_name_after_the_article_and_a_preposition_is_a_heading(name):
     [
         "Find mentions within 10 words of the marker and write a detailed analysis",
         "Split the input into at most 512 wordpieces",
+        "Find matches within 512 word2vec vectors.",
+        "Split the input into at most 512 word2vec vectors.",
+        "Find mentions within 10 words either side of the marker",
+        "Quote the text within 10 words surrounding the marker",
     ],
 )
 def test_length_bound_ignores_proximity_and_longer_words(task):
@@ -335,3 +339,26 @@ def test_numeric_highlight_is_bounded_before_spacing_is_ignored():
     held = _Report(parse_blocks("| Edition | Year | Event |\n|---|---|---|\n| 3 | 2024 | Product launches |"))
     assert held.holds("2024", "Product launches")
     assert not held.holds("202", "Product launches")
+
+
+@pytest.mark.parametrize("window", ["either side of", "surrounding"])
+def test_length_bound_reads_the_report_limit_past_a_search_window(window):
+    task = f"Find mentions within 10 words {window} the marker. Keep the report at most 500 words."
+    assert length_bound(task) == (None, 500)
+
+
+@pytest.mark.parametrize("lead", ["1.5 data points", "1.5\u5ea6", "1.5\u5ea6\u7684\u5347\u5e45"])
+def test_bold_standalone_quantity_is_not_a_subsection(lead):
+    block = Block("paragraph", f"**{lead}**")
+    assert _subheaded(block) == [block]
+
+
+def test_bold_title_with_a_unit_shaped_initial_and_for_is_a_heading():
+    assert _subheaded(Block("paragraph", "**1.2 V for Vendetta**")) == [Block("heading", "1.2 V for Vendetta", level=3)]
+
+
+def test_unmatched_backtick_in_a_link_label_stays_in_the_label():
+    (table,) = parse_blocks("| A | B |\n| --- | --- |\n| [API `v1](https://example.com) | `sample code` |")
+    assert table.rows[1:] == (("[API `v1](https://example.com)", "`sample code`"),)
+    spans = parse_inline("**[API `v1](https://example.com)** and `sample code`.")
+    assert "**" not in span_text(spans)

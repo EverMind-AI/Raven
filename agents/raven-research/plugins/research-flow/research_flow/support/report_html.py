@@ -129,7 +129,7 @@ _SUBHEAD_LEAD_RE = re.compile(
 # "1.5 points"), and units have no closed list: only these words make it a subsection's name.
 _SUBHEAD_WORDS = frozenset(
     "abstract analysis applications approach architecture assessment background benchmarks comparison "
-    "conclusion conclusions context data definitions design discussion evaluation findings goals history "
+    "conclusion conclusions context definitions design discussion evaluation findings goals history "
     "implementation implications introduction limitations method methodology methods motivation objectives "
     "outlook overview purpose recommendations results risks scope setup summary".split()
 )
@@ -141,7 +141,7 @@ _DECIMAL_UNIT_RE = re.compile(
     r"(?=$|[ \t/·^²³])"
 )
 # The lowercase words that carry a unit on into a measurement ("1.5 V under load").
-_UNIT_QUALIFIERS = frozenset("across at during for from in of on over per rms to under was".split())
+_UNIT_QUALIFIERS = frozenset("across at during from in of on over per rms to under was".split())
 # "A" is also the article ("2.1 A to Z guide"), so fewer words may carry it on.
 _AMPERE_QUALIFIERS = frozenset("at over rms under".split())
 # A figure written against a CJK unit with no space, whatever follows the unit (a particle, a
@@ -150,7 +150,7 @@ _DECIMAL_CJK_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}(?:\u500d"
     r"|(?:\u5206\u949f|\u5c0f\u65f6|\u6beb\u79d2|\u5343\u7c73|\u516c\u91cc|\u5398\u7c73"
     r"|\u6beb\u7c73|\u5343\u514b|\u516c\u65a4"
-    r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929])"
+    r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929\u5ea6])"
     r")"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
