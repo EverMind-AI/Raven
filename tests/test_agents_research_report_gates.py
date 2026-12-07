@@ -197,28 +197,46 @@ def test_bold_lead_without_colon_keeps_same_line_prose(text):
 
 
 @pytest.mark.parametrize(
-    ("text", "name"),
+    "text",
     [
-        ("**1.1 overview**: Details.", "1.1 overview"),
-        ("**1.1 A/B testing**: Details.", "1.1 A/B testing"),
-        ("**1.1\u6982\u89c8**\uff1aDetails.", "1.1\u6982\u89c8"),
-        ("**1.1 performance under load**: Details.", "1.1 performance under load"),
+        "**1.1 overview**: Details.",
+        "**1.1 overview:** Details.",
+        "**1.1\u6982\u89c8**\uff1aDetails.",
+        "**1.5 volts:** at the pin.",
+        "**1.5 points:** above the baseline.",
     ],
 )
-def test_bold_lowercase_subheading_with_body_text(text, name):
-    assert _subheaded(Block("paragraph", text)) == [
-        Block("heading", name, level=3),
+def test_bold_lowercase_or_adjacent_cjk_lead_before_prose_stays_in_paragraph(text):
+    block = Block("paragraph", text)
+    assert _subheaded(block) == [block]
+
+
+def test_bold_capitalised_subheading_with_body_text():
+    assert _subheaded(Block("paragraph", "**1.1 A/B testing**: Details.")) == [
+        Block("heading", "1.1 A/B testing", level=3),
         Block("paragraph", "Details."),
     ]
 
 
-@pytest.mark.parametrize("separator", ["**:", ":**"])
-def test_explicit_subheading_can_precede_a_question(separator):
-    block = Block("paragraph", f"**1.1 overview{separator} is the current design sufficient?")
-    assert _subheaded(block) == [
-        Block("heading", "1.1 overview", level=3),
-        Block("paragraph", "is the current design sufficient?"),
-    ]
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "1.5\u79d2\u7684\u5ef6\u8fdf",
+        "1.5\u4e07\u5143",
+        "1.5\u4ebf\u5143",
+        "1.5\u500d\u7684\u589e\u957f",
+        "1.5 percent",
+        "1.5 watts",
+        "1.5 bytes",
+        "1.5 sec",
+        "1.5 mins",
+        "1.5 to 2.5",
+        "1.5 and 2.5",
+    ],
+)
+def test_bold_decimal_quantity_alone_before_a_colon_stays_in_paragraph(lead):
+    block = Block("paragraph", f"**{lead}:**")
+    assert _subheaded(block) == [block]
 
 
 @pytest.mark.parametrize(
@@ -244,18 +262,18 @@ def test_bold_decimal_quantity_before_a_colon_stays_in_paragraph(text):
     assert _subheaded(block) == [block]
 
 
-@pytest.mark.parametrize("name", ["1.1\u6982\u89c8", "1.3\u5206\u6790", "2.1 A brief history"])
-def test_bold_decimal_name_next_to_cjk_or_article_is_still_a_heading(name):
-    assert _subheaded(Block("paragraph", f"**{name}:** Text.")) == [
+@pytest.mark.parametrize("name", ["1.1\u6982\u89c8", "1.3\u5206\u6790", "1.1 overview"])
+def test_bold_decimal_name_on_its_own_line_is_still_a_heading(name):
+    assert _subheaded(Block("paragraph", f"**{name}:**\nText.")) == [
         Block("heading", name, level=3),
         Block("paragraph", "Text."),
     ]
 
 
-def test_bold_decimal_name_before_a_colon_is_still_a_heading():
-    assert _subheaded(Block("paragraph", "**1.1 overview:** The scope.")) == [
-        Block("heading", "1.1 overview", level=3),
-        Block("paragraph", "The scope."),
+def test_bold_capitalised_name_after_the_article_is_still_a_heading():
+    assert _subheaded(Block("paragraph", "**2.1 A brief history:** Text.")) == [
+        Block("heading", "2.1 A brief history", level=3),
+        Block("paragraph", "Text."),
     ]
 
 
