@@ -1,6 +1,6 @@
-"""One Mirasim agent served over ACP, on the Mirasim host already running on this machine.
+"""One Mira agent served over ACP, on the Mira host already running on this machine.
 
-Mirasim has no ACP surface of its own, but its desktop and phone apps drive its
+Mira has no ACP surface of its own, but its desktop and phone apps drive its
 host over one protocol -- JSON frames on a WebSocket -- and so does this adapter:
 it is one more client of the host the user runs (:mod:`.host`), never a host of
 its own. Every session of the adapter rides that one connection, and the host
@@ -12,11 +12,11 @@ cancel is one frame:
 ===============================  ==============================================
 ``initialize``                   answered within two seconds; the menus are
                                  read behind it
-``session/new``                  the id is minted here, and the Mirasim
+``session/new``                  the id is minted here, and the Mira
                                  conversation starts with the first turn; the
                                  menus are read again when stale, and the
                                  agent's commands are announced after
-``session/load``                 the record :mod:`.store` kept, or a Mirasim
+``session/load``                 the record :mod:`.store` kept, or a Mira
                                  conversation of this agent that
                                  ``session/list`` offered; its history is
                                  replayed from ``getHistory``
@@ -29,7 +29,7 @@ cancel is one frame:
                                  one still queued
 ``session/close``                the session, dropped from this connection
 ``session/delete``               the record, and ``deleteSession`` for the
-                                 Mirasim conversation behind it
+                                 Mira conversation behind it
 ``session/set_config_option``    the model, or the reasoning effort, the next turn asks for
 ``session/set_mode``             deprecated: the same effort, for a client that read the old menu
 ``_raven/session/steer``         the text queued as a ``prompt``, then
@@ -37,7 +37,7 @@ cancel is one frame:
 ===============================  ==============================================
 
 Every turn names its model, and its effort when the model takes one, because a
-continued Mirasim conversation otherwise keeps the ones it last ran on, and Raven
+continued Mira conversation otherwise keeps the ones it last ran on, and Raven
 re-asserts its own choice on every route into a session. A turn of an agent the
 platform also runs (``PLATFORM_ROUTE_AGENTS`` in :mod:`.catalog`) names its route
 too: the conversation's, the platform's quota or the user's own account, which
@@ -59,7 +59,7 @@ out as ``session/request_permission`` or, to a client that declared forms,
 ``elicitation/create``, and the answer goes back as ``interact``. A client that
 takes no forms has the question skipped and named in the reply, and one that
 cannot answer has it dismissed, so no question holds a turn past
-:data:`HUMAN_ANSWER_TIMEOUT_S`. Approvals follow Mirasim's own settings, not the
+:data:`HUMAN_ANSWER_TIMEOUT_S`. Approvals follow Mira's own settings, not the
 host Raven runs on.
 """
 
@@ -213,7 +213,7 @@ HOST_VERBS = frozenset({"branch"})
 ``/branch`` forks the conversation into a new one."""
 
 _GONE = (
-    ("not one of this server's sessions", "is not one this Mirasim host can continue"),
+    ("not one of this server's sessions", "is not one this Mira host can continue"),
     ("deleted", "was deleted"),
 )
 """What the host's refusal of a ``prompt`` says when it will never continue the conversation, and what to tell
@@ -255,15 +255,15 @@ class Turn:
 
 @dataclass(eq=False)
 class Session:
-    """One ACP session and what its next turn will ask Mirasim for."""
+    """One ACP session and what its next turn will ask Mira for."""
 
     id: str
     cwd: str
     mirasim_key: str | None = None
     model: str | None = None
-    """The model the client put this session on, or ``None`` for Mirasim's default."""
+    """The model the client put this session on, or ``None`` for Mira's default."""
     effort: str | None = None
-    """The effort rung the client put this session on, or ``None`` for Mirasim's default.
+    """The effort rung the client put this session on, or ``None`` for Mira's default.
 
     Set through the ``thought_level`` config option, not a session mode: the two
     were one channel while effort was advertised as modes, and a client could
@@ -304,7 +304,7 @@ class PromptInput:
 
 
 class MirasimAgent:
-    """The ACP methods for one Mirasim agent, over one connection to the host."""
+    """The ACP methods for one Mira agent, over one connection to the host."""
 
     def __init__(
         self,
@@ -366,7 +366,7 @@ class MirasimAgent:
         except RefusalError as exc:
             return error_response(request_id, exc.code, exc.message) if is_request else None
         except Exception as exc:  # noqa: BLE001 - one failed request must not end the connection
-            logger.opt(exception=True).error("Mirasim adapter: {} failed", method)
+            logger.opt(exception=True).error("Mira adapter: {} failed", method)
             if not is_request:
                 return None
             return error_response(request_id, INTERNAL_ERROR, str(exc) or type(exc).__name__)
@@ -426,7 +426,7 @@ class MirasimAgent:
             "agentCapabilities": capabilities,
             "agentInfo": {
                 "name": f"mirasim-{self.agent}",
-                "title": f"{label} (Mirasim)",
+                "title": f"{label} (Mira)",
                 "version": self.host.version or "unknown",
             },
             "authMethods": [],
@@ -459,14 +459,14 @@ class MirasimAgent:
                 self._catalog_failed_at = time.monotonic()
                 if held is not None:
                     logger.bind(agent_output=True).warning(
-                        "Mirasim adapter: re-reading the agent list failed ({}); keeping the last", exc
+                        "Mira adapter: re-reading the agent list failed ({}); keeping the last", exc
                     )
                     return held
-                raise RefusalError(INTERNAL_ERROR, f"Mirasim could not list its agents: {_said(exc)}") from exc
+                raise RefusalError(INTERNAL_ERROR, f"Mira could not list its agents: {_said(exc)}") from exc
             row = agent_entry(rows, self.agent)
             if row is None:
                 offered = [r.get("id") for r in rows if isinstance(r, dict)]
-                raise RefusalError(INVALID_PARAMS, f"Mirasim has no agent {self.agent!r}; it offers {offered}")
+                raise RefusalError(INVALID_PARAMS, f"Mira has no agent {self.agent!r}; it offers {offered}")
             catalog_doc: dict[str, Any] | None
             try:
                 frame: dict[str, Any] = {"type": "getCatalog", "agent": self.agent}
@@ -479,7 +479,7 @@ class MirasimAgent:
                 )
             except (HostUnavailableError, TimeoutError) as exc:
                 logger.bind(agent_output=True).warning(
-                    "Mirasim adapter: no model menu for {} ({})", self.agent, _said(exc)
+                    "Mira adapter: no model menu for {} ({})", self.agent, _said(exc)
                 )
                 self._catalog_failed_at = time.monotonic()
                 if held is not None:
@@ -507,7 +507,7 @@ class MirasimAgent:
                 timeout=QUERY_TIMEOUT_S,
             )
         except (HostUnavailableError, TimeoutError) as exc:
-            logger.debug("Mirasim adapter: no command list for {}: {}", self.agent, _said(exc))
+            logger.debug("Mira adapter: no command list for {}: {}", self.agent, _said(exc))
             return []
         items = [item for item in answer.get("items") or () if isinstance(item, dict) and _text(item.get("name"))]
         self._commands[cwd] = (time.monotonic(), items)
@@ -537,8 +537,7 @@ class MirasimAgent:
         if not catalog.installed:
             raise RefusalError(
                 INTERNAL_ERROR,
-                f"Mirasim reports its {catalog.label} agent as not installed; install it from Mirasim's "
-                "Settings -> Agents",
+                f"Mira reports its {catalog.label} agent as not installed; install it from Mira's Settings -> Agents",
             )
         session = Session(id=str(uuid.uuid4()), cwd=cwd, mcp_names=_mcp_names(params))
         self._remember(session)
@@ -569,7 +568,7 @@ class MirasimAgent:
     async def _reopen(self, params: dict[str, Any], *, replaying: bool = False) -> Session:
         session_id = _required_text(params, "sessionId")
         cwd = _required_text(params, "cwd")
-        missing = RefusalError(RESOURCE_NOT_FOUND, f"no Mirasim session {session_id!r} is recorded here")
+        missing = RefusalError(RESOURCE_NOT_FOUND, f"no Mira session {session_id!r} is recorded here")
         if session_id in self._deleted:
             raise missing
         session = self.sessions.get(session_id)
@@ -582,12 +581,12 @@ class MirasimAgent:
             session = Session(id=binding.session_id, cwd=binding.cwd, mirasim_key=binding.mirasim_key)
         if not _same_dir(session.cwd, cwd):
             if session.mirasim_key is not None:
-                # Mirasim keeps a conversation in the directory it began in, and
+                # Mira keeps a conversation in the directory it began in, and
                 # an agent continuing it there would edit a tree the caller has
                 # left. Refused, so the caller opens a session where it now is.
                 raise RefusalError(
                     RESOURCE_NOT_FOUND,
-                    f"Mirasim session {session_id!r} works in {session.cwd}, not {cwd}; open a new session there",
+                    f"Mira session {session_id!r} works in {session.cwd}, not {cwd}; open a new session there",
                 )
             session.cwd = cwd
         session.model = None
@@ -601,7 +600,7 @@ class MirasimAgent:
         return session
 
     async def _adopt(self, key: str, cwd: str) -> Binding | None:
-        """A conversation of this agent in ``cwd`` that this adapter never recorded -- one begun in Mirasim."""
+        """A conversation of this agent in ``cwd`` that this adapter never recorded -- one begun in Mira."""
         for row in await self._listed(cwd):
             if row.get("sessionKey") == key:
                 binding = Binding(session_id=key, cwd=_text(row.get("workdir")) or cwd, mirasim_key=key)
@@ -610,10 +609,10 @@ class MirasimAgent:
         return None
 
     async def list_sessions(self, params: dict[str, Any]) -> dict[str, Any]:
-        """This agent's Mirasim conversations in ``cwd``, newest first -- the ones begun in Mirasim included.
+        """This agent's Mira conversations in ``cwd``, newest first -- the ones begun in Mira included.
 
         One this adapter recorded is listed under its ACP id; any other goes by
-        its Mirasim key, which ``session/load`` takes as well.
+        its Mira key, which ``session/load`` takes as well.
         """
         cwd = params.get("cwd") if isinstance(params.get("cwd"), str) and params.get("cwd") else None
         rows = await self._listed(cwd)
@@ -639,9 +638,9 @@ class MirasimAgent:
         try:
             answer = await self.host.request(frame, _answered("sessions", request_id), timeout=QUERY_TIMEOUT_S)
         except (HostUnavailableError, TimeoutError) as exc:
-            raise RefusalError(INTERNAL_ERROR, f"Mirasim could not list its sessions: {_said(exc)}") from exc
+            raise RefusalError(INTERNAL_ERROR, f"Mira could not list its sessions: {_said(exc)}") from exc
         if answer.get("type") == "error":
-            raise RefusalError(INTERNAL_ERROR, f"Mirasim could not list its sessions: {_reason(answer)}")
+            raise RefusalError(INTERNAL_ERROR, f"Mira could not list its sessions: {_reason(answer)}")
         return [
             row
             for row in answer.get("sessions") or ()
@@ -674,11 +673,9 @@ class MirasimAgent:
             try:
                 answer = await self.host.request(frame, _answered("history", request_id), timeout=QUERY_TIMEOUT_S)
             except (HostUnavailableError, TimeoutError) as exc:
-                raise RefusalError(
-                    INTERNAL_ERROR, f"Mirasim could not read the session's history: {_said(exc)}"
-                ) from exc
+                raise RefusalError(INTERNAL_ERROR, f"Mira could not read the session's history: {_said(exc)}") from exc
             if answer.get("type") == "error":
-                raise RefusalError(INTERNAL_ERROR, f"Mirasim could not read the session's history: {_reason(answer)}")
+                raise RefusalError(INTERNAL_ERROR, f"Mira could not read the session's history: {_reason(answer)}")
             turns = [turn for turn in answer.get("turns") or () if isinstance(turn, dict)]
             oldest = (_text(turns[0].get("taskId")) or _text(turns[0].get("anchor"))) if turns else ""
             if oldest in read:
@@ -702,13 +699,13 @@ class MirasimAgent:
         catalog = await self.catalog(allow_stale=True)
         if config_id == MODEL_OPTION:
             if not _offers(catalog, value):
-                # Read again before refusing: a model added in Mirasim after these
+                # Read again before refusing: a model added in Mira after these
                 # menus were read is one a fresh probe has already offered Raven.
                 catalog = await self.catalog(refresh=True)
             if not _offers(catalog, value):
                 offered = [entry.id for entry in catalog.models]
                 raise RefusalError(
-                    INVALID_PARAMS, f"Mirasim's {catalog.label} has no model {value!r}; it offers {offered}"
+                    INVALID_PARAMS, f"Mira's {catalog.label} has no model {value!r}; it offers {offered}"
                 )
             session.model = value
         elif config_id == EFFORT_OPTION:
@@ -760,7 +757,7 @@ class MirasimAgent:
         return {}
 
     async def delete_session(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Forget a session and delete the Mirasim conversation behind it.
+        """Forget a session and delete the Mira conversation behind it.
 
         The host deletes without asking anyone -- the delete delegate that would
         ask is never set (measured on 0.0.465 and 0.0.537: ``ok`` at once, and the
@@ -799,12 +796,12 @@ class MirasimAgent:
             )
         except (HostUnavailableError, TimeoutError) as exc:
             raise RefusalError(
-                INTERNAL_ERROR, f"the session is forgotten, but Mirasim did not delete conversation {key}: {_said(exc)}"
+                INTERNAL_ERROR, f"the session is forgotten, but Mira did not delete conversation {key}: {_said(exc)}"
             ) from exc
         if answer.get("ok") is not True:
             said = _text(answer.get("error")) or "it gave no reason"
             raise RefusalError(
-                INTERNAL_ERROR, f"the session is forgotten, but Mirasim did not delete conversation {key}: {said}"
+                INTERNAL_ERROR, f"the session is forgotten, but Mira did not delete conversation {key}: {said}"
             )
 
     async def _forget(self, session: Session) -> None:
@@ -835,7 +832,7 @@ class MirasimAgent:
         if session.mcp_names and not session.mcp_noted:
             session.mcp_noted = True
             notes.append(
-                f"MCP servers {', '.join(session.mcp_names)} were not handed to the agent: Mirasim takes no servers "
+                f"MCP servers {', '.join(session.mcp_names)} were not handed to the agent: Mira takes no servers "
                 "per session."
             )
         retried = False
@@ -849,22 +846,22 @@ class MirasimAgent:
                 return await self._finish(session, turn)
             said = " ".join((_text(answer.get("message")) or "the host gave no reason").split())
             if not retried and session.mirasim_key is not None and (gone := _gone(said)):
-                # The record outlived the conversation -- deleted in Mirasim, or
+                # The record outlived the conversation -- deleted in Mira, or
                 # one this host never had -- and the host refuses to continue it
                 # under that key. Re-dispatching cannot help -- the next load
                 # finds the same record -- so the turn starts a new one here and
                 # says so.
                 logger.warning(
-                    "Mirasim adapter: {} conversation {} {}; starting a new one", self.agent, session.mirasim_key, gone
+                    "Mira adapter: {} conversation {} {}; starting a new one", self.agent, session.mirasim_key, gone
                 )
                 self._bind(session, None)
                 notes.append(
-                    f"The Mirasim conversation this session continued {gone}, so this turn ran in a new one without "
+                    f"The Mira conversation this session continued {gone}, so this turn ran in a new one without "
                     "the earlier context."
                 )
                 retried = True
                 continue
-            raise RefusalError(INTERNAL_ERROR, f"Mirasim did not run the {self.agent} turn: {said}")
+            raise RefusalError(INTERNAL_ERROR, f"Mira did not run the {self.agent} turn: {said}")
 
     def _prompt_frame(
         self, session: Session, catalog: AgentCatalog, content: PromptInput, client_ref: str
@@ -915,7 +912,7 @@ class MirasimAgent:
                 await self._persist(session)
             finally:
                 self._drop(turn)
-            raise RefusalError(INTERNAL_ERROR, f"Mirasim did not take the {self.agent} turn: {_said(exc)}") from exc
+            raise RefusalError(INTERNAL_ERROR, f"Mira did not take the {self.agent} turn: {_said(exc)}") from exc
         if got.get("type") != "accepted":
             self._drop(turn)
             return got
@@ -943,7 +940,7 @@ class MirasimAgent:
                 # Given up before the host said it runs: if a recall did not land, it runs later.
                 self._abandon_ref(turn)
         if turn.lost is not None:
-            raise RefusalError(INTERNAL_ERROR, f"Mirasim {self.agent} turn: {turn.lost}")
+            raise RefusalError(INTERNAL_ERROR, f"Mira {self.agent} turn: {turn.lost}")
         if snapshot is None:
             self._notes(session, turn.notes)
             return {"stopReason": "cancelled"}
@@ -951,13 +948,13 @@ class MirasimAgent:
         if turn.cancelled or (error == _INTERRUPTED and snapshot.get("incomplete")):
             stop = "cancelled"
         elif error and not (session.stream.text or session.stream.tools):
-            raise RefusalError(INTERNAL_ERROR, f"Mirasim {self.agent} turn failed: {error}")
+            raise RefusalError(INTERNAL_ERROR, f"Mira {self.agent} turn failed: {error}")
         else:
             stop = "end_turn"
             if error:
                 turn.notes.append(f"The turn ended with an error: {error}")
             elif snapshot.get("incomplete"):
-                turn.notes.append("Mirasim reported the turn incomplete.")
+                turn.notes.append("Mira reported the turn incomplete.")
         if usage := self._usage(snapshot):
             self._update(session, usage)
         self._notes(session, turn.notes)
@@ -1022,7 +1019,7 @@ class MirasimAgent:
         session = self._session(params)
         text = _required_text(params, "text")
         if self.agent not in STEER_AGENTS:
-            raise RefusalError(METHOD_NOT_FOUND, f"Mirasim's {self.agent} takes no text into a running turn")
+            raise RefusalError(METHOD_NOT_FOUND, f"Mira's {self.agent} takes no text into a running turn")
         turn = session.turn
         key = session.mirasim_key
         if turn is None or turn.task_id is None or turn.ended.done() or key is None:
@@ -1062,7 +1059,7 @@ class MirasimAgent:
                     return {"status": "injected"}
                 return {"status": "no_turn"}
             except (HostUnavailableError, TimeoutError) as exc:
-                logger.warning("Mirasim adapter: a steer could not be delivered: {}", _said(exc))
+                logger.warning("Mira adapter: a steer could not be delivered: {}", _said(exc))
                 return {"status": "no_turn"}
             finally:
                 if not injected:
@@ -1107,7 +1104,7 @@ class MirasimAgent:
         try:
             await self._delete_conversation(key)
         except RefusalError as exc:
-            logger.warning("Mirasim adapter: {}", exc.message)
+            logger.warning("Mira adapter: {}", exc.message)
 
     async def _quiet_send(self, frame: dict[str, Any]) -> None:
         """Send a frame whose loss changes nothing that matters: a stop or recall the host no longer needs."""
@@ -1167,7 +1164,7 @@ class MirasimAgent:
                 if session is not None and session.turn is not None and session.turn.task_id is not None:
                     # Asked again after the connection came back, the host runs nothing for
                     # this session: it restarted, and the turn went with it.
-                    self._lose(session.turn, "the Mirasim host is no longer running it (it restarted)")
+                    self._lose(session.turn, "the Mira host is no longer running it (it restarted)")
 
     def _dispatched(self, turn: Turn, task_id: str) -> None:
         turn.task_id = task_id
@@ -1251,7 +1248,7 @@ class MirasimAgent:
                 result = await self.outbound.call(ELICITATION_METHOD, params, timeout=HUMAN_ANSWER_TIMEOUT_S)
                 return read_elicitation(interaction, result)
         except (RequestFailedError, ConnectionClosedError, TimeoutError) as exc:
-            logger.warning("Mirasim adapter: a question could not be put to the client ({}); dismissing it", exc)
+            logger.warning("Mira adapter: a question could not be put to the client ({}); dismissing it", exc)
             notes.append(f"The agent asked: {asked}\nIt could not be put to you ({exc}), so it was dismissed.")
             return Reply("cancel")
         notes.append(
@@ -1281,7 +1278,7 @@ class MirasimAgent:
     def _abandon(self, turn: Turn, lost_at: float) -> None:
         if not turn.ended.done() and turn.heard_at <= lost_at:
             self._lose(
-                turn, f"lost the connection to the Mirasim host and heard nothing of the turn for {LOST_TURN_S:.0f}s"
+                turn, f"lost the connection to the Mira host and heard nothing of the turn for {LOST_TURN_S:.0f}s"
             )
 
     def _lose(self, turn: Turn, why: str) -> None:
@@ -1314,7 +1311,7 @@ class MirasimAgent:
 
     def _notes(self, session: Session, notes: list[str]) -> None:
         if notes:
-            text = "".join(f"\n\n[Mirasim] {note}" for note in notes)
+            text = "".join(f"\n\n[Mira] {note}" for note in notes)
             self._update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
 
     def _update(self, session: Session, update: dict[str, Any]) -> None:
@@ -1326,14 +1323,14 @@ class MirasimAgent:
         if verb.startswith("/") and verb[1:] in HOST_VERBS:
             raise RefusalError(
                 INVALID_PARAMS,
-                f"a prompt that starts with {verb} would run Mirasim's own command instead of reaching the agent",
+                f"a prompt that starts with {verb} would run Mira's own command instead of reaching the agent",
             )
         return content
 
     def _effort(self, session: Session, catalog: AgentCatalog, model: str | None) -> str | None:
-        """The rung this turn asks for: the session's own, else Mirasim's default, if ``model`` takes it.
+        """The rung this turn asks for: the session's own, else Mira's default, if ``model`` takes it.
 
-        Mirasim drops a rung the model lacks without a word -- measured, an effort
+        Mira drops a rung the model lacks without a word -- measured, an effort
         ``bogus`` ran the turn with no effort at all -- so a choice that cannot
         apply is left off here and said once, rather than sent and silently ignored.
         """
@@ -1345,7 +1342,7 @@ class MirasimAgent:
         if (model, session.effort) not in self._effort_skipped:
             self._effort_skipped.add((model, session.effort))
             logger.warning(
-                "Mirasim adapter: {} model {} takes no effort {!r}; it runs on its own",
+                "Mira adapter: {} model {} takes no effort {!r}; it runs on its own",
                 self.agent,
                 model,
                 session.effort,
@@ -1374,7 +1371,7 @@ class MirasimAgent:
             try:
                 await asyncio.to_thread(self.store.put, session.binding())
             except Exception as exc:  # noqa: BLE001 - a turn that ran is not undone by a failed save
-                logger.warning("Mirasim adapter: could not record session {}: {}", session.id, exc)
+                logger.warning("Mira adapter: could not record session {}: {}", session.id, exc)
 
     def _state(self, session: Session, catalog: AgentCatalog) -> dict[str, Any]:
         state: dict[str, Any] = {}
@@ -1462,12 +1459,12 @@ async def _outcome(got: Awaitable[Any], ended: asyncio.Future[Any], *, timeout: 
 def _note_prefetch(task: asyncio.Task[AgentCatalog]) -> None:
     """Retrieve a failed background read, which a session that never opens would leave unread."""
     if not task.cancelled() and (exc := task.exception()) is not None:
-        logger.warning("Mirasim adapter: reading the agent's menus failed: {}", exc)
+        logger.warning("Mira adapter: reading the agent's menus failed: {}", exc)
 
 
 def _note_failure(task: asyncio.Task[Any]) -> None:
     if not task.cancelled() and (exc := task.exception()) is not None:
-        logger.opt(exception=exc).warning("Mirasim adapter: background work failed")
+        logger.opt(exception=exc).warning("Mira adapter: background work failed")
 
 
 def _quiet(task: asyncio.Future[Any]) -> None:
@@ -1580,7 +1577,7 @@ def _mcp_names(params: dict[str, Any]) -> tuple[str, ...]:
 def read_prompt(blocks: Any, *, images: bool) -> PromptInput:
     """A ``session/prompt``'s content, as the text, images and files of a ``prompt`` frame.
 
-    An image goes inline as a ``data:`` URL -- the way Mirasim's own composer
+    An image goes inline as a ``data:`` URL -- the way Mira's own composer
     attaches one, and the only way the agent sees it rather than its name -- for
     an agent measured seeing one (``images``). Raven's dispatches carry images as
     ``resource_link`` blocks to local files, so those are read here. Any other
@@ -1709,7 +1706,7 @@ async def serve(
         try:
             write_frame(out, frame)
         except (BrokenPipeError, ValueError, OSError) as exc:
-            logger.warning("Mirasim adapter: the client is gone ({}); dropping a frame", exc)
+            logger.warning("Mira adapter: the client is gone ({}); dropping a frame", exc)
 
     server = MirasimAgent(agent=agent, store=store, emit=emit, locate=locate)
     tasks: set[asyncio.Task[None]] = set()
@@ -1746,10 +1743,10 @@ async def _print_installed(locate: Callable[[], Located] = locate_hosts) -> int:
     try:
         rows = await cli_rows(host)
     except HostUnavailableError as exc:
-        print(f"Mirasim could not list its agents: {_said(exc)}", file=sys.stderr)
+        print(f"Mira could not list its agents: {_said(exc)}", file=sys.stderr)
         return NO_HOST_EXIT
     except TimeoutError as exc:
-        print(f"Mirasim could not list its agents: {_said(exc)}", file=sys.stderr)
+        print(f"Mira could not list its agents: {_said(exc)}", file=sys.stderr)
         return 1
     finally:
         await host.close()
@@ -1770,12 +1767,12 @@ async def _main(args: argparse.Namespace, protocol_fd: int, out: BinaryIO) -> No
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m raven.acp.mirasim",
-        description="Serve one Mirasim agent over ACP on stdio, on the Mirasim host running on this machine.",
+        description="Serve one Mira agent over ACP on stdio, on the Mira host running on this machine.",
     )
-    parser.add_argument("--agent", help="the Mirasim agent id, as Mirasim lists it")
+    parser.add_argument("--agent", help="the Mira agent id, as Mira lists it")
     parser.add_argument("--verbose", action="store_true", help="log progress to stderr, not only problems")
     parser.add_argument(
-        "--installed", action="store_true", help="print the agents Mirasim has installed, as a JSON list, and exit"
+        "--installed", action="store_true", help="print the agents Mira has installed, as a JSON list, and exit"
     )
     args = parser.parse_args(argv)
     if args.installed:
@@ -1783,7 +1780,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.agent is None:
         parser.error("--agent is required")
     if not _AGENT_ID.match(args.agent):
-        parser.error(f"--agent {args.agent!r} is not a Mirasim agent id")
+        parser.error(f"--agent {args.agent!r} is not a Mira agent id")
     logger.remove()
     # Raven journals this stream, so annotated frames would publish every local
     # a failure carries -- the prompt among them (`raven/cli/_log_file.py`).

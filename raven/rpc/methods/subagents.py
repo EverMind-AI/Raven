@@ -26,6 +26,7 @@ from pydantic import ValidationError
 
 from raven.agent.subagent.backends import acp_menus, acp_snapshot_for, agent_meta
 from raven.agent.subagent.backends.env import refresh_login_shell_env
+from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES
 from raven.agent.subagent.presets import (
     BUNDLED_SHIM_PRESETS,
     THIRD_PARTY_SUBAGENT_PRESETS,
@@ -592,6 +593,8 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     existing = _read_agents()
     if not name:
         _refuse_a_second_entry_there(existing, preset_name, machine or "")
+    legacy_name = MIRASIM_LEGACY_NAMES.get(preset_name) if not name else None
+    _refuse_mira_name_collision(existing, preset_name, legacy_name)
     try:
         reject_unsupported_openai_fields([entry])
         reject_unsupported_acp_fields([entry])
@@ -609,13 +612,23 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
         # Re-read over the ping, the same way the switch does: the list read
         # before it would revert every other `subagents.*` write that landed
         # during it. Only this call's own entry is carried across.
-        entries = [*_read_agents(), entry]
+        existing = _read_agents()
+        _refuse_mira_name_collision(existing, preset_name, legacy_name)
+        entries = [*existing, entry]
     try:
         set_agents(entries, config_path=get_config_path())
     except (ValueError, ValidationError) as exc:
         _raise_config_error(exc)
     _hot_apply(agent_loop_factory)
     return {"added": True, "name": entry["name"]}
+
+
+def _refuse_mira_name_collision(existing: list[dict], preset: str, legacy_name: str | None) -> None:
+    if legacy_name and any(row.get("name") == legacy_name and row.get("preset") == preset for row in existing):
+        raise ConfigValidationError(
+            f"preset {preset!r} is already configured as {legacy_name!r}",
+            data={"field": "name", "existing": legacy_name},
+        )
 
 
 def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine: str) -> None:
@@ -688,7 +701,7 @@ def _refuse_unless_it_can_run_there(entry: dict, machine: str, *, remote_cwd: st
         )
     if entry.get("preset") in BUNDLED_SHIM_PRESETS:
         raise ConfigValidationError(
-            f"preset {shown!r} is served by Raven's own Mirasim adapter, started on this host's interpreter, which "
+            f"preset {shown!r} is served by Raven's own Mira adapter, started on this host's interpreter, which "
             "runs on no other machine",
             data={"field": "machine", "machine": machine},
         )
@@ -737,12 +750,16 @@ def _preset_key(asked: Any) -> Any:
     the caller went looking for the agent elsewhere. The resolution itself lives
     beside the preset table so the agent side can read it too.
     """
-    return preset_key_for(asked)
+    key = preset_key_for(asked)
+    if key != asked or not isinstance(asked, str):
+        return key
+    wanted = asked.strip().lower()
+    return next((key for key, name in MIRASIM_LEGACY_NAMES.items() if name.lower() == wanted), asked)
 
 
 def _preset_by_key(asked: Any) -> dict[str, Any] | None:
     """The shipped preset a selector names, or None when no preset answers to it."""
-    key = preset_key_for(asked)
+    key = _preset_key(asked)
     return THIRD_PARTY_SUBAGENT_PRESETS.get(key) if isinstance(key, str) else None
 
 
@@ -1987,7 +2004,7 @@ because that press means the menu itself moved."""
 _MENU_REFRESH_TIMEOUT_S = 60.0
 """How long a menu read may take before the caller is told it did not answer.
 
-Under the Mirasim presets' own 150 s start budget and over the adapter's 30 s
+Under the Mira presets' own 150 s start budget and over the adapter's 30 s
 catalog read, so a slow host still answers where an agent that hung is reported."""
 
 
@@ -2094,7 +2111,7 @@ async def subagents_refresh_models(params: dict, *, agent_loop_factory: "AgentLo
 
     An acp row's menu is a capability snapshot: a launch-config change invalidates
     it, and a Test or a session response re-learns it. But the agent's own menu can
-    move while its launch stays identical -- Mirasim adds the user's provider
+    move while its launch stays identical -- Mira adds the user's provider
     profiles to the catalog it answers with -- and then nothing marks the snapshot
     stale. The picker goes on drawing yesterday's menu until someone runs a whole
     Test, which spends a prompt, or starts a turn through the agent.
@@ -2212,7 +2229,7 @@ async def subagents_presets(params: dict) -> dict:
     the add's default ``<preset>@<machine id>`` -- the roster withholds it only because two
     rows of one NAME would be unusable there. Only the kinds a machine's node
     starts are listed (acp, cli): a built-in agent is this process's own loop,
-    a Mirasim shim runs on this host's interpreter, and an openai endpoint
+    a Mira shim runs on this host's interpreter, and an openai endpoint
     takes a key this form does not. The page greys a preset the machine
     already has connected (``on_machines``), offers one it has switched off
     back under its entry's name (``off_on_machines``), and says when this

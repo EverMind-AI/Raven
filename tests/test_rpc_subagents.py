@@ -851,6 +851,38 @@ async def test_add_defaults_name_and_description_to_the_preset(
     assert entry["description"]  # the preset's shipped text, not blank
 
 
+@pytest.mark.parametrize("preset", ["mirasim_claude", "Claude Code-Mira", "Claude Code-Mirasim"])
+async def test_add_accepts_both_mira_preset_names(config_path: Path, preset: str) -> None:
+    assert await subagents_add({"preset": preset, "force": True}) == {"added": True, "name": "Claude Code-Mira"}
+    entry = next(e for e in _stored(config_path) if e["name"] == "Claude Code-Mira")
+    assert entry["preset"] == "mirasim_claude"
+
+
+async def test_add_preserves_the_existing_mirasim_entry(config_path: Path) -> None:
+    name = "Claude Code-Mirasim"
+    await subagents_add({"preset": "mirasim_claude", "name": name, "force": True})
+    before = _stored(config_path)
+    with pytest.raises(ConfigValidationError, match="already configured as 'Claude Code-Mirasim'"):
+        await subagents_add({"preset": "mirasim_claude", "force": True})
+    assert _stored(config_path) == before
+
+
+async def test_mira_add_rechecks_the_legacy_name_after_the_ping(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    preset = "mirasim_claude"
+    legacy_name = "Claude Code-Mirasim"
+
+    async def ping(cfg):
+        await subagents_add({"preset": preset, "name": legacy_name, "force": True})
+        return await _pings_ok(cfg)
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", ping)
+    with pytest.raises(ConfigValidationError, match="already configured as 'Claude Code-Mirasim'"):
+        await subagents_add({"preset": preset})
+    assert [row["name"] for row in _stored(config_path) if row.get("preset") == preset] == [legacy_name]
+
+
 async def test_add_preserves_empty_mcps_and_false_secret_policy(
     config_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5279,7 +5311,7 @@ def test_a_mirasim_preset_is_refused_a_machine_in_one_sentence() -> None:
     with pytest.raises(ConfigValidationError) as caught:
         _refuse_unless_it_can_run_there(third_party_subagent_preset("mirasim_claude"), "ravenx2")
 
-    assert "Mirasim" in str(caught.value) and "runs on no other machine" in str(caught.value)
+    assert "Mira" in str(caught.value) and "runs on no other machine" in str(caught.value)
     assert caught.value.data == {"field": "machine", "machine": "ravenx2"}
 
 

@@ -1,9 +1,8 @@
-"""The Mirasim adapter against the Mirasim host running on this machine, with real model turns.
+"""The Mira adapter against the Mira host running on this machine, with real model turns.
 
-Run by hand: ``pytest tests/integration/test_acp_mirasim_real_llm.py -m integration -n 0``. Every
-turn names ``glm-5.3-flash``, the platform model, and checks that it ran on it: the agents' own
-defaults are premium models or the user's own keys. Only claude, codex, pi and zcode offer it, so
-those are the agents covered; they span Mirasim's three kinds of driver.
+Run by hand: ``uv run pytest tests/integration/test_acp_mirasim_real_llm.py -m integration -n 0``.
+Every turn selects ``glm-5.3-flash`` on Mira's platform route. The tests cover Claude Code,
+Codex, Pi and ZCode CLI, which span Mira's three kinds of driver.
 
 The host is the user's own. A run claims a directory of its own, ``slot-<n>`` under
 ``<tmp>/raven-mirasim-it``, by holding that slot's lock for as long as it runs, so runs side by
@@ -34,6 +33,7 @@ from typing import IO, Any
 
 import pytest
 
+from raven.acp.mirasim.catalog import PLATFORM_ROUTE, AgentCatalog
 from raven.acp.mirasim.host import HostConnection, HostUnavailableError, locate_host, mirasim_home
 from raven.acp.mirasim.server import MirasimAgent
 from raven.acp.mirasim.store import BindingStore
@@ -53,6 +53,13 @@ _RUN: dict[str, Path] = {}
 def workdir() -> Path:
     """The slot this run holds: every conversation it opens works there."""
     return _RUN["dir"]
+
+
+def platform_model(catalog: AgentCatalog) -> str:
+    for choice in (f"platform:{MODEL}", MODEL):
+        if catalog.route_for(choice) == PLATFORM_ROUTE:
+            return choice
+    raise AssertionError(f"Mira's {catalog.label} offers no {MODEL} on the platform route")
 
 
 def _host_env() -> dict[str, str]:
@@ -192,8 +199,9 @@ class Live:
     async def session(self) -> str:
         await self.ok("initialize", protocolVersion=1)
         sid = (await self.ok("session/new", cwd=str(workdir()), mcpServers=[]))["sessionId"]
-        await self.ok("session/set_config_option", sessionId=sid, configId="model", value=MODEL)
         self.opened.append(sid)
+        choice = platform_model(await self.agent.catalog())
+        await self.ok("session/set_config_option", sessionId=sid, configId="model", value=choice)
         return sid
 
     def updates(self, sid: str) -> list[dict[str, Any]]:
@@ -363,10 +371,9 @@ async def test_raven_dispatches_to_a_mirasim_preset(tmp_path: Path) -> None:
         agent="claude", store=BindingStore(tmp_path / "menus.json"), emit=lambda frame: None, locate=lambda: HOST
     )
     try:
-        offered = (await menus.catalog()).offers_model(MODEL)
+        choice = platform_model(await menus.catalog())
     finally:
         await menus.close()
-    assert offered, f"Mirasim's Claude Code offers no {MODEL}: the dispatch would run on its default"
     row = third_party_subagent_preset("mirasim_claude")
     cfg = ThirdPartyAcpSubagentConfig.model_validate(
         {**row, "env": {"RAVEN_HOME": str(tmp_path / "home"), **_host_env()}}
@@ -378,7 +385,7 @@ async def test_raven_dispatches_to_a_mirasim_preset(tmp_path: Path) -> None:
                 task_id="t1",
                 workspace=workdir(),
                 executor=None,
-                session_model=MODEL,
+                session_model=choice,
             ),
             TURN_S,
         )

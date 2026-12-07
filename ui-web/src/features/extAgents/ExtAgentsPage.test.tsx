@@ -452,7 +452,7 @@ describe('the Mirasim family card', () => {
     expect(member.querySelector('.extAgents-pm')).toBe(null)
     await click(member.querySelector<HTMLElement>('.extAgents-pickgo')!)
     expect(acts).toEqual([])
-    expect(document.querySelector('.extAgents-inst a')!.getAttribute('href')).toBe('https://mirasim.ai/download')
+    expect(document.querySelector('.extAgents-inst a')!.getAttribute('href')).toBe('https://mira.pro/download')
     const recheck = document.querySelector<HTMLButtonElement>('.extAgents-act button')!
     expect(recheck.textContent).toBe('gui.agent.recheck')
     all.forEach((entry) => { entry.probe_status = 'ready' })

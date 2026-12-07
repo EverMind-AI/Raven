@@ -1260,7 +1260,7 @@ class TestAutomaticSnapshotVerification:
 
         verified, asked = self._mirasim_boot(monkeypatch, None, frozenset({"claude", "qwen"}))
         await schedule_snapshot_verification(_FakeManager([]))
-        assert verified == ["Claude Code-Mirasim", "Qwen Code-Mirasim", "a-preset"]
+        assert verified == ["Claude Code-Mira", "Qwen Code-Mira", "a-preset"]
         assert len(asked) == 1
 
     async def test_with_no_mirasim_host_running_only_a_row_that_names_its_own_host_is_handshaken(
@@ -1271,7 +1271,7 @@ class TestAutomaticSnapshotVerification:
 
         verified, asked = self._mirasim_boot(monkeypatch, None, frozenset(), own_host="mirasim_qwen")
         await schedule_snapshot_verification(_FakeManager([]))
-        assert verified == ["Qwen Code-Mirasim", "a-preset"]
+        assert verified == ["Qwen Code-Mira", "a-preset"]
         assert len(asked) == 1
 
     async def test_mirasim_is_asked_only_when_one_of_its_presets_is_to_be_handshaken(
@@ -1881,12 +1881,12 @@ def test_a_shim_preset_whose_agent_is_absent_is_not_offered_for_verification(
     """A shim's command resolves on any machine; the agent it drives may not.
 
     ``_probe_acp`` reads such a row as missing, so handshaking it at boot would
-    pay to learn what the free probe already said. Sharpest for a Mirasim row,
+    pay to learn what the free probe already said. Sharpest for a Mira row,
     whose command is Raven's own interpreter.
     """
     presets = [
         {
-            "name": "Claude Code-Mirasim",
+            "name": "Claude Code-Mira",
             "preset": "mirasim_claude",
             "kind": "acp",
             "command": "/venv/bin/python -P -m raven.acp.mirasim --agent claude",
@@ -1910,8 +1910,10 @@ def test_a_shim_preset_whose_agent_is_absent_is_not_offered_for_verification(
     assert [row.name for row in probe_mod._unconfigured_acp_preset_rows(set(), path="/login/bin")] == ["Pi"]
     state = "running"
     rows = probe_mod._unconfigured_acp_preset_rows(set(), path="/login/bin")
-    assert [row.name for row in rows] == ["Claude Code-Mirasim", "Pi"]
-    # Asked in the login shell's environment, against its PATH, once per boot however many Mirasim rows.
+    assert [row.name for row in rows] == ["Claude Code-Mira", "Pi"]
+    rows = probe_mod._unconfigured_acp_preset_rows({"Claude Code-Mirasim"}, path="/login/bin")
+    assert [row.name for row in rows] == ["Pi"]
+    # Asked in the login shell's environment, against its PATH, once per boot however many Mira rows.
     assert asked == [({"MIRASIM_HOME": "/mirasim"}, "/login/bin")] * 2
 
 
@@ -1939,8 +1941,8 @@ async def test_a_mirasim_row_is_read_by_whether_mirasim_is_here_not_by_an_execut
     assert res.status == "missing"
     assert res.absent == "mirasim" and res.target == "mirasim", "what the page offers to install is read from this"
     assert res.detail == (
-        "Mirasim is not installed on this computer; install the Mirasim app from https://mirasim.ai/download "
-        "and open it, or let the Mirasim app on another computer reach this one over ssh"
+        "Mira is not installed on this computer; install the Mira app from https://mira.pro/download "
+        "and open it, or let the Mira app on another computer reach this one over ssh"
     )
 
     launcher = home.joinpath(*mp.LAUNCHER)
@@ -1949,8 +1951,8 @@ async def test_a_mirasim_row_is_read_by_whether_mirasim_is_here_not_by_an_execut
     res = await probe_one(cfg, source="preset", path=str(tmp_path / "bin"))
     assert res.status == "attention" and res.absent is None
     assert res.detail == (
-        f"Mirasim is installed ({launcher}) but no host of it is running: open the Mirasim app or start "
-        "`mirasim serve`, or let the Mirasim app on another computer reach this one again, then check again"
+        f"Mira is installed ({launcher}) but no host of it is running: open the Mira app or start "
+        "`mirasim serve`, or let the Mira app on another computer reach this one again, then check again"
     )
     assert res.target == str(launcher)
 

@@ -1,4 +1,4 @@
-"""One Mirasim agent's menus, as the ACP shapes Raven reads off any agent."""
+"""One Mira agent's menus, as the ACP shapes Raven reads off any agent."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def test_an_agent_the_platform_runs_offers_each_of_its_own_models_on_both_routes
     assert [entry["value"] for entry in groups[OWN_KEY_GROUP[0]]] == ["profile:abc"]
     assert groups["agent"][0]["name"] == groups[PLATFORM_GROUP[0]][0]["name"] == "Sonnet"
     # With nothing chosen the session reports the model alone, which leaves the
-    # route to Mirasim: that is the value Raven sends back to undo a choice.
+    # route to Mira: that is the value Raven sends back to undo a choice.
     assert option["currentValue"] == "sonnet"
     assert catalog.model_option("platform:sonnet")["currentValue"] == "platform:sonnet"
 
@@ -86,7 +86,7 @@ def test_a_choice_names_the_model_mirasim_runs_and_the_route_it_runs_on() -> Non
         "own:sonnet": ("sonnet", OWN_ROUTE),
         "platform:sonnet": ("sonnet", PLATFORM_ROUTE),
         "sonnet": ("sonnet", DEFAULT_ROUTE),
-        "glm-5.3-flash": ("glm-5.3-flash", DEFAULT_ROUTE),
+        "glm-5.3-flash": ("glm-5.3-flash", PLATFORM_ROUTE),
         "profile:abc": ("profile:abc", DEFAULT_ROUTE),
         "opus-9": ("opus-9", DEFAULT_ROUTE),
     }
@@ -97,9 +97,10 @@ def test_a_choice_names_the_model_mirasim_runs_and_the_route_it_runs_on() -> Non
     assert not catalog.offers_model("own:profile:abc")
 
 
-def test_an_agent_the_platform_does_not_run_is_left_on_mirasims_routes() -> None:
+def test_an_agent_without_dual_route_models_can_choose_a_platform_only_model() -> None:
     catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), catalog_doc())
-    assert catalog.route_for("sonnet") is None and catalog.route_for(None) is None
+    assert catalog.route_for("sonnet") == DEFAULT_ROUTE and catalog.route_for(None) is None
+    assert catalog.route_for("glm-5.3-flash") == PLATFORM_ROUTE
     assert catalog.mirasim_model("sonnet") == "sonnet"
     assert not catalog.offers_model("platform:sonnet") and not catalog.offers_model("own:sonnet")
 
@@ -115,11 +116,11 @@ def test_the_agents_the_platform_runs_are_four_of_the_presets() -> None:
 
 
 def test_the_platform_heading_reads_as_the_family_does() -> None:
-    """The page calls this family "Mirasim" and each member "<agent>-Mirasim", so its menu does too."""
+    """The page calls this family "Mira" and each member "<agent>-Mira", so its menu does too."""
     option = read_catalog("claude", agent_entry(ROWS, "claude"), catalog_doc()).model_option(None)
     assert {group["group"]: group["name"] for group in option["options"]} == {
         "agent": "Claude Code",
-        PLATFORM_GROUP[0]: "Mirasim",
+        PLATFORM_GROUP[0]: "Mira",
         OWN_KEY_GROUP[0]: "Own key",
     }
 

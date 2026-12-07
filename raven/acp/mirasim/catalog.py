@@ -1,33 +1,32 @@
-"""What one Mirasim agent offers, read from the host's ``listClis`` and ``getCatalog`` frames.
+"""What one Mira agent offers, read from the host's ``listClis`` and ``getCatalog`` frames.
 
 Read once when the adapter starts and again when the copy is old, never per
-turn. ``listClis`` says whether the agent's CLI is installed and what Mirasim
+turn. ``listClis`` says whether the agent's CLI is installed and what Mira
 calls it; ``getCatalog`` names its models and effort rungs. The menus are
 advertised in the shapes Raven already reads off any ACP agent -- the model as
 the ``session/new`` config option whose ``category`` is ``model``, and the effort
 rungs as the config option whose ``category`` is ``thought_level`` -- so the
-model picker and the reasoning-effort selector reach a Mirasim agent unchanged.
+model picker and the reasoning-effort selector reach a Mira agent unchanged.
 The effort is deliberately not a session mode: that channel carries Raven's
 run-intensity tier, and effort on the same channel made the two
 indistinguishable.
 
 Three kinds of model share one catalog, told apart by ``routeByModel``: a row
-routed ``relay`` runs on the Mirasim platform's quota, one routed ``direct`` on
-a key the user added to Mirasim (its id is ``profile:<uuid>``), and an unrouted
+routed ``relay`` runs on the Mira platform's quota, one routed ``direct`` on
+a key the user added to Mira (its id is ``profile:<uuid>``), and an unrouted
 row is the agent's own, served by its own sign-in. The menu groups them under
 those three headings, because the same model can sit in two of them -- a
 platform ``deepseek-flash`` and an own-key profile that also reaches DeepSeek --
 and the label alone cannot say which one bills where.
 
-Which of the two a session bills, the platform's quota or the user's own
-account, is the session's route, not a property of the model: a ``prompt``
-frame's ``route`` puts the session on one (``cloud`` or ``local``, ``null`` for
-Mirasim's default), on its first turn and on any later one, and the id it runs
-stays the same. The platform runs the own models of the
-agents in :data:`PLATFORM_ROUTE_AGENTS` too, so for those each own model is
+The ``prompt`` frame's ``route`` selects platform credit (``cloud``) or the
+user's own account (``local``) on any turn, with ``null`` for Mira's default.
+A platform-only model needs ``cloud`` even when Mira's default is the user's
+own account. The platform also runs the own models of the
+agents in :data:`PLATFORM_ROUTE_AGENTS`, so for those each own model is
 offered once per route, the route prefixed to its id -- ``own:`` under the
 agent's heading, ``platform:`` under the platform's. The bare id is still taken,
-as the model on whichever route Mirasim picks: it is what a session reports with
+as the model on whichever route Mira picks: it is what a session reports with
 nothing chosen, and so what Raven sends back to undo a choice.
 """
 
@@ -41,13 +40,13 @@ from loguru import logger
 MODEL_OPTION = "model"
 EFFORT_OPTION = "effort"
 
-PLATFORM_GROUP = ("platform", "Mirasim")
+PLATFORM_GROUP = ("platform", "Mira")
 OWN_KEY_GROUP = ("own-key", "Own key")
 
 OWN_ROUTE = "own"
 PLATFORM_ROUTE = "platform"
 DEFAULT_ROUTE = "default"
-"""A session's routes as this adapter names them; ``default`` leaves the session to Mirasim's own setting."""
+"""A session's routes as this adapter names them; ``default`` leaves the session to Mira's own setting."""
 
 WIRE_ROUTES: dict[str, str | None] = {OWN_ROUTE: "local", PLATFORM_ROUTE: "cloud", DEFAULT_ROUTE: None}
 """Each route as a ``prompt`` frame's ``route`` spells it; ``None`` goes out as ``null``, clearing a choice."""
@@ -65,7 +64,7 @@ linked as a local file reaches it as that file's path, which its own tools can
 open, and an image sent inline is refused."""
 
 PLATFORM_ROUTE_AGENTS = frozenset({"claude", "codex", "kimi", "zcode"})
-"""The agents whose own models the Mirasim platform runs as well.
+"""The agents whose own models the Mira platform runs as well.
 
 Named rather than read off the catalog, which does not say: ``routeByModel``
 marks only the rows that take one route -- the platform's own models and the
@@ -83,16 +82,16 @@ class ModelEntry:
     """``relay``, ``direct``, or empty for the agent's own model."""
     rungs: tuple[str, ...] = ()
     model: str = ""
-    """The id Mirasim runs, where it is not ``id``: the model behind a route prefix."""
+    """The id Mira runs, where it is not ``id``: the model behind a route prefix."""
     session_route: str = ""
-    """The route a session is put on to run this value, ``own`` or ``platform``; empty leaves that to Mirasim."""
+    """The route a session is put on to run this value, ``own`` or ``platform``; empty leaves that to Mira."""
     context_window: int | None = None
     """The model's context window in tokens, as the catalog says; the size a usage update reports against."""
 
 
 @dataclass(frozen=True)
 class AgentCatalog:
-    """One agent's facts and menus, as Mirasim reported them."""
+    """One agent's facts and menus, as Mira reported them."""
 
     agent: str
     label: str
@@ -119,28 +118,27 @@ class AgentCatalog:
         return self._by_id.get(model_id or "")
 
     def mirasim_model(self, choice: str | None) -> str | None:
-        """The id Mirasim runs for ``choice``: the model behind its route prefix, else ``choice`` itself."""
+        """The id Mira runs for ``choice``: the model behind its route prefix, else ``choice`` itself."""
         entry = self.model(choice)
         return (entry.model or entry.id) if entry is not None else choice
 
     def route_for(self, choice: str | None) -> str | None:
-        """The route a turn on ``choice`` runs on -- ``own``, ``platform``, or ``default`` for Mirasim's.
-
-        ``None`` for an agent outside :data:`PLATFORM_ROUTE_AGENTS`: with no
-        second route to choose, its sessions are never put on one, and stay on
-        whatever Mirasim routes each model to. No choice at all is Mirasim's
-        default, its route included.
-        """
-        if self.agent not in PLATFORM_ROUTE_AGENTS:
-            return None
+        """The route for a selected model, falling back to Mira's session default."""
         entry = self.model(choice)
-        return (entry.session_route if entry is not None else "") or DEFAULT_ROUTE
+        if entry is not None:
+            if entry.route == "relay":
+                return PLATFORM_ROUTE
+            if entry.session_route:
+                return entry.session_route
+            if any(model.route == "relay" for model in self.models):
+                return DEFAULT_ROUTE
+        return DEFAULT_ROUTE if self.agent in PLATFORM_ROUTE_AGENTS else None
 
     def offers_model(self, model_id: str) -> bool:
         return model_id in self._by_id
 
     def context_window(self, mirasim_model: str | None) -> int | None:
-        """The context window of the model Mirasim names ``mirasim_model`` -- the id a snapshot reports."""
+        """The context window of the model Mira names ``mirasim_model`` -- the id a snapshot reports."""
         for entry in self._by_id.values():
             if mirasim_model in (entry.id, entry.model) and entry.context_window:
                 return entry.context_window
@@ -196,7 +194,7 @@ class AgentCatalog:
         if not ids or self.default_effort not in ids:
             # No rungs, or no default to mark as current (ZCode CLI, or a model
             # whose rungs leave the default out). A menu with a guessed current
-            # would say the session is on a rung Mirasim never named, which is
+            # would say the session is on a rung Mira never named, which is
             # worse than no menu.
             return None
         return {
@@ -245,7 +243,7 @@ def agent_entry(rows: Any, agent: str) -> dict[str, Any] | None:
 
 
 def installed_ids(rows: Any) -> list[str]:
-    """The ids of the ``listClis`` rows Mirasim reports installed, in its order."""
+    """The ids of the ``listClis`` rows Mira reports installed, in its order."""
     return [
         row["id"]
         for row in (rows if isinstance(rows, list) else ())
@@ -257,7 +255,7 @@ def read_catalog(agent: str, row: Any, catalog_doc: Any) -> AgentCatalog:
     """Build an :class:`AgentCatalog` from the agent's ``listClis`` row and its catalog, tolerating a missing catalog.
 
     Anything not in the expected shape is dropped rather than guessed at: a
-    guessed model would be offered to a reader and then refused by Mirasim.
+    guessed model would be offered to a reader and then refused by Mira.
     """
     row = row if isinstance(row, dict) else {}
     label = _text(row.get("label")) or agent
@@ -290,7 +288,7 @@ def read_catalog(agent: str, row: Any, catalog_doc: Any) -> AgentCatalog:
         agent=agent,
         label=label,
         installed=installed,
-        # Mirasim's own word even when its menu does not list it: this is what
+        # Mira's own word even when its menu does not list it: this is what
         # a turn with no --model runs on, and a session restored to it has to
         # land there rather than on whatever the menu happens to list first.
         default_model=_text(doc.get("defaultModel")) or (listed[0].id if listed else None),
@@ -310,7 +308,7 @@ def _menu(agent: str, listed: list[ModelEntry]) -> tuple[list[ModelEntry], list[
 
     For an agent the platform also runs, each own model is offered once per
     route, under the agent's heading and then ahead of the platform's own
-    models, the order Mirasim lists the two kinds in; its bare id is taken
+    models, the order Mira lists the two kinds in; its bare id is taken
     unlisted. Any other agent's menu is the catalog as it stands.
     """
     if agent not in PLATFORM_ROUTE_AGENTS:

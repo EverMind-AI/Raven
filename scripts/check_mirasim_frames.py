@@ -1,11 +1,11 @@
-"""Check that a Mirasim host bundle still speaks every frame the Mirasim adapter uses.
+"""Check that a Mira host bundle still speaks every frame the Mira adapter uses.
 
 Usage: python scripts/check_mirasim_frames.py [--against OLD_SERVER_CJS] [SERVER_CJS]
 
-The adapter in ``raven/acp/mirasim/`` drives a protocol Mirasim does not document and
-changes between releases, from a bundle that is minified: identifiers are renamed on every
-build, while frame and field names stay literal. So a bundle is checked by those literals --
-read as text, never run:
+The adapter in ``raven/acp/mirasim/`` drives Mira's host protocol. Recent
+releases list request contracts via ``mirasim ui-cli atom <name>``. This script
+also checks reply frames and fields against the minified bundle, whose identifiers
+change between builds while frame and field names stay literal. The bundle is read as text:
 
 - each frame the adapter sends is a ``case '<name>':`` label of the host's dispatcher;
 - each frame it reads is a ``'type': '<name>'`` literal;
@@ -19,7 +19,7 @@ did, the shape such a rename leaves, beside the frame names that appeared or van
 names and other literals that are not frame names are only counted).
 
 With no path it checks the host this machine runs (``~/.mirasim-remote/current/server.cjs``,
-present where Mirasim reaches the machine over SSH; pass the desktop app's ``server.cjs``
+present where Mira reaches the machine over SSH; pass the desktop app's ``server.cjs``
 otherwise). Exits 1 when anything the adapter uses is missing or occurs fewer times than in the
 older bundle, naming it, and 2 when a bundle cannot be read.
 """

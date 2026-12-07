@@ -327,6 +327,10 @@ All notable changes to Raven are documented here.
 
 ### Changed
 
+- Mira (formerly Mirasim) now appears as Mira in the Agent Hub, model picker,
+  and adapter messages. New presets use names such as `Claude Code-Mira`.
+  Existing agent entries retain their configured names and preset keys.
+
 - A turn's recalled memory and skill menu are kept in the session and replayed
   exactly as they were sent, so the provider's cached prefix now matches
   through the previous turn's message instead of ending where it began. A
@@ -605,7 +609,10 @@ All notable changes to Raven are documented here.
   as a cap on the content, and the turn nav no longer moves with the drag; a
   field that was never dragged still fits its content.
 
-- The Mirasim adapter finds a host on whatever port its
+- The Mira adapter sends the platform route when you select a platform-only
+  model, including when the Mira host defaults to your own account.
+
+- The Mira adapter finds a host on whatever port its
   `run/local-<port>.token` names, instead of only 4939 and 4970, so a service
   whose default port was taken is reachable again.
 

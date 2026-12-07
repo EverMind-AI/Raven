@@ -9,14 +9,14 @@ end users.
 ```
 scripts/
 ├── README.md                     This file.
-└── check_mirasim_frames.py       Check a Mirasim host bundle for the frames the Mirasim adapter uses.
+└── check_mirasim_frames.py       Check a Mira host bundle for the frames the Mira adapter uses.
 ```
 
 ## When to use
 
 | Script | Purpose | See |
 |---|---|---|
-| `check_mirasim_frames.py` | After Mirasim updates, check that its host still names every frame and field `raven/acp/mirasim/` speaks. Run it `--against` the bundle that last worked: a name renamed in one of the places that say it then shows as occurring fewer times, which presence alone cannot see. Reads the bundles as text and never runs them; exits 1 naming what is missing or fewer, 2 when a bundle cannot be read. | the module docstring |
+| `check_mirasim_frames.py` | After Mira updates, check that its host still names every frame and field `raven/acp/mirasim/` speaks. Run it `--against` the bundle that last worked: a name renamed in one of the places that say it then shows as occurring fewer times, which presence alone cannot see. Reads the bundles as text and never runs them; exits 1 naming what is missing or fewer, 2 when a bundle cannot be read. | the module docstring |
 
 ## Where fixture generators live
 

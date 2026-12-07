@@ -243,7 +243,7 @@ your local installation has passed a live task.
 | `minimax_code` | `mcode acp` | Native ACP server; requires Node.js 22.19-22.x or 24-26.x. Install the CLI with `npm install -g @minimax-ai/code --allow-scripts=@minimax-ai/code,better-sqlite3` (npm 12 blocks install-time scripts without the approval; npm 11 and older run the scripts anyway, and the ones that do not know the flag warn about it and still install) and sign in with `mcode login` -- adding `--region global` (or `--region cn`) when the account is not on the cn region, which is the account site the CLI defaults to. If the desktop app already holds the login, set `MINIMAX_DATA_DIR` to the absolute path of its data directory (the folder `~/.minimax`, e.g. `/Users/<you>/.minimax` or `C:\Users\<you>\.minimax`), either in that agent's `env` map in `~/.raven/config.json`, or in the environment Raven launches agents from (a POSIX login shell is read again when the page's "Check again" runs; a Windows child inherits Raven's own environment, so restart Raven there). |
 | `dsh` | `dsh --profile acp` | DSH installed (`npm install -g @deepseek-ai/dsh`, Node.js 24.9 or newer) and signed in; it declares `session/resume` and no `loadSession`, so Raven continues its sessions with `session/resume` |
 | `mirothinker` | OpenAI-compatible HTTP | Endpoint/model/key; preset opts out of stateful replay |
-| `mirasim_<agent>` | Raven's own ACP adapter over the Mirasim host's protocol | Mirasim installed on this computer and running, and the agent installed inside it. The rows are offered when Raven finds Mirasim: a host to reach (a port a Mirasim host wrote its token for, such as the desktop app's or `mirasim serve`'s, or the socket of a server Mirasim runs here over ssh, either one answering), else the launcher Mirasim writes under its home (`~/.mirasim/bin/mirasim`, which it puts on no PATH), `mirasim` on the login shell's PATH, or a server a Mirasim installed here over ssh (`~/.mirasim-remote`); a row whose Mirasim is installed but not running says to open the app or start `mirasim serve`, or to let the app on another computer reach this one again. Session MCP withheld via `sessionMcp: false` |
+| `mirasim_<agent>` | Raven's ACP adapter over the Mira host's WebSocket protocol | A reachable Mira host and the agent installed in Mira. Session MCP is withheld via `sessionMcp: false`. |
 
 Antigravity, GitHub Copilot, Qwen Code, CodeBuddy, Qoder, Grok Build, Kimi Code,
 Kiro, and Pi also have preset entries. Antigravity's entry runs `agy acp` from
@@ -255,51 +255,49 @@ with `kiro-cli login --use-device-flow`. Adapter versions and exact commands are
 and `raven/agent/subagent/mirasim_presets.py`.
 Prefer the installed version's preset instead of reconstructing its flags.
 
-The `mirasim_*` presets reach the agents Mirasim runs, one
-row each: Claude Code, Codex, Kimi Code, Antigravity, Qwen Code, Grok Build, DSH,
-Pi and ZCode CLI, named `Claude Code-Mirasim` and so on. Such a row is the agent on
-the accounts and model routes set in Mirasim, which is why it can sit beside the
-same agent's own preset. The adapter ships with Raven (`raven/acp/mirasim/`), so
-nothing is downloaded; the `{PYTHON}` in its command becomes Raven's interpreter
-when the row is written to config; if that interpreter is later gone, as after an
-install moves, the row is pointed at the one serving Raven the next time the config
-is read. Its model list is Mirasim's for that agent,
-grouped under the agent's own name, `Mirasim` (the platform's quota) and `Own key`
-(keys you added to Mirasim). Mirasim's platform also runs the own models of Claude
-Code, Codex, Kimi Code and ZCode CLI, so for those four each such model is listed in
-both of the first two groups: under the agent's name it runs on your own account,
-under `Mirasim` on the platform's quota. Every turn names the route its model
-runs on, so choosing the other one moves an existing session to that route
-from its next turn. A session with no model chosen runs on Mirasim's default for
-the agent, route included.
+### Mira { #mira }
 
-The adapter is one more client of the Mirasim host already running on the
-machine -- the desktop app's, the one `mirasim serve` runs, or the one Mirasim
-keeps on a machine it reaches over SSH -- so it starts nothing of its own, and Raven's turns show in the Mirasim
+The `mirasim_*` presets run Claude Code, Codex, Kimi Code, Antigravity, Qwen
+Code, Grok Build, DSH, Pi and ZCode CLI on the accounts and model routes you
+configure in Mira (formerly Mirasim). New entries use names such as
+`Claude Code-Mira`. Existing entries retain their configured names. Raven ships
+the adapter in `raven/acp/mirasim/` and launches it with its own Python interpreter.
+Start the desktop app or `mirasim serve`, or reconnect from the Mira app that
+installed the host over SSH. [Download Mira](https://mira.pro/download)
+
+Raven groups each agent's model menu under the agent's own name (your agent
+account), `Mira` (platform credit), and `Own key` (keys configured in Mira).
+Claude Code, Codex, Kimi Code and ZCode CLI can list the same model under the
+agent's name and under `Mira`. Selecting a model in the `Mira` group uses
+platform credit on the next turn, including when Mira defaults to your own
+account. Sign in to Mira on the host to use platform credit. Without an explicit
+selection, the session uses Mira's defaults for the agent.
+
+The adapter is one more client of the Mira host already running on the
+machine -- the desktop app's, the one `mirasim serve` runs, or the one Mira
+keeps on a machine it reaches over SSH -- so it starts nothing of its own, and Raven's turns show in the Mira
 app as they run. A turn streams: its thinking, text, tool calls, plan and the
 files it delivers reach Raven as they happen, and the context it used is reported
 when it ends. A cancel stops the turn. Text sent to a running turn is taken into
 it for Claude Code, Codex, DSH, Pi and ZCode CLI. Images reach Claude Code
 inline; another agent gets an image linked as a local file as that file's path,
 and refuses one sent inline. Sessions can be listed -- this agent's
-sessions in the given directory, including ones begun in Mirasim itself --
+sessions in the given directory, including ones begun in Mira itself --
 resumed, loaded with their whole history, closed and deleted. Deleting one
-also deletes its Mirasim session; the agent's own transcript files stay
-where it keeps them. A turn Mirasim starts on its own in a session Raven holds,
+also deletes its Mira session; the agent's own transcript files stay
+where it keeps them. A turn Mira starts on its own in a session Raven holds,
 such as a background job's report, is forwarded to Raven too, and what it stops
-to ask is left to the Mirasim app.
+to ask is left to the Mira app.
 
-The adapter looks for the host in this order: the socket of the host Mirasim
+The adapter looks for the host in this order: the socket of the host Mira
 keeps on a machine it reaches over SSH (`~/.mirasim-remote/run/server.sock`,
 Linux and macOS only), then every loopback port a host wrote its token for, as
-`run/local-<port>.token` under Mirasim's state directory (`MIRASIM_HOME`, else
+`run/local-<port>.token` under Mira's state directory (`MIRASIM_HOME`, else
 `~/.mirasim`): the desktop app's `4970` first, then `4939`, where
 `mirasim serve` listens unless told otherwise, then the rest in ascending
-order. The first that answers is the host, and a port with a token file counts
-as answering only when its `/api/health` names a Mirasim host: the token that
-file holds goes only to a host that identified itself, not to whatever else may
-hold the port by then. A host whose health cannot say is still reachable by
-naming it in `RAVEN_MIRASIM_HOST`. A host writes its file for the port
+order. For ports discovered from token files, Raven checks that `/api/health`
+returns `"name": "mirasim"` before sending the token. A host whose health check
+is unavailable can be set in `RAVEN_MIRASIM_HOST`. A host writes its file for the port
 it actually bound, so one that moved on because its own port was taken is still
 found, a file a killed host left behind is passed over, and a host that comes
 back on another port is found there when the adapter reconnects. When the host
@@ -309,13 +307,13 @@ the desktop app's port is the way in), or a loopback port as `<port>`,
 `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>`. On Linux and macOS
 the adapter runs with the login shell's environment plus the row's own `env`,
 not Raven's, so set the variable in your shell profile, or in the `env` of the
-Mirasim rows that should use it; exported only in the shell that starts Raven,
+Mira rows that should use it; exported only in the shell that starts Raven,
 it does not reach them. On Windows the adapter inherits Raven's own
 environment, so setting it where Raven starts is enough.
 
 What a turn Raven started stops to ask is put to Raven while the turn
 waits: a tool approval as a permission request, and a
-question -- Claude Code's `AskUserQuestion` when Mirasim's `askTool` setting is
+question -- Claude Code's `AskUserQuestion` when Mira's `askTool` setting is
 on, or an MCP server's form -- as an elicitation, answered by you or by Raven's
 question autofill. A client without forms has the question skipped and named in
 the reply.
