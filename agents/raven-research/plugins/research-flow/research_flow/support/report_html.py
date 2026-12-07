@@ -137,7 +137,7 @@ _SUBHEAD_WORDS = frozenset(
 # form, or a qualifier, because "A" is also the English article and "V Series" is a name.
 _DECIMAL_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
-    r"(?:[µμ][sm]|[MGT]Hz|(?:[KMGT]i?)?B|M?W|°[CF]|[A-Za-z]+/[A-Za-z]+|[AV])"
+    r"(?:[µμ][sm]|[MGT]?Hz|(?:[KMGT]i?)?B|M?W|L|°[CF]|[A-Za-z]+/[A-Za-z]+|[AV])"
     r"(?=$|[ \t/·^²³])"
 )
 # The lowercase words that carry a unit on into a measurement ("1.5 V under load").

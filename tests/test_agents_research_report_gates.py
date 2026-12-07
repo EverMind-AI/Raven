@@ -126,6 +126,14 @@ def test_bold_decimal_figure_alone_stays_in_paragraph(lead):
 
 
 @pytest.mark.parametrize(
+    "text", ["**1.5 Hz**", "**1.5 Hz**\nNext line text.", "**1.5 L**", "**1.5 L**\nNext line text."]
+)
+def test_bold_decimal_capitalised_unit_stays_in_paragraph(text):
+    block = Block("paragraph", text)
+    assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize(
     "text, name, rest",
     [
         ("**2.1 CI/CD Pipeline**\nText.", "2.1 CI/CD Pipeline", "Text."),
