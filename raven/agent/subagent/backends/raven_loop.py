@@ -670,7 +670,9 @@ class RavenLoopBackend:
             with usage_record.recorded_by_caller() if session_key else nullcontext():
                 response = await call
             usage = response.usage or {}
-            if usage or response.finish_reason != "error":
+            if response.finish_reason == "error" and not usage:
+                activity.note_usage(usage)
+            else:
                 await activity.note_provider_usage(
                     usage,
                     model=str(model or ""),
