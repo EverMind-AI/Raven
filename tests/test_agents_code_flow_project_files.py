@@ -301,6 +301,29 @@ async def test_iteration_addendum_preserves_the_configured_reply_headroom(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("minimum", [None, 12_000])
+async def test_workspace_guidance_respects_reply_headroom(tmp_path, minimum):
+    provider = SimpleNamespace()
+    ctx = AgentHookContext(
+        session_key="s1",
+        messages=[{"role": "system", "content": "HOST_PREFIX"}, {"role": "user", "content": "history " * 22_400}],
+        min_reply_headroom_tokens=minimum,
+    )
+    window = 32_768
+    with workdir.bind(tmp_path), use_binding(ModelBinding(provider, "test-model", configured_window=window)):
+        decision = await _hook([]).before_iteration(ctx)
+
+    if minimum is not None:
+        assert "could not fit" in decision.short_circuit_result
+        assert ctx.messages[0]["content"] == "HOST_PREFIX"
+        return
+
+    assert decision.short_circuit_result is None
+    assert WORKSPACE_SAFETY in ctx.messages[0]["content"]
+    assert estimate_prompt_tokens(ctx.messages) + 4_096 <= window
+
+
+@pytest.mark.asyncio
 async def test_repeated_injection_does_not_remove_matching_text_from_the_host_prefix(tmp_path):
     root = _checkout(tmp_path, **{"AGENTS.md": "REPOSITORY_RULE"})
     base = "HOST_PREFIX\n\n" + project_instructions(root, PROJECT_FILES) + "\nHOST_SUFFIX"
@@ -323,7 +346,7 @@ async def test_pending_checklist_restore_is_counted_before_sizing_repository_ins
     store = TodoStore(tmp_path / "home")
     store.bind("s1", root)
     store.replace(normalize_todos([{"content": "work item " * 200, "status": "pending"}]))
-    provider = SimpleNamespace(generation=SimpleNamespace(max_tokens=512))
+    provider = SimpleNamespace()
     ctx = AgentHookContext(
         session_key="s1", messages=[{"role": "system", "content": "HOST_PREFIX"}, {"role": "user", "content": TASK}]
     )
@@ -334,7 +357,7 @@ async def test_pending_checklist_restore_is_counted_before_sizing_repository_ins
     assert decision.append_note
     assert "truncated" in ctx.messages[0]["content"]
     ctx.messages[-1]["content"] += "\n\n" + decision.append_note
-    assert estimate_prompt_tokens(ctx.messages, ctx.tools) + 512 <= 2048
+    assert estimate_prompt_tokens(ctx.messages, ctx.tools) + 1024 <= 2048
 
 
 @pytest.mark.asyncio

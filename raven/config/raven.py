@@ -392,8 +392,7 @@ class ContextCompactionConfig(_Base):
     """
 
     prune: ContextPruneConfig = Field(default_factory=ContextPruneConfig)
-    """Deterministic tool-result pruning -- the rung of the ladder below
-    dropping messages, and the one that often makes dropping unnecessary."""
+    """Shorten eligible tool results when the prompt exceeds the window."""
 
     summary: ContextSummaryConfig = Field(default_factory=ContextSummaryConfig)
     """What replaces the messages removal takes out -- the rung above pruning,

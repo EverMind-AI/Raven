@@ -16,9 +16,8 @@ bodies with a record of the call and a ref reclaims most of a large session
 without any message leaving the window, but it rewrites the middle of the
 history, so every row after the first one it touches leaves the provider's
 prefix cache. That is worth paying only when the prompt does not fit the
-window at all -- and compaction follows it in the same turn, because a prune
-that crosses back under the trigger has cost the prefix and bought nothing
-else.
+window at all. After a forced prune, compaction continues toward the target
+in the same turn if the shortened prompt still exceeds it.
 
 Three properties hold the history together across turns:
 
@@ -351,11 +350,7 @@ class CompactingHistoryBuilder:
             rewritten = rewritten | pruned.ordinals
             ledger = MessageLedger(session, self._prices(memo, session, rewritten))
             plan = self._evaluate(ledger, retired, fixed + standing, headroom_tokens, window)
-            if over_window:
-                # The prune was forced by a prompt the window cannot hold, so
-                # compaction follows it in the same turn: a prune that happens
-                # to cross back under the trigger has not made the turn any
-                # cheaper, it has only invalidated the prefix.
+            if plan.prompt_tokens > plan.target_tokens:
                 plan = dataclass_replace(plan, action="compact")
             ranges = self.planner.split(ledger, plan, generation=generation)
             self._report_prune(ctx.session_key, pruned)
@@ -451,17 +446,11 @@ class CompactingHistoryBuilder:
             # something has just come down to the target, and the next
             # summary is too far off for anything it writes to stay cached.
             cut = self._next_cut(
-                revision,
-                session,
                 ledger,
-                memo,
                 plan,
                 ranges,
                 fixed_tokens=estimate_prompt_tokens([system_message], prefix.tool_defs) + standing,
                 retired=retired,
-                protected=pinned | retired,
-                rewritten=rewritten,
-                generation=generation,
             )
             history = _flag_compaction_boundary(
                 history,
@@ -481,6 +470,7 @@ class CompactingHistoryBuilder:
                 outcome,
                 pruned,
                 ranges,
+                compacted=bool(removed),
                 # Same unit as ``history_kept``: what ships now plus one per
                 # retired message. A retired row's replay-only scaffolding never
                 # ships, so counting it would make the total outrun the kept
@@ -687,10 +677,9 @@ class CompactingHistoryBuilder:
         )
 
     def _report_prune(self, session_key: str, pruned: PruneOutcome) -> None:
-        """Say what pruning bought, and that compaction follows it."""
+        """Report the space reclaimed by pruning."""
         logger.info(
-            "Pruned {} tool message(s) for {}, reclaiming ~{} token(s); the prompt did not fit the window, "
-            "so messages go next",
+            "Pruned {} tool message(s) for {}, reclaiming ~{} token(s); the prompt did not fit the window",
             pruned.pruned_count,
             session_key,
             pruned.reclaimed_tokens,
@@ -723,28 +712,19 @@ class CompactingHistoryBuilder:
 
     def _next_cut(
         self,
-        revision: "SessionRevision",
-        session: list[dict[str, Any]],
         ledger: MessageLedger,
-        memo: _Memo,
         plan: CompactionPlan,
         ranges: Ranges,
         *,
         fixed_tokens: int,
         retired: frozenset[int],
-        protected: frozenset[int],
-        rewritten: frozenset[int],
-        generation: int,
     ) -> int:
         """Where the next summary's replay would end if this log compacted now.
 
-        The turn that next removes anything runs this same pipeline over a log
-        that has only grown: prune, then empty COMPACT from the front until the
-        prompt is under a target that does not move. What removal keeps is the
-        longest stretch at the end of COMPACT that still fits, and a longer log
-        only pushes that stretch forward -- so unless the rest of the prompt
-        shrank, its cut lands at or past this one, and a mark here is inside
-        the span it replays.
+        Use the ledger this turn is shipping. It already reflects any pruning
+        that was needed to fit. The next removal starts at the front of COMPACT
+        and works toward the target. If the history grows without needing
+        another prune, the next cut lands at or past this mark.
 
         ``fixed_tokens`` leaves the turn's own message out, because the next
         one is not known yet and may be shorter. Guessing it small moves this
@@ -754,11 +734,6 @@ class CompactingHistoryBuilder:
         """
         if plan.prompt_tokens <= plan.target_tokens:
             return 0
-        pressed = dataclass_replace(plan, action="compact")
-        pruned = self._prune(revision, session, ranges, pressed, protected, [e.tokens for e in ledger.entries])
-        if pruned.changed:
-            ledger = MessageLedger(pruned.messages, self._prices(memo, pruned.messages, rewritten | pruned.ordinals))
-            ranges = self.planner.split(ledger, pressed, generation=generation)
         selection = self.planner.keep_within(
             ledger,
             ranges,
@@ -1014,6 +989,7 @@ class CompactingHistoryBuilder:
         pruned: PruneOutcome,
         ranges: Ranges,
         *,
+        compacted: bool,
         total: int,
         session_total: int,
         pruned_total: int,
@@ -1030,7 +1006,7 @@ class CompactingHistoryBuilder:
         return {
             "path": SEGMENT_PATH,
             "compaction_action": plan.action,
-            HISTORY_COMPACTED_META: plan.action == "compact",
+            HISTORY_COMPACTED_META: compacted,
             "compaction_trigger": str(plan.trigger),
             "compaction_generation": generation,
             "prompt_tokens": plan.prompt_tokens,

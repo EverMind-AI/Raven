@@ -435,6 +435,28 @@ class TestTheSummaryBreakpointFlag:
         assert len(positions) == len(range(self.PAST_TARGET, 56, 2))
         assert positions == sorted(positions)
 
+    async def test_the_breakpoint_projects_removal_without_pruning_a_prompt_that_fits(self, tmp_path: Path) -> None:
+        config = _config(
+            trigger_ratio_max=0.8,
+            trigger_ratio_min=0.8,
+            retain_ratio=0.64,
+            min_retain_tokens=0,
+            min_reclaim_tokens=1_000,
+            summary=ContextSummaryConfig(mode="off"),
+        )
+        config.cache = ContextCacheConfig(compaction_breakpoint=True)
+        builder = _builder(tmp_path, config=config)
+        session = _tool_heavy(tokens=22_000)
+
+        first = await builder.build(_ctx(session))
+        second = await builder.build(_ctx([*session, *_session(10, start=500)]))
+
+        assert first.meta["compaction_action"] == "pass"
+        assert second.meta["pruned_messages"] == 0
+        assert second.meta["compacted_away"] > 0
+        [flagged] = self._flagged(first.history)
+        assert not any(row["content"] == first.history[flagged]["content"] for row in second.history)
+
     async def test_the_flag_is_off_by_default(self, tmp_path: Path) -> None:
         """On Anthropic the flag evicts the mark the next turn reads its history
         back through, so a default-on flag re-writes the history every turn."""
@@ -506,6 +528,16 @@ class TestTheLadder:
         assert segment.meta["compacted_away"] > 0
         assert segment.meta["compaction_action"] == "compact"
         assert HistoryTrimmer.structural_errors(segment.history) == []
+
+    async def test_pruning_below_target_does_not_mark_history_compacted(self, tmp_path: Path) -> None:
+        config = _config(retain_ratio=0.75, min_retain_tokens=0, min_reclaim_tokens=1_000)
+        segment = await _builder(tmp_path, config=config).build(_ctx(_tool_heavy()))
+
+        assert segment.meta["pruned_messages"] == 1
+        assert segment.meta["prompt_tokens"] <= segment.meta["target_tokens"]
+        assert segment.meta["compacted_away"] == segment.meta["compaction_generation"] == 0
+        assert segment.meta["compaction_action"] == "pass"
+        assert not segment.meta[HISTORY_COMPACTED_META]
 
     async def test_a_prompt_that_fits_the_window_is_compacted_without_pruning(self, tmp_path: Path) -> None:
         """Over the trigger with room to spare. Pruning here would rewrite the

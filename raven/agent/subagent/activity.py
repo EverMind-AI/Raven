@@ -685,6 +685,7 @@ async def note_provider_usage(
     session_key: str | None,
     task_id: str,
     counts_known: bool = True,
+    finish_reason: str | None = None,
 ) -> None:
     """Record one direct provider call in the run activity and usage ledger.
 
@@ -692,33 +693,14 @@ async def note_provider_usage(
     unknown counts (see :func:`note_ledger_usage`).
     """
     note_usage(usage)
-    await note_ledger_usage(usage, model=model, session_key=session_key, task_id=task_id, counts_known=counts_known)
-
-
-async def note_in_process_usage(
-    usage: Any,
-    *,
-    model: str,
-    session_key: str | None,
-    task_id: str,
-    counts_known: bool = True,
-) -> None:
-    """Record one call this process's own provider seam also sees.
-
-    An in-process sub-agent calls the model through the instrumented
-    providers, so the seam books the row into the tracker of the conversation
-    that delegated it. The delegated row is for calls this process cannot see,
-    so it is written only when the seam cannot book this one -- no sink
-    installed, or a stream that closed before its usage frame arrived. A call
-    the seam declines because nothing was spent (an error reply carrying no
-    usage) is not booked here either.
-    """
-    note_usage(usage)
-    from raven.providers import usage_record
-
-    if counts_known and usage_record.will_record():
-        return
-    await note_ledger_usage(usage, model=model, session_key=session_key, task_id=task_id, counts_known=counts_known)
+    await note_ledger_usage(
+        usage,
+        model=model,
+        session_key=session_key,
+        task_id=task_id,
+        counts_known=counts_known,
+        finish_reason=finish_reason,
+    )
 
 
 async def note_ledger_usage(
@@ -728,6 +710,7 @@ async def note_ledger_usage(
     session_key: str | None,
     task_id: str,
     counts_known: bool = True,
+    finish_reason: str | None = None,
 ) -> None:
     """Book one delegated call in the usage ledger under the conversation that delegated it.
 
@@ -739,7 +722,14 @@ async def note_ledger_usage(
     try:
         from raven.token_wise.usage_tracker import record_delegated_usage
 
-        await record_delegated_usage(usage, model=model, root=session_key, task_id=task_id, counts_known=counts_known)
+        await record_delegated_usage(
+            usage,
+            model=model,
+            root=session_key,
+            task_id=task_id,
+            counts_known=counts_known,
+            finish_reason=finish_reason,
+        )
     except Exception:  # noqa: BLE001 - accounting must never fail the delegated run
         logger.debug("subagent activity: usage ledger write failed", exc_info=True)
 
