@@ -104,7 +104,7 @@ def probe_windows_gateway(gateway: str | None) -> None:
 
 
 async def install_windows_openshell(progress: Callable[[str], None]) -> str:
-    """Prepare the per-user gateway and verify it with a real MXC sandbox."""
+    """Prepare and probe the experimental MXC sandbox on a development host."""
     await asyncio.to_thread(WindowsOpenShellRuntime.for_user().install, progress)
     progress("Testing the OpenShell sandbox")
     with tempfile.TemporaryDirectory(prefix="raven-mxc-workspace-") as workspace:

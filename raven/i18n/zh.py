@@ -237,6 +237,7 @@ MESSAGES: dict[str, str] = {
     "Keep current: sandbox (OpenShell)": "沿用当前:沙箱(OpenShell)",
     "Host (direct) — simplest, runs right on your machine": "本机直接运行 — 最简单,直接在你的电脑上执行",
     "Sandbox isolation (OpenShell) — kernel-enforced isolation, safer (needs Docker and an OpenShell gateway)": "沙箱隔离(OpenShell)— 由内核强制隔离,更安全,需要 Docker 和 OpenShell gateway",
+    "OpenShell sandboxing is unavailable on native Windows because the Windows supervisor does not support command execution. To use Host (direct), set tools.sandbox.backend to 'none'.": "原生 Windows 上的 OpenShell supervisor 尚不支持执行命令。要在本机直接运行，请将 tools.sandbox.backend 设为 'none'。",
     "Sandbox isolation (OpenShell) — install or reuse a Windows MXC gateway": "沙箱隔离（OpenShell）— 安装或复用 Windows MXC 网关",
     "Install and configure OpenShell for Windows": "安装并配置 Windows OpenShell",
     "  [yellow]Windows MXC is experimental. Sandboxed commands can reach host loopback services.[/yellow]": "  [yellow]Windows MXC 尚处于实验阶段。沙箱内的命令可以访问宿主机的回环服务。[/yellow]",

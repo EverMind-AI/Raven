@@ -2,9 +2,8 @@
 
 With sandboxing enabled, shell commands and stdio MCP server processes run in an
 NVIDIA OpenShell sandbox. Linux and macOS use Docker with Landlock and seccomp.
-Native Windows uses an MXC process container. An OpenShell supervisor applies
-network policy, and the sandbox receives filesystem access to the workspace
-and any directories the operator grants.
+An OpenShell supervisor applies network policy and grants the sandbox access
+to the workspace and any directories the operator specifies.
 
 Raven talks to a local OpenShell gateway, which creates and deletes the
 sandboxes. Raven does not run its own virtual machines.
@@ -88,24 +87,22 @@ Run one gateway replica. Raven sends its exec calls straight to the gateway
 its client is bound to, instead of resolving the replica that owns the
 sandbox, so a replicated gateway cannot serve them.
 
-### 1.3 Native Windows gateway (experimental) {#windows-gateway}
+### 1.3 Native Windows availability {#windows-gateway}
 
-Use Windows 11 24H2 or newer with the September 2026 servicing update or later.
-In `raven onboard`, choose **Sandbox isolation (OpenShell)**. If a local
-MXC gateway is unavailable, choose **Install and configure OpenShell for Windows**.
-Raven downloads the pinned NVIDIA OpenShell and Microsoft MXC packages and
-busybox-w32, verifies the downloads and publisher signatures, and installs
-the OpenShell Python SDK if it is missing. It checks the PC's MXC capabilities,
-generates the local certificates, and creates a test sandbox before saving
-the run location.
+OpenShell sandboxing is unavailable on native Windows in this release. The
+pinned OpenShell 0.1.9 Windows supervisor can create and delete MXC process
+containers, but its command relay is unavailable, including for stdio MCP.
+Choose **Host (direct)** in `raven onboard` to run on Windows, or run Raven
+inside WSL2 for OpenShell isolation with the Linux gateway requirements above.
+If an existing Windows configuration selects OpenShell, Raven reports the
+unsupported backend at startup. To use host execution, explicitly select it
+in onboarding or set `tools.sandbox.backend` to `"none"`.
 
-Raven stores the managed runtime and the private loopback gateway under
-`%LOCALAPPDATA%\Raven\OpenShell`. The gateway starts on demand when Raven
-needs it, including after a reboot. The installation uses the Windows user
-account's local directory and records the gateway name in Raven's config.
-Automatic SDK installation uses verified wheels for standard x64 CPython
-3.12 through 3.15. On ARM64, an x64 Raven Python environment can use those
-wheels while Raven downloads the native ARM64 MXC executables.
+The isolated design renderer uses a Docker gateway on Linux or WSL2. Its
+worker image is incompatible with the managed Windows MXC gateway.
+
+If you tried the experimental installer, its runtime is under
+`%LOCALAPPDATA%\Raven\OpenShell`.
 
 The installed executables occupy about 165 MiB. To reclaim that space, first
 select **Host (direct)** in `raven onboard` or set
@@ -119,13 +116,17 @@ Get-CimInstance Win32_Process -Filter "Name = 'openshell-gateway.exe'" |
 Remove-Item -LiteralPath "$env:LOCALAPPDATA\Raven\OpenShell" -Recurse -Force
 ```
 
-The MXC runtime is experimental. Its proxy applies network rules to
-proxy-aware clients. Sandboxed commands can also reach host loopback services
+The experimental MXC runtime passes shell commands to BusyBox `sh`. Support
+for the native Windows command syntax requires a compatible command relay.
+Its proxy applies network rules to proxy-aware clients. Sandboxed commands
+can also reach host loopback services
 outside that proxy, including under a closed network policy. Use the runtime
 on a trusted host. OpenShell Windows runtime limits:
 `https://github.com/ai-openshell/openshell/blob/7e4e113e3249238b61db71947c4b79b2d7a247e3/WINDOWS.md#runtime-and-current-limits`
 
-#### Bring your own Windows gateway
+#### Windows MXC developer setup {#bring-your-own-windows-gateway}
+
+This setup is for the opt-in integration test in section 6.
 
 Install the four NVIDIA-signed executables for your architecture from the
 OpenShell 0.1.9 Windows release
@@ -187,8 +188,7 @@ backend = "process_container"
 wxc_exec_path = "C:/Tools/wxc-exec.exe"
 ```
 
-Start and register the gateway, then select **Sandbox isolation (OpenShell)**
-in `raven onboard` from the same environment:
+Start and register the gateway in the integration-test environment:
 
 ```powershell
 Start-Process openshell-gateway.exe -ArgumentList "--config `"$root\gateway.toml`""
@@ -196,10 +196,9 @@ $env:OPENSHELL_LOCAL_TLS_DIR = "$root\pki"
 openshell.exe gateway add https://127.0.0.1:17670 --local --name raven-mxc
 $env:OPENSHELL_GATEWAY = 'raven-mxc'
 openshell.exe status
-raven onboard
 ```
 
-Launch Raven from a dedicated workspace with the same `XDG_CONFIG_HOME` and `OPENSHELL_BUSYBOX`. MXC
+Run the MXC integration test with the same `XDG_CONFIG_HOME` and `OPENSHELL_BUSYBOX`. MXC
 grants the workspace and extra volumes at their original Windows paths.
 `extraVolumes` uses the host path and access mode. `image`, `cpus` and
 `memoryMib` apply to Docker. For tools installed outside the workspace,
@@ -447,8 +446,10 @@ uv run --frozen --all-extras pytest tests/integration/test_openshell_sandbox_rea
 `RAVEN_OPENSHELL_IT_UNLISTED_APEX` names a two-label host outside the default
 list.
 
-On a Windows PC with the [MXC gateway](#windows-gateway) configured, run the
-native smoke test for workspace and read-only access, timeouts, and stdio.
+On a Windows PC with the [development MXC gateway](#bring-your-own-windows-gateway)
+configured, the experimental smoke test exercises the default network policy,
+workspace access, timeouts, and stdio. It reports an expected failure when
+OpenShell 0.1.9 rejects the startup command because its Windows relay is absent.
 For a gateway installed by Raven, set `RAVEN_OPENSHELL_MXC_IT_GATEWAY` as shown.
 For the active external gateway, leave it unset.
 
@@ -475,7 +476,7 @@ uv run --frozen --extra sandbox pytest tests/integration/test_openshell_mxc_real
 |----------|---------|
 | Linux x86_64 / arm64 | Kernel 6.2 or newer with Landlock ABI 3 enabled, Docker 28 or newer |
 | macOS Apple Silicon | Docker Desktop, or colima with the settings in section 1.2 |
-| Windows 11 x64 / ARM64 | Experimental native MXC path. See [Windows setup](#windows-gateway). |
+| Native Windows | Host (direct). See [Windows availability](#windows-gateway). |
 
 Raven running inside WSL2 uses the Linux Docker path, with the same kernel and
 Docker requirements as in the table.

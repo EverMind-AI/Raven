@@ -25,14 +25,20 @@ def windows_paths(tmp_path, monkeypatch):
     return SimpleNamespace(config=config, workspace=workspace, readonly=readonly, busybox=busybox)
 
 
+def test_windows_factory_rejects_openshell_before_opening_a_gateway(windows_paths, monkeypatch):
+    monkeypatch.setattr("raven.sandbox.sys.platform", "win32")
+
+    with pytest.raises(SandboxInitError, match="Windows supervisor.*command execution"):
+        build_executor(SandboxConfig(backend="openshell"), windows_paths.workspace)
+
+
 async def test_windows_executor_starts_and_executes_on_mxc(windows_paths, monkeypatch):
     pytest.importorskip("openshell")
     paths = windows_paths
-    monkeypatch.setattr("raven.sandbox.sys.platform", "win32")
-    executor = build_executor(
-        SandboxConfig(backend="openshell"),
-        paths.workspace,
-        ((str(paths.readonly), "/input", "ro"),),
+    executor = windows.WindowsOpenShellExecutor(
+        image="mxc:process-container",
+        workspace=paths.workspace,
+        extra_volumes=[[str(paths.readonly), "/input", "ro"]],
     )
     assert isinstance(executor, windows.WindowsOpenShellExecutor)
     assert executor.is_sandboxed

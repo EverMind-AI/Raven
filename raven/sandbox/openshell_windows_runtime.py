@@ -1,4 +1,4 @@
-"""Install and run the private OpenShell MXC gateway selected by Windows onboarding."""
+"""Install and run the private OpenShell gateway for native Windows MXC development."""
 
 from __future__ import annotations
 

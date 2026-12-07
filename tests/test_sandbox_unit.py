@@ -316,13 +316,29 @@ class TestSandboxInstallHint:
         # The extra is a packaging context the command does not have.
         assert "extra ==" not in hint
 
-    def test_windows_gets_a_powershell_sdk_install_command(self, monkeypatch):
-        import raven.sandbox as sandbox_mod
+    def test_the_standalone_extra_marker_is_removed(self, monkeypatch):
+        import importlib.metadata as metadata
 
-        monkeypatch.setattr(sandbox_mod.sys, "platform", "win32")
-        hint = sandbox_mod.sandbox_install_hint()
-        assert f'uv pip install --python "{sys.executable}" "openshell' in hint
-        assert "sys_platform" not in hint
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(metadata, "requires", lambda name: ['openshell<0.2,>=0.1.8; extra == "sandbox"'])
+        from raven.sandbox import sandbox_install_hint
+
+        assert sandbox_install_hint().endswith("'openshell<0.2,>=0.1.8'")
+
+    def test_windows_gets_a_powershell_sdk_install_command(self, monkeypatch):
+        import importlib.metadata as metadata
+
+        from raven.sandbox import sandbox_install_hint
+
+        executable = r"C:\Raven's Env\python.exe"
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "executable", executable)
+        monkeypatch.setattr(metadata, "requires", lambda name: ['openshell<0.2,>=0.1.8; extra == "sandbox"'])
+
+        assert sandbox_install_hint() == (
+            "Install the OpenShell SDK into this raven's environment using PowerShell: "
+            r"uv pip install --python 'C:\Raven''s Env\python.exe' 'openshell<0.2,>=0.1.8'"
+        )
 
 
 async def _stop_holder(pid: int) -> None:

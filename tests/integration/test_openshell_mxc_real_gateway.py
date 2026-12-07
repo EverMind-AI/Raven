@@ -1,4 +1,4 @@
-"""Smoke-test the normal executor factory against a configured native Windows MXC gateway."""
+"""Smoke-test the experimental executor against a configured native Windows MXC gateway."""
 
 import asyncio
 import os
@@ -9,8 +9,11 @@ import pytest
 from mcp.shared.message import SessionMessage
 from mcp.types import JSONRPCRequest
 
-from raven.sandbox import SandboxConfig, build_executor
+from raven.config.schema import NetworkPermissions
+from raven.sandbox import SandboxInitError
+from raven.sandbox.network_policy import compile_network_policy
 from raven.sandbox.openshell_executor import drain_pending_deletes
+from raven.sandbox.openshell_windows import WindowsOpenShellExecutor
 from raven.sandbox.openshell_windows_runtime import MANAGED_GATEWAY, WindowsOpenShellRuntime
 
 pytestmark = [
@@ -32,12 +35,20 @@ async def test_mxc_workspace_and_filesystem_limits(tmp_path):
     (readonly / "marker.txt").write_text("readable", encoding="utf-8")
     (outside / "marker.txt").write_text("outside", encoding="utf-8")
     gateway = os.environ.get("RAVEN_OPENSHELL_MXC_IT_GATEWAY")
-    executor = build_executor(
-        SandboxConfig(backend="openshell", gateway=gateway),
-        workspace,
-        ((str(readonly), str(readonly), "ro"),),
+    executor = WindowsOpenShellExecutor(
+        image="mxc:process-container",
+        workspace=workspace,
+        gateway=gateway,
+        extra_volumes=[[str(readonly), str(readonly), "ro"]],
+        network_source=lambda: compile_network_policy(NetworkPermissions()),
     )
     try:
+        try:
+            await executor.start()
+        except SandboxInitError as exc:
+            if "SSH access is not configured for this supervisor" in str(exc):
+                pytest.xfail("The pinned Windows supervisor does not implement the command relay")
+            raise
         async with executor:
             result = await executor.exec("echo hello > 'from sandbox.txt' && cat 'from sandbox.txt'")
             assert (result.exit_code, result.stdout.strip()) == (0, "hello")

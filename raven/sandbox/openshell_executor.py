@@ -1046,11 +1046,19 @@ class SDKControlPlane:
         if client is None:
             try:
                 from openshell import SandboxClient
+                from openshell.sandbox import _resolve_active_cluster
             except ImportError as exc:
                 raise SandboxInitError(
                     "The OpenShell SDK is not installed in this raven's environment. "
                     "Install the sandbox extra, then register a gateway with the openshell CLI."
                 ) from exc
+            from raven.sandbox.openshell_windows_runtime import MANAGED_GATEWAY
+
+            gateway = gateway or _resolve_active_cluster()
+            if gateway == MANAGED_GATEWAY:
+                raise SandboxInitError(
+                    f"This sandbox requires a Docker gateway. {MANAGED_GATEWAY} is a Windows MXC gateway."
+                )
             client = SandboxClient.from_active_cluster(cluster=gateway)
         self._client = client
         self._workspace = workspace

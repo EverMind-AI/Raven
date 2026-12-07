@@ -1,7 +1,7 @@
 # 沙箱
 
 启用沙箱后，Shell 命令和 stdio MCP 服务进程会在 NVIDIA OpenShell 沙箱中运行。
-Linux 和 macOS 使用带 Landlock 和 seccomp 的 Docker，原生 Windows 使用 MXC 进程容器。
+Linux 和 macOS 使用带 Landlock 和 seccomp 的 Docker。
 OpenShell supervisor 应用网络策略，沙箱按配置访问工作区和额外授权的目录。
 
 Raven 通过本机的 OpenShell gateway 创建和删除沙箱，自己不再运行虚拟机。
@@ -75,14 +75,20 @@ supervisor_network_mode = "bridge"
 grpc_endpoint = "https://host.docker.internal:17670"
 ```
 
-### 1.3 原生 Windows gateway（实验性） { #windows-gateway }
+### 1.3 原生 Windows 支持情况 { #windows-gateway }
 
-使用 Windows 11 24H2 或更新版本，并安装 2026 年 9 月或之后的更新。在 `raven onboard`
-选择 **沙箱隔离（OpenShell）**。如果没有可用的本机 MXC 网关，选择 **安装并配置 Windows OpenShell**。
-Raven 会下载并校验固定版本的 OpenShell、Microsoft MXC 和 busybox-w32，补装缺失的 Python SDK，
-并在生成证书、注册本机网关和启动测试沙箱后保存设置。
+本版本的原生 Windows 暂不支持 OpenShell 沙箱。OpenShell 0.1.9 的 Windows supervisor
+可以创建和删除 MXC 进程容器，但缺少执行命令和启动 stdio MCP 服务所需的中继。在
+`raven onboard` 选择 **本机直接运行**。需要沙箱隔离时，可以在 WSL2 中运行 Raven，
+并使用同样的 Linux gateway 要求。
 
-安装目录为 `%LOCALAPPDATA%\Raven\OpenShell`，网关会在 Raven 使用沙箱时按需启动。
+原生 Windows 上的现有配置如果指定了 OpenShell，Raven 会在启动时报告该后端不可用。
+要切换到本机执行，请在 onboarding 中明确选择，或把 `tools.sandbox.backend` 设为 `"none"`。
+
+设计引擎的隔离渲染需要 Linux 或 WSL2 中的 Docker gateway，托管 Windows MXC gateway
+无法运行其工作镜像。
+
+如果试用过实验性安装器，运行时目录为 `%LOCALAPPDATA%\Raven\OpenShell`。
 安装后的可执行文件约占 165 MiB。需要回收空间时，先在 `raven onboard` 选择
 **本机直接运行**，或者把 `tools.sandbox.backend` 设为 `"none"`，然后只停止托管
 gateway 并删除它的目录：
@@ -94,15 +100,16 @@ Get-CimInstance Win32_Process -Filter "Name = 'openshell-gateway.exe'" |
 Remove-Item -LiteralPath "$env:LOCALAPPDATA\Raven\OpenShell" -Recurse -Force
 ```
 
+实验性 MXC 执行器使用 BusyBox `sh`。支持原生 Windows 命令语法需要兼容的命令中继。
 MXC 按原生 Windows 路径授权。`extraVolumes` 使用配置中的宿主路径和访问模式，
 `image`、`cpus` 和 `memoryMib` 适用于 Docker。MXC 通过代理应用网络规则，
 沙箱里的命令也可以直接访问宿主机的回环服务，即便网络策略为 `closed`。详见
 上游 Windows 限制：
 `https://github.com/ai-openshell/openshell/blob/7e4e113e3249238b61db71947c4b79b2d7a247e3/WINDOWS.md#runtime-and-current-limits`。
 
-#### 自带 Windows gateway { #bring-your-own-windows-gateway }
+#### Windows MXC 开发测试用网关 { #bring-your-own-windows-gateway }
 
-已有独立 gateway 可以继续使用。手动安装时，从 OpenShell 0.1.9 Windows release
+以下步骤用于按需运行 MXC 集成测试。手动安装时，从 OpenShell 0.1.9 Windows release
 （`https://github.com/ai-openshell/openshell/releases/tag/v0.1.9`）安装对应架构的四个 NVIDIA
 签名可执行文件，并使用 Microsoft MXC SDK
 （`https://www.npmjs.com/package/@microsoft/mxc-sdk`）1.0.1 或更新版本中的
@@ -330,7 +337,7 @@ uv run --frozen --all-extras pytest tests/integration/test_openshell_sandbox_rea
 |----------|---------|
 | Linux x86_64 / arm64 | 内核 6.2 或更新，且启用 Landlock ABI 3；Docker 28 或更新 |
 | macOS Apple Silicon | Docker Desktop，或按 1.2 节设置的 colima |
-| Windows 11 x64 / ARM64 | 实验性原生 MXC 支持，参见 [Windows 配置](#windows-gateway) |
+| 原生 Windows | 本机直接运行。参见 [Windows 支持情况](#windows-gateway) |
 
 在 WSL2 中运行的 Raven 使用 Linux Docker 路径，需满足表中的 Linux 要求。
 

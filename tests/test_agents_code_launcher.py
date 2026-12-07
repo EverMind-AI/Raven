@@ -1545,7 +1545,7 @@ def test_a_non_positive_host_timeout_reaches_the_shell_as_no_setting(grounded, t
 def test_the_shell_slice_names_the_sandbox_the_rendered_config_runs_in(
     grounded, tmp_path, monkeypatch, platform, gateway
 ):
-    """The shell slice and rendered config both inherit the host's OpenShell sandbox."""
+    """The shell slice and rendered config agree on where commands run."""
     import sys
 
     monkeypatch.setattr(sys, "platform", platform)
@@ -1553,9 +1553,11 @@ def test_the_shell_slice_names_the_sandbox_the_rendered_config_runs_in(
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.json").write_text(json.dumps({"tools": {"sandbox": {"backend": "auto", "gateway": gateway}}}))
     rendered = json.loads(grounded.render_config(RUN_PY.parent / "config.json", tmp_path / "part").read_text())
-    assert rendered["tools"]["sandbox"]["backend"] == "openshell"
-    assert rendered["tools"]["sandbox"]["gateway"] == gateway
-    assert rendered["plugins"]["config"]["code-flow"]["tools"]["exec"]["sandboxBackend"] == "openshell"
+    sandbox = rendered["tools"].get("sandbox", {})
+    expected = "none" if platform == "win32" else "openshell"
+    assert sandbox.get("backend", "none") == expected
+    assert sandbox.get("gateway") == (gateway if expected == "openshell" else None)
+    assert rendered["plugins"]["config"]["code-flow"]["tools"]["exec"]["sandboxBackend"] == expected
 
 
 def test_a_pristine_legacy_tool_guide_is_migrated_in_existing_partitions(grounded, tmp_path):

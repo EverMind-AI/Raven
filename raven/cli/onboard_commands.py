@@ -67,7 +67,7 @@ from raven.providers.registry import (
     auth_shape,
 )
 from raven.providers.wire import stored_model_id
-from raven.sandbox import sandbox_install_hint
+from raven.sandbox import WINDOWS_OPENSHELL_UNAVAILABLE, sandbox_install_hint
 
 if TYPE_CHECKING:
     from raven.plugins import OnboardStep, OnboardUI
@@ -1811,17 +1811,6 @@ def _probe_openshell() -> tuple[bool, str]:
     except ImportError:
         return False, "missing"
     gateway = (((_load_raw_config().get("tools") or {}).get("sandbox") or {}).get("gateway")) or None
-    if sys.platform == "win32":
-        from raven.sandbox import SandboxInitError
-        from raven.sandbox.openshell_windows import probe_windows_gateway
-
-        try:
-            probe_windows_gateway(gateway)
-        except SandboxInitError as exc:
-            return False, str(exc)
-        except Exception:
-            return False, "unreachable"
-        return True, "ok"
     try:
         client = SandboxClient.from_active_cluster(cluster=gateway, timeout=5.0)
         client.list_all(workspace="default", page_size=1)
@@ -1855,53 +1844,40 @@ def _confirm_host_run(questionary: Any) -> bool:
     return bool(confirmed)
 
 
-def _setup_windows_openshell() -> bool:
-    import asyncio
-
-    from raven.sandbox import SandboxInitError
-    from raven.sandbox.openshell_windows import install_windows_openshell
-
-    def progress(message: str) -> None:
-        console.print(f"  {t(message)}")
-
-    try:
-        gateway = asyncio.run(install_windows_openshell(progress))
-    except SandboxInitError as exc:
-        console.print(f"  {exc}", style="yellow", markup=False)
-        return False
-    _persist_sandbox_backend("openshell", gateway=gateway)
-    console.print(t("  [green]✓ The Windows OpenShell sandbox is ready.[/green]"))
-    return True
-
-
 def _step2_sandbox(*, skip: bool, non_interactive: bool) -> object:
     """Step 2 — choose run location (host / OpenShell sandbox)."""
     _step_header(2, t("Choose where Raven runs code / commands"))
+    sandbox_available = sys.platform != "win32"
+    current = _current_sandbox_backend()
 
     if skip or non_interactive:
-        run_loc = t("Host (direct)") if _current_sandbox_backend() == "none" else t("Sandbox (OpenShell)")
+        if not sandbox_available and current != "none":
+            console.print(f"  {t(WINDOWS_OPENSHELL_UNAVAILABLE)}", style="yellow", markup=False)
+            return None
+        run_loc = t("Host (direct)") if current == "none" else t("Sandbox (OpenShell)")
         console.print(t("  [dim]Keeping run location: {location}.[/dim]", location=run_loc))
-        if _current_sandbox_backend() == "none":
+        if current == "none":
             _warn_host_risk()
         return None
 
     questionary = _require_questionary()
     from raven.cli._styles import RAVEN_STYLE
 
-    windows = sys.platform == "win32"
-    current = _current_sandbox_backend()
     choices: list[Any] = []
-    if current != "none":
+    if current != "none" and sandbox_available:
         choices.append(questionary.Choice(t("Keep current: sandbox (OpenShell)"), value="keep"))
     choices.append(questionary.Choice(t("Host (direct) — simplest, runs right on your machine"), value="none"))
-    sandbox_label = (
-        t("Sandbox isolation (OpenShell) — install or reuse a Windows MXC gateway")
-        if windows
-        else t(
-            "Sandbox isolation (OpenShell) — kernel-enforced isolation, safer (needs Docker and an OpenShell gateway)"
+    if sandbox_available:
+        choices.append(
+            questionary.Choice(
+                t(
+                    "Sandbox isolation (OpenShell) — kernel-enforced isolation, safer (needs Docker and an OpenShell gateway)"
+                ),
+                value="openshell",
+            )
         )
-    )
-    choices.append(questionary.Choice(sandbox_label, value="openshell"))
+    else:
+        console.print(f"  {t(WINDOWS_OPENSHELL_UNAVAILABLE)}", style="yellow", markup=False)
     choices.append(questionary.Choice(t("Back"), value=_BACK))
 
     while True:
@@ -1920,28 +1896,19 @@ def _step2_sandbox(*, skip: bool, non_interactive: bool) -> object:
         console.print(t("  [green]✓ Running directly on the host.[/green]"))
         return None
 
-    if windows:
-        console.print(
-            t("  [yellow]Windows MXC is experimental. Sandboxed commands can reach host loopback services.[/yellow]")
-        )
-
     # OpenShell — probe before committing.
     while True:
         ok, reason = _probe_openshell()
         if ok:
             _persist_sandbox_backend("openshell")
             console.print(
-                t("  [green]✓ The local OpenShell MXC gateway is available.[/green]")
-                if windows
-                else t(
+                t(
                     "  [green]✓ Sandbox available. Using default resources "
                     "(2 CPU / 2 GB / network); tune in the config file if needed.[/green]"
                 )
             )
             return None
-        if windows and reason == "missing":
-            console.print(t("  [dim]Windows OpenShell setup will install the missing Python SDK.[/dim]"))
-        elif reason == "missing":
+        if reason == "missing":
             console.print(
                 t(
                     "  [yellow]✗ The OpenShell SDK isn't installed.[/yellow]\n"
@@ -1949,11 +1916,6 @@ def _step2_sandbox(*, skip: bool, non_interactive: bool) -> object:
                 )
             )
             console.print(f"  [dim]  {sandbox_install_hint()}[/dim]", soft_wrap=True)
-        elif windows:
-            from raven.sandbox.openshell_windows import WINDOWS_GATEWAY_HELP
-
-            console.print(t("  [yellow]✗ The OpenShell MXC gateway is unavailable.[/yellow]"))
-            console.print(f"  {WINDOWS_GATEWAY_HELP if reason == 'unreachable' else reason}", markup=False)
         else:
             console.print(
                 t(
@@ -1968,14 +1930,8 @@ def _step2_sandbox(*, skip: bool, non_interactive: bool) -> object:
             (t("Retry after install"), "retry"),
             (t("Skip"), "skip"),
         ]
-        if windows:
-            options.insert(0, (t("Install and configure OpenShell for Windows"), "install"))
         while True:
             choice = _failure_choice(options, non_interactive=non_interactive)
-            if choice == "install":
-                if _setup_windows_openshell():
-                    return None
-                continue
             if choice == "retry":
                 break
             if choice == "host":

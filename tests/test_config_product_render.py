@@ -1863,19 +1863,20 @@ def test_the_hosts_extra_deny_patterns_still_reach_the_product():
     assert config["tools"]["exec"]["extraDenyPatterns"] == [r"\bnc\b"]
 
 
-def test_a_product_runs_in_the_hosts_openshell_sandbox():
+def test_a_product_runs_in_the_hosts_openshell_sandbox(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     host = {"tools": {"sandbox": {"backend": "openshell", "gateway": "lab", "image": "raven:1", "cpus": 8}}}
     config = {"tools": {"sandbox": {"backend": "none", "cpus": 2}}}
     render.inherit_host_permissions(config, host)
     assert config["tools"]["sandbox"] == {"backend": "openshell", "gateway": "lab", "image": "raven:1", "cpus": 2}
 
 
-def test_a_windows_product_inherits_the_hosts_managed_mxc_gateway(monkeypatch):
+def test_a_windows_product_keeps_its_own_backend_when_the_host_names_openshell(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     host = {"tools": {"sandbox": {"backend": "openshell", "gateway": "raven-managed-mxc"}}}
     config = {"tools": {"sandbox": {"backend": "none"}}}
     render.inherit_host_permissions(config, host)
-    assert config["tools"]["sandbox"] == {"backend": "openshell", "gateway": "raven-managed-mxc"}
+    assert config["tools"]["sandbox"] == {"backend": "none"}
 
 
 def test_a_hosts_unpersisted_allow_net_reaches_the_product():
