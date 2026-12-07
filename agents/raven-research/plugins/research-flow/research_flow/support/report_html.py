@@ -127,14 +127,14 @@ _SUBHEAD_LEAD_RE = re.compile(
 )
 # Common unit symbols can also start a decimal figure in bold, including compound units.
 # V and A accept a bare or compound form; V also accepts any lowercase qualifier, A only a few
-# ("1.5 A under load"), because "A" followed by another lowercase word is the English article
+# ("1.5 A under load"; per/peak/max/min can follow the article, "2.1 A per-capita view"), because "A" followed by another lowercase word is the English article
 # ("2.1 A brief history").
 _DECIMAL_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
     r"(?:[numµμ]?s|min|h|[cmk]?m|[mk]?g|[kMGT]?Hz|(?:[kKMGT]i?)?B|[mkM]?W|m[AV]|m?L|°[CF]"
     r"|bar|psi|rpm|fps|knots?|(?:kilo|centi|milli)?(?:meter|metre|gram|liter|litre)s?|miles?|seconds?|minutes?|hours?"
     r"|thousand|million|billion|trillion"
-    r"|[A-Za-z]+/[A-Za-z]+|A(?=$|[/·^²³]|[ \t]+(?:under|at|over|per|peak|max|min|rms)\b)"
+    r"|[A-Za-z]+/[A-Za-z]+|A(?=$|[/·^²³]|[ \t]+(?:under|at|over|rms)\b)"
     r"|V(?=$|[/·^²³]|[ \t]+[a-z]))"
     r"(?=$|[ \t/·^²³])"
 )

@@ -136,6 +136,8 @@ def test_bold_decimal_figure_alone_stays_in_paragraph(lead):
         ("**2.2 A/B**", "2.2 A/B", ""),
         ("**2.1 A brief history** Text", "2.1 A brief history", "Text"),
         ("**3.2 A new approach**: text", "3.2 A new approach", "text"),
+        ("**2.1 A per-capita view** Text", "2.1 A per-capita view", "Text"),
+        ("**3.1 A peak-load model** Text", "3.1 A peak-load model", "Text"),
     ],
 )
 def test_bold_capitalised_subheading_that_opens_like_a_unit(text, name, rest):
@@ -244,7 +246,7 @@ def test_bold_decimal_name_before_a_colon_is_still_a_heading():
 
 
 def test_unclosed_inline_code_runs_scan_in_linear_time():
-    text = " ".join("`" * width + "a" for width in range(1, 400))
+    text = " ".join("`" * width + "a" for width in range(1, 780))
     start = time.perf_counter()
     parse_inline(text)
     assert time.perf_counter() - start < 0.5
