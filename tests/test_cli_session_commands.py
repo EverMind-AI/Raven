@@ -575,6 +575,20 @@ def test_board_export_write_failure_exits_cleanly(
     assert r.exception is None or isinstance(r.exception, SystemExit)
 
 
+def test_board_export_read_failure_exits_cleanly(patched_workspace: Path, manager: SessionManager) -> None:
+    cid = "20990101_000000_eeeeee"
+    _seed(manager, f"cli:{cid}")
+    session_dir = manager.session_dir(f"cli:{cid}")
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / BOARD_DB_FILENAME).write_bytes(b"corrupt")
+
+    r = runner.invoke(session_app, ["board", "export", cid])
+
+    assert r.exit_code == 1
+    assert r.exception is None or isinstance(r.exception, SystemExit)
+    assert "Failed to read board" in r.output
+
+
 # ── create/delete roundtrip ───────────────────────────────────────────
 
 

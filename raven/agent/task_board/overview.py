@@ -140,20 +140,17 @@ def scan(sessions_dir: Path) -> list[Session]:
     }
     for session_dir in sorted(board_dirs):
         transcript = session_dir.parent / f"{session_dir.name}.jsonl"
-        stamp = (
-            board_stamp(session_dir),
-            _mtime_ns(session_history_root(session_dir) / REGISTRY_FILENAME),
-            _mtime_ns(transcript),
-        )
-        hit = _cache.get(session_dir)
-        if hit is not None and hit[0] == stamp:
-            session = hit[1]
-        else:
-            try:
-                session = _read_session(session_dir, transcript)
-            except Exception:
-                logger.opt(exception=True).debug("Task board page: skipped {}", session_dir)
-                continue
+        try:
+            stamp = (
+                board_stamp(session_dir),
+                _mtime_ns(session_history_root(session_dir) / REGISTRY_FILENAME),
+                _mtime_ns(transcript),
+            )
+            hit = _cache.get(session_dir)
+            session = hit[1] if hit is not None and hit[0] == stamp else _read_session(session_dir, transcript)
+        except Exception:
+            logger.opt(exception=True).debug("Task board page: skipped {}", session_dir)
+            continue
         fresh[session_dir] = (stamp, session)
         if session is not None:
             sessions.append(session)

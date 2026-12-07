@@ -166,8 +166,8 @@ rows; the store does.
   budget is the targeted write (0.47-0.77 ms p50, p95 <= 1.01 ms measured).
 - `save_board` with `previous=None` (migration, import, tests) replaces every row in one
   transaction. With `previous` (the post-turn update and the undo fallback), it writes only
-  the groups that changed: a group is dirty when its `updated_at` moved, its step id set
-  changed, or its revisions grew. The service compares the two in-memory boards group by
+  the groups that changed: a group is dirty when its serialized group view, its step id
+  sequence, or its revision list changed. The service compares the two in-memory boards group by
   group with a small view comparison (no whole-board serialization). Written per dirty
   group: delete its `grp`/`step`/`q`/`link`/`rev` rows and re-insert them, in one
   transaction; `unassigned` is rewritten whole only when it changed. Measured: 4-7 ms for
@@ -360,10 +360,13 @@ Backend:
 Frontend:
 
 - `ui-web/src/features/tasks/store.ts` -- delta reducer, `change_seq` ordering, optimistic
-  apply.
-- `ui-web/src/features/tasks/source.ts`, `types.ts` -- delta result types.
-- `ui-web/src/features/tasks/BoardList.tsx` -- optimistic Ignore.
+  apply, and leaving-conversation reset guards.
+- `ui-web/src/features/tasks/BoardList.tsx` -- optimistic Ignore and status updates.
 - `ui-web/src/features/tasks/boards.ts` -- delta-aware adopt for the page's writes.
+- `ui-web/src/state/ws.ts`, `ui-web/src/state/session/registry.ts` -- pass the next
+  conversation key to store reset on switch.
+- `ui-web/src/rpc/fixtures/tasks.ts`, `ui-web/scripts/fixture-params.mjs` -- offline
+  delta fixtures.
 
 Docs:
 

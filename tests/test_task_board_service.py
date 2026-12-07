@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from raven.agent.task_board.board import Board
 from raven.agent.task_board.service import TaskBoardService
+from raven.agent.task_board.store import BOARD_DB_FILENAME, load_board
 from raven.session.manager import SessionManager
 
 KEY = "web:alpha"
@@ -67,3 +69,22 @@ async def test_no_sink_is_not_a_failure(tmp_path):
     await service.begin_update(KEY)
     await service.end_update(KEY)
     assert not service.updating(KEY)
+
+
+async def test_reset_recovers_from_a_corrupt_database(tmp_path):
+    service = _service(tmp_path)
+    session_dir = service.session_dir(KEY)
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / BOARD_DB_FILENAME).write_bytes(b"corrupt")
+    heard: list[dict] = []
+
+    async def sink(_conversation: str, event: dict) -> None:
+        heard.append(event)
+
+    service.set_sink(sink)
+    await service.reset(KEY)
+
+    assert load_board(session_dir) == Board([], [])
+    assert len(heard) == 1
+    assert heard[0]["type"] == "tasks.board_updated"
+    assert heard[0]["payload"]["upserted_groups"] == []

@@ -1722,3 +1722,169 @@ def test_set_group_status_and_ignore_question_with_group_read_within_one_transac
     assert prior_status == "needs_you"
     assert updated_group.status == "idle"
     assert updated_group.updated_at == 11
+
+
+def test_cleanup_uninitialized_db_never_removes_locked_or_committed_database(tmp_path, monkeypatch):
+    locked_dir = tmp_path / "uninitialized"
+    locked_dir.mkdir()
+    locked_db = locked_dir / BOARD_DB_FILENAME
+    writer = sqlite3.connect(locked_db, timeout=5.0, isolation_level=None)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("BEGIN IMMEDIATE")
+        store._cleanup_uninitialized_db(locked_dir)
+        assert locked_db.is_file()
+    finally:
+        writer.rollback()
+        writer.close()
+
+    committed_dir = tmp_path / "committed"
+    committed_dir.mkdir()
+    save_board(committed_dir, _one_group())
+    committed_db = committed_dir / BOARD_DB_FILENAME
+    committed_writer = sqlite3.connect(committed_db, timeout=5.0, isolation_level=None)
+    try:
+        committed_writer.execute("BEGIN IMMEDIATE")
+        store._cleanup_uninitialized_db(committed_dir)
+    finally:
+        committed_writer.rollback()
+        committed_writer.close()
+
+    def probe_error(_connection):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "_has_schema", probe_error)
+    store._cleanup_uninitialized_db(committed_dir)
+    monkeypatch.undo()
+
+    assert committed_db.is_file()
+    assert [group.id for group in load_board(committed_dir).groups] == ["g_1"]
+
+
+def test_concurrent_first_writer_lock_failure_does_not_delete_winners_database(tmp_path, monkeypatch):
+    legacy = _one_group()
+    _write_legacy(tmp_path, legacy)
+    db_path = tmp_path / BOARD_DB_FILENAME
+    entered = threading.Event()
+    release = threading.Event()
+    first_connect = threading.Barrier(2)
+    seen_threads: set[int] = set()
+    real_connect = sqlite3.connect
+    real_insert = store._insert_board
+    calls = 0
+
+    def synced_connect(database, *args, **kwargs):
+        tid = threading.get_ident()
+        if str(database) == str(db_path) and tid not in seen_threads:
+            seen_threads.add(tid)
+            first_connect.wait(5)
+        return real_connect(database, *args, **kwargs)
+
+    def held_insert(connection, board):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            assert release.wait(10)
+        return real_insert(connection, board)
+
+    def short_busy_prepare(connection, directory):
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA busy_timeout=50")
+        if store._ready(connection, directory):
+            return
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            if not store._has_schema(connection):
+                for statement in store._SCHEMA_STATEMENTS:
+                    connection.execute(statement)
+                store._set_meta(connection, "schema_version", store.SCHEMA_VERSION)
+                store._set_meta(connection, "change_seq", "0")
+            store._import_legacy_once(connection, directory)
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+
+    monkeypatch.setattr(sqlite3, "connect", synced_connect)
+    monkeypatch.setattr(store, "_insert_board", held_insert)
+    monkeypatch.setattr(store, "_prepare_writer", short_busy_prepare)
+    monkeypatch.setattr(store, "_OPEN_ATTEMPTS", 2)
+    monkeypatch.setattr(store, "_OPEN_PAUSE_S", 0.01)
+
+    winners: list[WriteResult] = []
+    losers: list[BaseException] = []
+
+    def write(target_board):
+        try:
+            winners.append(save_board(tmp_path, target_board, previous=legacy))
+        except BaseException as exc:  # noqa: BLE001 - the test asserts the loser fails
+            losers.append(exc)
+
+    first = threading.Thread(target=write, args=(_two_groups(),))
+    second = threading.Thread(target=write, args=(_two_groups(),))
+    first.start()
+    second.start()
+    try:
+        assert entered.wait(5)
+        deadline = 40
+        while not losers and deadline > 0:
+            deadline -= 1
+            threading.Event().wait(0.05)
+    finally:
+        release.set()
+        first.join()
+        second.join()
+
+    assert len(winners) == 1
+    assert len(losers) == 1 and isinstance(losers[0], OSError)
+    assert db_path.is_file()
+    loaded, seq = load_board_with_seq(tmp_path)
+    assert seq == 1
+    assert [group.id for group in loaded.groups] == ["g_a", "g_b"]
+
+
+def test_corrupt_rows_raise_os_error_from_readers(tmp_path):
+    orphan_dir = tmp_path / "orphan"
+    orphan_dir.mkdir()
+    save_board(orphan_dir, _one_group())
+    with sqlite3.connect(orphan_dir / BOARD_DB_FILENAME) as conn:
+        conn.execute(
+            "INSERT INTO step (id, group_id, turn_at, turn_id, title, summary, ord)"
+            " VALUES ('s_orphan', 'missing', 'T1', NULL, 't', 's', 0)"
+        )
+    with pytest.raises(OSError, match="could not be read"):
+        load_board_with_seq(orphan_dir)
+
+    version_dir = tmp_path / "bad_version"
+    version_dir.mkdir()
+    save_board(version_dir, _one_group())
+    with sqlite3.connect(version_dir / BOARD_DB_FILENAME) as conn:
+        conn.execute("UPDATE meta SET v = 'bad' WHERE k = 'board_version'")
+    with pytest.raises(OSError, match="could not be read"):
+        load_board_with_seq(version_dir)
+
+    seq_dir = tmp_path / "bad_seq"
+    seq_dir.mkdir()
+    save_board(seq_dir, _one_group())
+    with sqlite3.connect(seq_dir / BOARD_DB_FILENAME) as conn:
+        conn.execute("UPDATE meta SET v = 'abc' WHERE k = 'change_seq'")
+    with pytest.raises(OSError, match="could not be read"):
+        load_board_with_seq(seq_dir)
+    assert store.read_change_seq(seq_dir) == 0
+    assert store.board_stamp(seq_dir) == ("db", 0)
+
+    rev_dir = tmp_path / "bad_rev"
+    rev_dir.mkdir()
+    board = _one_group()
+    save_board(rev_dir, board)
+    with sqlite3.connect(rev_dir / BOARD_DB_FILENAME) as conn:
+        conn.execute(
+            "INSERT INTO rev (group_id, turn_at, before, after, questions) VALUES (?, 'T1', '{bad', '{}', '{}')",
+            (board.groups[0].id,),
+        )
+    with pytest.raises(OSError, match="could not be read"):
+        load_board_with_seq(rev_dir)
+    with pytest.raises(OSError, match="could not be read"):
+        store.load_group(rev_dir, board.groups[0].id)

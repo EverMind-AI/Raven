@@ -327,4 +327,18 @@ describe('the task board page store', () => {
 
     expect(boards.get().threads['web:a']!.board.groups[0]!.steps[0]!.questions).toEqual([])
   })
+
+  it('a write on an open page reads the card thread once instead of twice', async () => {
+    boards.start()
+    await vi.advanceTimersByTimeAsync(0)
+    boards.toggleCard(card('g1'))
+    await vi.advanceTimersByTimeAsync(0)
+    boardCalls = []
+
+    await boards.ignoreQuestion('web:a', 'g1', 's1', 'Which fix?')
+
+    expect(boardCalls).toEqual(['web:a'])
+    expect(boards.get().threads['web:a']!.board.groups[0]!.steps[0]!.questions).toEqual([])
+    expect(calls).toHaveLength(2)
+  })
 })

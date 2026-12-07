@@ -207,6 +207,15 @@ export async function refreshBoard(): Promise<boolean> {
   return true
 }
 
+function isEmptyDelta(p: TasksBoardUpdatedPayload): boolean {
+  return (
+    p.upserted_groups.length === 0
+    && p.removed_groups.length === 0
+    && p.unassigned === undefined
+    && p.lineage === undefined
+  )
+}
+
 /* One write's delta: apply it when it is the state right after the board on
    screen, and otherwise make sure a whole read is on its way. The delta for a
    click and the RPC answer the click also gets carry the same change_seq, so the
@@ -215,6 +224,7 @@ export function applyDelta(p: TasksBoardUpdatedPayload): void {
   if (p.session_key !== sessionCurrent() || leavingBoard(p.session_key)) return
   if (p.change_seq > maxSeenSeq) maxSeenSeq = p.change_seq
   if (p.change_seq <= appliedSeq) return
+  if (isEmptyDelta(p)) { void refreshBoard(); return }
   const board = store.get().board
   if (!board || p.change_seq !== appliedSeq + 1) { void refreshBoard(); return }
   const removed = new Set(p.removed_groups)
@@ -250,9 +260,13 @@ export function onBoardUpdated(p: TasksBoardUpdatedPayload): void {
    withdraws its edit and re-reads the board. Only server updates advance
    `appliedSeq`. */
 export function applyIgnoreLocally(groupId: string, stepId: string, question: string, nowMs: number): () => void {
+  const before = store.get().board?.groups.find((g) => g.id === groupId)?.steps.find((s) => s.id === stepId)
+  const countBefore = before ? before.questions.filter((q) => q === question).length : 0
+  if (countBefore === 0) return () => {}
+  const targetCount = countBefore - 1
   return editGroup(groupId, (g) => {
     const step = g.steps.find((s) => s.id === stepId)
-    if (!step || !step.questions.includes(question)) return g
+    if (!step || step.questions.filter((q) => q === question).length <= targetCount) return g
     const at = step.questions.indexOf(question)
     const steps = g.steps.map((s) => (s.id === stepId
       ? { ...s, questions: [...s.questions.slice(0, at), ...s.questions.slice(at + 1)] }

@@ -2476,3 +2476,15 @@ def test_apply_carry_refuses_a_group_the_call_was_not_asked_about():
         "groups[0]: not asked about: g_x",
         "not answered: g_c",
     ]
+
+
+async def test_run_post_turn_returns_none_when_database_is_corrupt(tmp_path):
+    service = _service(tmp_path)
+    session_dir = service.session_dir(KEY)
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / BOARD_DB_FILENAME).write_bytes(b"corrupt")
+
+    out = await _run(service, Scripted(GOOD), dispatches=())
+
+    assert out is None
+    assert not service.updating(KEY)

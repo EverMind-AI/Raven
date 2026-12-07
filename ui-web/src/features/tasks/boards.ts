@@ -113,7 +113,7 @@ let asked = 0
 let cardsDrawn = 0
 const threadDrawn = new Map<string, number>()
 
-export async function refresh(): Promise<void> {
+async function refreshAll(skipThread?: string): Promise<void> {
   const ask = sources.tasks?.boards
   if (!ask) return
   const mine = ++asked
@@ -135,7 +135,11 @@ export async function refresh(): Promise<void> {
   }
   /* The badge's poll wants the count alone: unfolded cards are read again
      only while the page that shows them is open. */
-  if (open) await Promise.all(unfoldedSessions().map(readThread))
+  if (open) await Promise.all(unfoldedSessions().filter((k) => k !== skipThread).map(readThread))
+}
+
+export async function refresh(): Promise<void> {
+  return refreshAll()
 }
 
 function unfoldedSessions(): string[] {
@@ -184,7 +188,7 @@ export function toggleCard(card: TaskBoardCard): void {
 async function adopt(sessionKey: string, delta: TasksBoardUpdatedPayload): Promise<void> {
   tasks.onBoardUpdated({ ...delta, session_key: sessionKey })
   await readThread(sessionKey)
-  await refresh()
+  await refreshAll(sessionKey)
 }
 
 export async function ignoreQuestion(sessionKey: string, groupId: string, stepId: string, question: string): Promise<void> {

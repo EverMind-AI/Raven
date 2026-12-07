@@ -175,6 +175,30 @@ describe('applying deltas', () => {
     expect(asked).toEqual(['s1'])
     expect(store.get().board).toBeNull()
   })
+
+  it('does not advance appliedSeq on a no-op delta ahead of the board, and lets the real delta apply', async () => {
+    const g1 = group('g_1', 1, 'needs_you')
+    g1.steps[0] = { ...g1.steps[0]!, questions: ['Q1?'] }
+    answers.s1 = answer([g1], 4)
+    await store.refreshBoard()
+    asked = []
+
+    store.onBoardUpdated(delta(5, [], []))
+    expect(asked).toEqual(['s1'])
+
+    const g1Idle = { ...g1, status: 'idle' as const, steps: [{ ...g1.steps[0]!, questions: [] }] }
+    store.onBoardUpdated(delta(5, [g1Idle, group('g_2', 2)]))
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1', 'g_2'])
+    expect(store.get().board?.groups[0]?.status).toBe('idle')
+
+    asked = []
+    store.onBoardUpdated(delta(5, [], []))
+    expect(asked).toEqual([])
+
+    store.onBoardUpdated({ ...delta(6, [], ['g_1', 'g_2']), lineage: {} })
+    expect(asked).toEqual([])
+    expect(store.get().board?.groups).toEqual([])
+  })
 })
 
 /* A click draws itself before its write answers. The patch is the same rule
@@ -247,6 +271,47 @@ describe('an action drawn before its write answers', () => {
     expect(asked).toEqual([])
     expect(store.get().board?.groups.map((x) => [x.id, x.status]))
       .toEqual([['g_1', 'completed'], ['g_new', 'idle']])
+  })
+
+  it('does not double-remove a duplicate question when the WS delta beats the RPC answer', async () => {
+    const g = group('a', 1, 'needs_you')
+    g.steps[0] = { ...g.steps[0]!, questions: ['Same?', 'Same?'] }
+    answers.s1 = answer([g], 1)
+    await store.refreshBoard()
+
+    const withdraw = store.applyIgnoreLocally('a', 's_a', 'Same?', 99)
+    expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Same?'])
+    expect(store.get().board!.groups[0]!.status).toBe('needs_you')
+
+    const serverAfterOne = {
+      ...g,
+      updated_at: 100,
+      steps: [{ ...g.steps[0]!, questions: ['Same?'] }],
+    }
+    store.onBoardUpdated(delta(2, [serverAfterOne]))
+    expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Same?'])
+    expect(store.get().board!.groups[0]!.status).toBe('needs_you')
+
+    withdraw()
+    expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Same?'])
+    expect(store.get().board!.groups[0]!.status).toBe('needs_you')
+
+    const three = { ...g, steps: [{ ...g.steps[0]!, questions: ['Same?', 'Same?', 'Same?'] }] }
+    answers.s1 = answer([three], 3)
+    await store.refreshBoard()
+    const withdrawFirst = store.applyIgnoreLocally('a', 's_a', 'Same?', 101)
+    const withdrawSecond = store.applyIgnoreLocally('a', 's_a', 'Same?', 102)
+    expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Same?'])
+
+    store.onBoardUpdated(delta(4, [{ ...three, updated_at: 103, steps: [{ ...three.steps[0]!, questions: ['Same?', 'Same?'] }] }]))
+    expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Same?'])
+    expect(store.get().board!.groups[0]!.status).toBe('needs_you')
+
+    withdrawFirst()
+    store.onBoardUpdated(delta(5, [{ ...three, updated_at: 104, steps: [{ ...three.steps[0]!, questions: ['Same?'] }] }]))
+    withdrawSecond()
+    expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Same?'])
+    expect(store.get().board!.groups[0]!.status).toBe('needs_you')
   })
 })
 

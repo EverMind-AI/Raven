@@ -345,9 +345,12 @@ def board_export(
     if manager.peek(res.key) is None:
         console.print(f"[red]No session matching {id_or_prefix!r}[/red]")
         raise typer.Exit(code=1)
-    text = json.dumps(
-        board_to_dict(load_board(manager.session_dir(res.key)), revisions=True), ensure_ascii=False, indent=1
-    )
+    try:
+        board = load_board(manager.session_dir(res.key))
+    except OSError as exc:
+        console.print(f"[red]Failed to read board for {res.key}: {exc}[/red]")
+        raise typer.Exit(code=1)
+    text = json.dumps(board_to_dict(board, revisions=True), ensure_ascii=False, indent=1)
     if output is None:
         typer.echo(text)
         return

@@ -963,8 +963,8 @@ async def _run_post_turn(
         async with service.lock(session_key):
             if service.generation(session_key) != generation or service.was_dropped(session_key, turn_at):
                 return None
-            board = service.load(session_key)
             try:
+                board = service.load(session_key)
                 if answer is not None:
                     args, salvaged, _rows = answer
                     try:

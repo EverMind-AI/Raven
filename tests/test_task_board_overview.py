@@ -392,3 +392,30 @@ def test_an_untitled_session_is_named_by_its_first_message(tmp_path, first_user,
     (card,) = _cards(tmp_path)
 
     assert card["session_title"] == expected
+
+
+def test_corrupt_change_seq_does_not_blank_the_page(tmp_path):
+    _session(tmp_path, "good", _group("g1", "idle"))
+    bad_dir = _session(tmp_path, "bad", _group("g2", "idle"))
+    with sqlite3.connect(bad_dir / BOARD_DB_FILENAME) as conn:
+        conn.execute("UPDATE meta SET v = 'abc' WHERE k = 'change_seq'")
+
+    assert [(card["session_key"], card["group_id"]) for card in _cards(tmp_path)] == [
+        ("web:bad", "g2"),
+        ("web:good", "g1"),
+    ]
+
+
+def test_stamp_error_skips_only_the_broken_session(tmp_path, monkeypatch):
+    _session(tmp_path, "good", _group("g1", "idle"))
+    bad_dir = _session(tmp_path, "bad", _group("g2", "idle"))
+    real_stamp = overview.board_stamp
+
+    def fail_bad(session_dir: Path) -> tuple[str, int]:
+        if session_dir == bad_dir:
+            raise RuntimeError("boom")
+        return real_stamp(session_dir)
+
+    monkeypatch.setattr(overview, "board_stamp", fail_bad)
+
+    assert [(card["session_key"], card["group_id"]) for card in _cards(tmp_path)] == [("web:good", "g1")]

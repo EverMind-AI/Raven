@@ -122,6 +122,7 @@ class _Uninitialized:
 
 
 _READER_STATUSES = ("completed", "idle")
+_READ_ERRORS = (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError)
 _UNINITIALIZED = _Uninitialized()
 
 
@@ -135,7 +136,7 @@ def load_board_with_seq(session_dir: Path) -> tuple[Board, int]:
     if path.is_file():
         try:
             loaded = _read_board(path)
-        except sqlite3.Error as exc:
+        except _READ_ERRORS as exc:
             raise OSError(f"task board database could not be read: {exc}") from exc
         if not isinstance(loaded, _Uninitialized):
             return loaded
@@ -153,10 +154,10 @@ def _read_seq_if_initialized(path: Path) -> int | None:
             row = connection.execute("SELECT v FROM meta WHERE k = 'change_seq'").fetchone()
         finally:
             connection.close()
-    except sqlite3.Error as exc:
+        return int(row["v"]) if row is not None else 0
+    except (sqlite3.Error, ValueError, TypeError) as exc:
         logger.warning("Task board {} could not be stamped; reading it as unchanged: {}", path, exc)
         return 0
-    return int(row["v"]) if row is not None else 0
 
 
 def read_change_seq(session_dir: Path) -> int:
@@ -325,7 +326,7 @@ def load_group(session_dir: Path, group_id: str) -> TaskGroup | None:
     if path.is_file():
         try:
             loaded = _read_group(path, group_id)
-        except sqlite3.Error as exc:
+        except _READ_ERRORS as exc:
             raise OSError(f"task board database could not be read: {exc}") from exc
         if not isinstance(loaded, _Uninitialized):
             return loaded
@@ -339,7 +340,7 @@ def scan_board(session_dir: Path) -> ScanBoard | None:
     if path.is_file():
         try:
             loaded = _read_scan(path)
-        except sqlite3.Error as exc:
+        except _READ_ERRORS as exc:
             raise OSError(f"task board database could not be read: {exc}") from exc
         if not isinstance(loaded, _Uninitialized):
             return loaded
@@ -381,12 +382,24 @@ def _cleanup_uninitialized_db(directory: Path) -> None:
     db_path = directory / BOARD_DB_FILENAME
     if not db_path.is_file():
         return
+    uri = _readonly_uri(db_path.resolve().as_uri())
     try:
-        with closing(_connect_ro(db_path)) as probe:
-            if _has_schema(probe):
-                return
+        probe = sqlite3.connect(f"{uri}?mode=rw", uri=True, timeout=0.0, isolation_level=None)
     except sqlite3.Error:
-        pass
+        return
+    try:
+        probe.execute("BEGIN EXCLUSIVE")
+        if _has_schema(probe):
+            return
+    except sqlite3.Error:
+        return
+    finally:
+        with closing(probe):
+            if probe.in_transaction:
+                try:
+                    probe.rollback()
+                except sqlite3.Error:
+                    pass
     for name in (BOARD_DB_FILENAME, f"{BOARD_DB_FILENAME}-wal", f"{BOARD_DB_FILENAME}-shm"):
         try:
             files.remove(directory / name)
@@ -408,8 +421,9 @@ def _open_writer(session_dir: Path) -> sqlite3.Connection:
             connection.close()
             # Two first openers race the WAL switch; the loser waits out the
             # winner's transaction and starts again.
-            if ("locked" not in str(exc).lower() and "busy" not in str(exc).lower()) or attempt == _OPEN_ATTEMPTS - 1:
-                if not existed:
+            locked = "locked" in str(exc).lower() or "busy" in str(exc).lower()
+            if not locked or attempt == _OPEN_ATTEMPTS - 1:
+                if not existed and not locked:
                     _cleanup_uninitialized_db(directory)
                 raise
             time.sleep(_OPEN_PAUSE_S)

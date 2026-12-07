@@ -32,6 +32,7 @@ from raven.agent.task_board.board import (
 from raven.agent.task_board.lineage import board_lineage
 from raven.agent.task_board.notes import Note, add_move_on, add_note, load_notes, note_line, save_notes
 from raven.agent.task_board.store import (
+    BOARD_DB_FILENAME,
     LEGACY_BOARD_FILENAME,
     WriteResult,
     ignore_question_with_group,
@@ -196,7 +197,17 @@ class TaskBoardService:
             session_dir = self.session_dir(session_key)
             save_notes(session_dir, [])
             remove_embeddings(session_dir)
-            await self.write(session_key, Board([], []), previous=self.load(session_key))
+            try:
+                previous = self.load(session_key)
+                await self.write(session_key, Board([], []), previous=previous)
+            except OSError as exc:
+                if not (session_dir / BOARD_DB_FILENAME).is_file():
+                    raise
+                logger.warning(
+                    "Task board database for {} could not be reset in place; recreating: {}", session_key, exc
+                )
+                reset_board(session_dir)
+                await self.write(session_key, Board([], []), previous=None)
             legacy = session_dir / LEGACY_BOARD_FILENAME
             if legacy.is_file():
                 files.remove(legacy)
