@@ -582,6 +582,7 @@ class Lane:
             # Handed back as well as emitted: a submitter that only awaits the
             # handle -- cron is the one in tree -- otherwise has to invent a
             # sentence for a failure the turn had already worded.
+            facts = BaseException.__dict__["__dict__"].__get__(exc) if isinstance(exc, AnswerlessTurnError) else {}
             failed = TurnFailed(
                 error=describe_failure(exc),
                 cancelled=False,
@@ -593,6 +594,9 @@ class Lane:
                 reported=isinstance(exc, AnswerlessTurnError),
                 full_detail=full_detail_of(exc),
                 no_output=no_output_of(exc),
+                failure=facts.get("failure"),
+                iterations=facts.get("iterations"),
+                model=facts.get("model"),
             )
             await self._sink(failed)
             self._payload_reported = True

@@ -38,11 +38,24 @@ class AnswerlessTurnError(Exception):
     ``full_detail`` is the same report at length, for a reader who expands the
     row. The runner builds and scrubs it -- the kernel imports nothing to do
     that with -- and the lane copies it onto ``TurnFailed.full_detail``.
+    ``failure`` is the Turn End Record category; ``iterations`` and ``model``
+    carry the runtime facts that would otherwise be lost on the exception path.
     """
 
-    def __init__(self, *args: object, full_detail: str | None = None, no_output: bool = False) -> None:
+    def __init__(
+        self,
+        *args: object,
+        full_detail: str | None = None,
+        no_output: bool = False,
+        failure: str | None = None,
+        iterations: int | None = None,
+        model: str | None = None,
+    ) -> None:
         super().__init__(*args)
         self.full_detail = full_detail
+        self.failure = failure
+        self.iterations = iterations
+        self.model = model
         # The last reply had no text, no tool call and nothing else to show (no reasoning, refusal or cut at the
         # output ceiling) once recovery was spent; with recovery off, no text at all, a refusal excepted, which
         # fails as a refusal either way. Earlier attempts are not covered.

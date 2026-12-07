@@ -20,10 +20,9 @@ def check_provider_credentials(config: Config, model: str | None = None) -> None
     Cheap (no litellm import), so it can run at startup even when the real
     provider is built lazily.
 
-    Raises ``MissingCredentialsError`` rather than printing and exiting: three entry
-    points call this, and only one of them is a terminal. Each renders the
-    failure in its own idiom -- the CLI as a red line and exit 1, the TUI as an
-    RPC error carrying the same sentence.
+    Raises ``MissingCredentialsError`` for callers to render. The one-shot
+    ``raven agent`` command reports a classified exit code. The shared CLI entry
+    point exits with code 1, and the TUI returns an RPC error.
 
     What counts as configured is `providers.auth`, the same declaration routing
     and `provider list` consult. Deciding it here as well is what produced three

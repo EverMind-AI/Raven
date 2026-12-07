@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from itertools import count
 
 import pytest
 
-from raven.agent.loop import TURN_BUDGETS_KEY, AgentLoop
+from raven.agent.loop import TURN_BUDGETS_KEY, AgentLoop, turn_path
 from raven.agent.loop.bundles import EngineWiring, HostWiring, ToolWiring, TurnPolicy
 from raven.agent.loop.recovery import RecoveryLimits
 from raven.config.raven import CheckpointConfig, RuntimeConfig
@@ -234,9 +235,15 @@ def _closing_turn_span() -> dict:
 _END_KEYS = {"turn.stopped_by", "turn.failure"}
 
 
-async def test_the_outcome_names_the_clock_the_hook_record_names(tmp_path):
+@pytest.fixture
+def expired_turn_clock(monkeypatch):
+    ticks = count()
+    monkeypatch.setattr(turn_path, "monotonic", lambda: float(next(ticks)))
+
+
+async def test_the_outcome_names_the_clock_the_hook_record_names(tmp_path, expired_turn_clock):
     agent = _loop(tmp_path, _Scripted(LLMResponse(content="", finish_reason="stop")), [_Present()])
-    meta: dict = {TURN_BUDGETS_KEY: {"wall_clock_seconds": 0.0001}}
+    meta: dict = {TURN_BUDGETS_KEY: {"wall_clock_seconds": 0.5}}
 
     _final, _used, _messages, outcome = await agent._run_agent_loop(
         [{"role": "user", "content": "who won?"}], hook_metadata=meta
@@ -245,6 +252,23 @@ async def test_the_outcome_names_the_clock_the_hook_record_names(tmp_path):
     assert outcome.status == "interrupted"
     assert outcome.stopped_by == "wall_clock" == meta["turn_end"]["stopped_by"]
     assert outcome.failure is None
+
+
+@pytest.mark.parametrize("elapsed", [0.0, 1.0])
+async def test_spine_outcome_preserves_the_wall_clock_stop(tmp_path, monkeypatch, elapsed):
+    ticks = count(step=elapsed)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: float(next(ticks)))
+    agent = _loop(tmp_path, _Scripted(_answers("Partial answer.")), [_Budgeted(wall_clock_seconds=0.5)])
+
+    async def emit(_event):
+        pass
+
+    outcome = await agent.run_turn(_req(), emit, list, stream=False)
+
+    expected = ("interrupted", "wall_clock", None) if elapsed else ("completed", None, None)
+    assert (outcome.status, outcome.stopped_by, outcome.failure) == expected
+    assert outcome.explicit_reply
+    assert outcome.iterations is not None
 
 
 async def test_the_outcome_names_the_cap_the_hook_record_names(tmp_path):
@@ -370,9 +394,9 @@ async def test_a_turn_a_terminal_gate_salvaged_keeps_the_name_of_what_it_failed_
     assert meta["turn_end"]["salvaged"] is True
 
 
-async def test_the_turn_span_names_what_stopped_the_turn(tmp_path):
+async def test_the_turn_span_names_what_stopped_the_turn(tmp_path, expired_turn_clock):
     agent = _loop(
-        tmp_path, _Scripted(LLMResponse(content="", finish_reason="stop")), [_Budgeted(wall_clock_seconds=0.0001)]
+        tmp_path, _Scripted(LLMResponse(content="", finish_reason="stop")), [_Budgeted(wall_clock_seconds=0.5)]
     )
 
     await agent._process_message(_req(), session_key="s1")
@@ -387,9 +411,11 @@ async def test_the_turn_span_names_what_stopped_the_turn(tmp_path):
 async def test_the_turn_span_names_the_failure_of_a_turn_that_errored(tmp_path):
     agent = _loop(tmp_path, _Scripted(*_DEAD), [_Present()])
 
-    with pytest.raises(AnswerlessTurnError):
+    with pytest.raises(AnswerlessTurnError) as failure:
         await agent._process_message(_req(), session_key="s1")
 
+    assert failure.value.failure == "empty"
+    assert failure.value.iterations is not None
     closing = _closing_turn_span()
     assert closing["attributes"]["turn.failure"] == "empty"
     assert closing["status"]["code"] == "ERROR"
@@ -447,7 +473,9 @@ async def test_the_turn_span_of_a_turn_the_model_finished_carries_neither(tmp_pa
     assert not _END_KEYS & _closing_turn_span()["attributes"].keys()
 
 
-async def test_a_turn_run_with_tracing_off_inside_another_turn_leaves_that_turns_span_alone(tmp_path, monkeypatch):
+async def test_a_turn_run_with_tracing_off_inside_another_turn_leaves_that_turns_span_alone(
+    tmp_path, monkeypatch, expired_turn_clock
+):
     """With tracing off the loop opens no span of its own, and the current-span slot still holds
     the turn that dispatched this one. That span is not this turn's to write on."""
 
@@ -458,7 +486,7 @@ async def test_a_turn_run_with_tracing_off_inside_another_turn_leaves_that_turns
             agent = _loop(
                 tmp_path,
                 _Scripted(LLMResponse(content="", finish_reason="stop")),
-                [_Budgeted(wall_clock_seconds=0.0001)],
+                [_Budgeted(wall_clock_seconds=0.5)],
             )
             return await agent._process_message(_req(), session_key="inner")
 
@@ -631,12 +659,12 @@ async def test_a_turn_that_ended_inside_its_loop_leaves_no_end_on_its_span(tmp_p
     assert last_row["turn_ended"]["status"] == ("cancelled" if ended == "cancelled" else "failed")
 
 
-async def test_a_turn_cancelled_after_its_loop_returned_keeps_what_the_loop_recorded(tmp_path):
+async def test_a_turn_cancelled_after_its_loop_returned_keeps_what_the_loop_recorded(tmp_path, expired_turn_clock):
     """The span says how the loop's last attempt ended. A cancel that lands later, while the reply
     is being sent, does not reach back into that record."""
     stalls = _StallsInSend()
     replies = [LLMResponse(content="", finish_reason="stop")]
-    agent = _loop(tmp_path, _Scripted(*replies), [_Budgeted(wall_clock_seconds=0.0001), stalls])
+    agent = _loop(tmp_path, _Scripted(*replies), [_Budgeted(wall_clock_seconds=0.5), stalls])
     task = asyncio.create_task(agent._process_message(_req(), session_key="s1"))
     await asyncio.wait_for(stalls.reached.wait(), timeout=5)
     task.cancel()
@@ -650,7 +678,9 @@ async def test_a_turn_cancelled_after_its_loop_returned_keeps_what_the_loop_reco
     assert not any(row.get("turn_ended") for row in rows), "this cancel lands outside the path that files the marker"
 
 
-async def test_turns_run_inside_another_turn_with_tracing_on_each_record_on_their_own_span(tmp_path):
+async def test_turns_run_inside_another_turn_with_tracing_on_each_record_on_their_own_span(
+    tmp_path, expired_turn_clock
+):
     """With tracing on a turn run inside another has a span of its own, so each record lands on the
     span of the turn that wrote it and the enclosing span is left alone."""
     empty = [LLMResponse(content="", finish_reason="stop")]
@@ -660,7 +690,7 @@ async def test_turns_run_inside_another_turn_with_tracing_on_each_record_on_thei
         failing = _loop(tmp_path, _Scripted(*empty), [_Present()], recovery=RecoveryLimits(enabled=False))
         with pytest.raises(AnswerlessTurnError):
             await failing._process_message(_req("why?"), session_key="failing")
-        clocked = _loop(tmp_path, _Scripted(*empty), [_Budgeted(wall_clock_seconds=0.0001)])
+        clocked = _loop(tmp_path, _Scripted(*empty), [_Budgeted(wall_clock_seconds=0.5)])
         return await clocked._process_message(_req("and now?"), session_key="clocked")
 
     assert (await dispatching_turn()) is not None

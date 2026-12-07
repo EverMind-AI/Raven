@@ -95,10 +95,13 @@ def is_within(path: Path, root: Path) -> bool:
 
 def validate_override(value: str | Path, agent_home: Path) -> Path:
     """Check a user-supplied working directory, returning it resolved."""
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        raise ValueError(f"working directory must be an absolute path, got {value!r}")
-    resolved = path.resolve()
+    try:
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            raise ValueError(f"working directory must be an absolute path, got {value!r}")
+        resolved = path.resolve()
+    except RuntimeError as exc:
+        raise ValueError(f"Invalid working directory {str(value)!r}: {exc}") from exc
     home = Path(agent_home).expanduser().resolve()
     # Agent home itself is rejected for the same reason its subtrees are, and
     # more strongly: from there every protected subtree is one relative path

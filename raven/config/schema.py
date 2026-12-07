@@ -2895,7 +2895,10 @@ class Config(BaseSettings):
         raw = self.agents.defaults.workspace
         if raw == AgentDefaults.model_fields["workspace"].default:
             return default_workspace()
-        return Path(raw).expanduser()
+        try:
+            return Path(raw).expanduser()
+        except RuntimeError as exc:
+            raise ValueError(f"Invalid workspace path {raw!r}: {exc}") from exc
 
     def channel_workspaces(self) -> dict[str, str]:
         """Every channel that names its own working directory.

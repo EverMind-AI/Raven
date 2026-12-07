@@ -138,6 +138,9 @@ class TurnFailed:
     # output ceiling) once recovery was spent; with recovery off, no text at all, a refusal excepted, which
     # fails as a refusal either way. Earlier attempts are not covered.
     no_output: bool = False
+    failure: str | None = None
+    iterations: int | None = None
+    model: str | None = None
 
 
 @dataclass(frozen=True)
