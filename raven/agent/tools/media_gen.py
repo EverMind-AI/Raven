@@ -589,7 +589,7 @@ def _add_image_dimensions(answer: str) -> str:
             continue
         images.append({"path": value, "width": width, "height": height})
     if images:
-        body["images"] = images
+        body["image_sizes"] = images
     return json.dumps(body, ensure_ascii=False)
 
 
@@ -945,9 +945,9 @@ class ImageGenerateTool(_OpenRouterMediaTool):
                 item["paths"] = reply["paths"]
                 if reply.get("errors"):
                     item["errors"] = reply["errors"]
-                reply_images = reply.get("images")
+                reply_images = reply.get("image_sizes")
                 if isinstance(reply_images, list):
-                    item["images"] = reply_images
+                    item["image_sizes"] = reply_images
                     images.extend(image for image in reply_images if isinstance(image, dict))
                 paths.extend(reply["paths"])
             else:
@@ -980,7 +980,7 @@ class ImageGenerateTool(_OpenRouterMediaTool):
             "results": results,
         }
         if images:
-            answer_body["images"] = images
+            answer_body["image_sizes"] = images
         if failed:
             answer_body["failed"] = len(failed)
             answer_body["note"] = (

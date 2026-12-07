@@ -405,7 +405,7 @@ describe('transcript island, history', () => {
         JSON.stringify({
           success: true,
           paths: ['/w/gen/wide.png', '/w/gen/tall.png'],
-          images: [
+          image_sizes: [
             { path: '/w/gen/wide.png', width: 200, height: 100 },
             { path: '/w/gen/tall.png', width: 100, height: 200 },
           ],

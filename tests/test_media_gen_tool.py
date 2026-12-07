@@ -1226,13 +1226,13 @@ async def test_generated_images_carry_their_own_dimensions(monkeypatch, tmp_path
     tool = _image_tool(monkeypatch, handler, model="openai/gpt-image-2", workspace=tmp_path / "ws")
     out = json.loads(await tool.execute(prompts=[{"prompt": "wide"}, {"prompt": "tall", "aspect_ratio": "3:4"}]))
 
-    assert [(item["width"], item["height"]) for item in out["images"]] == [(320, 180), (180, 320)]
-    assert [result["images"] for result in out["results"]] == [
+    assert [(item["width"], item["height"]) for item in out["image_sizes"]] == [(320, 180), (180, 320)]
+    assert [result["image_sizes"] for result in out["results"]] == [
         [{"path": out["paths"][0], "width": 320, "height": 180}],
         [{"path": out["paths"][1], "width": 180, "height": 320}],
     ]
     single = json.loads(await tool.execute(prompt="wide", aspect_ratio="16:9"))
-    assert single["images"] == [{"path": single["paths"][0], "width": 320, "height": 180}]
+    assert single["image_sizes"] == [{"path": single["paths"][0], "width": 320, "height": 180}]
 
 
 def test_image_dimension_metadata_ignores_unusable_answers() -> None:

@@ -334,7 +334,7 @@ function mediaResult(res: string): MediaResult | null {
   if (!seen || typeof seen !== 'object') return null
   const bag = seen as {
     error?: unknown
-    images?: unknown
+    image_sizes?: unknown
     next_step?: unknown
     ok?: unknown
     paths?: unknown
@@ -342,8 +342,8 @@ function mediaResult(res: string): MediaResult | null {
     success?: unknown
   }
   const sizes = new Map<string, ImageSize>()
-  if (Array.isArray(bag.images)) {
-    for (const item of bag.images) {
+  if (Array.isArray(bag.image_sizes)) {
+    for (const item of bag.image_sizes) {
       if (!item || typeof item !== 'object') continue
       const { path, width, height } = item as { path?: unknown; width?: unknown; height?: unknown }
       const size = imageSize(width, height)
