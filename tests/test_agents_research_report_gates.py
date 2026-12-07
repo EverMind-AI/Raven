@@ -410,8 +410,17 @@ def test_title_after_a_unit_shaped_letter_is_a_heading(name):
     assert _subheaded(Block("paragraph", f"**{name}**")) == [Block("heading", name, level=3)]
 
 
-def test_within_range_of_analysis_keeps_report_bound():
-    assert length_bound("Write within 1000-1200 words of analysis.") == (1000, 1200)
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Write within 1000-1200 words of analysis.",
+        "Summarize within 1000-1200 words of the main findings.",
+        "Write within 1000-1200 words of a brief overview.",
+        "Write within 1000-1200 words of the topic.",
+    ],
+)
+def test_within_range_of_subject_keeps_report_bound(task):
+    assert length_bound(task) == (1000, 1200)
 
 
 @pytest.mark.parametrize(

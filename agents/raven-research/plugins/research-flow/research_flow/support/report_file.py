@@ -253,22 +253,30 @@ def _amount(number: str, scale: str | None) -> int:
     return round(float(number.replace(",", "")) * _SCALE.get((scale or "").lower(), 1))
 
 
+def _range_bound(hit: re.Match[str]) -> tuple[int, int] | None:
+    high = _amount(hit.group(3), hit.group(4))
+    low = _amount(hit.group(1), hit.group(2))
+    # "5-7.5k": the scale written once, after the second number, covers both.
+    if hit.group(2) is None and hit.group(4) and _amount(hit.group(1), hit.group(4)) <= high:
+        low = _amount(hit.group(1), hit.group(4))
+    return (low, high) if 0 < low <= high else None
+
+
 def length_bound(task: str) -> tuple[int | None, int | None] | None:
     """The (floor, ceiling) of length the task sets, either side None when open; None when it sets none."""
+    deferred: tuple[int, int] | None = None
     for hit in _RANGE_RE.finditer(task or ""):
+        bound = _range_bound(hit)
         if _PROXIMITY_RE.match(hit.string, hit.end()) and _WITHIN_BEFORE_RE.search(hit.string[: hit.start()][-16:]):
+            if deferred is None:
+                deferred = bound
             continue
-        high = _amount(hit.group(3), hit.group(4))
-        low = _amount(hit.group(1), hit.group(2))
-        # "5-7.5k": the scale written once, after the second number, covers both.
-        if hit.group(2) is None and hit.group(4) and _amount(hit.group(1), hit.group(4)) <= high:
-            low = _amount(hit.group(1), hit.group(4))
-        return (low, high) if 0 < low <= high else None
+        return bound
     if hit := _AT_LEAST_RE.search(task or ""):
         return _amount(hit.group(1), hit.group(2)), None
     if hit := _AT_MOST_RE.search(task or "") or _WITHIN_RE.search(task or ""):
         return None, _amount(hit.group(1), hit.group(2))
-    return None
+    return deferred
 
 
 #: The heading of a section that shows the links were checked. The report clause leaves
