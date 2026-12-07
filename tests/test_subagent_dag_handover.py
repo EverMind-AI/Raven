@@ -647,6 +647,30 @@ async def test_available_instance_history_is_loaded_without_notice(tmp_path: Pat
     assert loaded.notices == ()
 
 
+async def test_instance_history_stays_available_after_a_repaired_torn_write(tmp_path: Path):
+    store = _local_store(tmp_path)
+    await store.write_text(store.prompt_path("node"), "original")
+    await store.write_text(store.attempt_prompt_path("node", 1), "original")
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", kind="spawn", prompt="prior")
+    with transcript_path(tmp_path, "alpha", "shared").open("ab") as log:
+        log.write('{"role": "assistant", "content": "né'.encode()[:-1])
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", kind="dag", prompt="original", answer="answer"
+    )
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha",),
+    )
+
+    assert loaded.turns == (HandoverTurn("alpha", "prior", "(no answer)"), HandoverTurn("alpha", "original", "answer"))
+    assert loaded.notices == ()
+
+
 async def test_a_second_hop_reads_the_instance_log_for_the_attempts_that_ran_there(tmp_path: Path):
     """Attempt 1 ran on another agent's session; attempt 2 is this instance's
     whole conversation. Demanding attempt 1's archived prompt from this log would

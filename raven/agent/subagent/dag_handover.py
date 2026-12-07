@@ -220,13 +220,24 @@ def read_instance_turns(session_dir: Path, *, agent: str, handle: str) -> tuple[
 def _instance_log_available(session_dir: Path, *, agent: str, handle: str) -> bool:
     path = transcript_path(session_dir, agent, handle)
     try:
-        with path.open(encoding="utf-8") as log:
-            records = (json.loads(line) for line in log if line.strip())
-            header = next(records)
+        with path.open("rb") as log:
+            lines = (line for line in log if line.strip())
+            header = json.loads(next(lines).decode("utf-8"))
             if not isinstance(header, dict) or header.get("_type") != "metadata":
                 return False
-            return all(isinstance(row, dict) and row.get("role") for row in records)
-    except (OSError, UnicodeError, ValueError, StopIteration):
+            for line in lines:
+                try:
+                    row = json.loads(line.decode("utf-8"))
+                except ValueError:
+                    # A terminated bad line is a torn write that a later turn was
+                    # appended after. An unterminated one is the latest turn cut short.
+                    if line.endswith(b"\n"):
+                        continue
+                    return False
+                if not isinstance(row, dict) or not row.get("role"):
+                    return False
+            return True
+    except (OSError, ValueError, StopIteration):
         return False
 
 

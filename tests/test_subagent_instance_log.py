@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -195,6 +196,34 @@ def test_a_turn_after_a_torn_record_starts_on_its_own_line(tmp_path: Path) -> No
     append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="again", answer="done")
 
     assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["café", "again", "done"]
+    assert instance_title(tmp_path, "coder", "h1") == "résumé"
+
+
+def test_a_turn_is_appended_to_an_empty_transcript(tmp_path: Path) -> None:
+    path = transcript_path(tmp_path, "coder", "h1")
+    path.parent.mkdir(parents=True)
+    path.touch()
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="hello")
+
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["hello"]
+
+
+def test_a_failed_tail_probe_does_not_drop_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="one")
+    path = transcript_path(tmp_path, "coder", "h1")
+    real_open = Path.open
+
+    def refuse_binary_read(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if self == path and mode == "rb":
+            raise PermissionError(13, "denied")
+        return real_open(self, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", refuse_binary_read)
+        append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="two")
+
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["one", "two"]
 
 
 def test_a_header_torn_inside_a_character_has_no_title(tmp_path: Path) -> None:

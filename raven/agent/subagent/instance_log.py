@@ -138,11 +138,14 @@ def _append(path: Path, records: list[dict[str, Any]], *, header: dict[str, Any]
 
 
 def _ends_mid_line(path: Path) -> bool:
-    with path.open("rb") as fh:
-        if not fh.seek(0, os.SEEK_END):
-            return False
-        fh.seek(-1, os.SEEK_END)
-        return fh.read(1) != b"\n"
+    try:
+        with path.open("rb") as fh:
+            fh.seek(-1, os.SEEK_END)
+            return fh.read(1) != b"\n"
+    except OSError:
+        # An empty file has no last byte. Whatever stopped the read, appending
+        # without the repair beats dropping the turn.
+        return False
 
 
 def build_turn(
@@ -245,13 +248,14 @@ def instance_title(session_dir: Path, agent: str, handle: str) -> str:
     """
     path = transcript_path(session_dir, agent, handle)
     try:
-        with path.open("r", encoding="utf-8") as fh:
+        # Binary, so that a torn record further down is not decoded with the header.
+        with path.open("rb") as fh:
             first = fh.readline()
-    except (OSError, UnicodeDecodeError):
+    except OSError:
         return ""
     try:
-        row = json.loads(first)
-    except json.JSONDecodeError:
+        row = json.loads(first.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return ""
     if not isinstance(row, dict) or row.get("_type") != "metadata":
         return ""
