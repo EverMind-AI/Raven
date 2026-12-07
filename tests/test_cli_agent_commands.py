@@ -882,10 +882,13 @@ def test_message_and_message_file_are_mutually_exclusive(tmp_config: Path, tmp_p
     assert "mutually exclusive" in r.stdout
 
 
-def test_an_empty_message_file_is_a_usage_error(tmp_config: Path, tmp_path: Path) -> None:
+def test_an_empty_message_file_is_a_usage_error(
+    tmp_config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     prompt = tmp_path / "prompt.md"
     prompt.write_text("   \n", encoding="utf-8")
-    r = runner.invoke(app, ["agent", "--message-file", str(prompt)])
+    monkeypatch.chdir(tmp_path)
+    r = runner.invoke(app, ["agent", "--message-file", prompt.name])
     assert r.exit_code != 0
     assert "is empty" in r.stdout
 
@@ -1224,7 +1227,7 @@ def test_result_json_covers_a_non_object_config(tmp_config, tmp_path, config_con
     result = runner.invoke(app, ["agent", "-m", "hi", "--config", str(tmp_config), "--result-json", str(path)])
 
     assert result.exit_code == 15, result.output
-    assert "must be a JSON object" in result.output
+    assert "must be a JSON object" in " ".join(result.output.split())
     record = json.loads(path.read_text(encoding="utf-8"))
     assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
     assert tmp_config.read_text(encoding="utf-8") == config_contents
@@ -1247,7 +1250,7 @@ def test_result_json_covers_an_unexpandable_setup_path(tmp_config, tmp_path, mon
     result = runner.invoke(app, ["agent", "-m", "hi", option, str(unexpandable), "--result-json", str(path)])
 
     assert result.exit_code == 15, result.output
-    assert "Could not determine home directory" in result.output
+    assert "Could not determine home directory" in " ".join(result.output.split())
     record = json.loads(path.read_text(encoding="utf-8"))
     assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
 
