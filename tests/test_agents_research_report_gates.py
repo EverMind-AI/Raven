@@ -231,11 +231,25 @@ def test_explicit_subheading_can_precede_a_question(separator):
         "**1.5 A under load:** drawn.",
         "**1.5 mA:** idle.",
         "**1.5 W:** drawn.",
+        "**1.5 ml:** measured.",
+        "**1.5 times faster:** than baseline.",
+        "**1.5\u500d:** faster.",
+        "**1.5\u79d2:** latency.",
+        "**1.5\u7c73:** wide.",
+        "**1.5\u4e07:** users.",
     ],
 )
 def test_bold_decimal_quantity_before_a_colon_stays_in_paragraph(text):
     block = Block("paragraph", text)
     assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize("name", ["1.1\u6982\u89c8", "1.3\u5206\u6790", "2.1 A brief history"])
+def test_bold_decimal_name_next_to_cjk_or_article_is_still_a_heading(name):
+    assert _subheaded(Block("paragraph", f"**{name}:** Text.")) == [
+        Block("heading", name, level=3),
+        Block("paragraph", "Text."),
+    ]
 
 
 def test_bold_decimal_name_before_a_colon_is_still_a_heading():

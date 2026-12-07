@@ -127,16 +127,25 @@ _SUBHEAD_LEAD_RE = re.compile(
 )
 # Common unit symbols can also start a decimal figure in bold, including compound units.
 # V and A accept a bare or compound form; V also accepts any lowercase qualifier, A only a few
-# ("1.5 A under load"; per/peak/max/min can follow the article, "2.1 A per-capita view"), because "A" followed by another lowercase word is the English article
-# ("2.1 A brief history").
+# ("1.5 A under load"), because "A" followed by another lowercase word is the English article
+# ("2.1 A brief history"; per/peak/max/min after it stay a heading: "2.1 A per-capita view").
 _DECIMAL_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
-    r"(?:[numµμ]?s|min|h|[cmk]?m|[mk]?g|[kMGT]?Hz|(?:[kKMGT]i?)?B|[mkM]?W|m[AV]|m?L|°[CF]"
+    r"(?:[numµμ]?s|min|h|[cmk]?m|[mk]?g|[kMGT]?Hz|(?:[kKMGT]i?)?B|[mkM]?W|m[AV]|m?[lL]|°[CF]"
     r"|bar|psi|rpm|fps|knots?|(?:kilo|centi|milli)?(?:meter|metre|gram|liter|litre)s?|miles?|seconds?|minutes?|hours?"
-    r"|thousand|million|billion|trillion"
+    r"|thousand|million|billion|trillion|times"
     r"|[A-Za-z]+/[A-Za-z]+|A(?=$|[/·^²³]|[ \t]+(?:under|at|over|rms)\b)"
     r"|V(?=$|[/·^²³]|[ \t]+[a-z]))"
     r"(?=$|[ \t/·^²³])"
+)
+# A figure written against a CJK unit with no space: "1.5倍", "1.5秒". A unit character that
+# opens a longer word ("1.1概览", "1.3分析") is a name, so a single character must end the lead.
+_DECIMAL_CJK_UNIT_RE = re.compile(
+    r"[0-9]{1,2}\.[0-9]{1,2}(?:\u500d"
+    r"|(?:\u5206\u949f|\u5c0f\u65f6|\u6beb\u79d2|\u5343\u7c73|\u516c\u91cc|\u5398\u7c73"
+    r"|\u6beb\u7c73|\u5343\u514b|\u516c\u65a4"
+    r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929])"
+    r"(?![\u3400-\u4dbf\u4e00-\u9fff]))"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
 #: A run of paragraphs that each open with a name is set as numbered points from this many on.
@@ -1165,6 +1174,8 @@ def _is_figure(lead: str, *, expanded: bool) -> bool:
     and an all-capitals pair such as "A/B" or "I/O" is not read as a compound unit.
     """
     figure = _SUBHEAD_END_RE.sub("", lead)
+    if _DECIMAL_CJK_UNIT_RE.match(figure):
+        return True
     hit = _DECIMAL_UNIT_RE.match(figure)
     if hit is None:
         return False
