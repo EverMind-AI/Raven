@@ -26,8 +26,8 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
 console = Console()
 
@@ -919,10 +919,13 @@ def sentinel_attention(
         body = sections.get(section, "").strip()
         if not body:
             console.print(
-                f"[yellow]Section {section!r} absent or empty in {path}[/yellow]",
+                f"Section {section!r} absent or empty in {path}",
+                style="yellow",
+                markup=False,
+                emoji=False,
             )
             raise typer.Exit(code=1)
-        console.print(f"[bold cyan]{section}[/bold cyan]\n")
+        console.print(f"{section}\n", style="bold cyan", markup=False, emoji=False)
         console.print(body, markup=False, emoji=False)
         return
     console.print(f"[dim]{path}[/dim]\n")
@@ -999,13 +1002,17 @@ def sentinel_behaviors(
         f"[dim]{path}[/dim] — {len(events)} event(s) after filter\n",
     )
     for ev in events:
-        console.print(
-            f"[bold cyan]### {escape(ev.id)}[/bold cyan] — "
-            f"{ev.day} {ev.start}-{ev.end} · session "
-            f"`{escape(ev.session)}` · {escape(ev.intent)}→{escape(ev.outcome)} · "
-            f"{escape(ev.topic)}{' #' + escape(ev.project) if ev.project else ''}",
-            emoji=False,
+        # Plain Text instead of markup: escape() doubles a trailing backslash.
+        title = f"### {ev.id}"
+        header = console.highlighter(
+            Text(
+                f"{title} — {ev.day} {ev.start}-{ev.end} · session "
+                f"`{ev.session}` · {ev.intent}→{ev.outcome} · "
+                f"{ev.topic}{' #' + ev.project if ev.project else ''}"
+            )
         )
+        header.stylize("bold cyan", 0, len(title))
+        console.print(header)
         if ev.summary:
             console.print(f"  {ev.summary}\n", markup=False, emoji=False)
         else:

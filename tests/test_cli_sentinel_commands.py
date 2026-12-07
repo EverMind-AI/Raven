@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from raven.cli.commands import sentinel_app
@@ -304,6 +305,19 @@ class TestAttentionCommand:
         assert result.exit_code == 0, result.output
         assert "standup [medium] close [/done] :smile:" in result.stdout
 
+    @pytest.mark.parametrize("heading", ["## [/done] notes", "## [red] notes :smile:"])
+    def test_section_heading_is_printed_literally(self, tmp_path: Path, heading: str) -> None:
+        _seed_attention(tmp_path, f"{heading}\n- p\n")
+        result = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path), "--section", heading])
+        assert result.exit_code == 0, result.output
+        assert heading in result.stdout.splitlines()
+
+    def test_missing_section_name_is_printed_literally(self, tmp_path: Path) -> None:
+        _seed_attention(tmp_path, "## Pending proposals\n- p\n")
+        result = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path), "--section", "[/done]"])
+        assert result.exit_code == 1
+        assert "Section '[/done]' absent or empty" in result.stdout
+
     def test_missing_section_exits_with_code_1(self, tmp_path: Path) -> None:
         _seed_attention(tmp_path, "## Pending proposals\n- p\n")
         result = cli_runner.invoke(
@@ -440,6 +454,22 @@ class TestBehaviorsCommand:
         assert result.exit_code == 0, result.output
         assert "[red]ci" in result.stdout
         assert "close [/done] [draft]" in result.stdout
+
+    @pytest.mark.parametrize("value", ["[/x]", ":smile:", "a\\"])
+    @pytest.mark.parametrize("field", ["session", "intent", "outcome", "topic", "project"])
+    def test_filtered_header_is_printed_literally(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: str
+    ) -> None:
+        # Wide enough that the header stays on one line.
+        monkeypatch.setattr("raven.cli.sentinel_commands.console", Console(width=200))
+        ev = _ev(**{field: value})
+        _seed_behaviors(tmp_path, [ev])
+        result = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), "--since", "2026-01-01"])
+        assert result.exit_code == 0, result.output
+        assert (
+            f"### {ev.id} — 2026-05-29 14:00-14:30 · session `{ev.session}` · "
+            f"{ev.intent}→{ev.outcome} · {ev.topic} #{ev.project}"
+        ) in result.stdout.splitlines()
 
     def test_no_match_after_filter(self, tmp_path: Path) -> None:
         _seed_behaviors(tmp_path, [_ev(session="cli:default")])
