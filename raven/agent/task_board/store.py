@@ -117,8 +117,12 @@ class ScanBoard:
     dag_runs: tuple[str, ...]
 
 
+class _Uninitialized:
+    pass
+
+
 _READER_STATUSES = ("completed", "idle")
-_UNINITIALIZED = object()
+_UNINITIALIZED = _Uninitialized()
 
 
 def load_board(session_dir: Path) -> Board:
@@ -133,8 +137,8 @@ def load_board_with_seq(session_dir: Path) -> tuple[Board, int]:
             loaded = _read_board(path)
         except sqlite3.Error as exc:
             raise OSError(f"task board database could not be read: {exc}") from exc
-        if loaded is not _UNINITIALIZED:
-            return loaded  # type: ignore[return-value]
+        if not isinstance(loaded, _Uninitialized):
+            return loaded
     return _load_legacy(directory), 0
 
 
@@ -323,8 +327,8 @@ def load_group(session_dir: Path, group_id: str) -> TaskGroup | None:
             loaded = _read_group(path, group_id)
         except sqlite3.Error as exc:
             raise OSError(f"task board database could not be read: {exc}") from exc
-        if loaded is not _UNINITIALIZED:
-            return loaded  # type: ignore[return-value]
+        if not isinstance(loaded, _Uninitialized):
+            return loaded
     return next((group for group in _load_legacy(directory).groups if group.id == group_id), None)
 
 
@@ -337,8 +341,8 @@ def scan_board(session_dir: Path) -> ScanBoard | None:
             loaded = _read_scan(path)
         except sqlite3.Error as exc:
             raise OSError(f"task board database could not be read: {exc}") from exc
-        if loaded is not _UNINITIALIZED:
-            return loaded  # type: ignore[return-value]
+        if not isinstance(loaded, _Uninitialized):
+            return loaded
     return _board_scan(_load_legacy(directory))
 
 
@@ -604,7 +608,7 @@ def _bump(connection: sqlite3.Connection) -> int:
     return change_seq
 
 
-def _read_board(path: Path) -> tuple[Board, int] | object:
+def _read_board(path: Path) -> tuple[Board, int] | _Uninitialized:
     connection = _connect_ro(path)
     try:
         # One read transaction, so every table and change_seq come from one commit;
@@ -717,7 +721,7 @@ def _read_group_on(connection: sqlite3.Connection, group_id: str) -> TaskGroup |
     return group
 
 
-def _read_group(path: Path, group_id: str) -> TaskGroup | None | object:
+def _read_group(path: Path, group_id: str) -> TaskGroup | None | _Uninitialized:
     connection = _connect_ro(path)
     try:
         # One read transaction: a group, its steps and its revisions come from one commit.
@@ -729,7 +733,7 @@ def _read_group(path: Path, group_id: str) -> TaskGroup | None | object:
         connection.close()
 
 
-def _read_scan(path: Path) -> ScanBoard | None | object:
+def _read_scan(path: Path) -> ScanBoard | None | _Uninitialized:
     connection = _connect_ro(path)
     try:
         # One read transaction: the headers, their counts and their links come from one commit.
