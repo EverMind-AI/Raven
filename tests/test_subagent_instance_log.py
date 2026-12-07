@@ -13,6 +13,7 @@ from raven.agent.subagent.instance_log import (
     build_turn,
     instance_root,
     instance_title,
+    message_rows,
     open_instance_log,
     transcript_path,
 )
@@ -170,3 +171,36 @@ def test_traversal_shaped_names_stay_inside_the_instances_root(tmp_path: Path) -
 
     assert path.resolve().parent.parent == instances
     assert "/" not in path.name and "\\" not in path.name
+
+
+def _tear_last_record(tmp_path: Path) -> None:
+    """Leave the transcript as a crash does: a last record cut inside a multibyte character."""
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="résumé", prompt="café")
+    path = transcript_path(tmp_path, "coder", "h1")
+    torn = '{"role": "assistant", "content": "né'.encode()[:-1]
+    with path.open("ab") as fh:
+        fh.write(torn)
+
+
+def test_a_record_torn_inside_a_character_is_skipped(tmp_path: Path) -> None:
+    _tear_last_record(tmp_path)
+
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["café"]
+    assert instance_title(tmp_path, "coder", "h1") == "résumé"
+
+
+def test_a_turn_after_a_torn_record_starts_on_its_own_line(tmp_path: Path) -> None:
+    _tear_last_record(tmp_path)
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="again", answer="done")
+
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["café", "again", "done"]
+
+
+def test_a_header_torn_inside_a_character_has_no_title(tmp_path: Path) -> None:
+    path = transcript_path(tmp_path, "coder", "h1")
+    path.parent.mkdir(parents=True)
+    path.write_bytes('{"_type": "metadata", "metadata": {"title": "é'.encode()[:-1])
+
+    assert instance_title(tmp_path, "coder", "h1") == ""
+    assert message_rows(tmp_path, "coder", "h1") == []

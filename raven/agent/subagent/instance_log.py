@@ -122,7 +122,12 @@ def _append(path: Path, records: list[dict[str, Any]], *, header: dict[str, Any]
             exists = path.exists()
             if exists and not lines:
                 return
+            # A crash can leave the last record unterminated; the next one
+            # must not be glued onto it and lost with it.
+            torn = exists and _ends_mid_line(path)
             with path.open("a", encoding="utf-8") as handle:
+                if torn:
+                    handle.write("\n")
                 if not exists:
                     handle.write(json.dumps(header, ensure_ascii=False) + "\n")
                 handle.writelines(lines)
@@ -130,6 +135,14 @@ def _append(path: Path, records: list[dict[str, Any]], *, header: dict[str, Any]
                 os.fsync(handle.fileno())
     except OSError as exc:
         logger.warning("Subagent instance log {} could not be appended: {}", path, exc)
+
+
+def _ends_mid_line(path: Path) -> bool:
+    with path.open("rb") as fh:
+        if not fh.seek(0, os.SEEK_END):
+            return False
+        fh.seek(-1, os.SEEK_END)
+        return fh.read(1) != b"\n"
 
 
 def build_turn(
@@ -234,7 +247,7 @@ def instance_title(session_dir: Path, agent: str, handle: str) -> str:
     try:
         with path.open("r", encoding="utf-8") as fh:
             first = fh.readline()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return ""
     try:
         row = json.loads(first)
@@ -264,13 +277,15 @@ def message_rows(session_dir: Path, agent: str, handle: str) -> list[dict[str, A
     """
     rows: list[dict[str, Any]] = []
     try:
-        with transcript_path(session_dir, agent, handle).open(encoding="utf-8") as fh:
+        # Decoded line by line: a record cut inside a multibyte character
+        # must cost that line only.
+        with transcript_path(session_dir, agent, handle).open("rb") as fh:
             for line in fh:
                 if not line.strip():
                     continue
                 try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
+                    row = json.loads(line.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
                     continue
                 if isinstance(row, dict) and "_type" not in row and row.get("role"):
                     rows.append(row)
