@@ -119,16 +119,16 @@ def _append(path: Path, records: list[dict[str, Any]], *, header: dict[str, Any]
         # lock, or two first writers both prepend a header. Same sidecar
         # convention as atomic_io's helpers.
         with file_lock(path.parent / ".lock" / (path.name + ".lock")):
-            exists = path.exists()
-            if exists and not lines:
+            has_content = path.exists() and path.stat().st_size > 0
+            if has_content and not lines:
                 return
             # A crash can leave the last record unterminated; the next one
             # must not be glued onto it and lost with it.
-            torn = exists and _ends_mid_line(path)
+            torn = has_content and _ends_mid_line(path)
             with path.open("a", encoding="utf-8") as handle:
                 if torn:
                     handle.write("\n")
-                if not exists:
+                if not has_content:
                     handle.write(json.dumps(header, ensure_ascii=False) + "\n")
                 handle.writelines(lines)
                 handle.flush()

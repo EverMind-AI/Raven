@@ -217,14 +217,17 @@ def read_instance_turns(session_dir: Path, *, agent: str, handle: str) -> tuple[
     return turns_from_rows(message_rows(session_dir, agent, handle), agent=agent)
 
 
-def _instance_log_available(session_dir: Path, *, agent: str, handle: str) -> bool:
+def _instance_log_damaged_turns(session_dir: Path, *, agent: str, handle: str) -> frozenset[int] | None:
+    """Return turn indices containing a terminated torn line, or ``None`` if the log is unusable."""
     path = transcript_path(session_dir, agent, handle)
     try:
         with path.open("rb") as log:
             lines = (line for line in log if line.strip())
             header = json.loads(next(lines).decode("utf-8"))
             if not isinstance(header, dict) or header.get("_type") != "metadata":
-                return False
+                return None
+            turn_index = -1
+            damaged_turns: set[int] = set()
             for line in lines:
                 try:
                     row = json.loads(line.decode("utf-8"))
@@ -232,13 +235,17 @@ def _instance_log_available(session_dir: Path, *, agent: str, handle: str) -> bo
                     # A terminated bad line is a torn write that a later turn was
                     # appended after. An unterminated one is the latest turn cut short.
                     if line.endswith(b"\n"):
+                        if turn_index >= 0:
+                            damaged_turns.add(turn_index)
                         continue
-                    return False
+                    return None
                 if not isinstance(row, dict) or not row.get("role"):
-                    return False
-            return True
+                    return None
+                if row.get("role") == "user":
+                    turn_index += 1
+            return frozenset(damaged_turns)
     except (OSError, ValueError, StopIteration):
-        return False
+        return None
 
 
 async def _archived_attempt_prompts(store: DagRunStore, node_id: str, *, attempts: int) -> tuple[str, ...] | None:
@@ -268,15 +275,20 @@ def _attempts_on(prompts: Sequence[str], agents: Sequence[str], agent: str) -> t
     )
 
 
-def _covers_archived_attempts(turns: Sequence[HandoverTurn], prompts: Sequence[str]) -> bool:
-    """Whether the log proves it holds every archived attempt, the latest one last."""
+def _covers_archived_attempts(
+    turns: Sequence[HandoverTurn],
+    prompts: Sequence[str],
+    *,
+    damaged_turns: frozenset[int] = frozenset(),
+) -> bool:
+    """Whether the log proves it holds every archived attempt undamaged, the latest one last."""
     if not prompts:
         return False
     cursor = 0
     latest_index = -1
     for prompt in prompts:
         found = next((index for index in range(cursor, len(turns)) if turns[index].user == prompt), None)
-        if found is None:
+        if found is None or found in damaged_turns:
             return False
         latest_index = found
         cursor = found + 1
@@ -300,12 +312,17 @@ async def load_handover_turns(
         raise HandoverError("handover has no recorded attempts")
     if source_instance is None:
         return LoadedHandover(await read_node_turns(store, node_id, attempt_agents=attempt_agents))
-    if session_dir is not None and _instance_log_available(session_dir, agent=source_agent, handle=source_instance):
+    damaged_turns = (
+        _instance_log_damaged_turns(session_dir, agent=source_agent, handle=source_instance)
+        if session_dir is not None
+        else None
+    )
+    if damaged_turns is not None:
         turns = read_instance_turns(session_dir, agent=source_agent, handle=source_instance)
         if turns:
             prompts = await _archived_attempt_prompts(store, node_id, attempts=len(attempt_agents))
             own = _attempts_on(prompts, attempt_agents, source_agent) if prompts is not None else ()
-            if own and _covers_archived_attempts(turns, own):
+            if own and _covers_archived_attempts(turns, own, damaged_turns=damaged_turns):
                 return LoadedHandover(turns)
     return LoadedHandover(
         await read_node_turns(store, node_id, attempt_agents=attempt_agents),

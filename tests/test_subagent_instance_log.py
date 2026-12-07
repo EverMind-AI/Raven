@@ -204,9 +204,10 @@ def test_a_turn_is_appended_to_an_empty_transcript(tmp_path: Path) -> None:
     path.parent.mkdir(parents=True)
     path.touch()
 
-    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="hello")
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="fresh", prompt="hello")
 
     assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["hello"]
+    assert instance_title(tmp_path, "coder", "h1") == "fresh"
 
 
 def test_a_failed_tail_probe_does_not_drop_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
