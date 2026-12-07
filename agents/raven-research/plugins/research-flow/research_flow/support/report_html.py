@@ -142,6 +142,8 @@ _DECIMAL_UNIT_RE = re.compile(
 )
 # The lowercase words that carry a unit on into a measurement ("1.5 V under load").
 _UNIT_QUALIFIERS = frozenset("across at during for from in of on over per rms to under was".split())
+# "A" is also the article ("2.1 A to Z guide"), so fewer words may carry it on.
+_AMPERE_QUALIFIERS = frozenset("at over rms under".split())
 # A figure written against a CJK unit with no space, whatever follows the unit (a particle, a
 # currency). A name that opens with a unit character stays prose, the safer of the two readings.
 _DECIMAL_CJK_UNIT_RE = re.compile(
@@ -1185,7 +1187,8 @@ def _is_figure(lead: str) -> bool:
     words = figure.split()
     if "/" in words[1] and words[1] == words[1].upper():
         return False
-    return len(words) == 2 or words[2] in _UNIT_QUALIFIERS
+    qualifiers = _AMPERE_QUALIFIERS if words[1] == "A" else _UNIT_QUALIFIERS
+    return len(words) == 2 or words[2] in qualifiers
 
 
 def _subheaded(block: Block) -> list[Block]:

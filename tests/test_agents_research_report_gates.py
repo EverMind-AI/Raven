@@ -298,6 +298,14 @@ def test_bold_sentence_case_name_that_opens_like_a_unit_is_a_heading():
     ]
 
 
+@pytest.mark.parametrize("name", ["2.1 A to Z guide", "2.1 A for effort", "2.1 A in depth look", "2.1 A of two halves"])
+def test_bold_name_after_the_article_and_a_preposition_is_a_heading(name):
+    assert _subheaded(Block("paragraph", f"**{name}**\nDetails.")) == [
+        Block("heading", name, level=3),
+        Block("paragraph", "Details."),
+    ]
+
+
 @pytest.mark.parametrize(
     "task",
     [
