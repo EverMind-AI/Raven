@@ -159,7 +159,11 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
             },
           }
         }
-        return { skills: { workspace: ext.skills.map((x) => x.name) } }
+        return {
+          skills: {
+            workspace: ext.skills.map((x) => ({ name: x.name, source: x.source, blocked: x.blocked })),
+          },
+        }
       },
       'skillhub.search': (p) => {
         const params = p as { query?: string; category?: string; page?: number; limit?: number }

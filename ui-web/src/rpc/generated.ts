@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 264 methods, 157 component schemas.
+// 264 methods, 158 component schemas.
 
 /* eslint-disable */
 /**
@@ -909,6 +909,11 @@ export interface McpToolInfo {
   parameters: {
     [k: string]: JsonValue;
   };
+}
+export interface SkillListRow {
+  name: string;
+  source: string;
+  blocked: boolean;
 }
 export interface SkillInfo {
   name: string;
@@ -6730,10 +6735,10 @@ export interface SkillsManageParams {
 }
 export interface SkillsManageResult {
   /**
-   * `list`: names grouped by source.
+   * `list`: rows with name, source and blocked status grouped by source.
    */
   skills?: {
-    [k: string]: string[];
+    [k: string]: SkillListRow[];
   };
   /**
    * `inspect`: one skill's metadata (name, description, category, path, body, files, always, hub, hub_id, install), {} when unknown.

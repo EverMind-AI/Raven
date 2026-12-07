@@ -14109,6 +14109,10 @@
       "en": "Skills & Tools",
       "zh": "技能与工具"
     },
+    "gui.skills.blocked": {
+      "en": "[blocked]",
+      "zh": "[已拦截]"
+    },
     "gui.skillsTools.change": {
       "en": "Change",
       "zh": "更改"

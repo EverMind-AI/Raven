@@ -1107,6 +1107,15 @@ export interface McpToolInfo {
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SkillListRow".
+ */
+export interface SkillListRow {
+  name: string;
+  source: string;
+  blocked: boolean;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "SkillInfo".
  */
 export interface SkillInfo {
@@ -8807,10 +8816,10 @@ export interface SkillsManageParams {
  */
 export interface SkillsManageResult {
   /**
-   * `list`: names grouped by source.
+   * `list`: rows with name, source and blocked status grouped by source.
    */
   skills?: {
-    [k: string]: string[];
+    [k: string]: SkillListRow[];
   };
   /**
    * `inspect`: one skill's metadata (name, description, category, path, body, files, always, hub, hub_id, install), {} when unknown.
