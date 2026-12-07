@@ -26,6 +26,7 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 console = Console()
@@ -922,10 +923,10 @@ def sentinel_attention(
             )
             raise typer.Exit(code=1)
         console.print(f"[bold cyan]{section}[/bold cyan]\n")
-        console.print(body)
+        console.print(body, markup=False, emoji=False)
         return
     console.print(f"[dim]{path}[/dim]\n")
-    console.print(text)
+    console.print(text, markup=False, emoji=False)
 
 
 @sentinel_app.command("behaviors")
@@ -970,7 +971,7 @@ def sentinel_behaviors(
     text = path.read_text(encoding="utf-8")
     if not since and not session_key and not folded:
         console.print(f"[dim]{path}[/dim]\n")
-        console.print(text)
+        console.print(text, markup=False, emoji=False)
         return
 
     events = parse_behaviors(text)
@@ -992,20 +993,21 @@ def sentinel_behaviors(
         console.print("[yellow]No events match the filter.[/yellow]")
         return
     if folded:
-        console.print(render_folded_block(events, max_events=10_000))
+        console.print(render_folded_block(events, max_events=10_000), markup=False, emoji=False)
         return
     console.print(
         f"[dim]{path}[/dim] — {len(events)} event(s) after filter\n",
     )
     for ev in events:
         console.print(
-            f"[bold cyan]### {ev.id}[/bold cyan] — "
+            f"[bold cyan]### {escape(ev.id)}[/bold cyan] — "
             f"{ev.day} {ev.start}-{ev.end} · session "
-            f"`{ev.session}` · {ev.intent}→{ev.outcome} · "
-            f"{ev.topic}{' #' + ev.project if ev.project else ''}"
+            f"`{escape(ev.session)}` · {escape(ev.intent)}→{escape(ev.outcome)} · "
+            f"{escape(ev.topic)}{' #' + escape(ev.project) if ev.project else ''}",
+            emoji=False,
         )
         if ev.summary:
-            console.print(f"  {ev.summary}\n")
+            console.print(f"  {ev.summary}\n", markup=False, emoji=False)
         else:
             console.print("")
 

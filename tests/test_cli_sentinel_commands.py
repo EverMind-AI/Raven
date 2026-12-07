@@ -297,6 +297,13 @@ class TestAttentionCommand:
         assert "prop_42" in result.stdout
         assert "routine_x" not in result.stdout
 
+    @pytest.mark.parametrize("extra", [[], ["--section", "## Predicted (next 3d)"]])
+    def test_bracketed_content_is_printed_literally(self, tmp_path: Path, extra: list[str]) -> None:
+        _seed_attention(tmp_path, "## Predicted (next 3d)\n- standup [medium] close [/done] :smile:\n")
+        result = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path), *extra])
+        assert result.exit_code == 0, result.output
+        assert "standup [medium] close [/done] :smile:" in result.stdout
+
     def test_missing_section_exits_with_code_1(self, tmp_path: Path) -> None:
         _seed_attention(tmp_path, "## Pending proposals\n- p\n")
         result = cli_runner.invoke(
@@ -425,6 +432,14 @@ class TestBehaviorsCommand:
         assert "debug→resolved" in result.stdout
         # Tools / source / owner suppressed in folded view
         assert "Bash" not in result.stdout
+
+    @pytest.mark.parametrize("extra", [[], ["--since", "2026-01-01"], ["--folded"]])
+    def test_bracketed_content_is_printed_literally(self, tmp_path: Path, extra: list[str]) -> None:
+        _seed_behaviors(tmp_path, [_ev(topic="[red]ci", summary="close [/done] [draft]")])
+        result = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), *extra])
+        assert result.exit_code == 0, result.output
+        assert "[red]ci" in result.stdout
+        assert "close [/done] [draft]" in result.stdout
 
     def test_no_match_after_filter(self, tmp_path: Path) -> None:
         _seed_behaviors(tmp_path, [_ev(session="cli:default")])
