@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import sqlite3
 import sys
 import tempfile
 import threading
+from contextlib import closing
 from pathlib import Path, PureWindowsPath
 
 import pytest
@@ -1316,6 +1318,43 @@ def test_copy_board_copies_a_database_that_is_open(tmp_path):
 def test_a_reader_never_creates_the_database(tmp_path):
     assert store.load_board(tmp_path).groups == []
     assert not (tmp_path / BOARD_DB_FILENAME).exists()
+
+
+@pytest.mark.parametrize("with_wal", [False, True])
+def test_a_read_only_archive_is_read_and_copied_without_its_wal_index(tmp_path, monkeypatch, with_wal):
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    source = tmp_path / "live"
+    db = archive / BOARD_DB_FILENAME
+    board = Board([TaskGroup("g1", "Title", "Summary", "idle", 1, 2)], [])
+    save_board(source, board)
+    live_db = source / BOARD_DB_FILENAME
+    with closing(sqlite3.connect(live_db)) as writer:
+        if with_wal:
+            writer.execute("UPDATE grp SET status = 'completed'")
+            writer.commit()
+            board.groups[0].status = "completed"
+            name = f"{BOARD_DB_FILENAME}-wal"
+            shutil.copyfile(source / name, archive / name)
+        shutil.copyfile(live_db, db)
+
+    real_connect = store._connect_ro
+
+    def connect_readonly(path):
+        if path == db:
+            error = sqlite3.OperationalError("attempt to write a readonly database")
+            error.sqlite_errorcode = sqlite3.SQLITE_READONLY_DIRECTORY
+            raise error
+        return real_connect(path)
+
+    monkeypatch.setattr(store, "_connect_ro", connect_readonly)
+    assert load_board(archive) == board
+    assert store.load_group(archive, "g1") == board.groups[0]
+    assert store.scan_board(archive).groups[0].status == board.groups[0].status
+    assert store.read_change_seq(archive) == 1
+    store.copy_board(archive, tmp_path / "fork")
+    assert load_board(tmp_path / "fork") == board
+    assert not (archive / f"{BOARD_DB_FILENAME}-shm").exists()
 
 
 def test_a_read_holds_one_snapshot_while_a_write_lands(tmp_path, monkeypatch):

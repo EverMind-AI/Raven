@@ -66,6 +66,7 @@ class SubscriptionEmitter:
         # session_key -> events of the turn currently in flight, oldest first.
         self._replay: dict[str, list[dict[str, Any]]] = {}
         self._startup_events: list[dict[str, Any]] = []
+        self.legacy_task_board: Callable[[str], Awaitable[dict[str, Any]]] | None = None
 
     def queue_startup_event(self, event: dict[str, Any]) -> None:
         """Buffer an event produced before any subscription exists.
@@ -255,7 +256,24 @@ class SubscriptionEmitter:
                 for event in merged:
                     if sub.closed:
                         return
-                    await self._send_frame(
+                    send_frame = self._send_frame
+                    if event.get("type") == "tasks.board_updated":
+                        if sub.conn_state is not None and not connection.is_bound(sub.conn_state):
+                            continue
+                        # A legacy board can be large. Only put it on the socket that needs it.
+                        send_frame = connection.frame_sink(sub.conn_state) or send_frame
+                        if self.legacy_task_board is not None and not connection.supports_task_board_delta(
+                            sub.conn_state
+                        ):
+                            try:
+                                snapshot = await self.legacy_task_board(sub.session_key)
+                            except OSError as exc:
+                                logger.warning("Could not read the Task Board for {}: {}", sub.session_key, exc)
+                                continue
+                            if sub.closed:
+                                return
+                            event = {"type": event["type"], "payload": {"session_key": sub.session_key, **snapshot}}
+                    await send_frame(
                         {
                             "jsonrpc": "2.0",
                             "method": "event",

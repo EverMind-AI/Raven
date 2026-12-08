@@ -20,11 +20,15 @@ need the replace dance a whole-file write did.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sqlite3
 import time
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
 
@@ -154,16 +158,13 @@ def load_board_snapshot(session_dir: Path) -> tuple[Board, int, str | None]:
 def _read_database_stamp(path: Path) -> tuple[str, int] | None:
     """Read the database identity and sequence, or None before initialization."""
     try:
-        connection = _connect_ro(path)
-        try:
+        with _read_connection(path) as connection:
             connection.execute("BEGIN")
             if not _has_schema(connection):
                 return None
             epoch = _board_epoch(connection)
             return (f"db:{epoch}" if epoch else "db", _change_seq(connection))
-        finally:
-            connection.close()
-    except (sqlite3.Error, ValueError, TypeError) as exc:
+    except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
         logger.warning("Task board {} could not be stamped; reading it as unchanged: {}", path, exc)
         return "db", 0
 
@@ -406,6 +407,46 @@ def _connect_ro(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=5.0)
     connection.row_factory = sqlite3.Row
     return connection
+
+
+def _file_stamp(path: Path) -> tuple[int, int, int, int, int] | None:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def _read_connection(path: Path) -> Iterator[sqlite3.Connection]:
+    path = path.resolve()
+    with ExitStack() as stack:
+        try:
+            connection = stack.enter_context(closing(_connect_ro(path)))
+            connection.execute("PRAGMA schema_version").fetchone()
+        except sqlite3.Error as exc:
+            code = getattr(exc, "sqlite_errorcode", None)
+            if code not in (sqlite3.SQLITE_READONLY_DIRECTORY, sqlite3.SQLITE_READONLY_CANTLOCK) and not (
+                code in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN) and not os.access(path.parent, os.W_OK)
+            ):
+                raise
+        else:
+            yield connection
+            return
+
+    # Read-only archives may have no WAL index. Rebuild it on a private copy,
+    # retaining any WAL frames and rejecting a source that moved during copying.
+    wal = path.with_name(f"{path.name}-wal")
+    before = _file_stamp(path), _file_stamp(wal)
+    with TemporaryDirectory(prefix="raven-task-board-") as tmp:
+        copy = Path(tmp) / path.name
+        shutil.copyfile(path, copy)
+        if before[1] is not None:
+            shutil.copyfile(wal, copy.with_name(wal.name))
+        if before != (_file_stamp(path), _file_stamp(wal)):
+            raise OSError(f"task board database changed while copying {path}")
+        with closing(_connect_ro(copy)) as connection:
+            yield connection
 
 
 def _unusable_as_a_database(exc: BaseException) -> bool:
@@ -742,8 +783,7 @@ def _bump(connection: sqlite3.Connection) -> int:
 
 
 def _read_board(path: Path) -> tuple[Board, int, str | None] | _Uninitialized:
-    connection = _connect_ro(path)
-    try:
+    with _read_connection(path) as connection:
         # One read transaction, so every table and change_seq come from one commit;
         # without it each SELECT gets its own snapshot and a write in between shows.
         connection.execute("BEGIN")
@@ -796,8 +836,6 @@ def _read_board(path: Path) -> tuple[Board, int, str | None] | _Uninitialized:
             Pending(row["handle"], row["summary"], row["turn_at"], row["turn_id"])
             for row in connection.execute("SELECT handle, summary, turn_at, turn_id FROM unassigned ORDER BY seq")
         ]
-    finally:
-        connection.close()
     return Board(groups, unassigned, version=int(meta.get("board_version") or 1)), change_seq, meta.get("board_epoch")
 
 
@@ -855,20 +893,16 @@ def _read_group_on(connection: sqlite3.Connection, group_id: str) -> TaskGroup |
 
 
 def _read_group(path: Path, group_id: str) -> TaskGroup | None | _Uninitialized:
-    connection = _connect_ro(path)
-    try:
+    with _read_connection(path) as connection:
         # One read transaction: a group, its steps and its revisions come from one commit.
         connection.execute("BEGIN")
         if not _has_schema(connection):
             return _UNINITIALIZED
         return _read_group_on(connection, group_id)
-    finally:
-        connection.close()
 
 
 def _read_scan(path: Path) -> ScanBoard | None | _Uninitialized:
-    connection = _connect_ro(path)
-    try:
+    with _read_connection(path) as connection:
         # One read transaction: the headers, their counts and their links come from one commit.
         connection.execute("BEGIN")
         if not _has_schema(connection):
@@ -908,8 +942,6 @@ def _read_scan(path: Path) -> ScanBoard | None | _Uninitialized:
             )
             for row in headers
         )
-    finally:
-        connection.close()
     return ScanBoard(groups, dag_runs)
 
 
@@ -1024,7 +1056,7 @@ def copy_board(src: Path, dst: Path) -> None:
     copied_db = False
     if source_db.is_file():
         try:
-            with closing(_connect_ro(source_db)) as connection:
+            with _read_connection(source_db) as connection:
                 # A first writer creates the file before its schema and legacy import commit.
                 if _has_schema(connection):
                     for name in (BOARD_DB_FILENAME, f"{BOARD_DB_FILENAME}-wal", f"{BOARD_DB_FILENAME}-shm"):

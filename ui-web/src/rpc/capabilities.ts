@@ -21,6 +21,8 @@
 /** Names a call answered -32601 with. Absent, not merely unusable right now. */
 const absent = new Set<string>()
 
+export const TASK_BOARD_DELTA_CAPABILITY = 'task-board-delta-v1'
+
 /** What the last `system.hello` announced. */
 let announced: ReadonlySet<string> = new Set()
 

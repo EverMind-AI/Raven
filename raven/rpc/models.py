@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator
 
 from raven.spine.message import SOURCE_NAME_RE
 
@@ -1769,7 +1769,7 @@ class TasksBoardsResult(_Strict):
 
 class TasksBoardResult(_Strict):
     board: TaskBoard
-    change_seq: int
+    change_seq: int | None = None
     board_epoch: str | None = None
     lineage: dict[str, str]
     updating: bool = False
@@ -1793,8 +1793,13 @@ class TasksBoardDelta(_Strict):
     lineage: dict[str, str] | None = None
 
 
-class TasksSetGroupStatusResult(TasksBoardDelta):
-    """A reader action's delta: the group it changed, and nothing else."""
+class TasksBoardSnapshot(_Strict):
+    board: TaskBoard
+    lineage: dict[str, str]
+
+
+class TasksSetGroupStatusResult(RootModel[TasksBoardDelta | TasksBoardSnapshot]):
+    """A delta for an opted-in client, or the full board for an older client."""
 
 
 class TasksIgnoreQuestionParams(_Strict):
@@ -1804,19 +1809,19 @@ class TasksIgnoreQuestionParams(_Strict):
     question: str
 
 
-class TasksIgnoreQuestionResult(TasksBoardDelta):
-    """A reader action's delta: the group it changed, and nothing else."""
+class TasksIgnoreQuestionResult(TasksSetGroupStatusResult):
+    """A delta for an opted-in client, or the full board for an older client."""
 
 
-class TasksBoardUpdatedPayload(TasksBoardDelta):
-    """A write's delta, announced so an open page applies it without reading the board."""
+class TasksBoardUpdatedSnapshot(TasksBoardSnapshot):
+    session_key: str
 
 
 class TasksBoardUpdatedEvent(_Strict):
-    """One write's delta; a reconnecting client reads the whole board through ``tasks.board``."""
+    """A task board write, as a delta or a full snapshot depending on the subscriber."""
 
     type: Literal["tasks.board_updated"]
-    payload: TasksBoardUpdatedPayload
+    payload: TasksBoardDelta | TasksBoardUpdatedSnapshot
 
 
 class TasksBoardUpdatingPayload(_Strict):

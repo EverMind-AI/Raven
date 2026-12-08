@@ -20,7 +20,7 @@ import * as tasks from './store'
 
 import type { RailSource, SessRow } from '../rail/types'
 import type { CardThread } from './boards'
-import type { ProgressStep, TaskBoard, TaskBoardCard, TaskGroup, TaskRow, TasksBoardsResult, TasksSetGroupStatusResult, TasksSource } from './types'
+import type { ProgressStep, TaskBoard, TaskBoardCard, TaskGroup, TaskRow, TasksBoardsResult, TasksBoardDelta, TasksSource } from './types'
 
 vi.mock('../transcript/source', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../transcript/source')>()),
@@ -330,7 +330,7 @@ describe('the page', () => {
 
   /* One write's delta, as the server sends it: the group it changed, whole, and
      the next change_seq. */
-  const delta = (key: string, gid: string): TasksSetGroupStatusResult => ({
+  const delta = (key: string, gid: string): TasksBoardDelta => ({
     session_key: key, change_seq: ++seq, upserted_groups: [boardOf[key]!.groups.find((g) => g.id === gid)!], removed_groups: [],
   })
 

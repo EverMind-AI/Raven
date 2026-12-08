@@ -29,9 +29,11 @@ export const tasksSource: TasksSource = {
   board: (sessionKey: string) => gateway().call('tasks.board', { session_key: sessionKey }),
   boards: (includeCompleted: boolean) => gateway().call('tasks.boards', { include_completed: includeCompleted }),
   setGroupStatus: (sessionKey: string, groupId: string, status: 'completed' | 'idle') =>
-    gateway().call('tasks.set_group_status', { session_key: sessionKey, group_id: groupId, status }),
+    gateway().call('tasks.set_group_status', { session_key: sessionKey, group_id: groupId, status })
+      .then((result) => ({ ...result, session_key: sessionKey })),
   ignoreQuestion: (sessionKey: string, groupId: string, stepId: string, question: string) =>
-    gateway().call('tasks.ignore_question', { session_key: sessionKey, group_id: groupId, step_id: stepId, question }),
+    gateway().call('tasks.ignore_question', { session_key: sessionKey, group_id: groupId, step_id: stepId, question })
+      .then((result) => ({ ...result, session_key: sessionKey })),
   one: (kind: TaskKind, id: string) =>
     gateway().call('tasks.list', { session_key: openKey(), kind, id })
       .then((r) => (r.tasks && r.tasks[0]) || null),

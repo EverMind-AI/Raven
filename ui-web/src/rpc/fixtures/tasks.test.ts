@@ -10,7 +10,7 @@
  * property a type cannot carry.
  */
 
-import { describe, expect, it } from 'vitest'
+import { assert, describe, expect, it } from 'vitest'
 
 import { FixtureTransport } from '../fixtureTransport'
 import { demoFixtures } from './index'
@@ -35,6 +35,7 @@ describe('a Task Board write in the offline library', () => {
 
     expect(next).not.toBe(first)
     expect(next.groups.find((g) => g.id === group.id)!.status).toBe(status)
+    assert('change_seq' in delta)
     expect(delta.change_seq).toBeGreaterThan(0)
     expect(delta.upserted_groups.find((g) => g.id === group.id)!.status).toBe(status)
   })
@@ -56,6 +57,7 @@ describe('a Task Board write in the offline library', () => {
     expect(next).not.toBe(first)
     expect(next.groups.find((g) => g.id === group.id)!.steps.find((s) => s.id === step.id)!.questions)
       .not.toContain(question)
+    assert('change_seq' in delta)
     expect(delta.change_seq).toBeGreaterThan(0)
     expect(delta.upserted_groups.find((g) => g.id === group.id)!.steps.find((s) => s.id === step.id)!.questions)
       .not.toContain(question)
@@ -81,6 +83,7 @@ describe('a Task Board write in the offline library', () => {
     const afterWritten = (await t.call('tasks.board', { session_key: 'h' })).change_seq
 
     expect(afterOther).toBe(beforeOther)
+    assert('change_seq' in delta && beforeOther !== undefined)
     expect(afterWritten).toBe(delta.change_seq)
     expect(delta.change_seq).toBe(beforeOther + 1)
   })
@@ -108,6 +111,7 @@ describe('a Task Board write in the offline library', () => {
       status: 'completed',
     })
 
+    assert('change_seq' in ignored && 'change_seq' in statusDelta)
     expect(ignored.board_epoch).toBe(readH.board_epoch)
     expect(statusDelta.board_epoch).toBe(readH.board_epoch)
   })

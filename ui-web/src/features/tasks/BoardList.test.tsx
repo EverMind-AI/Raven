@@ -15,7 +15,7 @@ import * as desk from '../desk/store'
 import * as store from './store'
 import { TasksPanel } from './TasksPage'
 
-import type { TaskBoard, TaskGroup, TaskRow, TasksIgnoreQuestionResult, TasksSource } from './types'
+import type { TaskBoard, TaskGroup, TaskRow, TasksBoardDelta, TasksSource } from './types'
 
 vi.mock('../transcript/source', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../transcript/source')>()),
@@ -61,7 +61,7 @@ let tasksSource: TasksSource
 
 /* One write's delta, as the server sends it: the changed group whole, one
    change_seq on. */
-const deltaFor = (g: TaskGroup, patch: Partial<TaskGroup> = {}): TasksIgnoreQuestionResult => ({
+const deltaFor = (g: TaskGroup, patch: Partial<TaskGroup> = {}): TasksBoardDelta => ({
   session_key: 's1', change_seq: ++seq, upserted_groups: [{ ...g, ...patch }], removed_groups: [],
 })
 
@@ -360,7 +360,7 @@ describe('the task board', () => {
      write's delta -- or, when the write is refused, the whole read it falls
      back to -- says whether that was right. */
   it('an Ignore removes the question before the RPC answers', async () => {
-    let release: (d: TasksIgnoreQuestionResult) => void = () => {}
+    let release: (d: TasksBoardDelta) => void = () => {}
     tasksSource.ignoreQuestion = () => new Promise((resolve) => { release = resolve })
     board.groups = [asking(group('a', NOW - 3e6, 'needs_you'), ['Which fix?'])]
     await draw()
@@ -982,7 +982,7 @@ describe('cards moving when the board is replaced', () => {
       return new Promise((resolve) => { releaseRead = resolve })
     }
 
-    let releaseIgnore: (d: TasksIgnoreQuestionResult) => void = () => {}
+    let releaseIgnore: (d: TasksBoardDelta) => void = () => {}
     tasksSource.ignoreQuestion = () => new Promise((resolve) => { releaseIgnore = resolve })
 
     await act(async () => { fireEvent.click(document.querySelector('.tkqignore') as HTMLElement) })
@@ -994,7 +994,7 @@ describe('cards moving when the board is replaced', () => {
       updated_at: NOW,
       steps: board.groups[0]!.steps.map((s) => ({ ...s, questions: [] })),
     }
-    const migratedDelta: TasksIgnoreQuestionResult = {
+    const migratedDelta: TasksBoardDelta = {
       session_key: 's1',
       change_seq: 1,
       board_epoch: 'sqlite-1',

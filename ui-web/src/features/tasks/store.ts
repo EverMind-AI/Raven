@@ -17,7 +17,7 @@ import * as live from './live'
 import type { WsChange } from '../workspace/types'
 import type {
   ProgressStep, TaskBoard, TaskFile, TaskGroup, TaskKind, TaskLinkRef, TaskNode, TaskRow,
-  TasksBoardResult, TasksBoardUpdatedPayload, TasksBoardUpdatingPayload, TasksSource,
+  TasksBoardDelta, TasksBoardResult, TasksBoardUpdatedPayload, TasksBoardUpdatingPayload, TasksSource,
 } from './types'
 
 export interface TasksState {
@@ -156,6 +156,9 @@ export function clearFocus(): void {
 let appliedSeq = 0
 let boardEpoch: string | undefined
 const seenSeq = new Map<string | undefined, number | null>()
+/* An older gateway supplies no sequence. Keep its snapshots in request and arrival order. */
+let boardAsked = 0
+let legacyBoardShown = 0
 /* Moves on every reset. A read captures it when it asks and may not adopt once
    it has moved: the switch resets before it moves the pointer, so the session
    guard alone would still let the leaving conversation's answer through. */
@@ -184,7 +187,7 @@ let boardFailed = false
    epoch change or gap) while one read covering that sequence is in flight. */
 let pendingResync: { key: string; generation: number; epoch: string | undefined; seq: number } | null = null
 
-function resyncFor(p: TasksBoardUpdatedPayload): void {
+function resyncFor(p: TasksBoardDelta): void {
   const key = p.session_key
   if (
     pendingResync
@@ -218,6 +221,7 @@ export async function refreshBoard(): Promise<boolean> {
   const updatingAtRequest = updateEpoch
   const boardAtRequest = boardEpoch
   const generation = resetGeneration
+  const asked = ++boardAsked
   let got: TasksBoardResult
   try {
     got = await src.board(key)
@@ -234,8 +238,10 @@ export async function refreshBoard(): Promise<boolean> {
      still the leaving conversation's answer. */
   if (leavingBoard(key)) return false
   if (key !== sessionCurrent()) return true
+  if (asked < legacyBoardShown) return false
+  const changeSeq = got.change_seq ?? 0
   const previous = seenSeq.get(got.board_epoch)
-  if (previous === null || got.change_seq < (previous ?? 0)) return false
+  if (previous === null || changeSeq < (previous ?? 0)) return false
   if (got.board_epoch !== boardEpoch) {
     if (boardAtRequest !== boardEpoch) {
       // Another read installed a replacement first. Check the current database again.
@@ -246,14 +252,15 @@ export async function refreshBoard(): Promise<boolean> {
     else seenSeq.set(boardEpoch, null)
     boardEpoch = got.board_epoch
   }
-  seenSeq.set(boardEpoch, got.change_seq)
-  appliedSeq = got.change_seq
+  if (got.change_seq == null) legacyBoardShown = asked
+  seenSeq.set(boardEpoch, changeSeq)
+  appliedSeq = changeSeq
   showBoard(got.board, got.lineage)
   if (updatingAtRequest === updateEpoch) patch({ boardUpdating: got.updating ?? false })
   return true
 }
 
-function isEmptyDelta(p: TasksBoardUpdatedPayload): boolean {
+function isEmptyDelta(p: TasksBoardDelta): boolean {
   return (
     p.upserted_groups.length === 0
     && p.removed_groups.length === 0
@@ -266,7 +273,7 @@ function isEmptyDelta(p: TasksBoardUpdatedPayload): boolean {
    screen, and otherwise make sure a whole read is on its way. The delta for a
    click and the RPC answer the click also gets carry the same change_seq, so the
    one that lands second is ignored. */
-export function applyDelta(p: TasksBoardUpdatedPayload): boolean {
+export function applyDelta(p: TasksBoardDelta): boolean {
   if (p.session_key !== sessionCurrent() || leavingBoard(p.session_key)) return false
   const previous = seenSeq.get(p.board_epoch)
   if (previous === null) return false
@@ -301,7 +308,11 @@ export function applyDelta(p: TasksBoardUpdatedPayload): boolean {
 }
 
 export function onBoardUpdated(p: TasksBoardUpdatedPayload): boolean {
-  return applyDelta(p)
+  if (!('board' in p)) return applyDelta(p)
+  if (p.session_key !== sessionCurrent() || leavingBoard(p.session_key)) return false
+  legacyBoardShown = ++boardAsked
+  showBoard(p.board, p.lineage)
+  return true
 }
 
 /* The reader's own action, drawn before its write answers: the question leaves

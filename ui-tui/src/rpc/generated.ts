@@ -112,6 +112,20 @@ export type TaskKind = 'spawn' | 'dag';
  * via the `definition` "TaskStatus".
  */
 export type TaskStatus = 'running' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
+/**
+ * Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TasksSetGroupStatusResult".
+ */
+export type TasksSetGroupStatusResult = TasksBoardDelta | TasksBoardSnapshot;
+/**
+ * Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TasksIgnoreQuestionResult".
+ */
+export type TasksIgnoreQuestionResult = TasksBoardDelta | TasksBoardSnapshot;
 
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -2585,22 +2599,22 @@ export interface MediaEvent {
   };
 }
 /**
- * One write's delta -- the post-turn update or the reader's own action. Not replayed: a client that reconnects reads the whole board through tasks.board.
+ * One Task Board write. Clients that declare task-board-delta-v1 in system.hello receive a delta. Other subscribers receive the full board.
  *
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "TasksBoardUpdatedEvent".
  */
 export interface TasksBoardUpdatedEvent {
   type: 'tasks.board_updated';
-  payload: TasksBoardUpdatedPayload;
+  payload: TasksBoardDelta | TasksBoardUpdatedSnapshot;
 }
 /**
  * One write's delta: the groups it changed, at the board state its change_seq names.
  *
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
- * via the `definition` "TasksBoardUpdatedPayload".
+ * via the `definition` "TasksBoardDelta".
  */
-export interface TasksBoardUpdatedPayload {
+export interface TasksBoardDelta {
   session_key: string;
   /**
    * The board state this delta leaves.
@@ -2681,6 +2695,28 @@ export interface PendingDispatch {
   summary: string;
   turn_at: string;
   turn_id?: string | null;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TasksBoardUpdatedSnapshot".
+ */
+export interface TasksBoardUpdatedSnapshot {
+  board: TaskBoard;
+  lineage: {
+    [k: string]: string;
+  };
+  session_key: string;
+}
+/**
+ * One host session's Task Board: its Task Groups and any dispatch still waiting for a place.
+ *
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TaskBoard".
+ */
+export interface TaskBoard {
+  version: number;
+  groups: TaskGroup[];
+  unassigned: PendingDispatch[];
 }
 /**
  * A session's Task Board update started or ended. Not replayed: a client that connects mid-update reads tasks.board.
@@ -3787,17 +3823,6 @@ export interface MachineRow {
   agents_off_here: string[];
 }
 /**
- * One host session's Task Board: its Task Groups and any dispatch still waiting for a place.
- *
- * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
- * via the `definition` "TaskBoard".
- */
-export interface TaskBoard {
-  version: number;
-  groups: TaskGroup[];
-  unassigned: PendingDispatch[];
-}
-/**
  * One Task Group on the Task Board page: where it came from, what it is, and what it needs. running_since_ms is the earliest start among its runs still running, on a card of any category; null when none runs or none that runs reports a start.
  *
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -3816,6 +3841,16 @@ export interface TaskBoardCard {
   running_since_ms?: number | null;
   events: number;
   sub_agents: number;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "TasksBoardSnapshot".
+ */
+export interface TasksBoardSnapshot {
+  board: TaskBoard;
+  lineage: {
+    [k: string]: string;
+  };
 }
 /**
  * One MCP server an Agent Plugin package declares.
@@ -8915,7 +8950,7 @@ export interface TasksBoardResult {
   /**
    * The board state this answer describes; 0 when no board has been written.
    */
-  change_seq: number;
+  change_seq?: number;
   /**
    * The SQLite database identity, omitted for a board without one.
    */
@@ -8961,39 +8996,6 @@ export interface TasksSetGroupStatusParams {
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
- * via the `definition` "TasksSetGroupStatusResult".
- */
-export interface TasksSetGroupStatusResult {
-  session_key: string;
-  /**
-   * The board state this delta leaves.
-   */
-  change_seq: number;
-  /**
-   * The SQLite database identity; a delta for a different database requires a whole read.
-   */
-  board_epoch?: string;
-  /**
-   * The groups the write touched, whole.
-   */
-  upserted_groups: TaskGroup[];
-  /**
-   * The ids the write removed from the board.
-   */
-  removed_groups: string[];
-  /**
-   * The pending dispatches; present only when the write changed them.
-   */
-  unassigned?: PendingDispatch[];
-  /**
-   * Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it.
-   */
-  lineage?: {
-    [k: string]: string;
-  };
-}
-/**
- * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "TasksIgnoreQuestionParams".
  */
 export interface TasksIgnoreQuestionParams {
@@ -9001,39 +9003,6 @@ export interface TasksIgnoreQuestionParams {
   group_id: string;
   step_id: string;
   question: string;
-}
-/**
- * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
- * via the `definition` "TasksIgnoreQuestionResult".
- */
-export interface TasksIgnoreQuestionResult {
-  session_key: string;
-  /**
-   * The board state this delta leaves.
-   */
-  change_seq: number;
-  /**
-   * The SQLite database identity; a delta for a different database requires a whole read.
-   */
-  board_epoch?: string;
-  /**
-   * The groups the write touched, whole.
-   */
-  upserted_groups: TaskGroup[];
-  /**
-   * The ids the write removed from the board.
-   */
-  removed_groups: string[];
-  /**
-   * The pending dispatches; present only when the write changed them.
-   */
-  unassigned?: PendingDispatch[];
-  /**
-   * Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it.
-   */
-  lineage?: {
-    [k: string]: string;
-  };
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

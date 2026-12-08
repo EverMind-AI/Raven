@@ -11,7 +11,7 @@ import { resetSources, setSources } from '../../state/sources'
 import * as boards from './boards'
 import * as tasks from './store'
 
-import type { TaskBoard, TaskBoardCard, TaskRow, TasksBoardsResult, TasksIgnoreQuestionResult, TasksSource } from './types'
+import type { TaskBoard, TaskBoardCard, TaskRow, TasksBoardsResult, TasksBoardDelta, TasksSource } from './types'
 
 const card = (groupId: string, over: Partial<TaskBoardCard> = {}): TaskBoardCard => ({
   session_key: 'web:a', session_title: 'Chat a', group_id: groupId, title: `Task ${groupId}`, summary: 'where it stands',
@@ -40,7 +40,7 @@ const ROWS = [{ id: 'n1', kind: 'spawn', status: 'running' }] as unknown as Task
 
 /* One write's delta, as the server sends it: the group it changed, whole, and
    the next change_seq. */
-const delta = (key: string, gid: string): TasksIgnoreQuestionResult => ({
+const delta = (key: string, gid: string): TasksBoardDelta => ({
   session_key: key, change_seq: ++seq, upserted_groups: [board.groups.find((g) => g.id === gid)!], removed_groups: [],
 })
 

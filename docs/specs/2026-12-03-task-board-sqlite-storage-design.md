@@ -289,7 +289,8 @@ must still be regenerated.
 
 ### 8.2 Deltas
 
-`tasks.board_updated` stops carrying `board` and carries the delta:
+Clients that declare `task-board-delta-v1` in `system.hello` receive this delta on
+`tasks.board_updated`:
 
 ```
 { session_key: str,
@@ -301,8 +302,10 @@ must still be regenerated.
   lineage?: {<run_id>: <run_id>} }    // absent = unchanged
 ```
 
-`tasks.ignore_question` and `tasks.set_group_status` return the same shape (the delta, not
-a whole board). `tasks.board_updating` is unchanged.
+For clients that declare the capability, `tasks.ignore_question` and
+`tasks.set_group_status` also return the delta. Clients that omit it receive the original
+whole-board results and events, and `tasks.board` omits the sequence and epoch.
+`tasks.board_updating` is unchanged.
 
 `lineage` is omitted on reader actions: an Ignore or a status change cannot add a run, and
 recomputing it costs 17 ms on the measured board. The post-turn write, and any write that
@@ -454,9 +457,9 @@ Manual acceptance:
 
 - **Migration data safety.** Mitigated by the import transaction, the untouched JSON
   snapshot, and the export verb (open question 2).
-- **Contract churn.** Payloads change in three generated artifacts; the gates above are the
-  check. The page and gateway ship together; a stale page after a partial upgrade reloads
-  through the existing upgrade path.
+- **Contract compatibility.** The page declares its delta capability on boot and reconnect.
+  A gateway that predates deltas still supplies the whole board, and the page can apply it.
+  A client that does not declare delta support keeps the original wire format.
 - **Reducer drift.** Mitigated by `change_seq`, whole-read healing, and the store/pure
   equivalence tests.
 - **A delta arriving before the first whole read.** Handled by the ordering rules: it is

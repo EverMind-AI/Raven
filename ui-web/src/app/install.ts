@@ -68,7 +68,7 @@ import { $ } from '../lib/dom'
 import { hostPlatform } from '../lib/platform'
 import { current as sessionCurrent, onChange as onSessionChange } from '../lib/session'
 import { refusal as uploadRefusal } from '../lib/upload'
-import { forget as forgetAbsent, servesTrajectory } from '../rpc/capabilities'
+import { forget as forgetAbsent, servesTrajectory, TASK_BOARD_DELTA_CAPABILITY } from '../rpc/capabilities'
 import { gateway } from '../rpc/gateway'
 import { setFault as setMemFault } from '../state/banner'
 import * as detail from '../state/detail'
@@ -417,7 +417,9 @@ export function installSubagentRuns(): () => void {
 
 /** What has to happen again once a dropped connection is back. */
 async function afterReconnect(): Promise<void> {
-  await gateway().call('system.hello', { client_version: '0.1.0', surface: surface() }).catch(() => {})
+  await gateway().call('system.hello', {
+    client_version: '0.1.0', surface: surface(), client_capabilities: [TASK_BOARD_DELTA_CAPABILITY],
+  }).catch(() => {})
   redrawWorkdir()
   await reconnect()
   /* A gateway that comes back said nothing about the runs it lost while it

@@ -26,9 +26,12 @@ from raven.agent.task_board.store import (
     save_board,
 )
 from raven.agent.task_board.tool import TaskBoardTool
+from raven.rpc import connection
 from raven.rpc.errors import InvalidParamsError
 from raven.rpc.methods.session import session_branch, session_clear, session_delete, session_undo
+from raven.rpc.methods.system import system_hello
 from raven.rpc.methods.tasks import (
+    legacy_task_board,
     tasks_board,
     tasks_boards,
     tasks_ignore_question,
@@ -38,13 +41,25 @@ from raven.rpc.methods.tasks import (
 from raven.rpc.models import (
     TasksBoardResult,
     TasksBoardsResult,
+    TasksBoardUpdatedEvent,
     TasksIgnoreQuestionResult,
     TasksSetGroupStatusResult,
 )
+from raven.rpc.subscriptions import SubscriptionEmitter
 from raven.session.manager import SessionManager
 
 KEY = "web:alpha"
 RUN = "20261029T100213Z-3eb3b470"
+
+
+@pytest.fixture
+def delta_connection():
+    token = connection.bind_connection()
+    connection.declare_task_board_delta(True)
+    try:
+        yield
+    finally:
+        connection.unbind_connection(token)
 
 
 @pytest.fixture
@@ -130,7 +145,7 @@ def _dir(workspace: Path, key: str = KEY) -> Path:
     return SessionManager(workspace).session_dir(key)
 
 
-async def test_an_unknown_session_has_an_empty_board(workspace):
+async def test_an_unknown_session_has_an_empty_board(workspace, delta_connection):
     for params in ({"session_key": ""}, {"session_key": "web:nobody"}):
         answer = await tasks_board(params)
         assert answer == {
@@ -141,12 +156,12 @@ async def test_an_unknown_session_has_an_empty_board(workspace):
         }
 
 
-async def test_an_empty_conversation_answers_seq_zero(workspace):
+async def test_an_empty_conversation_answers_seq_zero(workspace, delta_connection):
     answer = await tasks_board({"session_key": "web:none"}, agent_loop_factory=lambda: _Loop(workspace))
     assert answer["change_seq"] == 0
 
 
-async def test_tasks_board_answers_the_change_seq(workspace):
+async def test_tasks_board_answers_the_change_seq(workspace, delta_connection):
     written = save_board(_dir(workspace), _board())
     answer = await tasks_board({"session_key": KEY}, agent_loop_factory=lambda: _Loop(workspace))
     assert answer["change_seq"] == 1
@@ -308,7 +323,7 @@ async def test_a_reader_action_does_not_load_the_whole_board(workspace, monkeypa
     await loop.task_board.ignore_question(KEY, gid, sid, "Which fix?")
 
 
-async def test_ignore_question_answers_the_delta(workspace):
+async def test_ignore_question_answers_the_delta(workspace, delta_connection):
     loop = _Loop(workspace)
     board = _asking_board()
     save_board(_dir(workspace), board)  # seq 1
@@ -332,7 +347,7 @@ async def test_ignore_question_answers_the_delta(workspace):
     TasksIgnoreQuestionResult.model_validate(answer)
 
 
-async def test_a_reader_write_does_not_block_the_loop_on_a_sqlite_lock(workspace):
+async def test_a_reader_write_does_not_block_the_loop_on_a_sqlite_lock(workspace, delta_connection):
     loop = _Loop(workspace)
     directory = _dir(workspace)
     board = _board()
@@ -400,7 +415,7 @@ async def test_delete_waits_for_a_cancelled_reader_write_to_finish(workspace, mo
     assert not (directory / BOARD_DB_FILENAME).exists()
 
 
-async def test_set_group_status_answers_the_delta(workspace):
+async def test_set_group_status_answers_the_delta(workspace, delta_connection):
     loop = _Loop(workspace)
     board = _board()
     save_board(_dir(workspace), board)  # seq 1
@@ -420,6 +435,78 @@ async def test_set_group_status_answers_the_delta(workspace):
     assert group["steps"][0]["questions"] == []
     assert loop.heard == [{"type": "tasks.board_updated", "payload": answer}]
     TasksSetGroupStatusResult.model_validate(answer)
+
+
+async def test_old_and_new_task_board_clients_get_their_own_wire_shapes(workspace):
+    loop = _Loop(workspace)
+    board = _asking_board()
+    save_board(_dir(workspace), board)
+    group = board.groups[0]
+    params = {"session_key": KEY, "group_id": group.id, "status": "completed"}
+    delivered: asyncio.Queue = asyncio.Queue()
+
+    async def broadcast(_frame):
+        pytest.fail("Task Board updates must go to their subscriber")
+
+    async def send_old(frame):
+        await delivered.put(("old", frame))
+
+    async def send_new(frame):
+        await delivered.put(("new", frame))
+
+    emitter = SubscriptionEmitter(broadcast)
+    emitter.legacy_task_board = lambda key: legacy_task_board(loop.task_board, key)
+    loop.task_board.set_sink(emitter.emit)
+
+    old_token = connection.bind_connection()
+    try:
+        connection.set_frame_sink(send_old)
+        await system_hello({"client_version": "0.1.0"})
+        old_sub = await emitter.register(KEY)
+        new_token = connection.bind_connection()
+        try:
+            connection.set_frame_sink(send_new)
+            hello = await system_hello(
+                {
+                    "client_version": "0.1.0",
+                    "client_capabilities": [connection.TASK_BOARD_DELTA_CAPABILITY],
+                }
+            )
+            assert connection.TASK_BOARD_DELTA_CAPABILITY in hello["server_capabilities"]
+            new_sub = await emitter.register(KEY)
+            delta = await tasks_set_group_status(params, agent_loop_factory=lambda: loop)
+            messages = {}
+            for _ in range(2):
+                client, notification = await asyncio.wait_for(delivered.get(), timeout=5)
+                frame = notification["params"]
+                messages[client] = frame["event"]
+                assert frame["subscription_id"] == {"old": old_sub, "new": new_sub}[client]
+            assert messages["new"]["payload"] == delta
+            assert "board" not in delta
+            assert messages["old"]["payload"] == {
+                "session_key": KEY,
+                "board": board_to_dict(load_board(_dir(workspace))),
+                "lineage": {},
+            }
+        finally:
+            connection.unbind_connection(new_token)
+
+        snapshot = await tasks_ignore_question(
+            {"session_key": KEY, "group_id": group.id, "step_id": group.steps[-1].id, "question": "Which fix?"},
+            agent_loop_factory=lambda: loop,
+        )
+        assert set(snapshot) == {"board", "lineage"}
+        assert snapshot["board"]["groups"][0]["steps"][-1]["questions"] == ["Clear the session too?"]
+        assert await tasks_board({"session_key": KEY}, agent_loop_factory=lambda: loop) == {
+            **snapshot,
+            "updating": False,
+        }
+        for event in messages.values():
+            TasksBoardUpdatedEvent.model_validate(event)
+        TasksIgnoreQuestionResult.model_validate(snapshot)
+    finally:
+        await emitter.close_session(KEY)
+        connection.unbind_connection(old_token)
 
 
 async def test_ignore_question_refuses_an_unknown_step_and_a_runtime_without_a_board(workspace):

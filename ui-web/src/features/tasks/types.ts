@@ -31,18 +31,17 @@ import type {
   TasksBoardResult,
   TasksBoardsResult,
   TaskBoardCard,
+  TasksBoardDelta,
   TasksBoardUpdatedEvent,
   TasksBoardUpdatingEvent,
-  TasksSetGroupStatusResult,
-  TasksIgnoreQuestionResult,
   TranscriptMessage,
 } from '../../rpc/generated'
 
 export type {
   SubagentRow, TaskCounts, TaskFile, TaskKind, TaskNode, TaskReplan, TaskRow, TaskStatus,
   TasksListParams, TasksListResult,
-  TaskBoard, TaskGroup, TaskGroupStatus, TaskLinkRef, ProgressStep, TasksBoardResult, TasksSetGroupStatusResult,
-  TaskBoardCard, TasksBoardsResult, TasksIgnoreQuestionResult,
+  TaskBoard, TaskGroup, TaskGroupStatus, TaskLinkRef, ProgressStep, TasksBoardResult,
+  TaskBoardCard, TasksBoardDelta, TasksBoardsResult,
 }
 
 /* The live event's payload: a conversation's board after a write. */
@@ -125,9 +124,9 @@ export interface TasksSource {
   board?: (sessionKey: string) => Promise<TasksBoardResult>
   /* Every host conversation's cards, for the Task Board page. */
   boards?: (includeCompleted: boolean) => Promise<TasksBoardsResult>
-  setGroupStatus?: (sessionKey: string, groupId: string, status: 'completed' | 'idle') => Promise<TasksSetGroupStatusResult>
+  setGroupStatus?: (sessionKey: string, groupId: string, status: 'completed' | 'idle') => Promise<TasksBoardUpdatedPayload>
   /* One question the reader sets aside; a group asking nothing more goes idle. */
-  ignoreQuestion?: (sessionKey: string, groupId: string, stepId: string, question: string) => Promise<TasksIgnoreQuestionResult>
+  ignoreQuestion?: (sessionKey: string, groupId: string, stepId: string, question: string) => Promise<TasksBoardUpdatedPayload>
   onBoardUpdated?: (p: TasksBoardUpdatedPayload) => void
   onBoardUpdating?: (p: TasksBoardUpdatingPayload) => void
 }

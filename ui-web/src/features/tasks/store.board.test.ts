@@ -8,7 +8,7 @@ import { setCurrent } from '../../lib/session'
 import { resetSources, setSources } from '../../state/sources'
 import * as store from './store'
 
-import type { TaskBoard, TaskGroup, TaskRow, TasksBoardResult, TasksBoardUpdatedPayload, TasksSource } from './types'
+import type { TaskBoard, TaskGroup, TaskRow, TasksBoardResult, TasksBoardDelta, TasksSource } from './types'
 
 const group = (id: string, created: number, status: TaskGroup['status'] = 'idle', tasks: TaskGroup['steps'][number]['tasks'] = [], updated = created): TaskGroup => ({
   id, title: `Matter ${id}`, summary: `where ${id} stands`, status, created_at: created, updated_at: updated,
@@ -24,8 +24,8 @@ const delta = (
   seq: number,
   upserted: TaskGroup[],
   removed: string[] = [],
-  extra: Partial<TasksBoardUpdatedPayload> = {},
-): TasksBoardUpdatedPayload =>
+  extra: Partial<TasksBoardDelta> = {},
+): TasksBoardDelta =>
   ({ session_key: 's1', change_seq: seq, upserted_groups: upserted, removed_groups: removed, ...extra })
 
 const settle = async (): Promise<void> => {
@@ -73,6 +73,18 @@ beforeEach(() => {
 afterEach(() => {
   resetSources()
   setCurrent(null)
+})
+
+it('keeps a legacy board event ahead of an older unsequenced read', async () => {
+  const gate = held()
+  const read = store.refreshBoard()
+  const updated = board([group('updated', 1)])
+  expect(store.onBoardUpdated({ session_key: 's1', board: updated, lineage: { run: 'origin' } })).toBe(true)
+  gate.release({ board: board([group('old', 0)]), lineage: {} })
+
+  expect(await read).toBe(false)
+  expect(store.get().board).toEqual(updated)
+  expect(store.get().lineage).toEqual({ run: 'origin' })
 })
 
 describe('refreshBoard', () => {

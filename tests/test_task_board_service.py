@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sqlite3
 
-from raven.agent.task_board.board import Board, TaskGroup
+import pytest
+
+from raven.agent.task_board.board import Board, TaskGroup, board_to_dict
 from raven.agent.task_board.service import TaskBoardService
-from raven.agent.task_board.store import BOARD_DB_FILENAME, load_board_snapshot, read_change_seq
+from raven.agent.task_board.store import BOARD_DB_FILENAME, LEGACY_BOARD_FILENAME, load_board_snapshot, read_change_seq
 from raven.session.manager import SessionManager
 
 KEY = "web:alpha"
@@ -95,6 +99,36 @@ async def test_reset_recovers_from_a_corrupt_database(tmp_path):
     assert heard[0]["type"] == "tasks.board_updated"
     assert heard[0]["payload"]["upserted_groups"] == []
     assert heard[0]["payload"]["board_epoch"] == epoch
+
+
+async def test_cancelled_reset_removes_the_legacy_snapshot(tmp_path):
+    service = _service(tmp_path)
+    directory = service.session_dir(KEY)
+    directory.mkdir(parents=True)
+    legacy = directory / LEGACY_BOARD_FILENAME
+    board = Board([TaskGroup("g_1", "t", "s", "idle", 1, 2)], [])
+    legacy.write_text(json.dumps(board_to_dict(board)), encoding="utf-8")
+    await service.write(KEY, board)
+    announcing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def sink(_key, _event):
+        announcing.set()
+        await release.wait()
+
+    service.set_sink(sink)
+    reset = asyncio.create_task(service.reset(KEY))
+    try:
+        await asyncio.wait_for(announcing.wait(), timeout=5)
+        reset.cancel()
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await reset
+
+    assert load_board_snapshot(directory)[0] == Board([], [])
+    assert not legacy.exists()
 
 
 async def test_reset_keeps_the_change_seq_moving_when_it_recreates_the_database(tmp_path):

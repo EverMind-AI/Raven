@@ -9,7 +9,7 @@ it spawns snapshots that context (``asyncio.create_task`` copies contextvars),
 so all frames from one socket share the dict and frames from different sockets
 never see each other's.
 
-Two facts are stored today:
+The connection stores:
 
 * the surface the client declared in ``system.hello`` (``"tui"`` / ``"page"`` /
   ``"shell"``): ``turn.send`` reads it back and stamps it onto the turn's
@@ -20,6 +20,7 @@ Two facts are stored today:
   interrupts a specific conversation -- an ask_user question -- then goes to the
   surface that started that turn instead of to every socket on the gateway; see
   :func:`conversation_scoped`.
+* whether the client declared support for Task Board deltas in ``system.hello``.
 
 A transport that never binds (or a client that never declares) leaves every
 read returning ``None``, and both fall back to what they did before: tracing to
@@ -57,6 +58,7 @@ SendFrame = Callable[[dict[str, Any]], Awaitable[None]]
 # "page", "shell", "webui"). Bounded so an arbitrary client cannot write
 # paragraphs into every span of every turn it sends.
 SURFACE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+TASK_BOARD_DELTA_CAPABILITY = "task-board-delta-v1"
 
 
 def bind_connection() -> Token:
@@ -84,6 +86,15 @@ def unbind_connection(token: Token) -> None:
 def current_state() -> dict[str, Any] | None:
     """The connection state bound in this context, or None when unbound."""
     return _state.get()
+
+
+def declare_task_board_delta(enabled: bool) -> None:
+    if (state := current_state()) is not None:
+        state["task_board_delta"] = enabled
+
+
+def supports_task_board_delta(state: dict[str, Any] | None) -> bool:
+    return bool(state and state.get("task_board_delta"))
 
 
 def is_bound(state: dict[str, Any] | None) -> bool:
@@ -116,7 +127,10 @@ def current_frame_sink() -> SendFrame | None:
     must reach the surface that asked, without claiming or disturbing the
     conversation's owner, which still routes the engine's in-flight questions.
     """
-    state = _state.get()
+    return frame_sink(_state.get())
+
+
+def frame_sink(state: dict[str, Any] | None) -> SendFrame | None:
     if state is None:
         return None
     sink = state.get("send_frame")
@@ -156,11 +170,7 @@ def frame_sink_for(conversation_id: str | None) -> SendFrame | None:
     """The owning connection's sink, or ``None`` when nobody owns it."""
     if not conversation_id:
         return None
-    state = _owners.get(conversation_id)
-    if state is None:
-        return None
-    sink = state.get("send_frame")
-    return sink if callable(sink) else None
+    return frame_sink(_owners.get(conversation_id))
 
 
 def conversation_scoped(broadcast: SendFrame) -> SendFrame:

@@ -207,27 +207,25 @@ class TaskBoardService:
         async with self.lock(session_key):
             self._generation[session_key] = self.generation(session_key) + 1
             self._shown.pop(session_key, None)
-            session_dir = self.session_dir(session_key)
-            save_notes(session_dir, [])
-            remove_embeddings(session_dir)
-            try:
-                previous = self.load(session_key)
-                await self.write(session_key, Board([], []), previous=previous)
-            except OSError as exc:
-                if not (session_dir / BOARD_DB_FILENAME).is_file():
-                    raise
-                logger.warning(
-                    "Task board database for {} could not be reset in place; recreating: {}", session_key, exc
-                )
-                # Preserve the sequence if it can still be read. The new
-                # database identity tells clients to discard their old snapshot.
-                start_seq = read_change_seq(session_dir)
-                set_aside_unusable(session_dir, exc)
-                reset_board(session_dir)
-                await self.write(session_key, Board([], []), previous=None, start_seq=start_seq)
-            legacy = session_dir / LEGACY_BOARD_FILENAME
-            if legacy.is_file():
-                files.remove(legacy)
+            await _finish_write(self._reset(session_key))
+
+    async def _reset(self, session_key: str) -> None:
+        session_dir = self.session_dir(session_key)
+        save_notes(session_dir, [])
+        remove_embeddings(session_dir)
+        try:
+            previous = self.load(session_key)
+            await self._write(session_key, Board([], []), previous=previous)
+        except OSError as exc:
+            if not (session_dir / BOARD_DB_FILENAME).is_file():
+                raise
+            logger.warning("Task board database for {} could not be reset in place; recreating: {}", session_key, exc)
+            # The epoch lets clients discard their old snapshot even if the sequence restarts.
+            start_seq = read_change_seq(session_dir)
+            set_aside_unusable(session_dir, exc)
+            reset_board(session_dir)
+            await self._write(session_key, Board([], []), previous=None, start_seq=start_seq)
+        files.remove(session_dir / LEGACY_BOARD_FILENAME)
 
     def on_session_deleted(self, session_key: str, removed: bool, *, session_dir: Path | None = None) -> None:
         """The session store's delete observer: the board and its notes go with the
