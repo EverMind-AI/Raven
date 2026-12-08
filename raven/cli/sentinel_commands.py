@@ -911,7 +911,7 @@ def sentinel_attention(
     ws = Path(workspace) if workspace else get_workspace_path()
     path = ws / "user_memory" / "attention.md"
     if not path.exists():
-        console.print(f"[yellow]No attention.md at {path}[/yellow]")
+        console.print(f"No attention.md at {path}", style="yellow", markup=False, emoji=False)
         raise typer.Exit(code=1)
     text = path.read_text(encoding="utf-8")
     if section:
@@ -928,7 +928,7 @@ def sentinel_attention(
         console.print(f"{section}\n", style="bold cyan", markup=False, emoji=False)
         console.print(body, markup=False, emoji=False)
         return
-    console.print(f"[dim]{path}[/dim]\n")
+    console.print(f"{path}\n", style="dim", markup=False, emoji=False)
     console.print(text, markup=False, emoji=False)
 
 
@@ -969,11 +969,11 @@ def sentinel_behaviors(
     ws = Path(workspace) if workspace else get_workspace_path()
     path = ws / "user_memory" / "behaviors.md"
     if not path.exists():
-        console.print(f"[yellow]No behaviors.md at {path}[/yellow]")
+        console.print(f"No behaviors.md at {path}", style="yellow", markup=False, emoji=False)
         raise typer.Exit(code=1)
     text = path.read_text(encoding="utf-8")
     if not since and not session_key and not folded:
-        console.print(f"[dim]{path}[/dim]\n")
+        console.print(f"{path}\n", style="dim", markup=False, emoji=False)
         console.print(text, markup=False, emoji=False)
         return
 
@@ -986,7 +986,10 @@ def sentinel_behaviors(
             events = [e for e in events if e.day >= since_date.isoformat()]
         except ValueError:
             console.print(
-                f"[red]Bad --since {since!r}, expected YYYY-MM-DD[/red]",
+                f"Bad --since {since!r}, expected YYYY-MM-DD",
+                style="red",
+                markup=False,
+                emoji=False,
             )
             raise typer.Exit(code=2)
     if session_key:
@@ -998,9 +1001,9 @@ def sentinel_behaviors(
     if folded:
         console.print(render_folded_block(events, max_events=10_000), markup=False, emoji=False)
         return
-    console.print(
-        f"[dim]{path}[/dim] — {len(events)} event(s) after filter\n",
-    )
+    banner = Text(str(path), style="dim")
+    banner.append(f" — {len(events)} event(s) after filter\n")
+    console.print(banner)
     for ev in events:
         # Plain Text instead of markup: escape() doubles a trailing backslash.
         title = f"### {ev.id}"

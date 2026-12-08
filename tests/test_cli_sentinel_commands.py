@@ -299,11 +299,15 @@ class TestAttentionCommand:
         assert "routine_x" not in result.stdout
 
     @pytest.mark.parametrize("extra", [[], ["--section", "## Predicted (next 3d)"]])
-    def test_bracketed_content_is_printed_literally(self, tmp_path: Path, extra: list[str]) -> None:
-        _seed_attention(tmp_path, "## Predicted (next 3d)\n- standup [medium] close [/done] :smile:\n")
+    def test_bracketed_content_is_printed_literally(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: list[str]
+    ) -> None:
+        monkeypatch.setattr("raven.cli.sentinel_commands.console", Console(width=200))
+        line = "- standup [medium] close [/done] :smile: a\\"
+        _seed_attention(tmp_path, f"## Predicted (next 3d)\n{line}\n")
         result = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path), *extra])
         assert result.exit_code == 0, result.output
-        assert "standup [medium] close [/done] :smile:" in result.stdout
+        assert line in result.stdout.splitlines()
 
     @pytest.mark.parametrize("heading", ["## [/done] notes", "## [red] notes :smile:"])
     def test_section_heading_is_printed_literally(self, tmp_path: Path, heading: str) -> None:
@@ -312,11 +316,37 @@ class TestAttentionCommand:
         assert result.exit_code == 0, result.output
         assert heading in result.stdout.splitlines()
 
+    def test_section_heading_keeps_bold_cyan_style(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "raven.cli.sentinel_commands.console",
+            Console(force_terminal=True, color_system="standard", width=200),
+        )
+        _seed_attention(tmp_path, "## Pending proposals\n- p\n")
+        result = cli_runner.invoke(
+            sentinel_app, ["attention", "-w", str(tmp_path), "--section", "## Pending proposals"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "\x1b[1;36m## Pending proposals\x1b[0m" in result.stdout
+
     def test_missing_section_name_is_printed_literally(self, tmp_path: Path) -> None:
         _seed_attention(tmp_path, "## Pending proposals\n- p\n")
-        result = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path), "--section", "[/done]"])
+        result = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path), "--section", "[/done] :smile:"])
         assert result.exit_code == 1
-        assert "Section '[/done]' absent or empty" in result.stdout
+        assert "Section '[/done] :smile:' absent or empty" in result.stdout
+
+    @pytest.mark.parametrize("ws_name", ["[/x]", "[work]"])
+    @pytest.mark.parametrize("exists", [False, True])
+    def test_workspace_path_is_printed_literally(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ws_name: str, exists: bool
+    ) -> None:
+        monkeypatch.setattr("raven.cli.sentinel_commands.console", Console(width=200))
+        ws = tmp_path / ws_name
+        ws.mkdir(parents=True)
+        if exists:
+            _seed_attention(ws, "## Pending proposals\n- p\n")
+        result = cli_runner.invoke(sentinel_app, ["attention", "-w", str(ws)])
+        assert result.exit_code == (0 if exists else 1), result.output
+        assert str(ws / "user_memory" / "attention.md") in result.stdout
 
     def test_missing_section_exits_with_code_1(self, tmp_path: Path) -> None:
         _seed_attention(tmp_path, "## Pending proposals\n- p\n")
@@ -447,13 +477,39 @@ class TestBehaviorsCommand:
         # Tools / source / owner suppressed in folded view
         assert "Bash" not in result.stdout
 
+    @pytest.mark.parametrize("bad_since", ["[/red]", "[red]", ":smile:"])
+    def test_bad_since_is_printed_literally(self, tmp_path: Path, bad_since: str) -> None:
+        _seed_behaviors(tmp_path, [_ev()])
+        result = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), "--since", bad_since])
+        assert result.exit_code == 2, result.output
+        assert f"Bad --since {bad_since!r}, expected YYYY-MM-DD" in result.stdout
+
+    @pytest.mark.parametrize("ws_name", ["[/x]", "[work]"])
+    @pytest.mark.parametrize("mode", ["missing", "full", "filtered"])
+    def test_workspace_path_is_printed_literally(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ws_name: str, mode: str
+    ) -> None:
+        monkeypatch.setattr("raven.cli.sentinel_commands.console", Console(width=200))
+        ws = tmp_path / ws_name
+        ws.mkdir(parents=True)
+        if mode != "missing":
+            _seed_behaviors(ws, [_ev()])
+        extra = ["--since", "2026-01-01"] if mode == "filtered" else []
+        result = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(ws), *extra])
+        assert result.exit_code == (1 if mode == "missing" else 0), result.output
+        assert str(ws / "user_memory" / "behaviors.md") in result.stdout
+
     @pytest.mark.parametrize("extra", [[], ["--since", "2026-01-01"], ["--folded"]])
-    def test_bracketed_content_is_printed_literally(self, tmp_path: Path, extra: list[str]) -> None:
-        _seed_behaviors(tmp_path, [_ev(topic="[red]ci", summary="close [/done] [draft]")])
+    def test_bracketed_content_is_printed_literally(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: list[str]
+    ) -> None:
+        monkeypatch.setattr("raven.cli.sentinel_commands.console", Console(width=200))
+        _seed_behaviors(tmp_path, [_ev(topic="[red]ci", summary="close [/done] [draft] :smile: C:\\")])
         result = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), *extra])
         assert result.exit_code == 0, result.output
         assert "[red]ci" in result.stdout
-        assert "close [/done] [draft]" in result.stdout
+        assert "close [/done] [draft] :smile: C:\\" in result.stdout
+        assert "C:\\\\" not in result.stdout
 
     @pytest.mark.parametrize("value", ["[/x]", ":smile:", "a\\"])
     @pytest.mark.parametrize("field", ["session", "intent", "outcome", "topic", "project"])
