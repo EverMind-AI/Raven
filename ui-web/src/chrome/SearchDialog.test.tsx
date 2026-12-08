@@ -1,19 +1,36 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as turn from '../features/composer/turn'
 import * as store from '../features/rail/store'
+import * as source from '../features/transcript/source'
 import { setTranslator } from '../i18n/t'
+import { setCurrent } from '../lib/session'
+import { resetCapabilities } from '../rpc/capabilities'
+import { setGateway } from '../rpc/gateway'
 import * as find from '../state/find'
 import * as pageStore from '../state/page'
+import * as jump from '../state/session/jump'
+import * as registry from '../state/session/registry'
 import { resetSources, setSources } from '../state/sources'
 import { SearchDialog } from './SearchDialog'
 
 import type { RailSource, SessRow } from '../features/rail/types'
+import type { ResultOf } from '../rpc/generated'
+import type { RpcTransport } from '../rpc/transport'
 
-/* The rail island's row list is a snapshot the dialog reads, and opening a
-   conversation goes through the source -- the two seams production wires. */
-function mount(rows: SessRow[], term = ''): { calls: string[] } {
+type Hit = ResultOf<'session.search'>['hits'][number]
+
+interface MountOptions {
+  hits?: Hit[]
+  reply?: (method: string, params: unknown) => Promise<unknown>
+}
+
+/* The rail island's row list is a snapshot the dialog reads, opening a
+   conversation goes through the source, and the message half goes through the
+   gateway: the three seams production wires. */
+function mount(rows: SessRow[], term = '', opts: MountOptions = {}): { calls: string[] } {
   const calls: string[] = []
   setSources({
     rail: {
@@ -23,6 +40,16 @@ function mount(rows: SessRow[], term = ''): { calls: string[] } {
     } as unknown as RailSource,
   })
   store.set({ snap: { rows, cur: null, busy: false }, skel: false })
+  const reply = opts.reply
+  setGateway({
+    call: (method: string, params: unknown) => {
+      if (reply) return reply(method, params)
+      if (method === 'session.search') {
+        return Promise.resolve({ hits: opts.hits ?? [], scanned: 1, truncated: false })
+      }
+      return Promise.reject({ code: -32601 })
+    },
+  } as unknown as RpcTransport)
   find.set({ open: true, query: term })
   render(<SearchDialog />)
   return { calls }
@@ -31,24 +58,31 @@ function mount(rows: SessRow[], term = ''): { calls: string[] } {
 const field = (): HTMLInputElement => document.getElementById('sfind') as HTMLInputElement
 const veil = (): HTMLElement => document.getElementById('findVeil')!
 const hits = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('.chrome-find-hit')]
+const messages = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('.chrome-find-msg')]
 const marked = (): Array<string | null> => [...document.querySelectorAll('.chrome-find-hit mark')].map((m) => m.textContent)
 
 beforeEach(() => {
+  setCurrent(null)
   setTranslator((key, vars) => (vars ? `${key} ${JSON.stringify(vars)}` : key))
   vi.spyOn(pageStore, 'show').mockImplementation(() => {})
 })
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   find._resetForTests()
   resetSources()
+  setGateway(null)
+  resetCapabilities()
+  jump._resetForTests()
+  turn._resetForTests()
   document.body.innerHTML = ''
 })
 
 describe('the search dialog', () => {
   it('counts the matching conversations', () => {
     mount([{ id: 'a', title: 'GTM research', last: 'made a table' }, { id: 'b', title: 'second task' }], 'gtm')
-    expect(screen.getByText('gui.find.count {"n":1}')).toBeTruthy()
+    expect(screen.getByText('gui.find.count_hits {"sessions":1,"hits":0}')).toBeTruthy()
     expect(hits().length).toBe(1)
   })
 
@@ -63,9 +97,9 @@ describe('the search dialog', () => {
     expect(hits()[0]!.querySelector('.chrome-find-excerpt')).toBeNull()
   })
 
-  it('says so when nothing matches', () => {
+  it('says so when nothing matches', async () => {
     mount([{ id: 'a', title: 'GTM research' }], 'zzz')
-    expect(screen.getByText('gui.find.empty')).toBeTruthy()
+    await waitFor(() => expect(screen.getByText('gui.find.empty')).toBeTruthy())
     expect(hits()).toHaveLength(0)
   })
 
@@ -174,5 +208,142 @@ describe('the search dialog', () => {
       find.toggle(true)
     })
     expect(document.activeElement).toBe(field())
+  })
+})
+
+describe('the message hits', () => {
+  const hit = (over: Partial<Hit> = {}): Hit => ({
+    session_id: 'a',
+    message_index: 2,
+    role: 'assistant',
+    text: 'the beta answer',
+    ...over,
+  })
+
+  it('draws a hit under the conversation it belongs to, with the query marked', async () => {
+    mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit()] })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+    expect(document.querySelectorAll('.chrome-find-group')).toHaveLength(1)
+    expect(messages()[0]!.textContent).toContain('the beta answer')
+    expect(messages()[0]!.querySelector('mark')!.textContent).toBe('beta')
+    expect(screen.getByText('gui.find.count_hits {"sessions":1,"hits":1}')).toBeTruthy()
+  })
+
+  it('keeps one header for a conversation that matches by name and by message', async () => {
+    mount([{ id: 'a', title: 'Alpha', last: 'about alpha' }], 'alpha', { hits: [hit({ text: 'alpha noted' })] })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+    expect(document.querySelectorAll('.chrome-find-group')).toHaveLength(1)
+    expect(screen.getByText('gui.find.hits {"n":1}')).toBeTruthy()
+  })
+
+  it('opens the conversation at the hit on a click', async () => {
+    const want = vi.spyOn(jump, 'want')
+    const h = mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit()] })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+    fireEvent.click(messages()[0]!)
+    expect(want).toHaveBeenCalledWith({ sessionId: 'a', index: 2, role: 'assistant' })
+    expect(h.calls).toEqual(['a'])
+    expect(find.get().open).toBe(false)
+  })
+
+  it('opens the conversation at the hit on Enter', async () => {
+    const want = vi.spyOn(jump, 'want')
+    mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit()] })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+    fireEvent.keyDown(field(), { key: 'ArrowDown' })
+    fireEvent.keyDown(field(), { key: 'Enter' })
+    expect(want).toHaveBeenCalledWith({ sessionId: 'a', index: 2, role: 'assistant' })
+  })
+
+  it('reveals a hit in the conversation already on screen', async () => {
+    const reveal = vi.spyOn(source, 'revealHistoryMessage').mockReturnValue(true)
+    const want = vi.spyOn(jump, 'want')
+    mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit()] })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+    setCurrent('a')
+    fireEvent.click(messages()[0]!)
+    expect(reveal).toHaveBeenCalledWith(2, undefined, 'assistant')
+    expect(want).not.toHaveBeenCalled()
+    expect(find.get().open).toBe(false)
+  })
+
+  it('falls back to the local matches when the gateway has no search', async () => {
+    mount([{ id: 'a', title: 'alpha' }], 'alpha', { reply: () => Promise.reject({ code: -32601 }) })
+    await waitFor(() => expect(document.querySelector('.chrome-find-group')).toBeTruthy())
+    expect(messages()).toHaveLength(0)
+    expect(hits()).toHaveLength(1)
+  })
+
+  it('leaves out a hit whose conversation is no longer listed', async () => {
+    mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit({ session_id: 'gone' })] })
+    await waitFor(() => expect(screen.getByText('gui.find.empty')).toBeTruthy())
+    expect(messages()).toHaveLength(0)
+  })
+
+  it('does not ask the server while an input method is composing', async () => {
+    const asked: string[] = []
+    mount([{ id: 'a', title: 'alpha' }], '', {
+      reply: (method) => {
+        asked.push(method)
+        return Promise.resolve({ hits: [], scanned: 1, truncated: false })
+      },
+    })
+    fireEvent.compositionStart(field())
+    fireEvent.input(field(), { target: { value: 'alp' } })
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    expect(asked).toEqual([])
+    fireEvent.compositionEnd(field())
+    await waitFor(() => expect(asked).toEqual(['session.search']))
+  })
+
+  it('replays the open conversation when a live hit has no recorded row', async () => {
+    /* The current lane's history read predates the live turn. Replaying the
+       conversation gives the hit a fresh wire-index map; tail fallback would
+       only take the reader to the wrong turn if the live turn has more than
+       one message. */
+    vi.spyOn(source, 'revealHistoryMessage').mockReturnValue(false)
+    const want = vi.spyOn(jump, 'want')
+    const replay = vi.spyOn(registry, 'replay').mockResolvedValue(undefined)
+    mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit()] })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+    setCurrent('a')
+    fireEvent.click(messages()[0]!)
+    expect(want).toHaveBeenCalledWith({ sessionId: 'a', index: 2, role: 'assistant' })
+    expect(replay).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
+  })
+
+  it('replays a live hit when the running turn settles', async () => {
+    vi.spyOn(source, 'revealHistoryMessage').mockReturnValue(false)
+    const toTail = vi.spyOn(source, 'revealTail').mockImplementation(() => {})
+    const want = vi.spyOn(jump, 'want')
+    const replay = vi.spyOn(registry, 'replay').mockResolvedValue(undefined)
+    turn.dispatch({ type: 'stream', cancellable: true })
+    mount([{ id: 'a', title: 'Alpha' }], 'beta', { hits: [hit()] })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+    setCurrent('a')
+
+    fireEvent.click(messages()[0]!)
+
+    expect(toTail).toHaveBeenCalledTimes(1)
+    expect(replay).not.toHaveBeenCalled()
+    act(() => turn.dispatch({ type: 'idle' }))
+    await waitFor(() => expect(want).toHaveBeenCalledWith({ sessionId: 'a', index: 2, role: 'assistant' }))
+    expect(replay).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
+  })
+
+  it('does not draw a previous term hit while the replacement is pending', async () => {
+    mount([{ id: 'a', title: 'Alpha' }], 'beta', {
+      reply: (_method, params) => {
+        if ((params as { query?: string }).query === 'beta') {
+          return Promise.resolve({ hits: [hit()], scanned: 1, truncated: false })
+        }
+        return new Promise(() => {})
+      },
+    })
+    await waitFor(() => expect(messages()).toHaveLength(1))
+
+    fireEvent.input(field(), { target: { value: 'gamma' } })
+
+    expect(messages()).toHaveLength(0)
   })
 })

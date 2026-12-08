@@ -26,7 +26,7 @@ import { env } from 'node:process'
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import { App } from '../App'
 import { PAGES } from '../state/pages'
@@ -53,6 +53,13 @@ const REGIONS = [
 ]
 
 const GOLDEN_DIR = 'src/test/__golden__'
+let mounted: ReturnType<typeof createRoot> | null = null
+
+afterEach(() => {
+  if (!mounted) return
+  flushSync(() => mounted!.unmount())
+  mounted = null
+})
 
 /* Read the golden, writing it the first time on a developer machine.
    Never under CI -- a fresh checkout must not be able to mint its own
@@ -91,8 +98,8 @@ function pageBody(): string {
    commit has happened by the time the assertions read the document. */
 function render(): Document {
   document.body.innerHTML = pageBody()
-  const root = createRoot(document.createElement('div'))
-  flushSync(() => root.render(createElement(App)))
+  mounted = createRoot(document.createElement('div'))
+  flushSync(() => mounted!.render(createElement(App)))
   return document
 }
 

@@ -13,11 +13,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from loguru import logger
 
 from raven.contracts.context import SessionRevision
+from raven.session.search import forget_cached_transcript
 from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
 from raven.session.turn_shape import TakeBack, TakeBackStep
 from raven.utils.atomic_io import atomic_replace, locked_append, write_transaction
@@ -38,6 +40,8 @@ SUBAGENT_CHANNEL = "sub"
 # refused, so nothing that resolves a key to a file here can give an imported
 # session a writable twin that pickers, sweeps and delivery targets see.
 IMPORTED_CHANNEL = "imported"
+
+_ScanResult = tuple[dict[str, Any] | None, int, str, str, str]
 
 # Metadata keys the loop stamps on a session with the message index a cut turn
 # starts at: one stopped at the model's output ceiling, one its own budget ended
@@ -935,13 +939,8 @@ class SessionManager:
         # rather than as a second copy loaded from disk.
         self._held: weakref.WeakValueDictionary[str, Session] = weakref.WeakValueDictionary()
         self._delete_observers: tuple = ()
-        # path -> (st_mtime_ns, st_size, scan result), so a poll that finds an
-        # unchanged transcript does not read it again. See _scan_listed.
-        # Not thread-safe: every caller runs synchronously on the event-loop
-        # thread today, and the get/move_to_end/evict sequence assumes that.
-        self._scan_cache: OrderedDict[Path, tuple[int, int, tuple[dict[str, Any] | None, int, str, str, str]]] = (
-            OrderedDict()
-        )
+        self._scan_cache_lock = Lock()
+        self._scan_cache: OrderedDict[Path, tuple[int, int, _ScanResult | None]] = OrderedDict()
 
     def set_delete_observers(self, observers: tuple) -> None:
         """Replace the whole deletion-observer tuple. A START-phase verb owned
@@ -1247,7 +1246,7 @@ class SessionManager:
             return None, 0, "", "", ""
         return meta, count, last_ts, first_user, latest_preview
 
-    def _scan_listed(self, path: Path) -> tuple[dict[str, Any] | None, int, str, str, str]:
+    def _scan_listed(self, path: Path) -> _ScanResult:
         """``_scan_file`` for a reader that only lists: a transcript that is not UTF-8 (one saved in a
         Windows code page) is left out as an unreadable one is, rather than its decoding error escaping
         the whole scan.
@@ -1268,21 +1267,30 @@ class SessionManager:
             stat = path.stat()
         except OSError:
             return None, 0, "", "", ""
-        cached = self._scan_cache.get(path)
-        if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        with self._scan_cache_lock:
+            cached = self._scan_cache.get(path)
+            if cached is None or cached[:2] != stamp:
+                cached = (*stamp, None)
+                self._scan_cache[path] = cached
             self._scan_cache.move_to_end(path)
-            return cached[2]
+            if len(self._scan_cache) > _SCAN_CACHE_LIMIT:
+                self._scan_cache.popitem(last=False)
+            if cached[2] is not None:
+                return cached[2]
         try:
             result = self._scan_file(path)
         except UnicodeDecodeError:
             result = (None, 0, "", "", "")
-        # Stamped before the read: a turn appended during it makes the next
-        # poll see a newer mtime and scan again, which is the safe direction.
-        self._scan_cache[path] = (stat.st_mtime_ns, stat.st_size, result)
-        self._scan_cache.move_to_end(path)
-        if len(self._scan_cache) > _SCAN_CACHE_LIMIT:
-            self._scan_cache.popitem(last=False)
+        with self._scan_cache_lock:
+            # A writer or newer scan may have invalidated this read while it ran.
+            if self._scan_cache.get(path) is cached:
+                self._scan_cache[path] = (*stamp, result)
         return result
+
+    def _invalidate_scan(self, path: Path) -> None:
+        with self._scan_cache_lock:
+            self._scan_cache.pop(path, None)
 
     def get_or_create(self, key: str) -> Session:
         """
@@ -1368,7 +1376,7 @@ class SessionManager:
         # The cached scan describes the file before this record. Drop it here
         # rather than trust the stamp, which can miss a same-size write on a
         # coarse clock.
-        self._scan_cache.pop(path, None)
+        self._invalidate_scan(path)
         cached = self._live(key)
         if cached is not None:
             # Blind to the patched keys: a caller often sets them on its own copy
@@ -1480,6 +1488,7 @@ class SessionManager:
                 # the platform's newline on Windows and the same rows would land
                 # a different number of bytes than the append wrote.
                 atomic_replace(path, "".join(line + "\n" for line in lines), newline="")
+                forget_cached_transcript(path)
                 # The file now holds these rows, so this copy's list holds them
                 # too; otherwise the next append would be written past a prefix
                 # it never read. The repair is applied once, after a call still
@@ -1499,7 +1508,7 @@ class SessionManager:
         # by construction. The stamp alone is not enough: a same-size rewrite
         # can land in the same mtime tick (observed on NTFS), and serving the
         # previous listing is the unsafe direction.
-        self._scan_cache.pop(path, None)
+        self._invalidate_scan(path)
         session._refile_rows = False
         session._persisted_count = len(session.messages)
         session._persisted_truncations = session.truncations
@@ -1644,10 +1653,6 @@ class SessionManager:
         # asked once it was gone would be told this process's own group instead.
         directory = self.session_dir(key)
         self.invalidate(key)
-        # A removed file is never hit (its stat fails), but a later session
-        # written at the same path must start from a miss rather than from a
-        # stale entry that happened to share its stamp.
-        self._scan_cache.pop(path, None)
         removed = False
         if path.exists():
             try:
@@ -1655,6 +1660,8 @@ class SessionManager:
                 removed = True
             except OSError:
                 logger.warning("session.delete: failed to remove file for {}", key)
+        self._invalidate_scan(path)
+        forget_cached_transcript(path)
         for observer in self._delete_observers:
             try:
                 if _declares(observer.on_session_deleted, "session_dir"):

@@ -80,3 +80,19 @@
    negative margin cancels its own height and the column's 12px gap, so nothing
    moves when the window reaches that end of the conversation and the edge goes. */
 .transcript-edge { height: 1px; margin-bottom: -13px; }
+
+/* The landing wash after a search hit: the row the reader was sent to, for a
+   short beat, on the same warm token the selection uses. The class is removed
+   by features/transcript/source.ts after the beat, so the reduced-motion rule
+   keeps the wash for that beat rather than dropping the feedback entirely. */
+.transcript-hit-flash { animation: transcript-hit-flash 1.6s ease-out; }
+@keyframes transcript-hit-flash {
+  0%, 35% { background: color-mix(in srgb, var(--warm) 22%, transparent); }
+  100% { background: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .transcript-hit-flash {
+    animation: none;
+    background: color-mix(in srgb, var(--warm) 22%, transparent);
+  }
+}
