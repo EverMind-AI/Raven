@@ -122,12 +122,13 @@ def _append(path: Path, records: list[dict[str, Any]], *, header: dict[str, Any]
             has_content = path.exists() and path.stat().st_size > 0
             if has_content and not lines:
                 return
-            # A crash can leave the last record unterminated; the next one
-            # must not be glued onto it and lost with it.
+            # A crash can leave the last record unterminated; terminate it and
+            # record a tagged repair marker so the next turn is not glued onto
+            # it and strict readers still see that the log was repaired.
             torn = has_content and _ends_mid_line(path)
             with path.open("a", encoding="utf-8") as handle:
                 if torn:
-                    handle.write("\n")
+                    handle.write("\n" + json.dumps({"_type": "repair"}) + "\n")
                 if not has_content:
                     handle.write(json.dumps(header, ensure_ascii=False) + "\n")
                 handle.writelines(lines)

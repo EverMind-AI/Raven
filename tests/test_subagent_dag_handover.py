@@ -976,6 +976,60 @@ async def test_instance_log_covering_every_archived_attempt_is_loaded_without_no
     assert loaded.notices == ()
 
 
+async def test_handover_falls_back_when_crash_leaves_valid_json_user_row_without_newline(tmp_path: Path):
+    store = _local_store(tmp_path)
+    await store.write_text(store.prompt_path("node"), "original")
+    await store.write_text(store.attempt_prompt_path("node", 1), "original")
+    await store.write_text(store.attempt_prompt_path("node", 2), "Now: fix one")
+    await store.write_text(store.attempt_output_path("node", 1), "archived first")
+    await store.write_text(store.attempt_output_path("node", 2), "archived second")
+    await store.record_follow_up("node", "Now: fix one")
+
+    append_turn(
+        tmp_path,
+        agent="alpha",
+        handle="shared",
+        session_key="session",
+        kind="dag",
+        prompt="original",
+    )
+    # Simulate a crash right after the user row's closing brace, before its newline and answer.
+    path = transcript_path(tmp_path, "alpha", "shared")
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+
+    append_turn(
+        tmp_path,
+        agent="alpha",
+        handle="shared",
+        session_key="session",
+        kind="dag",
+        prompt="Now: fix one",
+        answer="second answer",
+    )
+
+    # The transcript viewer still keeps all intact rows.
+    assert [row["content"] for row in message_rows(tmp_path, "alpha", "shared")] == [
+        "original",
+        "Now: fix one",
+        "second answer",
+    ]
+
+    # Strict handover must not treat the repaired file as complete history.
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+    assert loaded.turns == (
+        HandoverTurn("alpha", "original", "archived first"),
+        HandoverTurn("alpha", "Now: fix one", "archived second"),
+    )
+    assert len(loaded.notices) == 1
+
+
 async def test_a_malformed_follow_up_entry_raises_instead_of_shifting_later_messages(tmp_path: Path):
     store = _local_store(tmp_path)
     await store.write_text(store.prompt_path("node"), "original")
