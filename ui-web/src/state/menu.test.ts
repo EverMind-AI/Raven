@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { mountPageRoot } from '../test/pageRoot'
-import { close, onPointerDown, show } from './menu'
+import { close, onPointerDown, show, showAnchored } from './menu'
 
 /* The rows render from src/App.tsx into whichever host the menu was raised in,
    so the page's own root has to be standing for any of them to appear. It is
@@ -47,6 +47,28 @@ describe('the menu writer', () => {
     ;(menu.querySelector('button') as HTMLButtonElement).click()
     expect(calls).toEqual(['pick'])
     expect(menu.dataset.open).toBe('false')
+  })
+
+  it('aligns to the toolbar and opens above a trigger near the lower edge', () => {
+    document.body.innerHTML = '<div id="menu"></div><div id="toolbar"><button id="trigger">More</button></div>'
+    const menu = document.getElementById('menu')!
+    const toolbar = document.getElementById('toolbar')!
+    const trigger = document.getElementById('trigger')!
+    vi.spyOn(toolbar, 'getBoundingClientRect').mockReturnValue(new DOMRect(130, 100, 55, 28))
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(150, 100, 31, 28))
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 50 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
+
+    showAnchored(trigger, [{ label: 'Action', fn: () => {} }], toolbar)
+    expect(menu.style.left).toBe('105px')
+    expect(menu.style.top).toBe('46px')
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(menu.firstElementChild)
+
+    close(true)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger)
   })
 
   it('closes the menu that owns an action if the standing host is replaced', () => {

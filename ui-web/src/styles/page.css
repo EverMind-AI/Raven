@@ -752,7 +752,14 @@ body {
   :root .app[data-rail="off"] .main { width: 100%; margin-left: 0; }
   .app .rail {
     position: fixed; top: 0; bottom: 0; left: 0; width: min(var(--rail), 86vw);
-    z-index: var(--z-rail-fold); box-shadow: var(--shadow);
+    z-index: var(--z-rail-fold); background: var(--paper); box-shadow: var(--shadow);
+  }
+  .app[data-rail="on"] .main::after {
+    content: ""; position: fixed; inset: 0; z-index: var(--z-page);
+    background: var(--scrim-soft); pointer-events: none;
+  }
+  html[data-rail="on"] #deskHost, html[data-rail="on"].desk-ready .ws:has(.desk-grid[data-solo="true"]) {
+    visibility: hidden;
   }
   .app .rail #railGrip { display: none; }
   :root .page { left: 0; }
@@ -870,9 +877,10 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 .wordmark { display: flex; align-items: center; gap: 6px; margin-right: auto;
   font-size: 14px; font-weight: 600; color: var(--text); }
 .wordmark svg { display: block; flex: none; }
-.railtop .ghost-ic { color: var(--rail-quiet); border-radius: 8px; }
-.railtop .ghost-ic:hover { color: var(--rail-ink-on); background: var(--rail-hover); }
-.railtop .ghost-ic svg { width: 16px; height: 16px; }
+.railtop .ghost-ic { color: var(--rail-quiet); }
+.railtop .ghost-ic:hover, .chrome-capsule > .ghost-ic:hover {
+  color: var(--rail-ink-on); background: var(--rail-on);
+}
 /* The collapsed-rail twin is lifted out of this row's flow (see #railShow), so
    the space it stood in has to be reserved: --edge, the button, and the gap. */
 .app[data-rail="off"] .top { padding-left: calc(var(--edge) + 35px); }
@@ -910,7 +918,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* Search and collapse are chores, not destinations: icon-only, quiet,
    and out of the way in the top-right corner. */
 .ghost-ic {
-  flex: none; color: var(--muted); width: 28px; height: 28px; border-radius: 7px;
+  flex: none; color: var(--muted); width: 28px; height: 28px; border-radius: var(--ctl-r);
   display: grid; place-items: center; line-height: 1;
   background: var(--ghost-bg, transparent);
 }
@@ -918,7 +926,8 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* The buttons written in markup size their own glyph; the ones built with ico()
    have no width or height attribute, and an unsized inline SVG collapses to
    nothing. One rule here rather than a size at every call site. */
-.ghost-ic svg { width: 15px; height: 15px; }
+.ghost-ic svg { width: 16px; height: 16px; }
+.ghost-ic:focus-visible { border-radius: var(--ctl-r); }
 
 .rail-nav { display: grid; gap: 4px; padding: 8px 8px 4px; }
 .rail-nav + .find { margin-top: 0; }
@@ -1012,31 +1021,18 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 }
 .sess .t span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sess .w { flex: none; }
-/* The row actions replace the turn marker in place on hover, keeping the
-   row width stable while making pin and archive one-click operations.
-
-   The marker yields on exactly the condition that brings the actions up, and
-   nothing else. Reading `.sess:focus-within` instead was the same thought
-   written one selector too wide: a row is a div[role=button][tabindex=0], so
-   CLICKING a session leaves the row itself focused -- which took the stamp
-   away and left 48px of nothing in its place, because the actions answer to
-   focus inside `.quick` rather than to focus on the row. The session you had
-   just opened was the one row in the rail with no time on it, for as long as
-   the focus stayed there. Keyboard reach is unaffected: the buttons are
-   opacity-0, not hidden, so tabbing on from the row focuses one and both
-   halves of this pair fire together. */
-.sess .quick {
-  display: flex; align-items: center; gap: 4px; position: absolute; right: 6px;
-  opacity: 0; pointer-events: none; top: 50%; transform: translateY(-50%);
-}
-.sess:hover .quick, .sess .quick:focus-within { opacity: 1; pointer-events: auto; }
-.sess:hover .w, .sess:has(.quick:focus-within) .w { display: none; }
-.sess:hover .t, .sess:has(.quick:focus-within) .t { padding-right: 76px; }
+.sess .quick { display: flex; flex: none; }
 .sess .quick button {
-  display: grid; place-items: center; position: relative; width: 20px; height: 20px; border-radius: 5px;
-  color: var(--rail-quiet);
+  display: grid; place-items: center; position: relative; width: 24px; height: 24px;
+  padding: 0; border-radius: var(--ctl-r); color: var(--rail-quiet);
 }
-.sess .quick button:hover, .sess .quick button:focus-visible { color: var(--rail-ink); }
+.sess .quick button:hover, .sess .quick button:focus-visible {
+  background: var(--rail-on); color: var(--rail-ink-on); border-radius: var(--ctl-r);
+}
+@media (pointer: coarse) {
+  .list .sess { height: 44px; }
+  .sess .quick button { width: 44px; height: 44px; }
+}
 .sess .quick button::after {
   content: attr(aria-label); position: absolute; left: 50%; bottom: calc(100% + 6px);
   z-index: 2; opacity: 0; transform: translate(-50%, 2px); pointer-events: none;
@@ -1046,12 +1042,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   transition: opacity .08s ease .12s, transform .08s ease .12s;
 }
 .sess .quick button:hover::after, .sess .quick button:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
-.sess .quick button[data-active] { color: var(--amber); }
 .sess .quick svg { width: 16px; height: 16px; }
-/* The design lays the pin on its side. */
-.sess .quick .quick-pin svg { transform: rotate(45deg); }
-.sess:has(.ren) .quick { display: none; }
-.sess:has(.ren) .t { padding-right: 0; }
 /* As wide as the name it holds, not as wide as the rail.
    The wrapper is a one-cell grid; `::after` renders the same text in that cell
    with the same font, so the column is exactly as wide as the name is DRAWN --
@@ -1139,7 +1130,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* No seam above the identity row: the list ends in whitespace and the foot is
    a glyph and one word, so there is nothing for a rule to separate that the gap
    does not separate already. */
-.rail-foot { display: grid; gap: 2px; padding: 16px 6px; flex: none; }
+.rail-foot { display: grid; gap: 2px; padding: 16px 8px; flex: none; }
 
 .rail-foot .me {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; text-align: left;
@@ -1259,6 +1250,9 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   box-shadow: inset 3px 0 0 var(--focus-warm), var(--rail-on-lift);
 }
 .navi[aria-current="true"]:hover, .sess[aria-current="true"]:hover { background: var(--rail-on); }
+:is(.navi, .sess)[aria-current="true"]:focus-visible {
+  outline: 2px solid var(--amber); outline-offset: -2px; border-radius: var(--ctl-r); box-shadow: none;
+}
 /* A module page covers the chat, so the page is where you are; the session
    behind it keeps a readable label but drops the lift rather than leaving two
    rows looking selected at once. */
@@ -3751,7 +3745,6 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 .chrome-capsule { flex: none; display: flex; align-items: center; height: 34px; padding: 3px;
   border-radius: 17px; background: var(--topbar-plate);
   box-shadow: 0 0 0 1px var(--ring-2), 0 2px 10px var(--ring); --ghost-bg: transparent; }
-.chrome-capsule .ghost-ic { border-radius: 14px; }
 /* A hairline between groups, drawn by the one that follows it: before the menu
    always, and before the chip when the switch is there to precede it. The
    9px each takes is what the notch's 40px counts (the menu's 28, its 9 and the
@@ -3763,9 +3756,12 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
    onto the paper. Each half names where it goes, so the state reads off which
    one is raised rather than off an icon that swaps. */
 .chrome-viewsw { display: flex; gap: 2px; padding: 2px; border-radius: 14px; background: var(--hover); }
-.chrome-viewsw .ghost-ic { width: 28px; height: 24px; border-radius: 12px; }
+.chrome-viewsw .ghost-ic, .chrome-viewsw .ghost-ic:focus-visible { width: 28px; height: 24px; border-radius: 12px; }
 .chrome-viewsw .ghost-ic[aria-pressed="true"] { color: var(--text); background: var(--paper);
-  box-shadow: 0 1px 2px var(--ring-2), 0 0 0 .5px var(--ring-2); }
+  box-shadow: 0 1px 2px var(--ring-2); }
+.chrome-viewsw .ghost-ic:focus-visible {
+  outline: 2px solid var(--amber); outline-offset: -2px; box-shadow: none;
+}
 /* The landing page does not move the composer. It used to float it up to the
    centre at 640px with a hero lockup over it and five characters perched on
    it; the composer then jumped down and widened the moment the first message
@@ -5080,7 +5076,7 @@ details[open] summary { margin-bottom: 8px; }
      dialog rather than floating over the window. */
   position: relative;
   width: min(1000px, 94vw); height: min(680px, 88vh);
-  display: grid; grid-template-columns: 208px 1fr;
+  display: grid; grid-template-columns: 208px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
   background: var(--set-paper); border: 1px solid var(--set-rule); border-radius: 16px;
   box-shadow: var(--set-shadow);
   overflow: hidden; animation: up .18s ease both;
@@ -5119,7 +5115,7 @@ details[open] summary { margin-bottom: 8px; }
    sheet beside it, so the seam is a change of paper rather than a change of
    grey. */
 .snav {
-  display: grid; grid-template-rows: auto 1fr auto; min-height: 0;
+  grid-column: 1; grid-row: 1 / -1; display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0;
   background: var(--set-rail);
 }
 /* Inside the settings dialog a small button is the control standard's size,
@@ -5152,39 +5148,23 @@ details[open] summary { margin-bottom: 8px; }
 }
 .snav .brandrow { display: flex; align-items: center; height: 64px; padding: 0 24px; }
 .snav .wm { font-size: 16px; font-weight: 600; color: var(--set-ink); }
-.snavlist { overflow-y: auto; min-height: 0; padding: 0 16px 16px; display: grid; gap: 2px; align-content: start; }
-/* Tight enough that all 14 sections fit without the rail scrolling: a section
-   list you have to scroll to see hides half the settings. */
-.snav button.sitem {
-  text-align: left; padding: 5px 10px; border-radius: 7px; font-size: 12.5px; color: var(--set-muted);
-  display: flex; align-items: center; gap: 9px; line-height: 1.55;
-}
-.snav button.sitem:hover { background: var(--set-paper-2); color: var(--set-ink); }
-/* The current section: a sheet of paper laid on the rail with a gold edge,
-   rather than an inverted block. In the dark theme the same shape is a warm
-   wash with the accent down its left side. */
-.snav button.sitem[aria-current="true"] {
-  background: var(--set-paper-2); color: var(--set-ink); font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--set-rule), inset 3px 0 0 var(--focus-warm);
-}
-.snav button.sitem svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor;
-  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; color: var(--set-faint); }
-.snav button.sitem[aria-current="true"] svg { color: var(--set-accent); }
-/* 14 sections stay findable only under group headings. */
-.snav .grp {
-  font-family: var(--mono); font-size: 9.5px; letter-spacing: .14em; text-transform: uppercase;
-  color: var(--set-faint); padding: 11px 10px 4px;
-}
-.snav .grp:first-child { padding-top: 2px; }
-
-.sbody { display: grid; grid-template-rows: auto 1fr; min-height: 0; min-width: 0; }
+.snavlist { overflow-y: auto; min-height: 0; padding: 0 16px 16px; }
+.sbody { grid-column: 2; grid-row: 2; display: grid; min-height: 0; min-width: 0; }
 .shd {
-  display: flex; align-items: flex-start; gap: 12px; padding: 18px 20px 14px;
+  grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; padding: 18px 20px 14px;
   border-bottom: 1px solid var(--set-rule-soft);
 }
 .shd .ttl { flex: 1; min-width: 0; }
 .shd h3 { font-size: 16.5px; font-weight: 600; margin: 0; letter-spacing: -.01em; color: var(--set-ink); }
+.shd .chrome-settings-title { display: none; }
 .shd .sub { font-size: 12.5px; color: var(--set-muted); margin: 3px 0 0; line-height: 1.5; }
+#setClose {
+  display: grid; place-items: center; width: var(--ctl-h); height: var(--ctl-h);
+  border-radius: var(--ctl-r); flex: none;
+}
+#setClose:focus-visible { outline: 2px solid var(--set-accent); outline-offset: -2px; border-color: transparent; }
+#setClose svg { width: 16px; height: 16px; }
+#setClose .chrome-settings-close-label { display: none; }
 .spanels { overflow-y: auto; min-height: 0; padding: 18px 20px 26px; }
 
 /* One section is another domain's island, rooted in a box of its own beside
@@ -6521,7 +6501,7 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 /* context menu -- geometry only; the glass itself comes from the shared
    floating-surface rule beside .morefly, which this menu's recipe seeded. */
 .menu {
-  position: fixed; z-index: var(--z-menu); min-width: 178px; padding: 5px;
+  position: fixed; z-index: var(--z-menu); min-width: 178px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 5px; overflow: auto;
   border-radius: 12px;
   display: none;
 }
@@ -6543,18 +6523,24 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 
 @media (max-width: 900px) {
   .facts { grid-template-columns: 1fr; }
-  /* The dialog gives up its side rail here: the sections become a scrolling
-     strip along the top, which is the only way 14 of them fit this narrow. */
-  .smodal { grid-template-columns: 1fr; grid-template-rows: auto 1fr; width: 96vw; height: 92vh; }
-  .snav { grid-template-rows: auto; grid-template-columns: 1fr; }
-  .snav .brandrow { display: none; }
-  /* A thin scrollbar under the strip is the overflow affordance: without it
-     the pages past the fold simply do not exist to the eye. */
-  .snavlist {
-    display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; padding: 9px 12px 6px;
-    scrollbar-width: thin;
+  .smodal {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr);
+    width: 96vw; height: 92dvh;
   }
-  .snav button.sitem { flex: none; white-space: nowrap; }
+  .shd { grid-column: 1; grid-row: 1; padding: 10px 16px; }
+  .snav { grid-column: 1; grid-row: 2; grid-template-rows: auto; border-bottom: 1px solid var(--set-rule); }
+  .snav .brandrow { display: none; }
+  .snavlist { max-height: min(54dvh, 18rem); padding: 12px 16px; }
+  .shd #setTitle { display: none; }
+  .shd .chrome-settings-title { display: block; }
+  .sbody { grid-column: 1; grid-row: 3; }
+  #setClose {
+    width: auto; height: auto; min-height: 44px; padding-inline: 14px; font: inherit; font-size: 14px;
+    border: 1px solid var(--set-rule); background: var(--set-paper-2); color: var(--set-ink);
+  }
+  #setClose:hover { background: var(--set-rail-2); }
+  #setClose svg { display: none; }
+  #setClose .chrome-settings-close-label { display: block; }
   /* The hosted sections stack with it. A 276px list track beside the detail
      leaves the detail about forty pixels at this width, which is a pane you
      can open and cannot use -- so the list becomes a capped band above it and
@@ -6571,12 +6557,6 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   .hubrail { display: flex; gap: 5px; overflow-x: auto; position: static; padding-bottom: 4px; }
   .hubrail .lab { display: none; }
   .hubrail button { white-space: nowrap; border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; }
-  .snav button { white-space: nowrap; border: 1px solid var(--line); border-radius: 999px; padding: 6px 13px; }
-  /* The nav turns into one scrolling strip here, so a group heading has to
-     read as an inline separator -- as a flex item it would otherwise squeeze
-     to min-content and set CJK one glyph per line. */
-  .snav .grp { padding: 0 5px 0 9px; align-self: center; white-space: nowrap; }
-  .snav .grp:first-child { padding-left: 0; }
   .main[data-shift="true"] { padding-right: 0; }
 }
 /* ── boot splash ─────────────────────────────────────────────────

@@ -1,11 +1,11 @@
-import { ArrowDown01Icon, Delete02Icon, MoreHorizontalIcon, PencilEdit01Icon, Pin02Icon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
-import { ArchiveGlyph, Icon } from '../../components/Icon'
+import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import { current, setCurrent } from '../../lib/session'
 import * as lang from '../../state/lang'
-import { show as showMenu } from '../../state/menu'
+import { toggleAnchored } from '../../state/menu'
 import { askingIn, askingVersion, watchAsking } from '../../state/sheetRack'
 import { show as toast } from '../../state/toast'
 import { open as openCron } from '../cron/store'
@@ -27,10 +27,6 @@ function togglePin(s: SessRow): void {
   store.pin(s.id, !!s.pin)
 }
 
-function archiveSession(s: SessRow): void {
-  store.archive(s)
-}
-
 function sessItems(s: SessRow): Array<MenuItem | '-'> {
   return [
     {
@@ -48,7 +44,7 @@ function sessItems(s: SessRow): Array<MenuItem | '-'> {
       label: t(s.pin ? 'gui.sess.unpin' : 'gui.sess.pin'),
       fn: () => togglePin(s)
     },
-    { label: t('gui.sess.archive'), fn: () => archiveSession(s) },
+    { label: t('gui.sess.archive'), fn: () => store.archive(s) },
     '-',
     { label: t('gui.sess.delete'), bad: true, fn: () => store.remove(s) }
   ]
@@ -139,7 +135,9 @@ function Row({ s, cur, busy }: { s: SessRow; cur: string | null; busy: boolean }
       title={imported ? `${plainTitle(s.title)}\n${s.sourceName ?? ''}` : undefined}
       onClick={go}
       onDoubleClick={beginEdit}
-      onKeyDown={editing ? undefined : enterOrSpace(go)}
+      onKeyDown={event => {
+        if (!editing && event.target === event.currentTarget) enterOrSpace(go)(event)
+      }}
       ref={el => {
         if (el) (el as HTMLElement & { _ctx?: () => Array<MenuItem | '-'> })._ctx = items
       }}
@@ -214,55 +212,20 @@ function Row({ s, cur, busy }: { s: SessRow; cur: string | null; busy: boolean }
           <i />
         </span>
       ) : null}
-      {imported ? (
-        <div className="quick" onDoubleClick={e => e.stopPropagation()}>
-          <button aria-label={t('gui.sess.rename')} onClick={beginEdit}>
-            <Icon icon={PencilEdit01Icon} />
-          </button>
+      {!editing && (
+        <div className="quick">
           <button
-            aria-label={t('gui.sess.delete')}
-            onClick={e => {
-              e.stopPropagation()
-              store.remove(s)
-            }}
-          >
-            <Icon icon={Delete02Icon} />
-          </button>
-        </div>
-      ) : (
-        <div className="quick" onDoubleClick={e => e.stopPropagation()}>
-          <button
-            className="quick-pin"
-            data-active={s.pin || undefined}
-            aria-label={t(s.pin ? 'gui.sess.unpin' : 'gui.sess.pin')}
-            onClick={e => {
-              e.stopPropagation()
-              togglePin(s)
-            }}
-          >
-            <Icon icon={Pin02Icon} />
-          </button>
-          <button
-            aria-label={t('gui.sess.archive')}
-            onClick={e => {
-              e.stopPropagation()
-              archiveSession(s)
-            }}
-          >
-            <ArchiveGlyph />
-          </button>
-          {/* The rest of the row's menu -- rename, delete -- from the same list
-              the context menu reads, dropped under the button that raised it. */}
-          <button
+            type="button"
             aria-label={t('gui.sess.more')}
             aria-haspopup="menu"
-            onClick={e => {
-              e.stopPropagation()
-              const r = e.currentTarget.getBoundingClientRect()
-              showMenu(r.left, r.bottom + 4, sessItems(s))
+            aria-expanded={false}
+            onDoubleClick={e => e.stopPropagation()}
+            onClick={event => {
+              event.stopPropagation()
+              toggleAnchored(event.currentTarget, items())
             }}
           >
-            <Icon icon={MoreHorizontalIcon} />
+            <Icon icon={MoreHorizontalIcon} stroke={1.8} />
           </button>
         </div>
       )}

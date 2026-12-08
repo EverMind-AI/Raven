@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 /* Whether the settings dialog is up, and the two controls that take it down.
  *
- * The dialog's frame is rendered by the page's own root (src/App.tsx) over the
- * static div#setVeil, so the root is what these cases raise: the close button
+ * The dialog's frame is rendered by the page's own root (src/App.tsx), so the
+ * root is what these cases raise: the close button
  * and the scrim are the component's half of the same contract the store holds.
  *
  * The rail's marks are the one side effect worth proving: settings layers over
@@ -37,7 +37,7 @@ function render(): void {
   marks.push('markNew')
   return { pages: [], btnOf: () => '' }
   })
-  document.body.innerHTML = '<div class="veil setveil" id="setVeil" data-open="false"></div>'
+  document.body.innerHTML = ''
   root = createRoot(document.createElement('div'))
   flushSync(() => root!.render(createElement(App)))
 }
@@ -95,6 +95,16 @@ describe('the settings dialog', () => {
     stop()
     settings.open()
     expect(seen).toEqual([true, false])
+  })
+
+  it('focuses the close control and returns focus to the invoker', () => {
+    render()
+    const trigger = document.getElementById('meBtn')!
+    trigger.focus()
+    settings.open()
+    expect(document.activeElement).toBe(document.getElementById('setClose'))
+    settings.close()
+    expect(document.activeElement).toBe(trigger)
   })
 
   it('closes from the close button in the header', () => {

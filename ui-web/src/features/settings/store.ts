@@ -283,7 +283,7 @@ export function redraw(): void {
    whole time. The dialog goes up on the section it opens, showing the loading
    line until the snapshot lands (SettingsApp reads `loaded` for that), and a
    reopen shows the values it already has while the reload runs. */
-export async function open(): Promise<void> {
+export async function open(trigger?: HTMLElement): Promise<void> {
   redraw()
   /* What the pages fetch for themselves is not in the snapshot, so the
      reload below cannot freshen it: a dialog opened once held its archive
@@ -291,7 +291,7 @@ export async function open(): Promise<void> {
      from the rail in between never showed up. Dropping them here is what makes
      each page ask again -- their own lazy loads already key off these. */
   set({ usage: undefined, archived: null })
-  settingsDialog.open()
+  settingsDialog.open(trigger)
   await refresh()
 }
 

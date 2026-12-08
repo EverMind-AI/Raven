@@ -186,7 +186,8 @@ describe('the page root once a language is applied', () => {
     expect(document.getElementById('railShow')!.getAttribute('aria-label')).toBe(t('gui.expand_rail'))
     expect(document.getElementById('wsGrip')!.getAttribute('title')).toBe(t('gui.resize_ws'))
     expect(document.getElementById('detail')!.getAttribute('aria-label')).toBe(t('gui.cap_detail'))
-    expect(document.getElementById('setModal')!.getAttribute('aria-label')).toBe(t('gui.page.set'))
+    const settingsHeading = document.getElementById('setModal')!.getAttribute('aria-labelledby')!
+    expect(document.getElementById(settingsHeading)!.textContent).toBe(t('gui.page.set'))
     expect((document.getElementById('sfind') as HTMLInputElement).placeholder).toBe(t('gui.search_sessions'))
     expect(document.getElementById('cfNo')!.textContent).toBe(t('gui.cancel'))
   })
