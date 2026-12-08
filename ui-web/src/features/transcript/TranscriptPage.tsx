@@ -1093,7 +1093,7 @@ function AskShot({ path, live, size, square }: MediaImage & { live: boolean; squ
   const [state, setState] = useState((): 'unavailable' | 'loading' | 'ready' | 'error' =>
     readingImported() ? 'unavailable' : 'loading')
   const [natural, setNatural] = useState<ImageSize>()
-  const frameSize = size ?? natural
+  const frameSize = natural ?? size
   const name = String(path).split('/').pop() || String(path)
   const src = attachmentCache.get(String(path)) || fileURL(String(path))
   const fallback = live ? (
@@ -1110,7 +1110,7 @@ function AskShot({ path, live, size, square }: MediaImage & { live: boolean; squ
       height={frameSize?.height}
       onError={() => setState('error')}
       onLoad={({ currentTarget }) => {
-        if (!size && !square) setNatural(imageSize(currentTarget.naturalWidth, currentTarget.naturalHeight))
+        if (!square) setNatural(imageSize(currentTarget.naturalWidth, currentTarget.naturalHeight))
         setState('ready')
       }}
       onDragStart={(e) => e.dataTransfer.setData('text/uri-list', new URL(fileURL(String(path)), location.href).href)}

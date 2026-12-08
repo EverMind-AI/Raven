@@ -197,6 +197,25 @@ describe('transcript island, history', () => {
     expect(parseFloat(frame.style.width)).toBeCloseTo(200 / 3)
   })
 
+  it('corrects stored attachment dimensions after the browser applies EXIF rotation', () => {
+    act(() => {
+      mount.history([{
+        role: 'user',
+        text: `look\n\n${ATT_NOTE}\n- uploads/portrait.jpg\n[Image: portrait.jpg (path: /w/uploads/portrait.jpg) | 900x300px]`,
+      }])
+    })
+    const frame = $<HTMLElement>('.transcript-ask-shot')!
+    const photo = frame.querySelector('img')!
+    expect(frame.style.aspectRatio).toBe('3 / 1')
+
+    Object.defineProperty(photo, 'naturalWidth', { value: 300 })
+    Object.defineProperty(photo, 'naturalHeight', { value: 900 })
+    act(() => { photo.dispatchEvent(new Event('load')) })
+
+    expect(frame.style.aspectRatio).toBe('0.3333333333333333 / 1')
+    expect(parseFloat(frame.style.width)).toBeCloseTo(200 / 3)
+  })
+
   it('reserves the stored image dimensions through an attachment fetch failure', () => {
     act(() => {
       mount.history([{
