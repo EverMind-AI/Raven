@@ -1345,6 +1345,7 @@ async def test_responses_adapter_fields_written_after_overrides_win(monkeypatch)
             "name": "noop",
             "description": "nothing",
             "parameters": {"type": "object", "properties": {}},
+            "strict": False,
         }
     ]
     assert body["tool_choice"] == "auto"
