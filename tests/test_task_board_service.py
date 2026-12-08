@@ -86,6 +86,7 @@ async def test_reset_recovers_from_a_corrupt_database(tmp_path):
     service.set_sink(sink)
     await service.reset(KEY)
 
+    assert [p.read_bytes() for p in session_dir.glob(f"{BOARD_DB_FILENAME}.unreadable-*")] == [b"corrupt"]
     board, change_seq, epoch = load_board_snapshot(session_dir)
     assert board == Board([], [])
     assert change_seq == 1
@@ -112,6 +113,7 @@ async def test_reset_keeps_the_change_seq_moving_when_it_recreates_the_database(
 
     await service.reset(KEY)
 
+    assert list(session_dir.glob(f"{BOARD_DB_FILENAME}.unreadable-*")) == []
     board, seq_after, new_epoch = load_board_snapshot(session_dir)
     assert board == Board([], [])
     assert seq_after == 4

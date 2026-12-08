@@ -165,6 +165,43 @@ describe('applying deltas', () => {
     expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new'])
   })
 
+  it('starts one whole read when duplicate epoch-change deltas arrive before it settles', async () => {
+    answers.s1 = answer([group('g_legacy', 1)], 0)
+    await store.refreshBoard()
+    asked = []
+    const gate = held()
+
+    const migrated = delta(1, [group('g_migrated', 1)], [], { board_epoch: 'e1' })
+    store.onBoardUpdated(migrated)
+    store.onBoardUpdated(migrated)
+    expect(asked).toEqual(['s1'])
+
+    store.onBoardUpdated(delta(2, [group('g_newer', 1)], [], { board_epoch: 'e1' }))
+    expect(asked).toEqual(['s1', 's1'])
+
+    gate.release({ ...answer([group('g_newer', 1)], 2), board_epoch: 'e1' })
+    await settle()
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_newer'])
+  })
+
+  it('allows a fresh resync read after a previous resync read fails', async () => {
+    answers.s1 = answer([group('g_legacy', 1)], 0)
+    await store.refreshBoard()
+    asked = []
+    source.board = async (key) => { asked.push(key); throw new Error('temporary read failure') }
+
+    const migrated = delta(1, [group('g_migrated', 1)], [], { board_epoch: 'e1' })
+    store.onBoardUpdated(migrated)
+    await settle()
+    expect(asked).toEqual(['s1'])
+
+    source.board = async (key) => { asked.push(key); return { ...answer([group('g_migrated', 1)], 1), board_epoch: 'e1' } }
+    store.onBoardUpdated(migrated)
+    await settle()
+    expect(asked).toEqual(['s1', 's1'])
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_migrated'])
+  })
+
   it('drops a delayed snapshot after another read fails and a newer delta arrives', async () => {
     answers.s1 = answer([group('g_base', 1)], 4)
     await store.refreshBoard()

@@ -188,7 +188,7 @@ def save_board(session_dir: Path, board: Board, *, previous: Board | None = None
         # Only a caller recreating a database names where the counter starts, so
         # the ordinary write keeps the two-argument call it has always made.
         connection = _open_writer(directory, start_seq=start_seq) if start_seq else _open_writer(directory)
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, ValueError, TypeError) as exc:
         raise OSError(f"task board database could not be opened: {exc}") from exc
     try:
         try:
@@ -221,7 +221,7 @@ def save_board(session_dir: Path, board: Board, *, previous: Board | None = None
             except BaseException:
                 connection.rollback()
                 raise
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError, TypeError) as exc:
             raise OSError(f"task board database could not be written: {exc}") from exc
     finally:
         connection.close()
@@ -235,7 +235,7 @@ def ignore_question_with_group(
     directory = Path(session_dir)
     try:
         connection = _open_writer(directory)
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, ValueError, TypeError) as exc:
         raise OSError(f"task board database could not be opened: {exc}") from exc
     try:
         try:
@@ -281,12 +281,15 @@ def ignore_question_with_group(
                     connection.execute("UPDATE grp SET updated_at = ? WHERE id = ?", (now_ms, group_id))
                 change_seq = _bump(connection)
                 epoch = _board_epoch(connection)
-                updated = _read_group_on(connection, group_id)
+                try:
+                    updated = _read_group_on(connection, group_id)
+                except _READ_ERRORS as exc:
+                    raise OSError(f"task board database could not be read: {exc}") from exc
                 connection.commit()
             except BaseException:
                 connection.rollback()
                 raise
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError, TypeError) as exc:
             raise OSError(f"task board database could not be written: {exc}") from exc
     finally:
         connection.close()
@@ -311,7 +314,7 @@ def set_group_status_with_group(
     directory = Path(session_dir)
     try:
         connection = _open_writer(directory)
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, ValueError, TypeError) as exc:
         raise OSError(f"task board database could not be opened: {exc}") from exc
     try:
         try:
@@ -324,14 +327,17 @@ def set_group_status_with_group(
                 connection.execute("UPDATE grp SET status = ?, updated_at = ? WHERE id = ?", (status, now_ms, group_id))
                 change_seq = _bump(connection)
                 epoch = _board_epoch(connection)
-                updated = _read_group_on(connection, group_id)
+                try:
+                    updated = _read_group_on(connection, group_id)
+                except _READ_ERRORS as exc:
+                    raise OSError(f"task board database could not be read: {exc}") from exc
                 if updated is None:
                     raise KeyError(group_id)
                 connection.commit()
             except BaseException:
                 connection.rollback()
                 raise
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError, TypeError) as exc:
             raise OSError(f"task board database could not be written: {exc}") from exc
     finally:
         connection.close()
@@ -443,7 +449,15 @@ def _set_aside(directory: Path) -> bool:
     return True
 
 
-def _open_writer(session_dir: Path, *, start_seq: int = 0) -> sqlite3.Connection:
+def set_aside_unusable(session_dir: Path, exc: BaseException) -> bool:
+    """Set aside ``task_board.sqlite`` when ``exc`` shows SQLite could not read it as a database."""
+    cause = exc.__cause__ if isinstance(exc, OSError) and exc.__cause__ is not None else exc
+    if not _unusable_as_a_database(cause):
+        return False
+    return _set_aside(Path(session_dir))
+
+
+def _open_writer(session_dir: Path, *, start_seq: int = 0, import_legacy: bool = True) -> sqlite3.Connection:
     directory = Path(session_dir)
     directory.mkdir(parents=True, exist_ok=True)
     existed = (directory / BOARD_DB_FILENAME).is_file()
@@ -453,8 +467,8 @@ def _open_writer(session_dir: Path, *, start_seq: int = 0) -> sqlite3.Connection
         try:
             # The schema is created once per open, so where the counter starts is
             # named only by a caller recreating the database.
-            if start_seq:
-                _prepare_writer(connection, directory, start_seq=start_seq)
+            if start_seq or not import_legacy:
+                _prepare_writer(connection, directory, start_seq=start_seq, import_legacy=import_legacy)
             else:
                 _prepare_writer(connection, directory)
             return connection
@@ -479,12 +493,16 @@ def _open_writer(session_dir: Path, *, start_seq: int = 0) -> sqlite3.Connection
                 if not _set_aside(directory):
                     raise
                 logger.warning("Task board {} is no database ({}); set aside and starting over", directory, exc)
-                return _open_writer(session_dir, start_seq=start_seq)
+                # Skip the stale legacy snapshot on rebuild so save_board writes
+                # the caller's full board instead of delta-merging against it.
+                return _open_writer(session_dir, start_seq=start_seq, import_legacy=False)
             raise
     raise AssertionError("unreachable")
 
 
-def _prepare_writer(connection: sqlite3.Connection, directory: Path, *, start_seq: int = 0) -> None:
+def _prepare_writer(
+    connection: sqlite3.Connection, directory: Path, *, start_seq: int = 0, import_legacy: bool = True
+) -> None:
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("PRAGMA synchronous=NORMAL")
     connection.execute("PRAGMA busy_timeout=5000")
@@ -501,7 +519,10 @@ def _prepare_writer(connection: sqlite3.Connection, directory: Path, *, start_se
             _set_meta(connection, "schema_version", SCHEMA_VERSION)
             _set_meta(connection, "change_seq", str(start_seq))
             _set_meta(connection, "board_epoch", uuid4().hex)
-        _import_legacy_once(connection, directory)
+        if import_legacy:
+            _import_legacy_once(connection, directory)
+        elif (directory / LEGACY_BOARD_FILENAME).is_file():
+            _set_meta(connection, "imported", "1")
         connection.commit()
     except BaseException:
         connection.rollback()
@@ -524,7 +545,49 @@ def _has_schema(connection: sqlite3.Connection) -> bool:
     table = connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone()
     if table is None:
         return False
-    return connection.execute("SELECT 1 FROM meta WHERE k = 'schema_version'").fetchone() is not None
+    row = connection.execute("SELECT v FROM meta WHERE k = 'schema_version'").fetchone()
+    if row is None:
+        return False
+    if row["v"] != SCHEMA_VERSION:
+        raise ValueError(f"unsupported task board schema_version: {row['v']!r}")
+    return True
+
+
+def _dedupe_legacy(board: Board) -> Board:
+    """Keep the first occurrence of duplicate group ids, step ids, and pending handles."""
+    seen_groups: set[str] = set()
+    seen_steps: set[str] = set()
+    groups: list[TaskGroup] = []
+    for group in board.groups:
+        if group.id in seen_groups:
+            continue
+        seen_groups.add(group.id)
+        steps: list[ProgressStep] = []
+        for step in group.steps:
+            if step.id in seen_steps:
+                continue
+            seen_steps.add(step.id)
+            steps.append(step)
+        groups.append(
+            TaskGroup(
+                group.id,
+                group.title,
+                group.summary,
+                group.status,
+                group.created_at,
+                group.updated_at,
+                steps,
+                group.revisions,
+            )
+        )
+    seen_handles: set[str] = set()
+    unassigned: list[Pending] = []
+    for pending in board.unassigned:
+        if pending.handle in seen_handles:
+            continue
+        seen_handles.add(pending.handle)
+        unassigned.append(pending)
+    return Board(groups, unassigned, version=board.version)
 
 
 def _import_legacy_once(connection: sqlite3.Connection, session_dir: Path) -> None:
@@ -545,7 +608,7 @@ def _import_legacy_once(connection: sqlite3.Connection, session_dir: Path) -> No
         if legacy.is_file():
             raise OSError(f"legacy task board {legacy} could not be read; the board is left untouched")
         return
-    _insert_board(connection, board)
+    _insert_board(connection, _dedupe_legacy(board))
     _set_meta(connection, "imported", "1")
 
 
@@ -577,6 +640,7 @@ def _write_changed(
         _delete_group(connection, group_id)
     for group in dirty:
         _delete_group(connection, group.id)
+    for group in dirty:
         _insert_group(connection, group, rowid=rowids.get(group.id))
     unassigned_changed = board.unassigned != previous.unassigned
     if unassigned_changed:
@@ -969,7 +1033,7 @@ def copy_board(src: Path, dst: Path) -> None:
                     with closing(sqlite3.connect(target / BOARD_DB_FILENAME)) as destination:
                         connection.backup(destination)
                     copied_db = True
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError, TypeError) as exc:
             raise OSError(f"task board database could not be copied: {exc}") from exc
     if not copied_db:
         legacy = source / LEGACY_BOARD_FILENAME

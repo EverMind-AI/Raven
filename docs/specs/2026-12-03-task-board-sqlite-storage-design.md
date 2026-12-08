@@ -200,10 +200,18 @@ rows; the store does.
   the JSON, so it never adopts an empty board at seq 0.
 - A reader with no SQLite schema reads the JSON, as today. Readers never import.
 - A JSON file that does not parse is set aside under `.unreadable-<ms>` and the import
-  starts from an empty board, as today. A JSON file that cannot be opened at all is left
+  starts from an empty board, as today. Duplicate group IDs, step IDs, or pending handles
+  in a legacy JSON are deduplicated (keeping the first occurrence) during import so SQLite
+  uniqueness constraints hold. A JSON file that cannot be opened at all is left
   where it is and the first write is refused: importing an empty board over it would
   shadow it for every later read. The write rolls back the schema and leaves the
   uninitialized database file in place for the next writer to retry safely.
+- When a direct writer (`save_board`, `ignore_question`, `set_group_status`) opens a
+  `task_board.sqlite` that SQLite reads as no database at all, it sets the unreadable
+  file aside under `.unreadable-<ms>` and starts a fresh database; `save_board` skips
+  re-importing any stale legacy JSON and writes the caller's full board. Readers and
+  read-then-write paths (`load_board`, `run_post_turn`, `park_dispatches`) refuse a
+  corrupt or schema-mismatched database with `OSError` rather than silently resetting it.
 - `load_board` prefers SQLite when both exist.
 
 ### 7.4 Concurrency and durability
@@ -244,8 +252,10 @@ from a header query (group fields, step count, link set, lineage) rather than fr
 - Session delete calls `reset_board`, which removes the database and its sidecars.
   `session.clear` with a live board service empties the board in place through
   `service.reset`: the database and its `change_seq` stay, so the counter remains
-  monotonic. If the database needs replacement, the new identity makes clients reload it
-  even when the sequence restarts. A clear with no service falls back to `reset_board`.
+  monotonic. If the database needs replacement, `service.reset` sets aside an unreadable
+  non-database file under `.unreadable-<ms>` before recreating, preserves any still-readable
+  `change_seq`, and emits a new `board_epoch` so clients discard stale snapshots even when
+  the sequence restarts. A clear with no service falls back to `reset_board`.
 - `session.undo` without a live loop (today's fallback at `raven/rpc/methods/session.py`)
   keeps `load_board` + `drop_turns` + `save_board(previous=current)`; with `previous` the
   write stays per-group.
@@ -273,8 +283,9 @@ must still be regenerated.
 
 - Capture, sidebar boot, reconnect and the Task Board page's unfolded-card read all use it
   unchanged. This is the base state a delta applies to.
-- The 1.48 MiB boot payload is accepted by the 2026-12-03 ruling; SQLite brings the read
-  itself from 46 ms to ~20 ms.
+- The 1.48 MiB boot payload is accepted by the 2026-12-03 ruling; on the synthetic
+  166-group / 2,040-step fixture the SQLite whole-board read measured 27-46 ms p50
+  (vs ~21 ms for the legacy JSON read), running off the click path on a worker thread.
 
 ### 8.2 Deltas
 

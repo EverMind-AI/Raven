@@ -1972,3 +1972,208 @@ def test_corrupt_rows_raise_os_error_from_readers(tmp_path):
         load_board_with_seq(rev_dir)
     with pytest.raises(OSError, match="could not be read"):
         store.load_group(rev_dir, board.groups[0].id)
+
+
+def test_corrupt_db_rebuild_with_previous_preserves_full_board_and_skips_stale_legacy(tmp_path):
+    legacy_group = TaskGroup(
+        "g_legacy",
+        "Old Legacy v1",
+        "S",
+        "needs_you",
+        10,
+        100,
+        steps=[ProgressStep("s_leg", "T1", None, "step", "sum", [], ["Q1"])],
+    )
+    legacy = Board([legacy_group], [])
+    _write_legacy(tmp_path, legacy)
+
+    evolved = Board(
+        [
+            TaskGroup(
+                "g_legacy",
+                "Legacy v2 Edited",
+                "S",
+                "completed",
+                10,
+                200,
+                steps=[ProgressStep("s_leg", "T1", None, "step", "sum", [], [])],
+            ),
+            TaskGroup(
+                "g_evolved",
+                "Evolved Group",
+                "S",
+                "idle",
+                20,
+                200,
+                steps=[ProgressStep("s_ev", "T2", None, "step", "sum", [], [])],
+            ),
+        ],
+        [],
+    )
+    save_board(tmp_path, evolved, previous=legacy)
+
+    corrupt_bytes = b"corrupt sqlite bytes"
+    (tmp_path / BOARD_DB_FILENAME).write_bytes(corrupt_bytes)
+
+    next_board = Board(
+        [
+            *evolved.groups,
+            TaskGroup(
+                "g_new",
+                "Brand New",
+                "S",
+                "idle",
+                30,
+                300,
+                steps=[ProgressStep("s_new", "T3", None, "step", "sum", [], [])],
+            ),
+        ],
+        [],
+    )
+    result = save_board(tmp_path, next_board, previous=evolved)
+
+    assert result.change_seq == 1
+    assert set(result.upserted) == {"g_legacy", "g_evolved", "g_new"}
+    assert [p.read_bytes() for p in tmp_path.glob(f"{BOARD_DB_FILENAME}.unreadable-*")] == [corrupt_bytes]
+    assert (tmp_path / LEGACY_BOARD_FILENAME).is_file()
+    loaded = load_board(tmp_path)
+    assert [(g.id, g.title, g.status) for g in loaded.groups] == [
+        ("g_legacy", "Legacy v2 Edited", "completed"),
+        ("g_evolved", "Evolved Group", "idle"),
+        ("g_new", "Brand New", "idle"),
+    ]
+
+    # A subsequent targeted write must not re-import the stale legacy JSON.
+    store.set_group_status(tmp_path, "g_evolved", "completed", now_ms=400)
+    assert [g.id for g in load_board(tmp_path).groups] == ["g_legacy", "g_evolved", "g_new"]
+
+
+def test_corrupt_metadata_or_revisions_raise_os_error_on_writes(tmp_path):
+    seq_dir = tmp_path / "bad_seq"
+    seq_dir.mkdir()
+    board = _one_group(status="needs_you")
+    gid, sid = board.groups[0].id, board.groups[0].steps[0].id
+    save_board(seq_dir, board)
+    with sqlite3.connect(seq_dir / BOARD_DB_FILENAME) as conn:
+        conn.execute("UPDATE meta SET v = 'abc' WHERE k = 'change_seq'")
+
+    with pytest.raises(OSError, match="could not be written"):
+        save_board(seq_dir, board)
+    with pytest.raises(OSError, match="could not be written"):
+        store.set_group_status(seq_dir, gid, "completed", now_ms=200)
+    with pytest.raises(OSError, match="could not be written"):
+        store.ignore_question(seq_dir, gid, sid, ASKED[0], now_ms=200)
+
+    rev_dir = tmp_path / "bad_rev"
+    rev_dir.mkdir()
+    save_board(rev_dir, board)
+    with sqlite3.connect(rev_dir / BOARD_DB_FILENAME) as conn:
+        conn.execute(
+            "INSERT INTO rev (group_id, turn_at, before, after, questions) VALUES (?, 'T1', '{bad', '{}', '{}')",
+            (gid,),
+        )
+
+    with pytest.raises(OSError, match="could not be read"):
+        store.set_group_status(rev_dir, gid, "completed", now_ms=200)
+    with pytest.raises(OSError, match="could not be read"):
+        store.ignore_question(rev_dir, gid, sid, ASKED[0], now_ms=200)
+    with pytest.raises(KeyError):
+        store.set_group_status(rev_dir, "missing_group", "completed", now_ms=200)
+
+
+def test_legacy_import_deduplicates_duplicate_ids_and_handles(tmp_path):
+    legacy = Board(
+        [
+            TaskGroup(
+                "g_1",
+                "First",
+                "S",
+                "needs_you",
+                10,
+                100,
+                steps=[
+                    ProgressStep("s_dup", "T1", None, "First step", "sum", [], ["Q1"]),
+                    ProgressStep("s_dup", "T2", None, "Duplicate step", "sum", [], []),
+                ],
+            ),
+            TaskGroup(
+                "g_1",
+                "Duplicate group",
+                "S",
+                "idle",
+                20,
+                200,
+                steps=[ProgressStep("s_other", "T3", None, "Other", "sum", [], [])],
+            ),
+            TaskGroup(
+                "g_2",
+                "Second",
+                "S",
+                "idle",
+                30,
+                300,
+                steps=[ProgressStep("s_dup", "T4", None, "Cross-group dup step", "sum", [], [])],
+            ),
+        ],
+        [
+            Pending("spawn:x", "first", "T1", None),
+            Pending("spawn:x", "second", "T2", None),
+        ],
+    )
+    _write_legacy(tmp_path, legacy)
+
+    result = store.set_group_status(tmp_path, "g_1", "completed", now_ms=500)
+    assert result.change_seq == 1
+    loaded = load_board(tmp_path)
+    assert [(g.id, g.title, [s.id for s in g.steps]) for g in loaded.groups] == [
+        ("g_1", "First", ["s_dup"]),
+        ("g_2", "Second", []),
+    ]
+    assert loaded.groups[0].status == "completed"
+    assert [(p.handle, p.summary) for p in loaded.unassigned] == [("spawn:x", "first")]
+
+
+def test_unsupported_schema_version_fails_closed_without_modifying_database(tmp_path):
+    board = _one_group(status="needs_you")
+    save_board(tmp_path, board)
+    db_path = tmp_path / BOARD_DB_FILENAME
+    gid, sid = board.groups[0].id, board.groups[0].steps[0].id
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE meta SET v = '99' WHERE k = 'schema_version'")
+    before_bytes = db_path.read_bytes()
+
+    assert store.board_stamp(tmp_path) == ("db", 0)
+    with pytest.raises(OSError, match="schema_version"):
+        load_board(tmp_path)
+    with pytest.raises(OSError, match="schema_version"):
+        store.load_group(tmp_path, gid)
+    with pytest.raises(OSError, match="schema_version"):
+        store.scan_board(tmp_path)
+    with pytest.raises(OSError, match="schema_version"):
+        save_board(tmp_path, board)
+    with pytest.raises(OSError, match="schema_version"):
+        store.set_group_status(tmp_path, gid, "completed", now_ms=200)
+    with pytest.raises(OSError, match="schema_version"):
+        store.ignore_question(tmp_path, gid, sid, ASKED[0], now_ms=200)
+    with pytest.raises(OSError, match="schema_version"):
+        copy_board(tmp_path, tmp_path / "copy")
+
+    assert db_path.read_bytes() == before_bytes
+    assert list(tmp_path.glob(f"{BOARD_DB_FILENAME}.unreadable-*")) == []
+
+
+def test_write_changed_handles_a_step_moving_between_dirty_groups(tmp_path):
+    g1 = TaskGroup("g_1", "First", "S", "idle", 10, 100, steps=[ProgressStep("s_move", "T1", None, "t", "s")])
+    g2 = TaskGroup("g_2", "Second", "S", "idle", 20, 100, steps=[ProgressStep("s_2", "T2", None, "t", "s")])
+    before = Board([g1, g2], [])
+    save_board(tmp_path, before)
+
+    g2_after = TaskGroup("g_2", "Second", "S", "idle", 20, 200, steps=[g2.steps[0], g1.steps[0]])
+    g1_after = TaskGroup("g_1", "First", "S", "idle", 10, 200, steps=[ProgressStep("s_1_new", "T3", None, "t", "s")])
+    after = Board([g2_after, g1_after], [])
+
+    result = save_board(tmp_path, after, previous=before)
+    assert set(result.upserted) == {"g_2", "g_1"}
+    loaded = load_board(tmp_path)
+    by_id = {g.id: [s.id for s in g.steps] for g in loaded.groups}
+    assert by_id == {"g_1": ["s_1_new"], "g_2": ["s_2", "s_move"]}

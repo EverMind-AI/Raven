@@ -84,4 +84,31 @@ describe('a Task Board write in the offline library', () => {
     expect(afterWritten).toBe(delta.change_seq)
     expect(delta.change_seq).toBe(beforeOther + 1)
   })
+
+  it('carries a per-conversation board_epoch on board reads and deltas', async () => {
+    const t = transport()
+    const readH = await t.call('tasks.board', { session_key: 'h' })
+    const readC = await t.call('tasks.board', { session_key: 'c' })
+
+    expect(readH.board_epoch).toBeTruthy()
+    expect(readC.board_epoch).toBeTruthy()
+    expect(readH.board_epoch).not.toBe(readC.board_epoch)
+
+    const asking = readH.board.groups.find((g) => g.steps.some((s) => s.questions.length))!
+    const step = asking.steps.find((s) => s.questions.length)!
+    const ignored = await t.call('tasks.ignore_question', {
+      session_key: 'h',
+      group_id: asking.id,
+      step_id: step.id,
+      question: step.questions[0]!,
+    })
+    const statusDelta = await t.call('tasks.set_group_status', {
+      session_key: 'h',
+      group_id: asking.id,
+      status: 'completed',
+    })
+
+    expect(ignored.board_epoch).toBe(readH.board_epoch)
+    expect(statusDelta.board_epoch).toBe(readH.board_epoch)
+  })
 })

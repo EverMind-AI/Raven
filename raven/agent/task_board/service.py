@@ -41,6 +41,7 @@ from raven.agent.task_board.store import (
     remove_embeddings,
     reset_board,
     save_board,
+    set_aside_unusable,
     set_group_status_with_group,
 )
 
@@ -221,6 +222,7 @@ class TaskBoardService:
                 # Preserve the sequence if it can still be read. The new
                 # database identity tells clients to discard their old snapshot.
                 start_seq = read_change_seq(session_dir)
+                set_aside_unusable(session_dir, exc)
                 reset_board(session_dir)
                 await self.write(session_key, Board([], []), previous=None, start_seq=start_seq)
             legacy = session_dir / LEGACY_BOARD_FILENAME

@@ -970,4 +970,54 @@ describe('cards moving when the board is replaced', () => {
     const moved = slides.find((s) => s.el === card('a'))!
     expect(moved.from).toBe('translate(0px, -100px)')
   })
+
+  it('keeps the optimistic Ignore and triggers one resync read on first SQLite migration', async () => {
+    board.groups = [asking(group('a', NOW - 3e6, 'needs_you'), ['Which fix?'])]
+    await draw()
+
+    let boardReads = 0
+    let releaseRead: (res: { board: TaskBoard; change_seq: number; board_epoch: string; lineage: Record<string, string> }) => void = () => {}
+    tasksSource.board = () => {
+      boardReads += 1
+      return new Promise((resolve) => { releaseRead = resolve })
+    }
+
+    let releaseIgnore: (d: TasksIgnoreQuestionResult) => void = () => {}
+    tasksSource.ignoreQuestion = () => new Promise((resolve) => { releaseIgnore = resolve })
+
+    await act(async () => { fireEvent.click(document.querySelector('.tkqignore') as HTMLElement) })
+    expect(document.querySelector('.tkq')).toBeNull()
+
+    const migratedGroup = {
+      ...board.groups[0]!,
+      status: 'idle' as const,
+      updated_at: NOW,
+      steps: board.groups[0]!.steps.map((s) => ({ ...s, questions: [] })),
+    }
+    const migratedDelta: TasksIgnoreQuestionResult = {
+      session_key: 's1',
+      change_seq: 1,
+      board_epoch: 'sqlite-1',
+      upserted_groups: [migratedGroup],
+      removed_groups: [],
+    }
+
+    await act(async () => {
+      store.onBoardUpdated(migratedDelta)
+      releaseIgnore(migratedDelta)
+    })
+
+    expect(document.querySelector('.tkq')).toBeNull()
+    expect(boardReads).toBe(1)
+
+    await act(async () => {
+      releaseRead({
+        board: { version: 1, groups: [migratedGroup], unassigned: [] },
+        change_seq: 1,
+        board_epoch: 'sqlite-1',
+        lineage: {},
+      })
+    })
+    expect(document.querySelector('.tkq')).toBeNull()
+  })
 })

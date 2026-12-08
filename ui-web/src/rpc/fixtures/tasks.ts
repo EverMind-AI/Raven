@@ -481,6 +481,7 @@ export function createTasks(env: FixtureEnv): TasksFixture {
     seqs.set(key, next)
     return next
   }
+  const epochOf = (key: string | undefined): string => `fixture:${key ?? ''}`
 
   const findRow = (id: string, kind?: string): { rows: TaskRow[]; at: number; row: TaskRow } | null => {
     for (const rows of bySession.values()) {
@@ -495,6 +496,7 @@ export function createTasks(env: FixtureEnv): TasksFixture {
       'tasks.board': (p) => ({
         board: boards.get(p.session_key) ?? { version: 1, groups: [], unassigned: [] },
         change_seq: seqOf(p.session_key),
+        board_epoch: epochOf(p.session_key),
         lineage: {},
         /* The offline library runs no post-turn update, so nothing is ever queued
            or running behind this answer. */
@@ -525,11 +527,14 @@ export function createTasks(env: FixtureEnv): TasksFixture {
         boards.set(p.session_key, next)
         const group = next.groups.find((g) => g.id === p.group_id)
         if (!group) {
-          return { session_key: p.session_key, change_seq: seqOf(p.session_key), upserted_groups: [], removed_groups: [] }
+          return {
+            session_key: p.session_key, change_seq: seqOf(p.session_key),
+            board_epoch: epochOf(p.session_key), upserted_groups: [], removed_groups: [],
+          }
         }
         return {
           session_key: p.session_key, change_seq: nextSeq(p.session_key),
-          upserted_groups: [group], removed_groups: [],
+          board_epoch: epochOf(p.session_key), upserted_groups: [group], removed_groups: [],
         }
       },
       /* The board model's rule: the question leaves its step, and a group whose
@@ -553,12 +558,15 @@ export function createTasks(env: FixtureEnv): TasksFixture {
         }
         boards.set(p.session_key, next)
         if (!changed) {
-          return { session_key: p.session_key, change_seq: seqOf(p.session_key), upserted_groups: [], removed_groups: [] }
+          return {
+            session_key: p.session_key, change_seq: seqOf(p.session_key),
+            board_epoch: epochOf(p.session_key), upserted_groups: [], removed_groups: [],
+          }
         }
         const group = next.groups.find((g) => g.id === p.group_id)
         return {
           session_key: p.session_key, change_seq: nextSeq(p.session_key),
-          upserted_groups: group ? [group] : [], removed_groups: [],
+          board_epoch: epochOf(p.session_key), upserted_groups: group ? [group] : [], removed_groups: [],
         }
       },
       'tasks.list': (p) => {

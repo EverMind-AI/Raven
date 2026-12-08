@@ -130,8 +130,7 @@ async function setStatus(group: TaskGroup, status: 'completed' | 'idle'): Promis
   const withdraw = store.applyStatusLocally(group.id, status, Date.now())
   try {
     const delta = await src.setGroupStatus(key, group.id, status)
-    withdraw()
-    store.onBoardUpdated(delta)
+    if (store.onBoardUpdated(delta)) withdraw()
   } catch {
     withdraw()
     return rereadAfterRefusal(key)
@@ -145,8 +144,7 @@ async function setAside(group: TaskGroup, step: ProgressStep, question: string):
   const withdraw = store.applyIgnoreLocally(group.id, step.id, question, Date.now())
   try {
     const delta = await src.ignoreQuestion(key, group.id, step.id, question)
-    withdraw()
-    store.onBoardUpdated(delta)
+    if (store.onBoardUpdated(delta)) withdraw()
   } catch {
     withdraw()
     return rereadAfterRefusal(key)

@@ -83,6 +83,7 @@ export function _resetForTests(): void {
   resetGeneration += 1
   leavingKey = null
   boardFailed = false
+  pendingResync = null
   groupEdits.clear()
 }
 
@@ -106,6 +107,7 @@ export function reset(nextKey?: string | null): void {
   appliedSeq = 0
   boardEpoch = undefined
   seenSeq.clear()
+  pendingResync = null
   groupEdits.clear()
   /* A board read still out was asked for the conversation being left, and the
      switch resets this store before it moves the pointer: by the session guard
@@ -178,6 +180,27 @@ let updateEpoch = 0
 /* The last read failed: the next change to the Tasks asks again (`noticeUnplaced`),
    since the panel's own effect runs once per load. */
 let boardFailed = false
+/* Collapses duplicate resync triggers (e.g., a WS delta and its RPC reply on an
+   epoch change or gap) while one read covering that sequence is in flight. */
+let pendingResync: { key: string; generation: number; epoch: string | undefined; seq: number } | null = null
+
+function resyncFor(p: TasksBoardUpdatedPayload): void {
+  const key = p.session_key
+  if (
+    pendingResync
+    && pendingResync.key === key
+    && pendingResync.generation === resetGeneration
+    && pendingResync.epoch === p.board_epoch
+    && pendingResync.seq >= p.change_seq
+  ) {
+    return
+  }
+  const marker = { key, generation: resetGeneration, epoch: p.board_epoch, seq: p.change_seq }
+  pendingResync = marker
+  void refreshBoard().finally(() => {
+    if (pendingResync === marker) pendingResync = null
+  })
+}
 
 function showBoard(board: TaskBoard | null, lineage: Record<string, string> | undefined): void {
   boardFailed = false
@@ -243,16 +266,16 @@ function isEmptyDelta(p: TasksBoardUpdatedPayload): boolean {
    screen, and otherwise make sure a whole read is on its way. The delta for a
    click and the RPC answer the click also gets carry the same change_seq, so the
    one that lands second is ignored. */
-export function applyDelta(p: TasksBoardUpdatedPayload): void {
-  if (p.session_key !== sessionCurrent() || leavingBoard(p.session_key)) return
+export function applyDelta(p: TasksBoardUpdatedPayload): boolean {
+  if (p.session_key !== sessionCurrent() || leavingBoard(p.session_key)) return false
   const previous = seenSeq.get(p.board_epoch)
-  if (previous === null) return
+  if (previous === null) return false
   if (p.change_seq > (previous ?? 0)) seenSeq.set(p.board_epoch, p.change_seq)
-  if (p.board_epoch !== boardEpoch) { void refreshBoard(); return }
-  if (p.change_seq <= appliedSeq) return
-  if (isEmptyDelta(p)) { void refreshBoard(); return }
+  if (p.board_epoch !== boardEpoch) { resyncFor(p); return false }
+  if (p.change_seq <= appliedSeq) return true
+  if (isEmptyDelta(p)) { resyncFor(p); return false }
   const board = store.get().board
-  if (!board || p.change_seq !== appliedSeq + 1) { void refreshBoard(); return }
+  if (!board || p.change_seq !== appliedSeq + 1) { resyncFor(p); return false }
   const removed = new Set(p.removed_groups)
   const upserted = new Map<string, TaskGroup>()
   for (const id of removed) groupEdits.delete(id)
@@ -274,10 +297,11 @@ export function applyDelta(p: TasksBoardUpdatedPayload): void {
   if (p.lineage !== undefined) nextState.lineage = p.lineage
   appliedSeq = p.change_seq
   patch(nextState)
+  return true
 }
 
-export function onBoardUpdated(p: TasksBoardUpdatedPayload): void {
-  applyDelta(p)
+export function onBoardUpdated(p: TasksBoardUpdatedPayload): boolean {
+  return applyDelta(p)
 }
 
 /* The reader's own action, drawn before its write answers: the question leaves
