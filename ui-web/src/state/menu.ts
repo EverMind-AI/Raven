@@ -80,6 +80,12 @@ export function showAnchored(trigger: HTMLElement, items: Array<MenuItem | '-'>,
   first?.focus({ preventScroll: true })
 }
 
+export function toggleAnchored(trigger: HTMLElement, items: Array<MenuItem | '-'>, alignTo = trigger): void {
+  const current = get()
+  if (current.trigger === trigger && current.host?.dataset.open === 'true') close(true)
+  else showAnchored(trigger, items, alignTo)
+}
+
 function positionAnchored(menu: HTMLElement, trigger: HTMLElement, alignTo: HTMLElement): void {
   const edge = 8
   const gap = 4
@@ -107,5 +113,5 @@ export function pick(item: MenuItem): void {
    pointer landed on may stop the event, and the menu still has to come down. */
 export function onPointerDown(event: PointerEvent): void {
   const target = event.target as Element | null
-  if (!target?.closest('#menu')) close()
+  if (!target?.closest('#menu') && !get().trigger?.contains(target)) close()
 }

@@ -5,7 +5,7 @@ import { Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import { current, setCurrent } from '../../lib/session'
 import * as lang from '../../state/lang'
-import { showAnchored as showMenu } from '../../state/menu'
+import { toggleAnchored } from '../../state/menu'
 import { askingIn, askingVersion, watchAsking } from '../../state/sheetRack'
 import { show as toast } from '../../state/toast'
 import { open as openCron } from '../cron/store'
@@ -222,7 +222,7 @@ function Row({ s, cur, busy }: { s: SessRow; cur: string | null; busy: boolean }
             onDoubleClick={e => e.stopPropagation()}
             onClick={event => {
               event.stopPropagation()
-              showMenu(event.currentTarget, items())
+              toggleAnchored(event.currentTarget, items())
             }}
           >
             <Icon icon={MoreHorizontalIcon} stroke={1.8} />

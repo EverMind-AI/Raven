@@ -519,6 +519,31 @@ describe('rail island', () => {
     expect(h.calls.find(c => c[0] === 'openSession')).toBeUndefined()
   })
 
+  it('toggles the More menu on a second pointer click', () => {
+    install()
+    const host = mount()
+    const trigger = rowByTitle(host, 'GTM research').querySelector<HTMLButtonElement>('.quick button')!
+    const menuHost = document.getElementById('menu')!
+    document.addEventListener('pointerdown', menu.onPointerDown, true)
+    try {
+      fireEvent.pointerDown(trigger)
+      fireEvent.click(trigger)
+      expect(menuHost.dataset.open).toBe('true')
+      expect(trigger.getAttribute('aria-expanded')).toBe('true')
+
+      fireEvent.pointerDown(trigger)
+      fireEvent.click(trigger)
+      expect(menuHost.dataset.open).toBe('false')
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+
+      fireEvent.click(trigger)
+      fireEvent.pointerDown(host)
+      expect(menuHost.dataset.open).toBe('false')
+    } finally {
+      document.removeEventListener('pointerdown', menu.onPointerDown, true)
+    }
+  })
+
   it('pins through the More menu, optimistically and persisted', () => {
     const h = install({ rows: [row(), row({ id: 'b', title: 'second task' })] })
     const pins: Array<[string, boolean]> = []

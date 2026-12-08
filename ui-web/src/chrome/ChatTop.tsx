@@ -52,7 +52,7 @@ import { t } from '../i18n/t'
 import { readingImported } from '../lib/imported'
 import { servesBugReport } from '../rpc/capabilities'
 import * as lang from '../state/lang'
-import { showAnchored as showMenu } from '../state/menu'
+import { toggleAnchored } from '../state/menu'
 import { Banner } from './Banner'
 import { WorkdirTag } from './WorkdirTag'
 
@@ -130,7 +130,7 @@ function MoreButton(): JSX.Element {
         if (!offered || key === null) return
         e.stopPropagation()
         const trigger = e.currentTarget
-        showMenu(trigger, [
+        toggleAnchored(trigger, [
           { label: t('gui.export.menu_export'), fn: () => exportWizard.open('export', key) },
           ...(servesBugReport()
             ? [{ label: t('gui.export.menu_report'), fn: () => exportWizard.open('report', key) }]
