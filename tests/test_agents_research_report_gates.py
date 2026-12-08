@@ -1,13 +1,24 @@
 """Regressions for report length, layout and highlight matching."""
 
+import sys
 import time
+from pathlib import Path
 
 import pytest
-from research_flow.support.report_bold import body_spans
-from research_flow.support.report_file import _headings, body_length, length_bound, length_verdict, measure_report
-from research_flow.support.report_highlights import _Report
-from research_flow.support.report_html import _subheaded
-from research_flow.support.report_markdown import Block, Span, parse_blocks, parse_inline, span_text
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agents/raven-research/plugins/research-flow"))
+
+from research_flow.support.report_bold import body_spans  # noqa: E402
+from research_flow.support.report_file import (  # noqa: E402
+    _headings,
+    body_length,
+    length_bound,
+    length_verdict,
+    measure_report,
+)
+from research_flow.support.report_highlights import _Report  # noqa: E402
+from research_flow.support.report_html import _subheaded  # noqa: E402
+from research_flow.support.report_markdown import Block, Span, parse_blocks, parse_inline, span_text  # noqa: E402
 
 
 @pytest.mark.parametrize(
@@ -464,3 +475,50 @@ def test_numeric_highlight_does_not_span_separate_table_cells():
     assert not report.holds("Launch", "2024")
     real = _Report(parse_blocks("| Event | Year |\n| --- | --- |\n| Launch | 2024 |"))
     assert real.holds("Launch", "2024")
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        ("Find terms within 1,000-1,200 words of ALPHA. Keep it at most 500 words.", (None, 500)),
+        ("Find terms within 1,000-1,200 words of ALPHA.", None),
+        ("Search within 1000-1200 words of the marker.", None),
+        ("Write within 1000-1200 words of the requested analysis. Include at least 100 words on costs.", (1000, 1200)),
+        ("Find the sources, then write within 1000-1200 words of the analysis.", (1000, 1200)),
+    ],
+)
+def test_length_range_follows_the_clause_it_governs(task, bound):
+    assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    ("row", "cells"),
+    [
+        ("| Note `open | State `pending |", ("Note `open", "State `pending")),
+        ("| Note `open | State `pending | extra |", ("Note `open", "State `pending")),
+        ("| 5` | 6` |", ("5`", "6`")),
+        ("| `a | b` | c | extra |", ("`a | b`", "c")),
+    ],
+)
+def test_two_unmatched_ticks_keep_their_cells(row, cells):
+    table = parse_blocks("| Note | State |\n| --- | --- |\n" + row)[0]
+    assert table.rows[1] == cells
+
+
+@pytest.mark.parametrize("lead", ["1.2 results for each query", "1.2\u78c5\u91cd"])
+def test_standalone_decimal_quantity_stays_prose(lead):
+    block = Block("paragraph", f"**{lead}**")
+    assert _subheaded(block) == [block]
+
+
+def test_sentence_case_title_with_a_unit_initial_is_a_heading():
+    assert _subheaded(Block("paragraph", "**1.2 V in pop culture**")) == [
+        Block("heading", "1.2 V in pop culture", level=3)
+    ]
+
+
+@pytest.mark.parametrize("space", [" ", "\u202f"])
+def test_grouped_number_copied_from_the_report_is_held(space):
+    assert _Report(parse_blocks(f"Shipments totaled 1{space}500 with delays.")).holds(f"1{space}500")
+    split = _Report(parse_blocks("| Event | A | B |\n| --- | --- | --- |\n| Launch | 1 | 500 |"))
+    assert not split.holds("Launch", f"1{space}500")

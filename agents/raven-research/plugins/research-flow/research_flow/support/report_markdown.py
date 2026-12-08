@@ -205,6 +205,12 @@ def _unclosed_tick_width(text: str) -> int | None:
     return None
 
 
+def _opens_a_word(text: str, run: re.Match[str]) -> bool:
+    """Whether the backtick run has a space before it and none after it."""
+    start, end = run.span()
+    return start > 0 and text[start - 1].isspace() and end < len(text) and not text[end].isspace()
+
+
 def _cells(line: str, width: int = 0) -> tuple[str, ...]:
     body = line.strip()
     if body.startswith("|"):
@@ -225,12 +231,12 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
                 continue
             merged = None
             for end in range(index + 1, len(parts)):
-                runs = [len(run.group()) for run in _TICK_RUN_RE.finditer(parts[end])]
-                count = runs.count(open_width)
-                if count == 0:
+                runs = [run for run in _TICK_RUN_RE.finditer(parts[end]) if len(run.group()) == open_width]
+                if not runs:
                     continue
-                # A later segment with an even count of matching runs is already balanced on its own.
-                if count % 2 == 1:
+                # A later segment with an even count of matching runs is already balanced on its own,
+                # and a run set off from the word before it opens that cell's own code, closing nothing.
+                if len(runs) % 2 == 1 and not _opens_a_word(parts[end], runs[0]):
                     merged = end
                 break
             if merged is not None:
@@ -768,7 +774,7 @@ def span_text(spans: tuple[Span, ...]) -> str:
     return "".join(parts)
 
 
-def plain_units(blocks: tuple[Block, ...]) -> list[str]:
+def plain_units(blocks: tuple[Block, ...], cell_gap: str = " ") -> list[str]:
     """The report's text as a reader sees it: one unit per paragraph, heading, list item and table row."""
     units: list[str] = []
     for block in blocks:
@@ -777,12 +783,12 @@ def plain_units(blocks: tuple[Block, ...]) -> list[str]:
         elif block.kind == "code":
             units.append(block.text)
         elif block.kind == "quote":
-            units.extend(plain_units(block.children))
+            units.extend(plain_units(block.children, cell_gap))
         elif block.kind == "list":
             for item in block.items:
-                units.append(" ".join(plain_units(item)))
+                units.append(" ".join(plain_units(item, cell_gap)))
         elif block.kind == "table":
-            units.extend(" ".join(span_text(parse_inline(cell)) for cell in row) for row in block.rows)
+            units.extend(cell_gap.join(span_text(parse_inline(cell)) for cell in row) for row in block.rows)
     return [unit for unit in units if unit.strip()]
 
 

@@ -223,12 +223,18 @@ _RANGE_RE = re.compile(
     + _UNIT,
     re.I,
 )
-# A "within" range followed by a word of proximity measures a distance ("within 10-20 words of
-# the marker"), not the report.
+# A "within" range can measure a distance ("within 10-20 words of the marker") rather than the
+# report. The verb that opens its clause decides; with no such verb, the words after it do.
+_CLAUSE_BREAK_RE = re.compile(r"[.!?;\u3002\uff01\uff1f\uff1b\n]|\b(?:and|then)\b", re.I)
+_CLAUSE_VERB_RE = re.compile(
+    r"\b(?:(?P<search>find|search|look|locate|quote|extract|match|scan|identify|retrieve|detect|flag|count)"
+    r"|write|summari[sz]e|keep|stay|deliver|produce|compose|draft|answer|respond|reply|limit|explain|describe)\b",
+    re.I,
+)
 _WITHIN_BEFORE_RE = re.compile(r"\bwithin\s*\Z", re.I)
 _PROXIMITY_RE = re.compile(
     r"(?:,\s*|\s+)(?:"
-    r"of\s+(?:(?:the|a|an|this|that|these|those|each|every|any|one|it|them)\b|['\"`])"
+    r"of\s+(?:(?:the|a|an|this|that|these|those|each|every|any|one|it|them)\b|['\"`]|(?-i:[A-Z]{2})[A-Z0-9_]*\b)"
     r"|(?:from|around|surrounding|near|after|before|apart|away)\b"
     r"|(?:(?:on|in|to)\s+)?(?:either|each|both)\s+(?:sides?|directions?)\b"
     r")",
@@ -262,21 +268,26 @@ def _range_bound(hit: re.Match[str]) -> tuple[int, int] | None:
     return (low, high) if 0 < low <= high else None
 
 
+def _is_search_window(hit: re.Match[str]) -> bool:
+    before = hit.string[: hit.start()]
+    if not _WITHIN_BEFORE_RE.search(before[-16:]):
+        return False
+    verb = _CLAUSE_VERB_RE.search(_CLAUSE_BREAK_RE.split(before)[-1])
+    if verb is not None:
+        return verb.group("search") is not None
+    return _PROXIMITY_RE.match(hit.string, hit.end()) is not None
+
+
 def length_bound(task: str) -> tuple[int | None, int | None] | None:
     """The (floor, ceiling) of length the task sets, either side None when open; None when it sets none."""
-    deferred: tuple[int, int] | None = None
     for hit in _RANGE_RE.finditer(task or ""):
-        bound = _range_bound(hit)
-        if _PROXIMITY_RE.match(hit.string, hit.end()) and _WITHIN_BEFORE_RE.search(hit.string[: hit.start()][-16:]):
-            if deferred is None:
-                deferred = bound
-            continue
-        return bound
+        if not _is_search_window(hit):
+            return _range_bound(hit)
     if hit := _AT_LEAST_RE.search(task or ""):
         return _amount(hit.group(1), hit.group(2)), None
     if hit := _AT_MOST_RE.search(task or "") or _WITHIN_RE.search(task or ""):
         return None, _amount(hit.group(1), hit.group(2))
-    return deferred
+    return None
 
 
 #: The heading of a section that shows the links were checked. The report clause leaves

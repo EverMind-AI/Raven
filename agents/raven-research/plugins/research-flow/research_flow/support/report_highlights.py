@@ -46,6 +46,8 @@ _FINDING_CHARS = (8, 240)
 _REPORT_CHARS = 120_000
 
 _SPACE_RE = re.compile(r"\s+")
+_GROUP_SPACE = r"[ \u00a0\u2009\u202f]"
+_GROUP_SPLIT_RE = re.compile(r"(?<=\d)" + _GROUP_SPACE + r"(?=\d{3}(?!\d))")
 _DIGIT_RE = re.compile(r"\d")
 
 _SYSTEM = """You select highlights from a finished research report, for the page a reader opens it on.
@@ -93,7 +95,8 @@ class _Report:
     """The report, or a part of it, as a reader sees it, in units a pair of strings must share."""
 
     def __init__(self, blocks: tuple[Block, ...]) -> None:
-        self._units = plain_units(blocks)
+        # A tab keeps two cells apart from the spaces that group the digits of one number.
+        self._units = plain_units(blocks, cell_gap="\t")
 
     def holds(self, *texts: str) -> bool:
         """Whether one unit of the report holds every one of ``texts``."""
@@ -101,11 +104,15 @@ class _Report:
         patterns = [
             re.compile(
                 (r"(?<!\d)(?<!\d[.,])" if text[:1].isdigit() else "")
-                # Spacing is free between tokens, while digits stay within one contiguous number.
-                + r"\s*".join(map(re.escape, re.findall(r"\d+|.", text)))
+                # Spacing is free between tokens, while digits stay within one contiguous number,
+                # save for the single space a copied number groups its thousands with.
+                + _GROUP_SPACE.join(
+                    r"\s*".join(map(re.escape, re.findall(r"\d+|.", _squeeze(part))))
+                    for part in _GROUP_SPLIT_RE.split(raw)
+                )
                 + (r"(?!\d|[.,]\d)" if text[-1:].isdigit() else "")
             )
-            for text in wanted
+            for raw, text in zip(texts, wanted)
         ]
         return all(wanted) and any(all(pattern.search(unit) for pattern in patterns) for unit in self._units)
 

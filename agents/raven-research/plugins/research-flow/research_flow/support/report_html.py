@@ -150,7 +150,7 @@ _DECIMAL_CJK_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}(?:\u500d"
     r"|(?:\u5206\u949f|\u5c0f\u65f6|\u6beb\u79d2|\u5343\u7c73|\u516c\u91cc|\u5398\u7c73"
     r"|\u6beb\u7c73|\u5343\u514b|\u516c\u65a4"
-    r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929\u5468\u5ea6\u5428\u74e6\u4f0f\u65a4\u4ea9])"
+    r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929\u5468\u5ea6\u5428\u74e6\u4f0f\u65a4\u4ea9\u78c5])"
     r")"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
@@ -1172,7 +1172,7 @@ def _answer_lines(blocks: tuple[Block, ...]) -> tuple[Block, ...]:
     return tuple(out)
 
 
-def _is_figure(lead: str) -> bool:
+def _is_figure(lead: str, alone: bool) -> bool:
     """Whether a bold numbered lead is a measurement rather than a subsection's name.
 
     A lead that opens with a unit is a figure when nothing but a qualifier of the measurement
@@ -1188,10 +1188,12 @@ def _is_figure(lead: str) -> bool:
     if "/" in words[1] and words[1] == words[1].upper():
         return False
     qualifiers = _AMPERE_QUALIFIERS if words[1] == "A" else _UNIT_QUALIFIERS
-    # "1.2 V in Popular Culture" / "1.2 V in Roman numerals": a capitalised word after the qualifier
-    # marks a title rather than a measurement.
-    title = [word for word in words[3:] if len(word) > 3]
-    if any(word[0].isupper() for word in title):
+    # "1.2 V in Popular Culture" / "1.2 V in pop culture": alone on its line, a capitalised word
+    # after the qualifier, or "in" before a phrase, names a section. Before prose it is the
+    # measurement the sentence goes on about.
+    if alone and (
+        any(word[0].isupper() and len(word) > 3 for word in words[3:]) or words[2:3] == ["in"] and len(words) >= 5
+    ):
         return False
     return len(words) == 2 or words[2] in qualifiers
 
@@ -1208,7 +1210,7 @@ def _subheaded(block: Block) -> list[Block]:
     lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
     # A decimal with a unit is a figure, whatever the case of the unit: "1.5 ms", "1.5 V".
-    if _is_figure(lead):
+    if _is_figure(lead, not hit.group("rest").split("\n", 1)[0].strip()):
         return [block]
     # A lowercase or adjacent CJK name is a heading only on its own line: before prose, with or
     # without a colon, a decimal is more often a quantity than a name.
@@ -1218,7 +1220,7 @@ def _subheaded(block: Block) -> list[Block]:
     if hit.group("expanded") is not None:
         words = name.split()
         if len(words) >= 2 and words[1].isascii():
-            if words[1] not in _SUBHEAD_WORDS or (len(words) >= 3 and words[2] in _UNIT_QUALIFIERS):
+            if words[1] not in _SUBHEAD_WORDS or (len(words) >= 3 and words[2] in _UNIT_QUALIFIERS | {"by", "for"}):
                 return [block]
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])
 
