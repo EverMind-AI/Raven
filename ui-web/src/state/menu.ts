@@ -64,8 +64,21 @@ export function show(x: number, y: number, items: Array<MenuItem | '-'>): void {
   set({ host: menu, items, trigger: null })
   menu.dataset.open = 'true'
   const rect = menu.getBoundingClientRect()
-  menu.style.left = `${Math.min(x, window.innerWidth - rect.width - 8)}px`
-  menu.style.top = `${Math.min(y, window.innerHeight - rect.height - 8)}px`
+  const left = Math.min(x, window.innerWidth - rect.width - 8)
+  const top = Math.min(y, window.innerHeight - rect.height - 8)
+  menu.style.left = `${left}px`
+  menu.style.top = `${top}px`
+  /* The menu grows out of the point it was raised at, so the origin is that
+     point inside the menu and the entrance starts a little back toward it.
+     Clamped to the menu's own box: a point clamped to the window edge can sit
+     outside the menu, and an origin outside the box would scale it off-screen. */
+  const ox = Math.max(0, Math.min(rect.width, x - left))
+  const oy = Math.max(0, Math.min(rect.height, y - top))
+  const dx = Math.max(-1, Math.min(1, (ox - rect.width / 2) / (rect.width / 2 || 1)))
+  const dy = Math.max(-1, Math.min(1, (oy - rect.height / 2) / (rect.height / 2 || 1)))
+  menu.style.setProperty('--menu-origin', `${ox}px ${oy}px`)
+  menu.style.setProperty('--menu-dx', `${dx * 6}px`)
+  menu.style.setProperty('--menu-dy', `${dy * 6}px`)
 }
 
 export function showAnchored(trigger: HTMLElement, items: Array<MenuItem | '-'>, alignTo = trigger): void {

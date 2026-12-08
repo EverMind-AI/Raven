@@ -1081,6 +1081,7 @@ describe('the model picker, to a screen reader', () => {
     mount()
     act(() => { store.open(undefined, undefined, undefined, { kind: 'text', title: 'Planner model' }) })
     expect(pick()!.getAttribute('aria-label')).toBe('Planner model')
+    expect(pick()!.dataset.positioned).toBe('true')
   })
 
   it('states the current model as the checked one of a set', () => {

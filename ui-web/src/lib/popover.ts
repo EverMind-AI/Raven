@@ -85,6 +85,9 @@ export function anchorRow(pop: HTMLElement, anchor: HTMLElement): void {
   pop.style.height = `${h}px`
   pop.style.left = `${Math.max(8, Math.min(at.left, vw - w - 12)) - origin.left}px`
   pop.style.top = `${(down ? at.bottom + 6 : at.top - 6 - h) - origin.top}px`
+  /* Which side of the row it ended up on, so the entrance comes from that
+     side: a panel flipped above its row opens downward from its own top. */
+  pop.dataset.side = down ? 'below' : 'above'
   /* Over the panel it hangs off, and under nothing else in the dialog: the same
      step page.css gives the add-model drawer. */
   pop.style.zIndex = '3'

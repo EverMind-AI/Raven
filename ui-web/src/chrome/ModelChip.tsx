@@ -85,7 +85,8 @@ export function ModelChip(): JSX.Element {
       onClick={() => {
         if (retryFailedLoad()) return
         if (openModelsForMissingProvider()) return
-        model.open(null)
+        if (model.openedFrom(me.current)) model.close()
+        else model.open(null)
       }}
     >
       {at ? <ProviderIcon id={at.provider.id} name={at.provider.name} />

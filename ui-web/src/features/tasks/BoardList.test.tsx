@@ -169,9 +169,10 @@ describe('the task board', () => {
     const thread = document.getElementById(a.getAttribute('aria-controls')!)!
     expect([...thread.querySelectorAll('.tksteptext')].map((n) => n.textContent)).toEqual(['found it', 'fixed it'])
     expect(thread.textContent).not.toMatch(/\b1\.|\b2\./)
-    /* In place: under the card's status line, inside the card. */
+    /* In place: under the card's status line, inside the card. The thread sits
+       in the fold that takes its height to zero while the card is closed. */
     expect(a.nextElementSibling?.className).toBe('tkgfoot')
-    expect(a.nextElementSibling?.nextElementSibling).toBe(thread)
+    expect(a.nextElementSibling?.nextElementSibling?.firstElementChild).toBe(thread)
   })
 
   it('keeps several groups open at once', async () => {
@@ -444,11 +445,13 @@ describe('the task board', () => {
     await draw()
 
     const card = $$('.tkgcard')[0]!
-    expect(card.lastElementChild?.className).toBe('tkask')
+    /* The folded ask block sits above the thread's fold, which is what holds
+       the thread's height at zero until the card opens. */
+    expect(card.lastElementChild?.previousElementSibling?.className).toBe('tkask')
     fireEvent.click(groupButtons()[0]!)
 
     const thread = card.querySelector('.tkthread')!
-    expect(card.lastElementChild).toBe(thread)
+    expect(card.lastElementChild?.firstElementChild).toBe(thread)
     const latest = [...thread.querySelectorAll('.tkstep')].at(-1)!
     const list = thread.querySelector('.tkasklist')!
     expect(latest.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -771,7 +774,7 @@ describe('the group cards', () => {
     expect(card.contains(thread) && card.contains(thread.querySelector('.tkgroupact'))).toBe(true)
     const foot = card.querySelector('.tkgfoot')!
     expect(groupButtons()[0]!.nextElementSibling).toBe(foot)
-    expect(foot.nextElementSibling).toBe(thread)
+    expect(foot.nextElementSibling?.firstElementChild).toBe(thread)
   })
 
   it('names the Task kind apart in a chip and keeps the chip s words', async () => {

@@ -38,6 +38,11 @@ same page a browser gets, so nothing here distinguishes them and nothing should.
 from __future__ import annotations
 
 import asyncio
+import hmac
+import os
+import secrets
+import shutil
+import subprocess
 import webbrowser
 from collections.abc import Callable
 from contextlib import suppress
@@ -57,6 +62,7 @@ from raven.utils.heap import start_trimmer
 # `_install_guard` reads back out of the RECORD.
 _UI_DIR = Path(__file__).resolve().parent.parent.parent / "ui-web"
 _PACKAGED_UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
+_WEB_DEV_ORIGIN = "http://127.0.0.1:5173"
 
 SERVED_PAGE_SURFACE = "page"
 """What this host calls itself in a trace. See ``raven.tracing.set_surface``.
@@ -1706,6 +1712,104 @@ def _await_attach(
     return None
 
 
+async def _verify_web_dev(key: bytes) -> bool:
+    """Check that the loopback origin is running Vite for this Raven session."""
+    import aiohttp
+
+    challenge = secrets.token_hex(16)
+    expected = hmac.digest(key, challenge.encode(), "sha256").hex()
+    timeout = aiohttp.ClientTimeout(total=2)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                f"{_WEB_DEV_ORIGIN}/__raven_dev_proof?{challenge}", allow_redirects=False
+            ) as response:
+                proof = response.headers.get("X-Raven-Dev-Proof", "")
+                return response.status == 204 and proof.isascii() and hmac.compare_digest(proof, expected)
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return False
+
+
+def _web_dev(*, print_url: bool = False) -> None:
+    """``raven web-dev`` -- the page from source, against the gateway already up.
+
+    Vite serves ``src/page.html`` with the stylesheet and the module entry
+    spliced into build.py's two markers, and proxies backend routes to the
+    gateway this command resolves. The browser redeems the
+    one-time nonce at the dev origin so the gateway sets that port's session
+    cookie.
+
+    Nothing here builds: the dist page is the artifact, and this is a developer
+    path over the same source. It holds the terminal, because a dev server is
+    something you watch and stop with Ctrl-C, not a resident service.
+    """
+    if not (_UI_DIR / "package.json").exists():
+        typer.echo(f"error: no ui-web source tree at {_UI_DIR}; web-dev needs the repository checkout", err=print_url)
+        raise typer.Exit(1)
+
+    target = _read_serve_state()
+    if target is None:
+        typer.echo(
+            "error: no gateway is running. `raven web-dev` proxies the page's "
+            "backend routes to a live `raven serve`, so start one first: `raven web`.",
+            err=print_url,
+        )
+        raise typer.Exit(1)
+
+    port, token, _pid, boot_id = target
+    if not boot_id:
+        typer.echo("error: restart the Raven gateway before running `raven web-dev`", err=True)
+        raise typer.Exit(1)
+    proof_key = hmac.digest(token.encode(), b"raven-web-dev-proof", "sha256")
+    if print_url:
+        if not asyncio.run(_verify_web_dev(proof_key)):
+            typer.echo("error: start `raven web-dev` for this gateway before requesting a sign-in link", err=True)
+            raise typer.Exit(1)
+        try:
+            attached = asyncio.run(_attach(port, token, boot_id, _retry=False))
+        except PermissionError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(1) from None
+        if attached is None:
+            typer.echo(f"error: the Raven gateway on port {port} did not answer", err=True)
+            raise typer.Exit(1)
+        typer.echo(f"{_WEB_DEV_ORIGIN}/auth#{attached.partition('#')[2]}")
+        return
+
+    npm = shutil.which("npm")
+    if npm is None:
+        typer.echo("error: npm is not on PATH; web-dev runs ui-web's Vite dev server")
+        raise typer.Exit(1)
+
+    if not (_UI_DIR / "node_modules").exists():
+        typer.echo(f"installing ui-web's dependencies first (npm ci in {_UI_DIR})...")
+        try:
+            subprocess.run([npm, "ci"], cwd=_UI_DIR, check=True)  # noqa: S603 - npm from PATH
+        except subprocess.CalledProcessError as exc:
+            typer.echo(f"error: npm ci failed with exit code {exc.returncode}")
+            raise typer.Exit(1) from None
+
+    typer.echo(f"dev page on {_WEB_DEV_ORIGIN}/, proxying to the gateway on port {port}")
+    typer.echo("Once Vite is ready, run `raven web-dev --print-url` for a sign-in link.")
+    typer.echo("Ctrl-C stops it. Nothing is written to dist; rebuild for `raven web` as usual.")
+    try:
+        subprocess.run(  # noqa: S603 - npm from PATH
+            [npm, "run", "dev"],
+            cwd=_UI_DIR,
+            check=True,
+            env={
+                **os.environ,
+                "RAVEN_WEB_DEV_GATEWAY_PORT": str(port),
+                "RAVEN_WEB_DEV_BOOT_ID": boot_id,
+                "RAVEN_WEB_DEV_PROOF_KEY": proof_key.hex(),
+            },
+        )
+    except KeyboardInterrupt:
+        pass
+    except subprocess.CalledProcessError as exc:
+        raise typer.Exit(exc.returncode or 1) from None
+
+
 def _web(
     port: int,
     *,
@@ -1938,6 +2042,18 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Open Raven in a browser, on a gateway that stays up after you close the terminal."""
         _web(port, foreground=foreground, stop=stop, supervise=supervise, print_url=print_url)
+
+    @app.command("web-dev")
+    def web_dev(
+        print_url: bool = typer.Option(False, "--print-url", help="Print a fresh sign-in URL for the dev page."),
+    ) -> None:
+        """Serve the page from ui-web/src through Vite, against the gateway already running.
+
+        Its own command rather than an option on `web`: `--dev` is a name the
+        page commands gave up on purpose (#948), and `web`'s options are all
+        about the resident gateway this one does not start.
+        """
+        _web_dev(print_url=print_url)
 
 
 __all__ = ["SERVE", "register", "resolve_ui_dist"]

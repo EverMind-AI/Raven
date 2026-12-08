@@ -67,6 +67,14 @@ function place(): void {
   if (top + tr.height > vh - 4) top = r.top - tr.height - 5
   pill.style.left = `${Math.max(4, Math.min(vw - tr.width - 4, r.left + r.width / 2 - tr.width / 2))}px`
   pill.style.top = `${Math.max(4, top)}px`
+  /* The pill comes from the side of the control it sits on, so the entrance
+     has to know which side that ended up being -- the flip above can put a
+     label under a control that asked for it over. A pill above its control
+     starts lower and grows from its own bottom edge; one below starts higher
+     and grows from its top. */
+  const under = top >= r.bottom
+  pill.style.setProperty('--tip-offset', under ? '-4px' : '4px')
+  pill.style.setProperty('--tip-origin', under ? '0%' : '100%')
 }
 
 /* The label is left where it was: nothing reads it while the pill is down, and

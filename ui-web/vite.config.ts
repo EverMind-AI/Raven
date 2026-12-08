@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -19,36 +20,56 @@ import { defineConfig, type Plugin } from 'vitest/config'
 //
 // vitest reuses this file with mode 'test' and gets neither.
 
-/** Where a local gateway listens, when one has recorded itself. */
-const FALLBACK_PORT = 18792
+type Gateway = { target: string; bootId: string }
 
-const gatewayTarget = (): string => {
+const gatewayTarget = (): Gateway | undefined => {
   let port: unknown
-  try {
-    port = JSON.parse(readFileSync(join(homedir(), '.raven', 'serve.json'), 'utf8')).port
-  } catch {
-    port = undefined
+  let bootId: unknown
+  if (process.env.RAVEN_WEB_DEV_GATEWAY_PORT) {
+    port = Number(process.env.RAVEN_WEB_DEV_GATEWAY_PORT)
+    bootId = process.env.RAVEN_WEB_DEV_BOOT_ID
+  } else {
+    try {
+      const state = JSON.parse(readFileSync(join(homedir(), '.raven', 'serve.json'), 'utf8'))
+      port = state.port
+      bootId = state.boot_id
+    } catch {
+      return
+    }
   }
-  return `http://127.0.0.1:${typeof port === 'number' ? port : FALLBACK_PORT}`
+  if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port <= 65535
+      && typeof bootId === 'string' && bootId) {
+    return { target: `http://127.0.0.1:${port}`, bootId }
+  }
 }
 
-/* Every route the gateway answers besides the page itself, so the dev server
-   is the same origin to the page as `raven serve` is. Same origin is the
-   point: the session cookie is host-scoped and SameSite=Strict, and /rpc
-   refuses a cross-origin handshake, which is what rewriteWsOrigin answers for
-   the one request that carries an Origin the gateway did not mint.
+async function gatewayMatches({ target, bootId }: Gateway): Promise<boolean> {
+  try {
+    const response = await fetch(`${target}/health`, { signal: AbortSignal.timeout(1000), redirect: 'error' })
+    if (!response.ok) return false
+    const data = await response.json()
+    return data?.service === 'raven-serve' && data?.boot_id === bootId
+  } catch {
+    return false
+  }
+}
+
+/* Keep the browser's Host and Origin so the gateway can validate the request
+   and use the session cookie named for the dev port.
    `/files` precedes `/file` only for reading; the two carry the same options.
    See raven/rpc/transports/ws.py for the route table. */
-const gatewayProxy = () => {
-  const target = gatewayTarget()
+const gatewayProxy = (gateway: Gateway | undefined) => {
+  if (!gateway) return {}
+  // Bypass both HTTP and WebSocket proxying if the original gateway no longer owns the port.
+  const options = { target: gateway.target, bypass: async () => await gatewayMatches(gateway) ? undefined : false as const }
   return {
-    '/rpc': { target, ws: true, rewriteWsOrigin: true },
-    '/files': { target },
-    '/file': { target },
-    '/knowledge/file': { target },
-    '/health': { target },
-    '/auth': { target },
-    '/oauth/callback': { target },
+    '/rpc': { ...options, ws: true },
+    '/files': options,
+    '/file': options,
+    '/knowledge/file': options,
+    '/health': options,
+    '/auth': options,
+    '/oauth/callback': options,
   }
 }
 
@@ -60,7 +81,7 @@ const SCRIPT_BLOCK = '<script>\n/*__MODERN__*/\n</script>'
    the same two places -- a link to the stylesheet Vite watches, and the real
    module entry -- so one page skeleton serves both paths and neither owns a
    copy of the other's markup. */
-const devPage = (): Plugin => ({
+const devPage = (gateway: Gateway | undefined): Plugin => ({
   name: 'raven-dev-page',
   apply: 'serve',
   transformIndexHtml: {
@@ -76,6 +97,18 @@ const devPage = (): Plugin => ({
     },
   },
   configureServer(server) {
+    // Prove possession of the launch key without passing the gateway credential to Vite.
+    const key = process.env.RAVEN_WEB_DEV_PROOF_KEY
+    server.middlewares.use(async (req, res, next) => {
+      const challenge = /^\/__raven_dev_proof\?([0-9a-f]{32})$/.exec(req.url ?? '')?.[1]
+      if (req.method !== 'GET' || !challenge || !key || !gateway) return next()
+      if (!await gatewayMatches(gateway)) {
+        res.writeHead(503).end()
+        return
+      }
+      const proof = createHmac('sha256', Buffer.from(key, 'hex')).update(challenge).digest('hex')
+      res.writeHead(204, { 'X-Raven-Dev-Proof': proof, 'Cache-Control': 'no-store' }).end()
+    })
     /* Asset URLs are relative (`assets/providers/x.svg`), so from /src/page.html
        they land on /src/assets -- where they really are, except for the one the
        build copies in from ui-web/icon. */
@@ -83,6 +116,12 @@ const devPage = (): Plugin => ({
       const mark = '/src/assets/raven.svg'
       if (req.url?.startsWith(mark)) req.url = `/icon/raven.svg${req.url.slice(mark.length)}`
       next()
+    })
+    server.middlewares.use((req, res, next) => {
+      const url = req.url ?? ''
+      if (req.method !== 'GET' || (url !== '/' && !url.startsWith('/?'))) return next()
+      res.writeHead(302, { Location: `/src/page.html${url.slice(1)}` })
+      res.end()
     })
   },
 })
@@ -106,8 +145,9 @@ const inlineSafe = (): Plugin => ({
 
 export default defineConfig(({ command, mode }) => {
   const dev = command === 'serve' && mode !== 'test'
+  const gateway = dev ? gatewayTarget() : undefined
   return {
-    plugins: dev ? [react(), devPage()] : [react(), inlineSafe()],
+    plugins: dev ? [react(), devPage(gateway)] : [react(), inlineSafe()],
     // Lib mode does not substitute NODE_ENV on its own; without this the
     // bundle carries React's development build, three times the size. Scoped
     // to build: vitest shares this config, and tests need the development
@@ -116,7 +156,7 @@ export default defineConfig(({ command, mode }) => {
     // `..` is the repo root: the message catalogue the demo layer imports is
     // i18n/messages.json, outside this directory on purpose.
     server: dev
-      ? { host: '127.0.0.1', open: '/src/page.html', fs: { allow: ['..'] }, proxy: gatewayProxy() }
+      ? { host: '127.0.0.1', port: 5173, strictPort: true, fs: { allow: ['..'] }, proxy: gatewayProxy(gateway) }
       : undefined,
     build: {
       lib: {

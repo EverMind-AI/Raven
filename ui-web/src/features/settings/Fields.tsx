@@ -288,7 +288,15 @@ export function Xrow({ name, status, ctl, panel, open, dim, onToggle }: {
         )}
         <div className="settings-ctl"><span className="settings-taglist">{status}{ctl}</span></div>
       </div>
-      {open && panel && <div className="settings-cfg">{panel}</div>}
+      {/* Mounted whenever the row has a panel, folded to zero height when
+          closed: a row that opens moves the rows under it with its own height,
+          which a panel that only exists while open cannot do. `inert` keeps a
+          closed row's controls out of the tab order. */}
+      {panel ? (
+        <div className="settings-cfgfold" data-open={open || undefined} inert={!open}>
+          <div className="settings-cfg">{panel}</div>
+        </div>
+      ) : null}
     </>
   )
 }

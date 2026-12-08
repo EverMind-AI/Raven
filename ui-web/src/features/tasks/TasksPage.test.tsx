@@ -680,7 +680,7 @@ describe('a task pane', () => {
         expect(document.querySelector('.tkchips')?.hasAttribute('data-open')).toBe(true)
         const strip = document.querySelector('.tkstrip') as HTMLElement
         expect(strip.style.getPropertyValue('--tkopen-h')).toBe(`${29 * 6}px`)
-        const less = document.querySelector('.tkchips > .tkless') as HTMLElement
+        const less = document.querySelector('.tkchips .tkless') as HTMLElement
         expect(less.parentElement).not.toBe(strip)
 
         act(() => { less.click() })

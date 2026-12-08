@@ -122,9 +122,13 @@ export function SkillsToolsApp(): JSX.Element {
         title={t('gui.skillsTools.title')}
         end={<SegmentedTabs active={s.tab} attention={attention} />}
       />
+      {/* Keyed by the tab, so a change of tab remounts the panel and its
+          entrance plays once on the new element; the id and the label still
+          name the tab, which is what the tab strip points at. */}
       <div
         className="skillsTools-panel"
         role="tabpanel"
+        key={s.tab}
         id={`skillsTools-panel-${s.tab}`}
         aria-labelledby={`skillsTools-tab-${s.tab}`}
       >

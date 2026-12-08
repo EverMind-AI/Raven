@@ -6,7 +6,14 @@
  * ui-web/build.py (features/extAgents/styles.css says how). The colour tokens
  * are the page's own; the two the prototype added are scoped to the panel.
  */
-.settings-panel { --stage: #eceae4; --disp: var(--sans); }
+.settings-panel { --stage: #eceae4; --disp: var(--sans);
+  /* The panel is remounted by its epoch key on every section change, so each
+     arrival is a new element and the entrance plays once on insert. 8px of
+     travel, no squash: a tab panel carries content rather than opening from a
+     trigger. */
+  animation: settings-panel-in var(--enter) var(--ease-out) both; }
+@keyframes settings-panel-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .settings-panel { animation: none; } }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .settings-panel { --stage: #181818; } }
 :root[data-theme="dark"] .settings-panel { --stage: #181818; }
 
@@ -405,7 +412,18 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
    than starting a second column, so an open row keeps one alignment, not two.
    .settings-padd opts back out to a box: it is a standalone form, not a row's
    dependents. */
-.settings-cfg {position:relative; margin:0; padding:0 15px 12px 31px; background:transparent}
+/* The fold around a row's panel. The rows are what interpolate -- 0fr to 1fr
+   -- and the row's height follows, so the rows under it move with the one
+   opening. The panel's own bottom padding and its rule have to go with the
+   fold, or a closed row keeps 12px of empty panel under it. */
+.settings-cfgfold {display:grid; grid-template-rows:0fr; transition:grid-template-rows var(--expand) var(--ease-out)}
+.settings-cfgfold[data-open] {grid-template-rows:1fr}
+.settings-cfgfold > * {min-height:0; overflow:hidden}
+.settings-cfgfold:not([data-open]) > * {visibility:hidden; padding-bottom:0}
+.settings-cfgfold:not([data-open]) > *::before {display:none}
+@media (prefers-reduced-motion:reduce) {.settings-cfgfold {transition:none}}
+.settings-cfg {position:relative; margin:0; padding:0 15px 12px 31px; background:transparent;
+  transition:padding-bottom var(--expand) var(--ease-out)}
 .settings-cfg::before {content:""; position:absolute; left:15px; top:2px; bottom:14px; width:2px; border-radius:2px;
   background:var(--faint); opacity:.45}
 .settings-cfg .settings-row {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 14px; min-height:34px; padding:1px 0;
@@ -766,7 +784,13 @@ button.settings-xname {cursor:pointer}
    The prototype's `apop` family, prefixed. Positioned in JS against the button
    (AddModelPop.tsx) because its height follows the room, not the list. */
 /* At the body, so above the settings veil (--z-veil 40) like the picker. */
-.settings-apop {position:fixed; z-index:47; width:min(470px, calc(100vw - 32px)); display:flex; flex-direction:column; background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--elev-up); overflow:hidden}
+.settings-apop {position:fixed; z-index:47; width:min(470px, calc(100vw - 32px)); display:flex; flex-direction:column; background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--elev-up); overflow:hidden;
+  /* Mounted on open under the button that raised it, so it comes up from that
+     edge: the squash runs along the vertical axis and the origin is the top
+     left, the corner nearest the button. */
+  transform-origin:0 0; animation:settings-apop-in var(--enter-slow) var(--ease-bounce) both}
+@keyframes settings-apop-in {from {opacity:0; transform:translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash))}}
+@media (prefers-reduced-motion:reduce) {.settings-apop {animation:none}}
 .settings-apsearch {display:flex; align-items:center; gap:9px; padding:9px 13px; border-bottom:1px solid var(--line-soft)}
 .settings-apsearch svg {width:14px; height:14px; flex:none; fill:none; stroke:var(--faint); stroke-width:1.7; stroke-linecap:round}
 .settings-apsearch input {flex:1; min-width:0; font:inherit; font-size:14px; border:0; background:none; color:var(--text); outline:none}

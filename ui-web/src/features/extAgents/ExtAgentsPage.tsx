@@ -1329,7 +1329,9 @@ export function ExtAgentsApp(): JSX.Element {
           </button>
         ))}
       </div>
-      {scanning ? <WaitGrid /> : <CardGrid empty={t(current.empty)} entries={entries[tab]} s={s} />}
+      {/* Keyed by the tab, so a change of tab remounts the grid and its
+          entrance plays once on the new element. */}
+      {scanning ? <WaitGrid /> : <CardGrid key={tab} empty={t(current.empty)} entries={entries[tab]} s={s} />}
       {sheets}
     </>
   )

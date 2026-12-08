@@ -390,12 +390,16 @@ const LEGACY_CHROME = {
      and the dialog that replaced it writes `chrome-find-*`. */
   chrome: 89,
   components: 36,
+  /* A new root with no history: every class the dev panel writes carries its
+     prefix, so there is nothing to pay down. */
+  dev: 0,
 }
 
 const LEGACY_CHROME_EXPR = {
   /* Up from 1 for `.hot`, `.risk`, `.rule` and `.warm`: four names written
      inside a `${...}` hole, which the expression reader used to skip over.
      Down one when `.rule` left with the approval sheet's prefix editor. */
+  dev: 0,
   chrome: 3,
   /* Up from 8 by the same deletion: `.led`, written from inside an expression
      in SetupRow.tsx and SetupSheet.tsx, was shared with the old settings page
@@ -435,6 +439,7 @@ const UNSTYLED = {
      tests cover. */
   chrome: ['newrun', 'tipdn'],
   components: [],
+  dev: [],
 }
 
 // Which LEGACY_SHARED rows each namespace borrows, by name. A name on one of
@@ -459,6 +464,7 @@ const LEGACY_BORROWED = {
     'btn', 'cmd', 'foot', 'ghost-ic', 'hd', 'lb', 'n', 'tipdn',
   ],
   components: ['a', 'cap', 'hd', 'key', 'n', 'skel'],
+  dev: [],
 }
 
 const domains = readdirSync(join(src, 'features'))
@@ -834,6 +840,15 @@ const NAMESPACES = [
     reach: 'src/components/**',
     files: sources(join(src, 'components')),
     prefix: (file) => kebab(file),
+  },
+  /* The dev-only motion tuning panel. Not a product surface: main.tsx reaches it
+     through an import guarded by `import.meta.env.PROD`, so nothing here ships.
+     Its classes are prefixed `mtune-` and live in page.css beside the frame's. */
+  {
+    name: 'dev',
+    reach: 'src/dev/**',
+    files: sources(join(src, 'dev')),
+    prefix: () => 'mtune',
   },
 ]
 
