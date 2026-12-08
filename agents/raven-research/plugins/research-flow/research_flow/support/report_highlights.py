@@ -103,14 +103,18 @@ class _Report:
         wanted = [_squeeze(text) for text in texts]
         patterns = [
             re.compile(
-                (r"(?<!\d)(?<!\d[.,])" if text[:1].isdigit() else "")
+                (
+                    r"(?<!\d)(?<!\d[.,])" + (r"(?<!\d" + _GROUP_SPACE + r")" if re.match(r"\d{3}(?!\d)", text) else "")
+                    if text[:1].isdigit()
+                    else ""
+                )
                 # Spacing is free between tokens, while digits stay within one contiguous number,
                 # save for the single space a copied number groups its thousands with.
                 + _GROUP_SPACE.join(
                     r"\s*".join(map(re.escape, re.findall(r"\d+|.", _squeeze(part))))
                     for part in _GROUP_SPLIT_RE.split(raw)
                 )
-                + (r"(?!\d|[.,]\d)" if text[-1:].isdigit() else "")
+                + (r"(?!\d|[.,]\d|" + _GROUP_SPACE + r"\d{3}(?!\d))" if text[-1:].isdigit() else "")
             )
             for raw, text in zip(texts, wanted)
         ]

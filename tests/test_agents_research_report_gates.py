@@ -522,3 +522,64 @@ def test_grouped_number_copied_from_the_report_is_held(space):
     assert _Report(parse_blocks(f"Shipments totaled 1{space}500 with delays.")).holds(f"1{space}500")
     split = _Report(parse_blocks("| Event | A | B |\n| --- | --- | --- |\n| Launch | 1 | 500 |"))
     assert not split.holds("Launch", f"1{space}500")
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        (
+            "Find a phrase within 10 words of the marker. Include at least 100 words on costs. Keep the full report to at most 500 words.",
+            (None, 500),
+        ),
+        ("Cover costs in 100-150 words. Write within 1,000-1,200 words.", (1000, 1200)),
+        ("Find relevant sources, write within 1000-1200 words.", (1000, 1200)),
+        (
+            "Write a report about what you find within 80-120 words of ALPHA. Keep the report at most 500 words.",
+            (None, 500),
+        ),
+    ],
+)
+def test_length_bound_scopes_report_clauses(task, bound):
+    assert length_bound(task) == bound
+
+
+@pytest.mark.parametrize(
+    ("row", "cells"),
+    [
+        ("| Draft` | State` | extra |", ("Draft`", "State`")),
+        ("| `pending|`unknown | extra |", ("`pending", "`unknown")),
+        ("| `a | b` | c | extra |", ("`a | b`", "c")),
+    ],
+)
+def test_unmatched_ticks_with_surplus_cell_keep_declared_columns(row, cells):
+    table = parse_blocks("| Draft | State |\n| --- | --- |\n" + row)[0]
+    assert table.rows[1] == cells
+
+
+@pytest.mark.parametrize("lead", ["1.2 results each", "1.2\u6761\u8fd4\u56de\u7ed3\u679c"])
+def test_standalone_decimal_count_noun_or_classifier_stays_prose(lead):
+    block = Block("paragraph", f"**{lead}**")
+    assert _subheaded(block) == [block]
+
+
+@pytest.mark.parametrize(
+    ("lead", "rest"),
+    [
+        ("1.2 V in Roman numerals", "Examples follow."),
+        ("1.2 V in Popular Culture", "Examples follow."),
+        ("1.2 V in pop culture", "Examples follow."),
+    ],
+)
+def test_explicit_same_line_unit_initial_subsection_is_a_heading(lead, rest):
+    assert _subheaded(Block("paragraph", f"**{lead}**: {rest}")) == [
+        Block("heading", lead, level=3),
+        Block("paragraph", rest),
+    ]
+
+
+@pytest.mark.parametrize("space", [" ", "\u202f"])
+def test_highlight_rejects_partial_match_within_grouped_number(space):
+    report = _Report(parse_blocks(f"Imported shipments totaled 1{space}500."))
+    assert not report.holds("Imported shipments", "500")
+    assert not report.holds("Imported shipments", "1")
+    assert report.holds("Imported shipments", f"1{space}500")

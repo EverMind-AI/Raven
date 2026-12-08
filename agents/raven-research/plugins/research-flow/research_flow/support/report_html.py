@@ -150,7 +150,8 @@ _DECIMAL_CJK_UNIT_RE = re.compile(
     r"[0-9]{1,2}\.[0-9]{1,2}(?:\u500d"
     r"|(?:\u5206\u949f|\u5c0f\u65f6|\u6beb\u79d2|\u5343\u7c73|\u516c\u91cc|\u5398\u7c73"
     r"|\u6beb\u7c73|\u5343\u514b|\u516c\u65a4"
-    r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929\u5468\u5ea6\u5428\u74e6\u4f0f\u65a4\u4ea9\u78c5])"
+    r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929\u5468\u5ea6\u5428\u74e6\u4f0f\u65a4\u4ea9\u78c5"
+    r"\u6761\u9879\u7bc7\u4ef6\u4efd\u5bb6\u540d\u4f4d\u53f0\u7ec4\u6279\u9875\u884c\u6bb5\u53e5\u79cd\u7c7b\u5957\u5f20\u672c\u6b3e\u8f6e\u573a\u7b14\u5355\u90e8])"
     r")"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
@@ -1210,7 +1211,7 @@ def _subheaded(block: Block) -> list[Block]:
     lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
     # A decimal with a unit is a figure, whatever the case of the unit: "1.5 ms", "1.5 V".
-    if _is_figure(lead, not hit.group("rest").split("\n", 1)[0].strip()):
+    if _is_figure(lead, not hit.group("rest").split("\n", 1)[0].strip() or bool(hit.group("colon"))):
         return [block]
     # A lowercase or adjacent CJK name is a heading only on its own line: before prose, with or
     # without a colon, a decimal is more often a quantity than a name.
@@ -1220,7 +1221,12 @@ def _subheaded(block: Block) -> list[Block]:
     if hit.group("expanded") is not None:
         words = name.split()
         if len(words) >= 2 and words[1].isascii():
-            if words[1] not in _SUBHEAD_WORDS or (len(words) >= 3 and words[2] in _UNIT_QUALIFIERS | {"by", "for"}):
+            if words[1] not in _SUBHEAD_WORDS or (
+                len(words) >= 3
+                and words[2]
+                in _UNIT_QUALIFIERS
+                | {"by", "for", "each", "total", "average", "avg", "median", "mean", "more", "less", "fewer"}
+            ):
                 return [block]
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])
 

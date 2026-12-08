@@ -206,9 +206,27 @@ def _unclosed_tick_width(text: str) -> int | None:
 
 
 def _opens_a_word(text: str, run: re.Match[str]) -> bool:
-    """Whether the backtick run has a space before it and none after it."""
+    """Whether the backtick run sits at a word start (start of cell or after space, none after it)."""
     start, end = run.span()
-    return start > 0 and text[start - 1].isspace() and end < len(text) and not text[end].isspace()
+    return (start == 0 or text[start - 1].isspace()) and end < len(text) and not text[end].isspace()
+
+
+def _closes_a_word(text: str, run: re.Match[str]) -> bool:
+    """Whether the backtick run sits at a word end (non-space before it, end of cell or space after it)."""
+    start, end = run.span()
+    return start > 0 and not text[start - 1].isspace() and (end == len(text) or text[end].isspace())
+
+
+def _unclosed_tick_width_for_cell(text: str) -> int | None:
+    runs = list(_TICK_RUN_RE.finditer(text))
+    index = 0
+    while index < len(runs):
+        width = len(runs[index].group())
+        match = next((j for j in range(index + 1, len(runs)) if len(runs[j].group()) == width), None)
+        if match is None:
+            return None if _closes_a_word(text, runs[index]) else width
+        index = match + 1
+    return None
 
 
 def _cells(line: str, width: int = 0) -> tuple[str, ...]:
@@ -224,7 +242,7 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
         cells = []
         index = 0
         while index < len(parts):
-            open_width = _unclosed_tick_width(parts[index])
+            open_width = _unclosed_tick_width_for_cell(parts[index])
             if open_width is None:
                 cells.append(parts[index])
                 index += 1

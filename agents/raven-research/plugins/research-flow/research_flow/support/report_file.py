@@ -268,25 +268,88 @@ def _range_bound(hit: re.Match[str]) -> tuple[int, int] | None:
     return (low, high) if 0 < low <= high else None
 
 
+_LOCAL_SCOPE_RE = re.compile(
+    r"\b(?:include|cover|devote|dedicate|spend|allocate|section|subsection|paragraph|intro(?:duction)?|"
+    r"conclusion|appendix|each\s+section|per\s+section)\b",
+    re.I,
+)
+_REPORT_SCOPE_RE = re.compile(
+    r"\b(?:full\s+report|report|overall|total|entire|whole|document|article|essay|paper|brief|response|answer)\b"
+    r"|\u5168\u6587|\u6574\u7bc7|\u603b\u5b57\u6570|\u62a5\u544a",
+    re.I,
+)
+
+
 def _is_search_window(hit: re.Match[str]) -> bool:
     before = hit.string[: hit.start()]
     if not _WITHIN_BEFORE_RE.search(before[-16:]):
         return False
-    verb = _CLAUSE_VERB_RE.search(_CLAUSE_BREAK_RE.split(before)[-1])
-    if verb is not None:
-        return verb.group("search") is not None
+    clause = _CLAUSE_BREAK_RE.split(before)[-1]
+    verbs = list(_CLAUSE_VERB_RE.finditer(clause))
+    if verbs:
+        return verbs[-1].group("search") is not None
     return _PROXIMITY_RE.match(hit.string, hit.end()) is not None
+
+
+def _is_local_scope(hit: re.Match[str]) -> bool:
+    text = hit.string
+    start = 0
+    for sep in _CLAUSE_BREAK_RE.finditer(text, 0, hit.start()):
+        start = sep.end()
+    end_match = _CLAUSE_BREAK_RE.search(text, hit.end())
+    end = end_match.start() if end_match is not None else len(text)
+    clause = text[start:end]
+    return _LOCAL_SCOPE_RE.search(clause) is not None and _REPORT_SCOPE_RE.search(clause) is None
 
 
 def length_bound(task: str) -> tuple[int | None, int | None] | None:
     """The (floor, ceiling) of length the task sets, either side None when open; None when it sets none."""
-    for hit in _RANGE_RE.finditer(task or ""):
-        if not _is_search_window(hit):
-            return _range_bound(hit)
-    if hit := _AT_LEAST_RE.search(task or ""):
-        return _amount(hit.group(1), hit.group(2)), None
-    if hit := _AT_MOST_RE.search(task or "") or _WITHIN_RE.search(task or ""):
-        return None, _amount(hit.group(1), hit.group(2))
+    text = task or ""
+    report_ranges: list[tuple[int, int]] = []
+    local_ranges: list[tuple[int, int]] = []
+    for hit in _RANGE_RE.finditer(text):
+        if _is_search_window(hit):
+            continue
+        bound = _range_bound(hit)
+        if bound is None:
+            continue
+        (local_ranges if _is_local_scope(hit) else report_ranges).append(bound)
+    if report_ranges:
+        return report_ranges[0]
+
+    report_low: int | None = None
+    local_low: int | None = None
+    for hit in _AT_LEAST_RE.finditer(text):
+        value = _amount(hit.group(1), hit.group(2))
+        if _is_local_scope(hit):
+            if local_low is None:
+                local_low = value
+        elif report_low is None:
+            report_low = value
+
+    report_high: int | None = None
+    local_high: int | None = None
+    for regex in (_AT_MOST_RE, _WITHIN_RE):
+        for hit in regex.finditer(text):
+            value = _amount(hit.group(1), hit.group(2))
+            if _is_local_scope(hit):
+                if local_high is None:
+                    local_high = value
+            elif report_high is None:
+                report_high = value
+
+    if report_low is not None and report_high is not None and report_low <= report_high:
+        return report_low, report_high
+    if report_low is not None:
+        return report_low, None
+    if report_high is not None:
+        return None, report_high
+    if local_ranges:
+        return local_ranges[0]
+    if local_low is not None:
+        return local_low, None
+    if local_high is not None:
+        return None, local_high
     return None
 
 
