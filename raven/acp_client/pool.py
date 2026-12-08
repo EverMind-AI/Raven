@@ -1050,6 +1050,10 @@ class AcpConnectionPool:
                             # Another thread dropped the name or replaced the
                             # slot while the resident-work answer was awaited.
                             continue
+                        if connection.alive and (
+                            getattr(connection.client, "busy", True) or connection.holds_a_session()
+                        ):
+                            continue
                         current.pop(slot, None)
                     closing_here.append(connection)
                 with self._registry_lock:
@@ -1062,7 +1066,18 @@ class AcpConnectionPool:
         for name, connection in closing:
             if connection.alive:
                 logger.info("acp agent {!r}: idle for {:.0f}s, closing its process", name, budget)
-            await connection.client.close()
+        outcomes = await asyncio.gather(
+            *(connection.client.close() for _, connection in closing), return_exceptions=True
+        )
+        failure: BaseException | None = None
+        for (name, _), outcome in zip(closing, outcomes):
+            if not isinstance(outcome, BaseException):
+                continue
+            logger.warning("acp agent {!r}: an idle close did not finish: {!r}", name, outcome)
+            if failure is None or (isinstance(failure, Exception) and not isinstance(outcome, Exception)):
+                failure = outcome
+        if failure is not None:
+            raise failure
         return [name for name, _ in closing]
 
     def _watch_idle(self) -> None:

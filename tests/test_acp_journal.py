@@ -10,6 +10,7 @@ that costs the record rather than the run.
 from __future__ import annotations
 
 import json
+import os
 import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -56,6 +57,7 @@ def test_a_frame_with_no_session_says_nothing_rather_than_null(tmp_path: Path) -
     assert "session" not in _records(journal.path)[0]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows file access is controlled by ACLs, not POSIX mode bits")
 def test_the_file_is_unreadable_to_anyone_else(tmp_path: Path) -> None:
     """It holds the whole prompt and every tool result, so the mode is set as the
     file is created rather than fixed up afterwards -- a world-readable window
@@ -292,3 +294,16 @@ def test_a_frame_stamp_names_the_same_instant_in_any_zone_that_reads_it(tmp_path
         time.tzset()
 
     assert read is not None and abs(read - written_at) < timedelta(minutes=1)
+
+
+def test_buffered_lines_reach_disk_on_flush_error_frames_and_offset(tmp_path: Path) -> None:
+    journal = FrameJournal(tmp_path / "b.jsonl")
+    journal.note("out", frame={"method": "initialize"})
+    journal.note("in", frame={"method": "session/update", "params": {}}, session="s1")
+    journal.flush()
+    assert len(_records(journal.path)) == 2
+    journal.note("in", frame={"method": "session/update", "params": {}}, session="s1")
+    assert journal.offset == journal.path.stat().st_size
+    journal.note("in", frame={"id": 3, "error": {"code": -1, "message": "x"}})
+    assert len(_records(journal.path)) == 4
+    journal.close()

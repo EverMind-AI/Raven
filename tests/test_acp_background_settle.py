@@ -14,6 +14,7 @@ import pytest
 from loguru import logger
 
 from raven.acp_client import acp_agent, background_settle
+from raven.acp_client import client as client_mod
 from raven.acp_client.acp_agent import _SESSION_STATE, AcpAgentBackend, _TurnCollector
 from raven.acp_client.background_settle import BackgroundSettle, wake_marker
 from raven.acp_client.capabilities import CapabilitySnapshot, snapshot_fingerprint
@@ -711,6 +712,46 @@ async def test_cancel_during_settle_sends_cancel_and_keeps_the_binding(tmp_path,
             break
         await asyncio.sleep(0.05)
     assert f"stub: session/cancel {bound}" in _stderr(backend)
+
+
+async def test_cancel_during_settle_closes_the_connection_when_cancel_write_stalls(tmp_path, monkeypatch):
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    backend = _stateful("settle-stalled-write", registry, ACP_STUB_SETTLE="forever")
+    collectors: list[_TurnCollector] = []
+    _seen_by_settle(monkeypatch, collectors)
+    monkeypatch.setattr(client_mod, "_CANCEL_SETTLE_S", 0.05)
+    started = asyncio.Event()
+    release_write = asyncio.Event()
+
+    async def stall_cancel(data: bytes) -> None:
+        assert json.loads(data)["method"] == "session/cancel"
+        started.set()
+        await release_write.wait()
+
+    run = asyncio.create_task(
+        backend.run("go", task_id="t", workspace=tmp_path, session_key="s", instance="work", executor=None)
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not (collectors and collectors[0].settle.state == "running" and collectors[0].settle.answered):
+            assert time.monotonic() < deadline and not run.done(), "the run never entered Background Settle"
+            await asyncio.sleep(0.05)
+
+        (connection,) = get_pool().live(backend.name)
+        monkeypatch.setattr(connection.client.endpoint, "write", stall_cancel)
+        run.cancel()
+        done, _ = await asyncio.wait({run}, timeout=3)
+        assert started.is_set(), "Background Settle must send session/cancel"
+        assert run in done, "stalled cancel write held Background Settle open"
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        assert not connection.alive
+        assert await registry.lookup("s", backend.name, "work", kind="acp") is None
+    finally:
+        release_write.set()
+        if not started.is_set() and not run.done():
+            run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
 
 
 async def test_cancel_during_settle_books_the_usage_spent_so_far(tmp_path, monkeypatch):
