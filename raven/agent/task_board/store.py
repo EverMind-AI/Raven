@@ -131,6 +131,38 @@ _READER_STATUSES = ("completed", "idle")
 _READ_ERRORS = (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError)
 _UNINITIALIZED = _Uninitialized()
 
+_SCHEMA_TABLES = frozenset({"meta", "grp", "step", "q", "link", "rev", "unassigned"})
+
+
+class _UnsupportedSchemaVersionError(ValueError):
+    """A ``schema_version`` this build does not know: the database may be a newer board."""
+
+
+class _ForeignSchemaError(OSError):
+    """Tables this build cannot complete: a partial schema, not one of its own."""
+
+
+def _int_or(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _aside_name(path: Path) -> Path:
+    """A name of its own for a file set aside; two in one millisecond must not land on each other."""
+    return path.with_name(f"{path.name}.unreadable-{int(time.time() * 1000)}-{uuid4().hex[:8]}")
+
+
+def is_foreign_database(exc: BaseException) -> bool:
+    """Whether ``exc`` names a database this build must not replace.
+
+    One it cannot open may have nothing wrong with it, and one whose ``schema_version``
+    it does not know may be a newer board: neither is this build's to unlink.
+    """
+    cause = exc.__cause__ if isinstance(exc, OSError) and exc.__cause__ is not None else exc
+    return isinstance(cause, (_UnsupportedSchemaVersionError, sqlite3.OperationalError))
+
 
 def load_board(session_dir: Path) -> Board:
     return load_board_with_seq(session_dir)[0]
@@ -197,23 +229,21 @@ def save_board(session_dir: Path, board: Board, *, previous: Board | None = None
             try:
                 # The opener imports legacy data before this transaction. A
                 # competing writer may have committed since we loaded previous.
+                stored_ids = tuple(row["id"] for row in connection.execute("SELECT id FROM grp ORDER BY rowid"))
+                # A previous that no longer names what the database holds was read before
+                # another writer committed: writing its delta would leave the database
+                # and the announced change disagreeing.
+                stale = previous is not None and {group.id for group in previous.groups} != set(stored_ids)
                 if (
                     previous is None
+                    or stale
                     or connection.execute("SELECT 1 FROM meta WHERE k = 'board_version'").fetchone() is None
                 ):
-                    existing_ids = (
-                        tuple(row["id"] for row in connection.execute("SELECT id FROM grp ORDER BY rowid"))
-                        if previous is None
-                        else ()
-                    )
                     _write_all(connection, board)
                     upserted = tuple(group.id for group in board.groups)
-                    if previous is None:
-                        current = {group.id for group in board.groups}
-                        removed = tuple(group_id for group_id in existing_ids if group_id not in current)
-                    else:
-                        removed = _removed_ids(board, previous)
-                    unassigned_changed = previous is None or board.unassigned != previous.unassigned
+                    current = {group.id for group in board.groups}
+                    removed = tuple(group_id for group_id in stored_ids if group_id not in current)
+                    unassigned_changed = previous is None or stale or board.unassigned != previous.unassigned
                 else:
                     upserted, removed, unassigned_changed = _write_changed(connection, board, previous)
                 change_seq = _bump(connection)
@@ -474,7 +504,7 @@ def _set_aside(directory: Path) -> bool:
     opening the same file again.
     """
     path = directory / BOARD_DB_FILENAME
-    aside = path.with_name(f"{path.name}.unreadable-{int(time.time() * 1000)}")
+    aside = _aside_name(path)
     try:
         files.move(path, aside)
     except OSError as exc:
@@ -525,7 +555,7 @@ def _open_writer(session_dir: Path, *, start_seq: int = 0, import_legacy: bool =
             connection.close()
             # A failed initialization leaves no committed schema. A retry can
             # use the file, and another writer may already be initializing it.
-            if existed and _unusable_as_a_database(exc):
+            if existed and (_unusable_as_a_database(exc) or isinstance(exc, _ForeignSchemaError)):
                 # A file SQLite reads as no database has nothing to lose by being
                 # set aside, and a board that could never be written again is
                 # worse than one that starts over with the file kept by hand.
@@ -548,6 +578,7 @@ def _prepare_writer(
     connection.execute("PRAGMA synchronous=NORMAL")
     connection.execute("PRAGMA busy_timeout=5000")
     if _ready(connection, directory):
+        _restart_an_unreadable_counter(connection)
         return
     # The schema and the legacy import commit together: a reader during them
     # sees no database (and reads the JSON), never an empty one at seq 0, and a
@@ -555,6 +586,11 @@ def _prepare_writer(
     connection.execute("BEGIN IMMEDIATE")
     try:
         if not _has_schema(connection):
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
+                # Created by something that did not finish, or by a build whose tables
+                # this one cannot complete: adopting it would write into a schema it
+                # does not know.
+                raise _ForeignSchemaError("task board database holds a schema this build cannot complete")
             for statement in _SCHEMA_STATEMENTS:
                 connection.execute(statement)
             _set_meta(connection, "schema_version", SCHEMA_VERSION)
@@ -590,8 +626,10 @@ def _has_schema(connection: sqlite3.Connection) -> bool:
     if row is None:
         return False
     if row["v"] != SCHEMA_VERSION:
-        raise ValueError(f"unsupported task board schema_version: {row['v']!r}")
-    return True
+        raise _UnsupportedSchemaVersionError(f"unsupported task board schema_version: {row['v']!r}")
+    return _SCHEMA_TABLES <= {
+        row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
 
 
 def _dedupe_legacy(board: Board) -> Board:
@@ -695,13 +733,6 @@ def _write_changed(
     return tuple(group.id for group in dirty), removed, unassigned_changed
 
 
-def _removed_ids(board: Board, previous: Board | None) -> tuple[str, ...]:
-    if previous is None:
-        return ()
-    current = {group.id for group in board.groups}
-    return tuple(group.id for group in previous.groups if group.id not in current)
-
-
 def _view(group: TaskGroup) -> dict[str, Any]:
     return board_to_dict(Board([group], []))["groups"][0]
 
@@ -768,7 +799,23 @@ def _set_meta(connection: sqlite3.Connection, key: str, value: str) -> None:
 
 def _change_seq(connection: sqlite3.Connection) -> int:
     row = connection.execute("SELECT v FROM meta WHERE k = 'change_seq'").fetchone()
-    return int(row["v"]) if row is not None else 0
+    return _int_or(row["v"], 0) if row is not None else 0
+
+
+def _restart_an_unreadable_counter(connection: sqlite3.Connection) -> None:
+    """A change_seq that is not a number starts over under a new identity, so a client
+    that read the old sequence resyncs instead of ignoring every later delta."""
+    row = connection.execute("SELECT v FROM meta WHERE k = 'change_seq'").fetchone()
+    if row is None or _int_or(row["v"], -1) >= 0:
+        return
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        _set_meta(connection, "change_seq", "0")
+        _set_meta(connection, "board_epoch", uuid4().hex)
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
 
 
 def _board_epoch(connection: sqlite3.Connection) -> str | None:
@@ -790,7 +837,7 @@ def _read_board(path: Path) -> tuple[Board, int, str | None] | _Uninitialized:
         if not _has_schema(connection):
             return _UNINITIALIZED
         meta = {row["k"]: row["v"] for row in connection.execute("SELECT k, v FROM meta")}
-        change_seq = int(meta.get("change_seq") or 0)
+        change_seq = _int_or(meta.get("change_seq"), 0)
         groups = [
             TaskGroup(
                 row["id"],
@@ -815,10 +862,16 @@ def _read_board(path: Path) -> tuple[Board, int, str | None] | _Uninitialized:
             tasks.setdefault(row["step_id"], []).append(TaskLink(row["kind"], row["id"], row["summary"]))
         revisions: dict[str, list[GroupRevision]] = {}
         for row in connection.execute("SELECT group_id, turn_at, before, after, questions FROM rev ORDER BY seq"):
-            revisions.setdefault(row["group_id"], []).append(_revision(row))
+            revision = _revision_or_none(row)
+            if revision is not None:
+                revisions.setdefault(row["group_id"], []).append(revision)
         by_id = {group.id: group for group in groups}
         for row in steps:
-            group = by_id[row["group_id"]]
+            group = by_id.get(row["group_id"])
+            if group is None:
+                # A step of no group is left out, as its questions and links already are.
+                logger.warning("Task board {} holds step {} of no group; left out", path, row["id"])
+                continue
             group.steps.append(
                 ProgressStep(
                     row["id"],
@@ -836,7 +889,17 @@ def _read_board(path: Path) -> tuple[Board, int, str | None] | _Uninitialized:
             Pending(row["handle"], row["summary"], row["turn_at"], row["turn_id"])
             for row in connection.execute("SELECT handle, summary, turn_at, turn_id FROM unassigned ORDER BY seq")
         ]
-    return Board(groups, unassigned, version=int(meta.get("board_version") or 1)), change_seq, meta.get("board_epoch")
+    return Board(groups, unassigned, version=_int_or(meta.get("board_version"), 1)), change_seq, meta.get("board_epoch")
+
+
+def _revision_or_none(row: sqlite3.Row) -> GroupRevision | None:
+    """The revision this row holds, or None for one that does not parse: the board stays
+    readable and the damaged row is left out."""
+    try:
+        return _revision(row)
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        logger.warning("Task board holds a revision of {} that does not parse ({}); left out", row["turn_at"], exc)
+        return None
 
 
 def _revision(row: sqlite3.Row) -> GroupRevision:
@@ -884,10 +947,14 @@ def _read_group_on(connection: sqlite3.Connection, group_id: str) -> TaskGroup |
             )
         )
     group.revisions = [
-        _revision(revision)
-        for revision in connection.execute(
-            "SELECT turn_at, before, after, questions FROM rev WHERE group_id = ? ORDER BY seq", (group_id,)
+        parsed
+        for parsed in (
+            _revision_or_none(revision)
+            for revision in connection.execute(
+                "SELECT turn_at, before, after, questions FROM rev WHERE group_id = ? ORDER BY seq", (group_id,)
+            )
         )
+        if parsed is not None
     ]
     return group
 
@@ -993,7 +1060,7 @@ def _read_legacy(session_dir: Path) -> Board | None:
         logger.warning("Task board {} could not be read: {}", path, exc)
         return None
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
-        aside = path.with_name(f"{path.name}.unreadable-{int(time.time() * 1000)}")
+        aside = _aside_name(path)
         try:
             files.move(path, aside)
         except OSError as moving:
@@ -1006,7 +1073,9 @@ def _read_legacy(session_dir: Path) -> Board | None:
 
 
 def _load_legacy(session_dir: Path) -> Board:
-    return _read_legacy(session_dir) or Board([], [])
+    # What a caller reads is what the schema can hold, so the write that follows
+    # does not meet a duplicate the import dropped.
+    return _dedupe_legacy(_read_legacy(session_dir) or Board([], []))
 
 
 def _clear_vectors(path: Path) -> None:

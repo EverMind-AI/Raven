@@ -131,7 +131,7 @@ async def test_cancelled_reset_removes_the_legacy_snapshot(tmp_path):
     assert not legacy.exists()
 
 
-async def test_reset_keeps_the_change_seq_moving_when_it_recreates_the_database(tmp_path):
+async def test_reset_empties_a_damaged_but_readable_board_in_place(tmp_path):
     service = _service(tmp_path)
     session_dir = service.session_dir(KEY)
     for _ in range(3):
@@ -139,8 +139,8 @@ async def test_reset_keeps_the_change_seq_moving_when_it_recreates_the_database(
     _, seq_before, old_epoch = load_board_snapshot(session_dir)
     assert seq_before == 3
 
-    # Damage the rows while the file stays a readable database, so the seq the
-    # board stood at is still there to be carried over.
+    # A row the board cannot use is left out now, so the clear empties the database
+    # it stands in rather than replacing it.
     with sqlite3.connect(session_dir / BOARD_DB_FILENAME) as connection:
         connection.execute("UPDATE meta SET v = 'x' WHERE k = 'board_version'")
     assert read_change_seq(session_dir) == 3
@@ -148,7 +148,25 @@ async def test_reset_keeps_the_change_seq_moving_when_it_recreates_the_database(
     await service.reset(KEY)
 
     assert list(session_dir.glob(f"{BOARD_DB_FILENAME}.unreadable-*")) == []
-    board, seq_after, new_epoch = load_board_snapshot(session_dir)
+    board, seq_after, epoch = load_board_snapshot(session_dir)
     assert board == Board([], [])
     assert seq_after == 4
-    assert new_epoch and new_epoch != old_epoch
+    assert epoch == old_epoch
+
+
+async def test_reset_refuses_a_database_of_another_schema(tmp_path):
+    """A schema_version this build does not know may be a newer board: the clear is
+    refused rather than unlinking the only copy of it."""
+    service = _service(tmp_path)
+    session_dir = service.session_dir(KEY)
+    await service.write(KEY, Board([TaskGroup("g_1", "t", "s", "idle", 1, 2)], []))
+    db = session_dir / BOARD_DB_FILENAME
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE meta SET v = '99' WHERE k = 'schema_version'")
+    before = db.read_bytes()
+
+    with pytest.raises(OSError, match="schema_version"):
+        await service.reset(KEY)
+
+    assert db.read_bytes() == before
+    assert list(session_dir.glob(f"{BOARD_DB_FILENAME}.unreadable-*")) == []

@@ -36,6 +36,7 @@ from raven.agent.task_board.store import (
     LEGACY_BOARD_FILENAME,
     WriteResult,
     ignore_question_with_group,
+    is_foreign_database,
     load_board,
     read_change_seq,
     remove_embeddings,
@@ -218,6 +219,10 @@ class TaskBoardService:
             await self._write(session_key, Board([], []), previous=previous)
         except OSError as exc:
             if not (session_dir / BOARD_DB_FILENAME).is_file():
+                raise
+            if is_foreign_database(exc):
+                # A database this build cannot open, or one whose schema it does not
+                # know, may be a newer board: the clear is refused, not unlinked.
                 raise
             logger.warning("Task board database for {} could not be reset in place; recreating: {}", session_key, exc)
             # The epoch lets clients discard their old snapshot even if the sequence restarts.

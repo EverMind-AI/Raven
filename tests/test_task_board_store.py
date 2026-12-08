@@ -1968,7 +1968,9 @@ def test_concurrent_first_writer_lock_failure_does_not_delete_winners_database(t
     assert [group.id for group in loaded.groups] == ["g_a", "g_b"]
 
 
-def test_corrupt_rows_raise_os_error_from_readers(tmp_path):
+def test_damaged_rows_are_left_out_and_the_board_still_reads(tmp_path):
+    """A row the board cannot use is left out, as a question or a link of no step
+    already is: one damaged row must not freeze the session's board."""
     orphan_dir = tmp_path / "orphan"
     orphan_dir.mkdir()
     save_board(orphan_dir, _one_group())
@@ -1977,26 +1979,25 @@ def test_corrupt_rows_raise_os_error_from_readers(tmp_path):
             "INSERT INTO step (id, group_id, turn_at, turn_id, title, summary, ord)"
             " VALUES ('s_orphan', 'missing', 'T1', NULL, 't', 's', 0)"
         )
-    with pytest.raises(OSError, match="could not be read"):
-        load_board_with_seq(orphan_dir)
+    loaded, _seq = load_board_with_seq(orphan_dir)
+    assert [s.id for g in loaded.groups for s in g.steps] == [s.id for g in _one_group().groups for s in g.steps]
 
     version_dir = tmp_path / "bad_version"
     version_dir.mkdir()
     save_board(version_dir, _one_group())
     with sqlite3.connect(version_dir / BOARD_DB_FILENAME) as conn:
         conn.execute("UPDATE meta SET v = 'bad' WHERE k = 'board_version'")
-    with pytest.raises(OSError, match="could not be read"):
-        load_board_with_seq(version_dir)
+    assert load_board(version_dir).version == 1
 
     seq_dir = tmp_path / "bad_seq"
     seq_dir.mkdir()
     save_board(seq_dir, _one_group())
     with sqlite3.connect(seq_dir / BOARD_DB_FILENAME) as conn:
         conn.execute("UPDATE meta SET v = 'abc' WHERE k = 'change_seq'")
-    with pytest.raises(OSError, match="could not be read"):
-        load_board_with_seq(seq_dir)
+    assert load_board_with_seq(seq_dir)[1] == 0
     assert store.read_change_seq(seq_dir) == 0
-    assert store.board_stamp(seq_dir) == ("db", 0)
+    stamp = store.board_stamp(seq_dir)
+    assert stamp[0].startswith("db") and stamp[1] == 0
 
     rev_dir = tmp_path / "bad_rev"
     rev_dir.mkdir()
@@ -2007,10 +2008,8 @@ def test_corrupt_rows_raise_os_error_from_readers(tmp_path):
             "INSERT INTO rev (group_id, turn_at, before, after, questions) VALUES (?, 'T1', '{bad', '{}', '{}')",
             (board.groups[0].id,),
         )
-    with pytest.raises(OSError, match="could not be read"):
-        load_board_with_seq(rev_dir)
-    with pytest.raises(OSError, match="could not be read"):
-        store.load_group(rev_dir, board.groups[0].id)
+    assert load_board(rev_dir).groups[0].id == board.groups[0].id
+    assert store.load_group(rev_dir, board.groups[0].id) is not None
 
 
 def test_corrupt_db_rebuild_with_previous_preserves_full_board_and_skips_stale_legacy(tmp_path):
@@ -2087,21 +2086,22 @@ def test_corrupt_db_rebuild_with_previous_preserves_full_board_and_skips_stale_l
     assert [g.id for g in load_board(tmp_path).groups] == ["g_legacy", "g_evolved", "g_new"]
 
 
-def test_corrupt_metadata_or_revisions_raise_os_error_on_writes(tmp_path):
+def test_an_unreadable_counter_restarts_under_a_new_identity(tmp_path):
+    """A change_seq that is not a number cannot order deltas any more: the next write
+    starts it over under a new identity, so every client reads the board whole again."""
     seq_dir = tmp_path / "bad_seq"
     seq_dir.mkdir()
     board = _one_group(status="needs_you")
     gid, sid = board.groups[0].id, board.groups[0].steps[0].id
-    save_board(seq_dir, board)
+    written = save_board(seq_dir, board)
     with sqlite3.connect(seq_dir / BOARD_DB_FILENAME) as conn:
         conn.execute("UPDATE meta SET v = 'abc' WHERE k = 'change_seq'")
 
-    with pytest.raises(OSError, match="could not be written"):
-        save_board(seq_dir, board)
-    with pytest.raises(OSError, match="could not be written"):
-        store.set_group_status(seq_dir, gid, "completed", now_ms=200)
-    with pytest.raises(OSError, match="could not be written"):
-        store.ignore_question(seq_dir, gid, sid, ASKED[0], now_ms=200)
+    healed = save_board(seq_dir, board, previous=board)
+    assert healed.change_seq == 1
+    assert healed.board_epoch is not None and healed.board_epoch != written.board_epoch
+    assert store.set_group_status(seq_dir, gid, "completed", now_ms=200).change_seq == 2
+    assert store.ignore_question(seq_dir, gid, sid, ASKED[0], now_ms=200).change_seq == 3
 
     rev_dir = tmp_path / "bad_rev"
     rev_dir.mkdir()
@@ -2112,10 +2112,8 @@ def test_corrupt_metadata_or_revisions_raise_os_error_on_writes(tmp_path):
             (gid,),
         )
 
-    with pytest.raises(OSError, match="could not be read"):
-        store.set_group_status(rev_dir, gid, "completed", now_ms=200)
-    with pytest.raises(OSError, match="could not be read"):
-        store.ignore_question(rev_dir, gid, sid, ASKED[0], now_ms=200)
+    assert store.set_group_status(rev_dir, gid, "completed", now_ms=200).change_seq == 2
+    assert store.ignore_question(rev_dir, gid, sid, ASKED[0], now_ms=200).change_seq == 3
     with pytest.raises(KeyError):
         store.set_group_status(rev_dir, "missing_group", "completed", now_ms=200)
 
@@ -2216,3 +2214,101 @@ def test_write_changed_handles_a_step_moving_between_dirty_groups(tmp_path):
     loaded = load_board(tmp_path)
     by_id = {g.id: [s.id for s in g.steps] for g in loaded.groups}
     assert by_id == {"g_1": ["s_1_new"], "g_2": ["s_2", "s_move"]}
+
+
+def test_a_legacy_board_reads_deduplicated_so_the_write_after_it_lands(tmp_path):
+    """What a caller reads is what the schema can hold: a legacy board with duplicate
+    ids loads deduplicated, so the write that follows does not meet a constraint."""
+    legacy = Board(
+        [
+            TaskGroup(
+                "g_1",
+                "First",
+                "S",
+                "idle",
+                10,
+                100,
+                steps=[
+                    ProgressStep("s_dup", "T1", None, "First step", "sum", [], []),
+                    ProgressStep("s_dup", "T2", None, "Duplicate step", "sum", [], []),
+                ],
+            )
+        ],
+        [Pending("spawn:x", "first", "T1", None), Pending("spawn:x", "second", "T2", None)],
+    )
+    _write_legacy(tmp_path, legacy)
+
+    board = load_board(tmp_path)
+    assert [s.id for g in board.groups for s in g.steps] == ["s_dup"]
+    assert [p.handle for p in board.unassigned] == ["spawn:x"]
+
+    updated = load_board(tmp_path)
+    updated.groups[0].steps.append(ProgressStep("s_new", "T3", None, "New step", "sum", [], []))
+    result = save_board(tmp_path, updated, previous=board)
+    assert result.change_seq == 1
+    assert [s.id for g in load_board(tmp_path).groups for s in g.steps] == ["s_dup", "s_new"]
+
+
+def test_two_set_asides_in_one_millisecond_keep_both_files(tmp_path, monkeypatch):
+    class _FrozenClock:
+        @staticmethod
+        def time() -> float:
+            return 1.0
+
+        @staticmethod
+        def sleep(_seconds: float) -> None:
+            return None
+
+    monkeypatch.setattr(store, "time", _FrozenClock)
+    first = b"first damaged database" * 4
+    second = b"second damaged database" * 4
+    (tmp_path / BOARD_DB_FILENAME).write_bytes(first)
+    assert store._set_aside(tmp_path)
+    (tmp_path / BOARD_DB_FILENAME).write_bytes(second)
+    assert store._set_aside(tmp_path)
+
+    kept = sorted(p.read_bytes() for p in tmp_path.glob(f"{BOARD_DB_FILENAME}.unreadable-*"))
+    assert kept == sorted([first, second])
+
+
+def test_a_partial_schema_is_set_aside_and_the_write_lands(tmp_path):
+    """A database holding tables this build cannot complete is not adopted: it is set
+    aside, and the write lands on a schema of this build's own."""
+    with sqlite3.connect(tmp_path / BOARD_DB_FILENAME) as conn:
+        conn.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+
+    assert load_board(tmp_path).groups == []
+    result = save_board(tmp_path, _one_group())
+    assert result.change_seq == 1
+    assert list(tmp_path.glob(f"{BOARD_DB_FILENAME}.unreadable-*"))
+    assert load_board(tmp_path).groups[0].title == "Fix bug A"
+
+
+def test_a_dropped_table_reads_as_uninitialized_and_the_write_rebuilds(tmp_path):
+    board = _one_group()
+    save_board(tmp_path, board)
+    with sqlite3.connect(tmp_path / BOARD_DB_FILENAME) as conn:
+        conn.execute("DROP TABLE unassigned")
+
+    assert load_board(tmp_path).groups == []
+    save_board(tmp_path, board)
+    assert [g.id for g in load_board(tmp_path).groups] == [g.id for g in board.groups]
+    assert list(tmp_path.glob(f"{BOARD_DB_FILENAME}.unreadable-*"))
+
+
+def test_a_stale_previous_falls_back_to_a_full_write(tmp_path):
+    """A previous that no longer names what the database holds was read before another
+    writer committed: the write replaces the whole board, so what it announces and what
+    the database holds agree."""
+    save_board(tmp_path, _two_groups())
+    stale = load_board(tmp_path)
+    other = load_board(tmp_path)
+    other.groups.append(TaskGroup("g_c", "Third", "third", "idle", 3, 3))
+    save_board(tmp_path, other, previous=stale)
+
+    mine = Board([TaskGroup("g_a", "Renamed", "s", "idle", 1, 9)], [])
+    result = save_board(tmp_path, mine, previous=stale)
+
+    assert result.upserted == ("g_a",)
+    assert result.removed == ("g_b", "g_c")
+    assert [g.id for g in load_board(tmp_path).groups] == ["g_a"]
