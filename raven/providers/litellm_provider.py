@@ -87,6 +87,12 @@ def _short_tool_id() -> str:
     return "".join(secrets.choice(_ALNUM) for _ in range(9))
 
 
+async def _close_stream(stream: Any) -> None:
+    aclose = getattr(stream, "aclose", None)
+    if aclose is not None:
+        await aclose()
+
+
 def _finish_was_made_up(stream: Any) -> bool:
     """Whether the stream wrapper never received a finish reason from upstream.
 
@@ -604,11 +610,6 @@ class LiteLLMProvider(LiteLLMShape):
                 kwargs["tools"] = stripped
             return True
 
-        async def _close(target: Any) -> None:
-            aclose = getattr(target, "aclose", None)
-            if aclose is not None:
-                await aclose()
-
         # Per-chunk idle cap: the timer resets on every chunk, so a long but
         # steadily-progressing generation is fine while a mid-stream stall (no
         # bytes for `stream_idle_timeout` seconds) raises TimeoutError instead
@@ -679,7 +680,7 @@ class LiteLLMProvider(LiteLLMShape):
                     # the replacement keeps at most one live at a time. It is None
                     # when the open itself was what failed, and cleared so a second
                     # failure's `finally` does not close the same object twice.
-                    await _close(stream)
+                    await _close_stream(stream)
                     stream = None
 
             # The transport facts, read off the wrapper while it still holds
@@ -787,7 +788,7 @@ class LiteLLMProvider(LiteLLMShape):
                         yield ChatDelta(content=None, usage=usage, call_record=None if record_sent else record)
                     break
         finally:
-            await _close(stream)
+            await _close_stream(stream)
 
     def _normalize_usage(self, usage: Any) -> dict[str, Any]:
         """Read protocol usage.cost as reported USD, independently of the endpoint."""
