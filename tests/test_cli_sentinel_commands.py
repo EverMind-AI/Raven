@@ -561,18 +561,21 @@ class TestBehaviorsCommand:
         assert "No events match" in result.stdout
 
     def test_behaviors_preserves_styles(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(
-            "raven.cli.sentinel_commands.console",
-            Console(force_terminal=True, color_system="standard", width=200, soft_wrap=True),
-        )
+        console = Console(force_terminal=True, color_system="standard", width=200, soft_wrap=True)
+        monkeypatch.setattr("raven.cli.sentinel_commands.console", console)
         missing = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path)])
         assert missing.exit_code == 1
         assert "\x1b[33mNo behaviors.md at " in missing.stdout
 
         _seed_behaviors(tmp_path, [_ev()])
+        path = tmp_path / "user_memory" / "behaviors.md"
+        with console.capture() as cap:
+            console.print(str(path), style="dim", markup=False, emoji=False, end="")
+        expected_path = cap.get()
+
         full = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path)])
         assert full.exit_code == 0
-        assert "\x1b[2;95mbehaviors.md\x1b[0m" in full.stdout
+        assert expected_path in full.stdout
 
         bad = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), "--since", "nope"])
         assert bad.exit_code == 2
@@ -580,8 +583,8 @@ class TestBehaviorsCommand:
 
         filtered = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), "--since", "2026-01-01"])
         assert filtered.exit_code == 0
-        # Banner keeps dim path highlighting and highlighted event count (not flat dim).
-        assert "\x1b[2;95mbehaviors.md\x1b[0m — \x1b[1;36m1\x1b[0m " in filtered.stdout
+        # Banner keeps dim path styling and highlighted event count (not flat dim).
+        assert f"{expected_path} — \x1b[1;36m1\x1b[0m " in filtered.stdout
         # Event title is bold cyan, followed by unstyled separator.
         assert "\x1b[1;36m### evt_a1b2c3d4\x1b[0m — " in filtered.stdout
 
