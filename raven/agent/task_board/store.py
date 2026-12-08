@@ -803,10 +803,11 @@ def _change_seq(connection: sqlite3.Connection) -> int:
 
 
 def _restart_an_unreadable_counter(connection: sqlite3.Connection) -> None:
-    """A change_seq that is not a number starts over under a new identity, so a client
-    that read the old sequence resyncs instead of ignoring every later delta."""
+    """A change_seq that is not a number, or is missing, starts over under a new
+    identity, so a client that read the old sequence resyncs instead of ignoring
+    every later delta."""
     row = connection.execute("SELECT v FROM meta WHERE k = 'change_seq'").fetchone()
-    if row is None or _int_or(row["v"], -1) >= 0:
+    if row is not None and _int_or(row["v"], -1) >= 0:
         return
     connection.execute("BEGIN IMMEDIATE")
     try:

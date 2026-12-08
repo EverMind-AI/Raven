@@ -2118,6 +2118,20 @@ def test_an_unreadable_counter_restarts_under_a_new_identity(tmp_path):
         store.set_group_status(rev_dir, "missing_group", "completed", now_ms=200)
 
 
+def test_a_missing_counter_restarts_under_a_new_identity(tmp_path):
+    """A change_seq row that is gone cannot order deltas any more: the next write
+    starts it over under a new identity, so every client reads the board whole again."""
+    board = _one_group(status="needs_you")
+    written = save_board(tmp_path, board)
+    with closing(sqlite3.connect(tmp_path / BOARD_DB_FILENAME)) as conn:
+        conn.execute("DELETE FROM meta WHERE k = 'change_seq'")
+        conn.commit()
+
+    healed = save_board(tmp_path, board, previous=board)
+    assert healed.change_seq == 1
+    assert healed.board_epoch is not None and healed.board_epoch != written.board_epoch
+
+
 def test_legacy_import_deduplicates_duplicate_ids_and_handles(tmp_path):
     legacy = Board(
         [
@@ -2274,8 +2288,9 @@ def test_two_set_asides_in_one_millisecond_keep_both_files(tmp_path, monkeypatch
 def test_a_partial_schema_is_set_aside_and_the_write_lands(tmp_path):
     """A database holding tables this build cannot complete is not adopted: it is set
     aside, and the write lands on a schema of this build's own."""
-    with sqlite3.connect(tmp_path / BOARD_DB_FILENAME) as conn:
+    with closing(sqlite3.connect(tmp_path / BOARD_DB_FILENAME)) as conn:
         conn.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        conn.commit()
 
     assert load_board(tmp_path).groups == []
     result = save_board(tmp_path, _one_group())
@@ -2287,8 +2302,9 @@ def test_a_partial_schema_is_set_aside_and_the_write_lands(tmp_path):
 def test_a_dropped_table_reads_as_uninitialized_and_the_write_rebuilds(tmp_path):
     board = _one_group()
     save_board(tmp_path, board)
-    with sqlite3.connect(tmp_path / BOARD_DB_FILENAME) as conn:
+    with closing(sqlite3.connect(tmp_path / BOARD_DB_FILENAME)) as conn:
         conn.execute("DROP TABLE unassigned")
+        conn.commit()
 
     assert load_board(tmp_path).groups == []
     save_board(tmp_path, board)

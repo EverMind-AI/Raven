@@ -217,8 +217,8 @@ rows; the store does.
   resetting it. A row this build's schema cannot use -- a step of no group, a revision that
   does not parse, a `change_seq` or `board_version` that is not a number -- is left out
   instead, as a question or a link of no step already was, so one damaged row does not
-  freeze the session's board; the next write restarts an unreadable `change_seq` at 0
-  under a new `board_epoch`, so every client reads the board whole again.
+  freeze the session's board; a `change_seq` that is unreadable or missing restarts at 0
+  on the next write under a new `board_epoch`, so every client reads the board whole again.
 - `load_board` prefers SQLite when both exist.
 
 ### 7.4 Concurrency and durability
