@@ -240,12 +240,18 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
     }
 
 
-async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
-    """Skill names grouped by origin, with an additive ``rows`` view per group.
+async def _action_list(
+    _query: str,
+    _page: int,
+    factory: "AgentLoopFactory | None",
+    include_rows: bool = False,
+) -> dict:
+    """Skill names grouped by origin, with the block state on request.
 
-    ``skills`` stays the bare-name list deployed TUIs render; the block state
-    rides only in ``rows``, which a client reads first and ``skills`` when
-    absent.
+    ``skills`` stays the bare-name list deployed TUIs render, and the only
+    field the unqualified answer carries: the previously published result
+    shape forbids extra properties, so ``rows`` rides only behind the
+    ``include_rows`` opt-in a client that reads them sends.
     """
     from raven.skill_hub.policy import is_blocked
 
@@ -255,13 +261,18 @@ async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | Non
     for meta in _all_local(factory):
         source = meta.source or "local"
         names.setdefault(source, []).append(meta.name)
-        rows.setdefault(source, []).append(
-            {"name": meta.name, "source": source, "blocked": is_blocked(blocklist, meta.name)}
-        )
-    return {
+        if include_rows:
+            rows.setdefault(source, []).append(
+                {"name": meta.name, "source": source, "blocked": is_blocked(blocklist, meta.name)}
+            )
+    answer: dict[str, object] = {
         "skills": {group: sorted(items) for group, items in sorted(names.items())},
-        "rows": {group: sorted(items, key=lambda row: str(row["name"])) for group, items in sorted(rows.items())},
     }
+    if include_rows:
+        answer["rows"] = {
+            group: sorted(items, key=lambda row: str(row["name"])) for group, items in sorted(rows.items())
+        }
+    return answer
 
 
 async def _action_inspect(
@@ -526,6 +537,13 @@ async def skills_manage(
     project_dir = str(params.get("project_dir") or "").strip()
     if action == "project_list":
         return await _action_project_list(project_dir, agent_loop_factory)
+    if action == "list":
+        return await _action_list(
+            str(params.get("query") or "").strip(),
+            _page(params),
+            agent_loop_factory,
+            include_rows=bool(params.get("include_rows")),
+        )
     if action == "inspect":
         return await _action_inspect(
             str(params.get("query") or "").strip(),
@@ -545,12 +563,12 @@ async def skills_manage(
     handler = _ACTIONS.get(action)
     if handler is None:
         raise InternalError(f"unknown skills action: {action or '(missing)'}")
+    return await handler(str(params.get("query") or "").strip(), _page(params), agent_loop_factory)
+
+
+def _page(params: dict) -> int:
     page = params.get("page")
-    return await handler(
-        str(params.get("query") or "").strip(),
-        page if isinstance(page, int) and not isinstance(page, bool) else 1,
-        agent_loop_factory,
-    )
+    return page if isinstance(page, int) and not isinstance(page, bool) else 1
 
 
 def register_skills_methods(

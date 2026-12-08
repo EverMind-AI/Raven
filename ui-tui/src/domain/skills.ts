@@ -5,13 +5,12 @@
 // The skill rows the `skills.manage` list returns, read once for every
 // surface that draws them.
 //
-// The list answers with two fields: `skills`, the bare-name lists every
-// server sends, and the additive `rows`, an object per skill -- name, source
-// and block state. Callers pass `rows ?? skills` here. An older server sends
-// only the bare names, and a client that reads them as the current shape
-// draws `undefined` for every field. The bare name is read as a row without
-// block state, so a new client against an old server shows the skill rather
-// than nothing.
+// The callers ask with `include_rows` and read `rows ?? skills` here: `rows`
+// carries an object per skill -- name, source and block state -- and `skills`
+// is the bare-name list every server answers with. A server that predates the
+// flag ignores it, so the read falls back to the bare names; read as a row a
+// bare name carries no block state, and a new client against an old server
+// shows the skill rather than nothing.
 
 import { t } from '../i18n/index.js'
 

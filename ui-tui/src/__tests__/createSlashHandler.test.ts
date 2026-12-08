@@ -378,6 +378,16 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('routes /skills list to skills.manage with the row opt-in', () => {
+    const ctx = buildCtx()
+
+    createSlashHandler(ctx)('/skills list')
+    expect(ctx.gateway.rpc).toHaveBeenCalledWith('skills.manage', {
+      action: 'list',
+      include_rows: true
+    })
+  })
+
   it('renders blocked skill rows without hiding them in /skills list', async () => {
     const ctx = buildCtx({
       gateway: {

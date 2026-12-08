@@ -558,7 +558,7 @@ export const opsCommands: SlashCommand[] = [
       }
 
       if (sub === 'list') {
-        rpc<SkillsListResponse>('skills.manage', { action: 'list' })
+        rpc<SkillsListResponse>('skills.manage', { action: 'list', include_rows: true })
           .then(
             ctx.guarded<SkillsListResponse>(r => {
               const cats = Object.entries(skillRows(r.rows ?? r.skills)).sort()

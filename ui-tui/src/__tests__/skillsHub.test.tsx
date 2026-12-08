@@ -21,8 +21,10 @@ const normalize = (raw: string) =>
     .replace(/\s+/g, ' ')
 
 const mount = (response: { rows?: unknown; skills?: unknown }, columns = 100) => {
+  const requests: Array<Record<string, unknown>> = []
   const gw = {
     request: async (method: string, params: Record<string, unknown> = {}) => {
+      requests.push({ method, ...params })
       if (method === 'skills.manage' && params.action === 'list') {
         return response
       }
@@ -50,6 +52,7 @@ const mount = (response: { rows?: unknown; skills?: unknown }, columns = 100) =>
 
   return {
     frame: () => normalize(output),
+    requests,
     type: async (s: string) => {
       stdin.write(s)
       await delay(80)
@@ -110,6 +113,19 @@ describe('SkillsHub blocked marker', () => {
 
     expect(app.frame()).toContain('active')
     expect(app.frame()).not.toContain('undefined')
+    app.unmount()
+  })
+
+  it('asks the server for the rows before it reads them', async () => {
+    // The rows only ride on an explicit opt-in, so a client that reads them
+    // has to send `include_rows`; a server that predates the flag ignores it
+    // and the bare names below still draw.
+    const app = mount({ skills: { workspace: ['active', 'paused'] } })
+
+    await waitForFrame(app, 'workspace')
+
+    const list = app.requests.find(params => params.action === 'list')
+    expect(list?.include_rows).toBe(true)
     app.unmount()
   })
 

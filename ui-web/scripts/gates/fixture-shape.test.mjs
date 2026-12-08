@@ -339,10 +339,13 @@ describe('the offline fixture library', () => {
     const { IMPORTED_DEMO } = await import('../../src/rpc/fixtures/sessions.ts')
     for (const session_id of ['a', 'b', 'g', 'k1', 'k2', 'k3', IMPORTED_DEMO]) await walk('session.resume', { session_id })
     /* `skills.manage` answers one action per call, and the walk above asks for
-       the list -- the one action that carries none of the switch's fields. The
-       settings page calls both writes, so the fixture's answers to them are
-       part of the library and are held to the contract here too. */
+       the list -- the one action that carries none of the switch's fields,
+       which now names `skills` alone; the opt-in walk holds `rows` to the
+       contract the way a client that reads them asks for them. The settings
+       page calls both writes, so the fixture's answers to them are part of
+       the library and are held to the contract here too. */
     for (const action of ['block', 'unblock']) await walk('skills.manage', { action, query: 'SQL style guide' })
+    await walk('skills.manage', { action: 'list', include_rows: true })
     await walk('skills.manage', { action: 'project_list', project_dir: '/home/me/work/notes' })
     const unsent = [...declared].filter((at) => !sent.has(at)).sort()
     expect(unsent.filter((at) => !UNSENT.has(at)), 'send the field, or add it to UNSENT under its method')

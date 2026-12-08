@@ -77,7 +77,10 @@ def _factory(
 
 
 async def test_list_groups_names_by_origin() -> None:
-    result = await skills_manage({"action": "list"}, agent_loop_factory=_factory(_Registry(_METAS)))
+    result = await skills_manage(
+        {"action": "list", "include_rows": True},
+        agent_loop_factory=_factory(_Registry(_METAS)),
+    )
     assert result == {
         "skills": {"builtin": ["archive", "triage"], "workspace": ["deploy"]},
         "rows": {
@@ -92,7 +95,7 @@ async def test_list_groups_names_by_origin() -> None:
 
 async def test_list_marks_blocked_skills_without_removing_them() -> None:
     result = await skills_manage(
-        {"action": "list"},
+        {"action": "list", "include_rows": True},
         agent_loop_factory=_factory(_Registry(_METAS), blocklist=frozenset({"triage"})),
     )
 
@@ -105,15 +108,103 @@ async def test_list_marks_blocked_skills_without_removing_them() -> None:
 
 async def test_list_keeps_the_legacy_bare_name_skills_field() -> None:
     # A deployed TUI reads `skills` as bare names and renders the objects of
-    # the rows shape as an Ink error, so the legacy field stays strings and
-    # the block state rides beside it in `rows` only.
+    # the rows shape as an Ink error, so the unqualified answer carries that
+    # field alone: no `rows` unless the request opts in.
     result = await skills_manage(
         {"action": "list"},
         agent_loop_factory=_factory(_Registry(_METAS), blocklist=frozenset({"triage"})),
     )
 
     assert result["skills"] == {"builtin": ["archive", "triage"], "workspace": ["deploy"]}
-    assert set(result["rows"]) == set(result["skills"])
+    assert set(result) == {"skills"}
+
+
+# The published SkillsManageResult before this branch, verbatim off main's
+# rpc-schema/openrpc.json. Its additionalProperties: false is what a client
+# validating against the previous contract holds every answer to -- a field
+# this shape does not name fails validation, so `rows` cannot ride along in
+# the unqualified list answer.
+_PRE_PR_SKILLS_MANAGE_RESULT = {
+    "additionalProperties": False,
+    "properties": {
+        "blocked": {
+            "description": "`block`/`unblock`: the state that was written.",
+            "type": ["boolean", "null"],
+        },
+        "blocklist": {
+            "description": "`block`/`unblock`: the list after the write.",
+            "items": {"type": "string"},
+            "type": ["array", "null"],
+        },
+        "info": {
+            "additionalProperties": {"$ref": "#/components/schemas/JsonValue"},
+            "description": (
+                "`inspect`: one skill's metadata (name, description, category, path, body, "
+                "files, always, hub, hub_id, install), {} when unknown."
+            ),
+            "type": "object",
+        },
+        "installed": {"description": "`install`.", "type": "boolean"},
+        "items": {
+            "description": "`browse`: one page of the hub.",
+            "items": {"additionalProperties": {"$ref": "#/components/schemas/JsonValue"}, "type": "object"},
+            "type": "array",
+        },
+        "name": {"type": "string"},
+        "opened": {"description": "`open`.", "type": ["boolean", "null"]},
+        "page": {"type": "integer"},
+        "project_dir": {"description": "`project_list`: resolved project directory.", "type": ["string", "null"]},
+        "project_skills": {
+            "description": "`project_list`: discovered project skill rows.",
+            "items": {"$ref": "#/components/schemas/ProjectSkillRow"},
+            "type": ["array", "null"],
+        },
+        "project_skills_enabled": {
+            "description": "`project_list`: whether `skillForge.projectSkills.enabled` is currently on.",
+            "type": ["boolean", "null"],
+        },
+        "results": {
+            "description": "`search`: matches.",
+            "items": {"additionalProperties": {"$ref": "#/components/schemas/JsonValue"}, "type": "object"},
+            "type": "array",
+        },
+        "skills": {
+            "additionalProperties": {"items": {"type": "string"}, "type": "array"},
+            "description": "`list`: names grouped by source.",
+            "type": "object",
+        },
+        "total": {"type": "integer"},
+        "total_pages": {"type": "integer"},
+    },
+    "required": [],
+    "type": "object",
+}
+
+
+async def test_default_list_fits_the_previous_published_contract() -> None:
+    import jsonschema
+
+    schema = json.loads(
+        (Path(__file__).resolve().parent.parent / "rpc-schema" / "openrpc.json").read_text(encoding="utf-8")
+    )
+    result = await skills_manage({"action": "list"}, agent_loop_factory=_factory(_Registry(_METAS)))
+
+    assert "rows" not in result
+    jsonschema.validate(result, {**_PRE_PR_SKILLS_MANAGE_RESULT, "components": schema["components"]})
+
+
+async def test_list_rows_are_opt_in() -> None:
+    factory = _factory(_Registry(_METAS), blocklist=frozenset({"triage"}))
+
+    plain = await skills_manage({"action": "list"}, agent_loop_factory=factory)
+    assert set(plain) == {"skills"}
+
+    listed = await skills_manage({"action": "list", "include_rows": True}, agent_loop_factory=factory)
+    assert set(listed) == {"skills", "rows"}
+    assert listed["rows"]["builtin"] == [
+        {"blocked": False, "name": "archive", "source": "builtin"},
+        {"blocked": True, "name": "triage", "source": "builtin"},
+    ]
 
 
 async def test_list_block_matching_ignores_name_case_and_marks_each_source() -> None:
@@ -123,7 +214,7 @@ async def test_list_block_matching_ignores_name_case_and_marks_each_source() -> 
         _Meta("triage", "sort incoming bugs", "workspace", "/w/triage/SKILL.md"),
     ]
     result = await skills_manage(
-        {"action": "list"},
+        {"action": "list", "include_rows": True},
         agent_loop_factory=_factory(_Registry(metas), blocklist=frozenset({"triage"})),
     )
 
@@ -149,7 +240,10 @@ async def test_list_reads_the_blocklist_once() -> None:
     context = type("_C", (), {"skills": _Skills()})()
     loop = type("_Loop", (), {"context": context, "_skill_hub_client": None})()
 
-    result = await skills_manage({"action": "list"}, agent_loop_factory=lambda: loop)
+    result = await skills_manage(
+        {"action": "list", "include_rows": True},
+        agent_loop_factory=lambda: loop,
+    )
 
     assert reads["n"] == 1
     assert result["rows"]["builtin"][-1] == {"blocked": True, "name": "triage", "source": "builtin"}

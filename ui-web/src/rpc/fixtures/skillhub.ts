@@ -6,7 +6,7 @@
  */
 
 import type { FixtureEnv, Fixtures, Wire } from '../fixtureTransport'
-import type { ResultOf } from '../generated'
+import type { ResultOf, SkillListRow } from '../generated'
 import type { ExtFixture } from './ext'
 
 type Item = ResultOf<'skillhub.search'>['items'][number]
@@ -159,14 +159,26 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
             },
           }
         }
-        return {
-          skills: {
-            workspace: ext.skills.map((x) => x.name),
-          },
-          rows: {
-            workspace: ext.skills.map((x) => ({ name: x.name, source: x.source, blocked: x.blocked })),
-          },
+        /* One registry pass feeds both views: a skill lands in the bucket its
+           own `source` names -- the way the live listing pairs bucket and row
+           -- and both levels are sorted. `rows` rides only behind the
+           `include_rows` opt-in, as the contract's default answer keeps the
+           bare-name shape alone. */
+        const listed = [...ext.skills].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        const skills: Record<string, string[]> = {}
+        const rows: Record<string, SkillListRow[]> = {}
+        for (const s of listed) {
+          ;(skills[s.source] ??= []).push(s.name)
+          ;(rows[s.source] ??= []).push({ blocked: s.blocked, name: s.name, source: s.source })
         }
+        const sources = Object.keys(skills).sort()
+        const ordered = <T>(map: Record<string, T[]>): Record<string, T[]> =>
+          Object.fromEntries(sources.map((source) => [source, map[source] ?? []]))
+        const answer: ResultOf<'skills.manage'> = { skills: ordered(skills) }
+        if (p.include_rows) {
+          answer.rows = ordered(rows)
+        }
+        return answer
       },
       'skillhub.search': (p) => {
         const params = p as { query?: string; category?: string; page?: number; limit?: number }

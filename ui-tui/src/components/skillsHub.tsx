@@ -33,7 +33,7 @@ export function SkillsHub({ gw, onClose, t }: SkillsHubProps) {
   const width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, (stdout?.columns ?? 80) - 6))
 
   useEffect(() => {
-    gw.request<{ rows?: unknown; skills?: unknown }>('skills.manage', { action: 'list' })
+    gw.request<{ rows?: unknown; skills?: unknown }>('skills.manage', { action: 'list', include_rows: true })
       .then(r => {
         setSkillsByCat(skillRows(r?.rows ?? r?.skills))
         setErr('')

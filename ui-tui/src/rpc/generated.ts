@@ -8809,6 +8809,10 @@ export interface SkillsManageParams {
    * `project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from.
    */
   project_dir?: string | null;
+  /**
+   * `list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape.
+   */
+  include_rows?: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -8816,13 +8820,13 @@ export interface SkillsManageParams {
  */
 export interface SkillsManageResult {
   /**
-   * `list`: skill names grouped by source; the wire shape older clients read.
+   * `list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.
    */
   skills?: {
     [k: string]: string[];
   };
   /**
-   * `list`: additive rows with name, source and blocked status grouped by source; read `rows` first and `skills` when absent.
+   * `list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.
    */
   rows?: {
     [k: string]: SkillListRow[];
