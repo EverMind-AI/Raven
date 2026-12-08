@@ -148,7 +148,7 @@ class OpenAIResponsesProvider(LLMProvider):
         if instructions:
             body["prompt_cache_key"] = _prompt_cache_key(instructions, stored_model)
         if tools:
-            body["tools"] = _convert_tools(tools)
+            body["tools"] = _convert_tools(tools, default_strict=False)
             body["tool_choice"] = _convert_tool_choice(tool_choice) or "auto"
             body["parallel_tool_calls"] = True
 
