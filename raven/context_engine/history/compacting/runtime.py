@@ -775,11 +775,11 @@ class CompactingHistoryBuilder:
             folded_messages=len(removed),
         )
         if wants_summary:
-            keys, fresh = self._summary_input(
+            keys, fresh, folded_rows = self._summary_input(
                 prefix, session, ledger, previous, previous_message, retired, through=max(removed)
             )
         else:
-            keys, fresh = ((), ())
+            keys, fresh, folded_rows = ((), (), frozenset())
         if wants_summary and keys:
             record = self.writer.reusable_record(memo.record, binding.model)
             return await self.writer.compact(
@@ -797,6 +797,7 @@ class CompactingHistoryBuilder:
                 tool_defs=record.tools if record is not None and record.tools is not None else prefix.tool_defs,
                 folded_messages=folded_messages,
                 folded_tokens=folded_tokens,
+                folded_rows=folded_rows,
             )
         if self.cfg.summary.fold:
             return fold_checkpoint(
@@ -824,7 +825,7 @@ class CompactingHistoryBuilder:
         retired: frozenset[int],
         *,
         through: int,
-    ) -> tuple[tuple[MessageKey, ...], tuple[dict[str, Any], ...]]:
+    ) -> "tuple[tuple[MessageKey, ...], tuple[dict[str, Any], ...], frozenset[int]]":
         """The leading messages a summarising request is built from.
 
         Everything the conversation has said up to and including the last
@@ -841,7 +842,9 @@ class CompactingHistoryBuilder:
         Mid-turn arrivals are folded the way the call seam folded them for the
         turn: one row per run, under the header, with the run's first key. The
         summary's prefix replays what the turn sent, and a run is one row
-        there.
+        there. The third return names those rows' positions: the fold erases
+        the marks that say so, and replay checks them by their words, since a
+        key names only the run's first arrival.
         """
         end = ledger.align_forward(through + 1, self.cfg.boundary)
         ordinals = [index for index in range(end) if index not in retired]
@@ -853,7 +856,7 @@ class CompactingHistoryBuilder:
             tool_images_ok=tool_images_ok,
         )
         if len(set(sources)) != len(ordinals):
-            return ((), ())
+            return ((), (), frozenset())
         keys: list[MessageKey] = [session_message_key(ordinals[source]) for source in sources]
         if previous is not None and previous_message is not None and retired:
             first_retired = min(retired)
@@ -864,11 +867,12 @@ class CompactingHistoryBuilder:
         errors = HistoryTrimmer.structural_errors(leading)
         if errors:
             logger.warning("Compaction skipped a summary whose request would not close: {}", errors)
-            return ((), ())
+            return ((), (), frozenset())
         # Fold before the walk: the keys read the marks, the fold erases them.
         folded_keys = _folded_keys((SYSTEM_KEY, *keys), leading)
+        marks = _folded_row_marks(leading)
         leading = _fold_arrival_runs(leading)
-        return folded_keys, tuple(leading)
+        return folded_keys, tuple(leading), frozenset(i for i, folded in enumerate(marks) if folded)
 
     @staticmethod
     def _keys(
@@ -1163,9 +1167,12 @@ def _aligned_request(
 
     The walk pairs the built rows with the rows sent in their place, position
     by position. Two rows agree on bytes, or the built row is a mid-turn
-    arrival the seam folded: one sent row then stands for the run, the run's
-    words read in order inside it, and the record keeps the run's first key.
-    Anything else means the keys no longer name what was sent.
+    arrival the seam folded: one sent row then stands for the run, and its
+    whole text must be the fold the seam makes of exactly those rows -- the
+    header and the run's words joined in order, wrapped however the cache
+    optimizer wrapped them. A row that only contains the run's words, or one
+    missing the header, is content the seam did not produce. Anything else
+    means the keys no longer name what was sent.
     """
     keys, view = memo.keys, memo.view
     if not messages or messages[0].get("role") != "system":
@@ -1179,19 +1186,17 @@ def _aligned_request(
         if built.get(STORED_MID_TURN_KEY):
             if consumed >= len(sent) or sent[consumed].get("role") != "user":
                 return None
-            text = _arrival_words(sent[consumed].get("content"))
-            cursor = 0
+            run: list[str] = []
             first = True
             while built_index < len(view) and view[built_index].get(STORED_MID_TURN_KEY):
                 words = _arrival_words(view[built_index].get("content"))
-                at = text.find(words, cursor)
-                if at < 0:
-                    return None
-                cursor = at + len(words)
+                run.append(words.removeprefix(f"{_MID_TURN_HEADER}\n\n"))
                 if first:
                     out_keys.append(keys[1 + built_index])
                     first = False
                 built_index += 1
+            if _arrival_words(sent[consumed].get("content")) != f"{_MID_TURN_HEADER}\n\n" + "\n\n".join(run):
+                return None
             consumed += 1
             continue
         if consumed >= len(sent) or (sent[consumed] != built and comparable(sent[consumed]) != built):
@@ -1222,6 +1227,26 @@ def _folded_keys(keys: Sequence[MessageKey], messages: Sequence[dict[str, Any]])
             out.append(key)
             run = False
     return tuple(out)
+
+
+def _folded_row_marks(messages: Sequence[dict[str, Any]]) -> tuple[bool, ...]:
+    """Per row of the folded list, whether it stands for a run of arrivals.
+
+    Computed with the same walk the fold runs, so the answer survives the fold
+    that erases the marks: replay checks these rows by their full text, the
+    key naming only the run's first arrival.
+    """
+    marks: list[bool] = []
+    run = False
+    for message in messages:
+        if message.get(STORED_MID_TURN_KEY):
+            if not run:
+                marks.append(True)
+            run = True
+            continue
+        marks.append(False)
+        run = False
+    return tuple(marks)
 
 
 #: Spelled here rather than imported because a history strategy must not load

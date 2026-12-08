@@ -54,6 +54,7 @@ from raven.context_engine.history.compacting.writer import (
     COMPACTION_INSTRUCTION,
     PARTIAL_REPLAY_NOTE,
     SYSTEM_KEY,
+    USER_KEY,
     CheckpointWriter,
     RequestRecord,
     ReusedPrefix,
@@ -644,6 +645,74 @@ class TestPrefixReuse:
         assert second.meta["byte_prefix_reused"] is False
         assert provider.tools == [registry]
 
+    async def test_a_run_folded_with_words_after_it_lends_nothing(self, tmp_path: Path) -> None:
+        """Text appended after the run's words is content the seam never
+        folded, and a summary that replayed the row would carry a message the
+        history does not hold."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER, merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        request = merge_mid_turn(_request(segment.history), replay=True)
+        for row in request:
+            if isinstance(row.get("content"), str) and row["content"].startswith(_MID_TURN_HEADER):
+                row["content"] = f"{row['content']}\n\nunrelated afterword {FILLER}"
+                break
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is False
+        assert provider.tools == [registry]
+
+    async def test_a_run_folded_without_the_header_lends_nothing(self, tmp_path: Path) -> None:
+        """The header is part of the fold the seam sends. A run row without it
+        is not a row the seam produces, and the record is left as it was."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER, merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        request = merge_mid_turn(_request(segment.history), replay=True)
+        for row in request:
+            if isinstance(row.get("content"), str) and row["content"].startswith(_MID_TURN_HEADER):
+                row["content"] = row["content"].removeprefix(f"{_MID_TURN_HEADER}\n\n")
+                break
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is False
+        assert provider.tools == [registry]
+
+    async def test_a_fold_that_arrives_wrapped_for_a_breakpoint_still_lends_its_bytes(self, tmp_path: Path) -> None:
+        """The cache optimizer wraps a row's text into a block to hang a
+        breakpoint on it. The fold reads the words through the wrapping, so a
+        sent run that reaches the request as one block is still the fold the
+        seam made."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER, merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        request = merge_mid_turn(_request(segment.history), replay=True)
+        for row in request:
+            if isinstance(row.get("content"), str) and row["content"].startswith(_MID_TURN_HEADER):
+                row["content"] = [
+                    {"type": "text", "text": row["content"], "cache_control": {"type": "ephemeral"}},
+                ]
+                break
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is True
+        assert provider.tools == [sent_tools]
+
     async def test_an_ordinary_row_read_as_a_fold_lends_nothing(self, tmp_path: Path) -> None:
         """The fold match needs the mid-turn mark. A plain user row whose words
         happen to sit inside a header row is not an arrival, and accepting it
@@ -811,6 +880,85 @@ class TestReusePrefix:
 
         assert prefix.messages[1]["content"] == "the whole result the provider cached"
         assert (prefix.reused, prefix.whole) == (5, True)
+
+    def test_a_fold_whose_run_the_cut_split_lends_nothing(self) -> None:
+        """A folded run's key names only the run's first arrival, so the key
+        agrees even where the run does not.
+
+        A cut that retires through the first arrival of a run leaves the fresh
+        fold one arrival short of the recorded one. Taking the recorded bytes
+        there would carry the run's second arrival -- words outside the span
+        the summary retired -- into the request the next turn reads as the
+        account of exactly that span.
+        """
+        from raven.agent.loop._shared import _MID_TURN_HEADER
+
+        keys = (SYSTEM_KEY, session_message_key(88), USER_KEY)
+        record = RequestRecord(
+            messages=(
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": f"{_MID_TURN_HEADER}\n\none more thing\n\nand another"},
+                {"role": "user", "content": "now"},
+            ),
+            keys=keys,
+        )
+        prefix = reuse_prefix(
+            keys,
+            (
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": f"{_MID_TURN_HEADER}\n\none more thing"},
+                {"role": "user", "content": "now"},
+            ),
+            record,
+            folded_rows=frozenset({1}),
+        )
+
+        assert prefix.messages[1]["content"] == f"{_MID_TURN_HEADER}\n\none more thing"
+        assert (prefix.reused, prefix.whole) == (1, False)
+
+    def test_a_fold_that_matches_the_run_still_lends_its_bytes(self) -> None:
+        """The recorded fold may reach the provider wrapped for a cache
+        breakpoint. The run is what has to agree, and wrapped or plain, the
+        same words are the same run."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER
+
+        keys = (SYSTEM_KEY, session_message_key(88), USER_KEY)
+        record = RequestRecord(
+            messages=(
+                {"role": "system", "content": "S"},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"{_MID_TURN_HEADER}\n\none more thing",
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                },
+                {"role": "user", "content": "now"},
+            ),
+            keys=keys,
+        )
+        prefix = reuse_prefix(
+            keys,
+            (
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": f"{_MID_TURN_HEADER}\n\none more thing"},
+                {"role": "user", "content": "now"},
+            ),
+            record,
+            folded_rows=frozenset({1}),
+        )
+
+        assert prefix.messages[1]["content"] == [
+            {
+                "type": "text",
+                "text": f"{_MID_TURN_HEADER}\n\none more thing",
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+        assert (prefix.reused, prefix.whole) == (3, True)
 
     @pytest.mark.parametrize("mark", [HISTORY_PINNED_KEY, COMPACTION_BOUNDARY_KEY])
     def test_a_private_mark_on_a_replayed_row_does_not_stop_reuse(self, mark: str) -> None:
