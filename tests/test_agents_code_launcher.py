@@ -1783,20 +1783,22 @@ def test_a_non_positive_host_timeout_reaches_the_shell_as_no_setting(grounded, t
     assert tool is not None and tool._timeout == 60
 
 
-@pytest.mark.parametrize(("platform", "expected"), [("linux", "openshell"), ("win32", "none")])
+@pytest.mark.parametrize(("platform", "gateway"), [("linux", "lab"), ("win32", "raven-managed-mxc")])
 def test_the_shell_slice_names_the_sandbox_the_rendered_config_runs_in(
-    grounded, tmp_path, monkeypatch, platform, expected
+    grounded, tmp_path, monkeypatch, platform, gateway
 ):
-    """The rendered config takes the host's OpenShell sandbox where the platform runs
-    one; the shell slice must say the same, or code-flow serves a host shell beside it."""
+    """The shell slice and rendered config agree on where commands run."""
     import sys
 
     monkeypatch.setattr(sys, "platform", platform)
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
-    (home / "config.json").write_text(json.dumps({"tools": {"sandbox": {"backend": "auto"}}}))
+    (home / "config.json").write_text(json.dumps({"tools": {"sandbox": {"backend": "auto", "gateway": gateway}}}))
     rendered = json.loads(grounded.render_config(RUN_PY.parent / "config.json", tmp_path / "part").read_text())
-    assert rendered["tools"]["sandbox"].get("backend", "none") == expected
+    sandbox = rendered["tools"].get("sandbox", {})
+    expected = "none" if platform == "win32" else "openshell"
+    assert sandbox.get("backend", "none") == expected
+    assert sandbox.get("gateway") == (gateway if expected == "openshell" else None)
     assert rendered["plugins"]["config"]["code-flow"]["tools"]["exec"]["sandboxBackend"] == expected
 
 
