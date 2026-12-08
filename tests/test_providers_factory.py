@@ -557,7 +557,7 @@ def test_make_provider_flat_config_is_equivalent_through_the_endpoint_path(
         ("openai_codex", "openai-codex/gpt-5.3-codex", {}),
         ("minimax_global", "minimax-global/MiniMax-M3", {}),
         ("azure_openai", "azure_openai/my-deployment", {}),
-        ("github_copilot", "github_copilot/gpt-4o", {}),
+        ("github_copilot", "github_copilot/gpt-6.1-terra", {}),
     ],
 )
 def test_make_provider_rejects_endpoints_on_providers_that_cannot_rotate(

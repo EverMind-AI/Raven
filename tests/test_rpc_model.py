@@ -1151,9 +1151,13 @@ async def test_options_openrouter_seeds_common_models(fake_home: Path) -> None:
     entry = _entry(await model_options({}), "openrouter")
     curated = common_models_for("openrouter")
     assert entry["models"][: len(curated)] == curated
-    # LiteLLM 1.108 dropped its openrouter rows, so there is no static
-    # catalogue tier left; the live catalogue is the source for the extra ids.
-    assert entry["total_models"] == len(curated)
+    # LiteLLM 1.112 carries openrouter rows again, so the static catalogue
+    # contributes ids the shortlist does not, and the two sources together are
+    # everything the unconfigured picker offers.
+    from raven.providers.common_models import litellm_models_for
+
+    catalogue = litellm_models_for("openrouter")
+    assert entry["total_models"] == len(set(curated) | set(catalogue))
 
 
 async def test_options_config_models_rank_before_common_and_dedup(fake_home: Path) -> None:

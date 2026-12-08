@@ -1250,6 +1250,7 @@ class TurnPathMixin:
         on_reasoning_delta: Callable[[str], Awaitable[None]] | None = None,
         *,
         hand_back_partial: bool = False,
+        fallback_first: bool = False,
         **generation: Any,
     ) -> LLMResponse:
         """Stream LLM response via ``provider.chat_stream`` + accumulate to LLMResponse.
@@ -1269,6 +1270,9 @@ class TurnPathMixin:
         it always did. A named parameter and not part of ``generation``, which
         reaches ``chat_stream`` unchanged.
 
+        ``fallback_first`` is set by the answering call while a fallback model
+        remains in the turn's chain.
+
         Generation parameters travel only as the turn's ``gen_overrides``: the
         session's pinned reasoning effort under a hook's rollback override.
         With none, ``chat_stream``'s own signature defaults stand, as they
@@ -1286,6 +1290,7 @@ class TurnPathMixin:
             max_reconnects=self._MAX_STREAM_RECONNECTS,
             retry_delays=tuple(limits.llm_error_retry_delays),
             retry_after_output=bool(limits.llm_retry_after_output),
+            fallback_first=fallback_first,
             hand_back_partial=hand_back_partial,
             **generation,
         )
@@ -2336,6 +2341,7 @@ class TurnPathMixin:
                 usage_context.bind(session_key) if session_key else contextlib.nullcontext(),
             ):
                 unstreamed, unstreamed_next = unstreamed_next, False
+                call_fallbacks = [] if unstreamed else list(fallbacks_left)
                 continuing = bool(recovery.parts)
                 try:
                     response = await self.harness.action.decide(
@@ -2346,12 +2352,14 @@ class TurnPathMixin:
                             model=call_model,
                             # An unstreamed resend is still the streamed turn's call: the provider's
                             # own chain is not walked, and a model switch stays the loop's to make.
-                            fallback_models=[] if unstreamed else list(fallbacks_left),
+                            fallback_models=call_fallbacks,
                             # The one streaming call that asks for a cut answer back: a
                             # continuation (``ReplyKind.NETWORK_CUT``) follows it. The
                             # wrap-up and the watch-work judgement call the same method
                             # and have nothing to follow them.
-                            stream_call=functools.partial(self._llm_call_stream, hand_back_partial=True),
+                            stream_call=functools.partial(
+                                self._llm_call_stream, hand_back_partial=True, fallback_first=bool(call_fallbacks)
+                            ),
                             # Spliced here rather than inside the module: the gates are
                             # the shell's own, and which sink a delta reaches is not a
                             # strategy decision. The module reads the field it is handed,
@@ -3113,15 +3121,16 @@ class TurnPathMixin:
                         verdict = classify(content=clean or None)
                     # A streamed call whose error came back as a response goes to the
                     # next fallback model before the turn waits. That is every failure
-                    # that arrives without an exception, and a raised one whose recovery
-                    # is the caller's and that came before any output -- a stall (a
-                    # first-byte or idle timeout) or a ``strip_images`` verdict
-                    # (``stream_llm_call``). Any other error the provider raises never
-                    # reaches here: the stream reconnects and waits out this same ladder
-                    # itself (``retry_delays``), then the error fails the turn with no
-                    # fallback model tried. A plain call walks ``[model, *fallbacks]``
-                    # inside the provider's own retry layer, and has already been
-                    # through it by the time it comes back an error.
+                    # that arrives without an exception; a raised one a caller recovers
+                    # from itself, such as a stall or a ``strip_images`` verdict; and a
+                    # raised one that produced nothing and whose verdict says another
+                    # model may answer -- ``stream_llm_call`` hands that one back rather
+                    # than spending its reconnect ladder on the model that just failed.
+                    # A raised error that produced output, or that no other model can
+                    # answer, never reaches here: the stream runs its ladder itself
+                    # (``retry_delays``) and the error fails the turn. A plain call walks
+                    # ``[model, *fallbacks]`` inside the provider's own retry layer, and
+                    # has already been through it by the time it comes back an error.
                     if streamed_call and fallbacks_left and verdict is not None and verdict.should_fallback:
                         previous = _switch_to_next_model()
                         logger.warning(

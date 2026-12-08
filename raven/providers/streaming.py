@@ -37,6 +37,7 @@ from raven.providers.reasoning_loop import stop_looping_thought
 from raven.providers.tool_arguments import object_arguments
 from raven.providers.tool_names import normalized_tool_name
 from raven.providers.transport_failure import (
+    answered_with_a_document,
     flag_transport_failure,
     may_fold_to_nothing,
     prompt_chars,
@@ -54,7 +55,9 @@ if TYPE_CHECKING:
 #: that closes a stream after one only says the stream is over.
 DECLINED_FINISH_REASONS = frozenset({"refusal", "content_filter"})
 
-#: The finish of an answer handed back from a stream that died; ``unknown`` is what a clean close without one reads.
+#: The finish of an answer handed back from a stream that ended early -- a dropped
+#: connection, or the clean close litellm 1.112 raises ``MidStreamFallbackError``
+#: for. A whole body that names no finish reads ``unknown``.
 STREAM_CUT = "stream_cut"
 
 #: How much of an answered media type is echoed back into the failure sentence.
@@ -69,29 +72,6 @@ _ELLIPSIS = "..."
 def _finish_after(held: str | None, incoming: str) -> str:
     """The finish reason a stream stands on once ``incoming`` has arrived."""
     return held if held in DECLINED_FINISH_REASONS else incoming
-
-
-def _answered_with_a_document(record: CallRecord | None) -> str | None:
-    """The content-type of a stream request answered by a JSON document.
-
-    An event stream arrives ``text/event-stream``; ``application/json`` means
-    the endpoint answered the request as a document -- it does not speak the
-    protocol this provider called it with, or the path is not the one it called
-    -- so the empty stream the cut branch below sees is that answer failing to
-    parse, not a connection that died mid-reply. The media type is read on its
-    own, so a charset parameter does not hide it and a structured suffix
-    (``application/problem+json``) reads the same way.
-    """
-    if record is None:
-        return None
-    for name, value in (record.headers or {}).items():
-        if not name.lower().endswith("content-type"):
-            continue
-        text = str(value)
-        mime = text.split(";", 1)[0].strip().lower()
-        if mime == "application/json" or mime.endswith("+json"):
-            return text
-    return None
 
 
 def _cut_account(answered_document: str | None, elapsed: float, reasoning_chars: int) -> tuple[str, str]:
@@ -234,11 +214,13 @@ async def _hand_back(produced: _Produced, cause: str) -> LLMResponse | None:
     ask the model to go on from there (``hand_back``) is better served by it than by
     the failure. Only an answer counts: thought alone, a sentinel, or words beside a
     tool call still in the making stay the failure they were. The upstream sent no
-    finish, and the reply says it was cut rather than ``unknown``: that is also what a
-    stream that closed cleanly without a terminal chunk reads, and such a stream is a
-    whole answer. A refusal the upstream had already sent is its whole verdict, so the
-    reply keeps that finish instead: the words are its explanation, not an answer to go
-    on with.
+    finish, and the reply says it was cut rather than ``unknown``: a stream that
+    closed cleanly without a terminal chunk arrives here too, because litellm 1.112
+    raises ``MidStreamFallbackError`` for that close once a chunk has gone through
+    its OpenAI branch, and the words already shown are a cut to continue rather than
+    a whole answer. A refusal the upstream had already sent is its whole verdict, so
+    the reply keeps that finish instead: the words are its explanation, not an answer
+    to go on with.
 
     An opening still held back, because it could have been a sentinel, is shown
     first, exactly as the end of a stream shows one: the continuation that follows
@@ -284,6 +266,84 @@ async def _cut_or_raise(exc: Exception, produced: _Produced) -> LLMResponse:
     if partial is None:
         raise exc
     return partial
+
+
+def _failure_before_any_output(
+    exc: Exception,
+    produced: _Produced,
+    *,
+    fallback_first: bool,
+) -> tuple[LLMResponse | None, ErrorClassification | None]:
+    """The error response for a raised failure that produced nothing and a fallback model may answer.
+
+    Only a caller that has fallback models and owns the switch asks for this
+    (``fallback_first``). Nothing was emitted, so no reader can see a second
+    attempt, and the verdict names another model as the recovery: raising here
+    would spend the reconnect ladder on the model that just failed before the
+    loop's fallback branch could run. The verdict is returned with no response
+    when this failure is not one a fallback should answer, so the caller
+    classifies it only once.
+    """
+    if not fallback_first:
+        return None, None
+    if produced.content_buf or produced.reasoning_buf or produced.tool_call_slots or produced.thinking_blocks:
+        return None, None
+    classify = getattr(produced.provider, "classify_error", None)
+    classification = classify(exc) if classify is not None else None
+    if classification is None or not classification.should_fallback:
+        return None, classification
+    return (
+        LLMResponse(
+            content=format_llm_error(exc, classification),
+            finish_reason="error",
+            error_classification=classification,
+            usage=produced.usage or {},
+            call_record=produced.record,
+        ),
+        classification,
+    )
+
+
+async def _raised_failure_exit(
+    exc: Exception,
+    produced: _Produced,
+    *,
+    emitted: bool,
+    retry_after_output: bool,
+    fallback_first: bool,
+) -> tuple[LLMResponse | None, ErrorClassification | None]:
+    """The exits a raised failure takes before the reconnect ladder.
+
+    The hand-back for a failure nothing preceded and a fallback may answer comes
+    first; then the answer the reader already saw, when a caller can continue it.
+    Both leave ``None`` for a failure the ladder below owns.
+    """
+    response, classification = _failure_before_any_output(exc, produced, fallback_first=fallback_first)
+    if response is not None:
+        return response, classification
+    if emitted and not retry_after_output:
+        return await _cut_or_raise(exc, produced), classification
+    return None, classification
+
+
+def _classification_or_raise(
+    provider: "LLMProvider | Any",
+    exc: Exception,
+    classification: ErrorClassification | None,
+) -> ErrorClassification:
+    """The verdict for a raised failure, raising the provider's own error when none exists.
+
+    Duck-typed providers need not implement ``classify_error``; a missing
+    classifier is fatal so the real error surfaces instead of an ``AttributeError``
+    raised from inside the handler.
+    """
+    if classification is not None:
+        return classification
+    classify = getattr(provider, "classify_error", None)
+    classification = classify(exc) if classify is not None else None
+    if classification is None:
+        raise exc
+    return classification
 
 
 async def _answer_to_error_delta(
@@ -335,6 +395,7 @@ async def stream_llm_call(
     max_reconnects: int = 1,
     retry_delays: Sequence[float] = (),
     retry_after_output: bool = False,
+    fallback_first: bool = False,
     hand_back_partial: bool = False,
     **stream_kwargs: Any,
 ) -> LLMResponse:
@@ -366,9 +427,14 @@ async def stream_llm_call(
     to ``max_reconnects`` times at once, then waits out ``retry_delays`` -- the
     loop's own ladder, seconds to minutes, for a gateway that serves error pages
     for a while -- asking again after each wait. Once both are spent the exception
-    propagates: a mid-turn provider error is the turn's failure (the lane emits
-    TurnFailed), not a text reply about one. Whether a failure that is not handed
-    back comes back as an error response (``finish_reason="error"`` with its
+    propagates, unless the caller asked for ``fallback_first`` and nothing has
+    reached the reader and its verdict says another model may answer
+    (``should_fallback``): that one is handed back as an error response before
+    either ladder starts, so the loop's fallback branch tries that model first. A
+    caller with no fallback list leaves ``fallback_first`` false and keeps the
+    ladder. A mid-turn provider error otherwise is the turn's failure (the lane
+    emits TurnFailed), not a text reply about one. Whether a failure that is not
+    handed back comes back as an error response (``finish_reason="error"`` with its
     classification) or raises follows from how it arrives. One that arrives
     without an exception has nothing to raise and always comes back: the
     provider's terminal error delta, its verdict spent when output had already
@@ -377,10 +443,10 @@ async def stream_llm_call(
     its own ladder -- retryable unless a thought had already reached the watcher;
     and a normal end that carries the evidence of a request the upstream never
     processed, once the reconnects are spent (``upstream_transport_failure``,
-    retryable). One that is raised propagates, unless its recovery belongs to the
-    caller and nothing has reached the reader yet (or the caller asked to
-    ``retry_after_output``): a stall, which this function does not ask again
-    because the idle cap has already waited the full timeout, and a
+    retryable). One that is raised otherwise propagates, unless its recovery
+    belongs to the caller and nothing has reached the reader yet (or the caller
+    asked to ``retry_after_output``): a stall, which this function does not ask
+    again because the idle cap has already waited the full timeout, and a
     ``strip_images`` verdict, whose recovery is a change to the messages that
     only the loop can make.
 
@@ -566,7 +632,9 @@ async def stream_llm_call(
             # ladder owns it and the log says what happened. The exception is the
             # stream a document answered, which is deterministic and is not
             # retried. Content that did arrive is delivered as it is, with the
-            # finish reason left unknown.
+            # finish reason left unknown on a route whose wrapper ends the stream
+            # this way; the OpenAI chat branch raises instead once it has processed
+            # a chunk (litellm 1.112), so those words come back as a cut.
             if finish_made_up and not content_buf and not tool_call_slots and not had_error:
                 elapsed = time.monotonic() - attempt_t0
                 reasoning_chars = sum(len(part) for part in reasoning_buf)
@@ -577,7 +645,7 @@ async def stream_llm_call(
                 # retry before it ever tells them what to check. Same family as
                 # ``auth`` and ``billing``, which are not retried either. Both
                 # keep ``should_fallback``: another model may speak the endpoint.
-                answered_document = _answered_with_a_document(record)
+                answered_document = answered_with_a_document(record)
                 cut_category, cut_detail = _cut_account(answered_document, elapsed, reasoning_chars)
                 stop_thinking()
                 cut_verdict: ErrorClassification | None = ErrorClassification(
@@ -652,22 +720,33 @@ async def stream_llm_call(
                 call_record=record,
             )
         except Exception as exc:
-            # Every path out of here but two leaves the provider's own exception to
-            # reach the caller unchanged: per N-TURNFAILED the turn must fail (the
+            # Every path out of here but three leaves the provider's own exception
+            # to reach the caller unchanged: per N-TURNFAILED the turn must fail (the
             # lane emits TurnFailed) rather than resolve into a "Sorry" text reply.
-            # The two are the error response `strip_images` asks for below, and the
-            # answer the reader already saw, which a caller that can continue it is
-            # handed instead.
+            # The three are the answer the reader already saw, which a caller that
+            # can continue it is handed instead; the error response `strip_images`
+            # asks for below; and the zero-output failure another model may answer.
+            #
+            # Nothing reached the reader and a fallback model may answer: handing
+            # the failure back here is what lets the loop's fallback branch run
+            # before its wait ladder. Raising instead spends the reconnect ladder
+            # below on the model that just failed, and the turn ends without the
+            # fallback ever being tried.
             emitted = rendered()
-            if emitted and not retry_after_output:
-                return await _cut_or_raise(exc, produced())
+            produced_so_far = produced()
+            response, classification = await _raised_failure_exit(
+                exc,
+                produced_so_far,
+                emitted=emitted,
+                retry_after_output=retry_after_output,
+                fallback_first=fallback_first,
+            )
+            if response is not None:
+                return response
             # Duck-typed providers need not implement classify_error; treat a
             # missing classifier as fatal so the real error surfaces instead of
             # an AttributeError raised from inside this handler.
-            classify = getattr(provider, "classify_error", None)
-            classification = classify(exc) if classify is not None else None
-            if classification is None:
-                raise
+            classification = _classification_or_raise(provider, exc, classification)
             if emitted and classification.retryable:
                 # Asked for by an unattended caller: the words already streamed are
                 # produced again, which its machine client does not mind, against a

@@ -1192,15 +1192,15 @@ the turn fails; the fallback's answer opens a step of its own, and the refused w
 are not stored. A refusal is read off the finish or the OpenAI-shaped `refusal` field, which litellm
 moves into `provider_specific_fields`; litellm's stream wrapper drops a chunk that carries only a
 refusal, so a refusal an OpenAI-compatible model streams reaches Raven as an empty reply, and is
-read as a refusal on the unstreamed resend below. A stream that died after the reader had seen its
-text -- an error, a stall or a terminal error delta -- is CONTINUEd: `stream_llm_call` hands the
-words back as a reply finished `stream_cut` (`hand_back_partial`, which only the loop's answering
-call passes: a sub-agent's dropped stream still fails its run, and an exhausted turn's wrap-up still
-falls back to its static line) instead of failing, unless `llm_retry_after_output` asks for the
-whole call again. A cut is read before any marker, so a fragment that happens to spell one is
-continued rather than taken for silence, and a stream that had already received a refusal finish
-keeps it, so the refusal is handled as one rather than continued. The model is asked to go on, and
-the parts are joined, up to `MAX_CONTINUATIONS` times,
+read as a refusal on the unstreamed resend below. A stream that ended after the reader had seen its
+text -- an error, a stall, a terminal error delta, or a clean close without a terminal chunk -- is
+CONTINUEd: `stream_llm_call` hands the words back as a reply finished `stream_cut`
+(`hand_back_partial`, which only the loop's answering call passes: a sub-agent's dropped stream
+still fails its run, and an exhausted turn's wrap-up still falls back to its static line) instead
+of failing, unless `llm_retry_after_output` asks for the whole call again. A cut is read before any
+marker, so a fragment that happens to spell one is continued rather than taken for silence, and a
+stream that had already received a refusal finish keeps it, so the refusal is handled as one rather
+than continued. The model is asked to go on, and the parts are joined, up to `MAX_CONTINUATIONS` times,
 after which the partial is delivered with `PARTIAL_STREAM_NOTE` as an `interrupted` turn. A
 continuation that comes back empty leaves what streamed as the answer, and on a person's turn, which
 showed what streamed, so does one that is a marker on its own; a turn that reads the loose rule showed
@@ -1219,10 +1219,14 @@ the turn's rule as a reply with no cut is, and
 one that is a marker ends the turn as a **Silent Turn**: nothing of it shown, its row filed
 `silent: true`, no note, and the turn `interrupted` only when its budget stopped it. A cut answer
 that, joined to what continued it, is nothing but a thought is the reply an uncut stream would have
-given, and is read as that one: the thinking-only moves below, then the failure. A stream that
-merely closed without a terminal chunk -- all a backend that never sends one leaves -- and a body
-that
-names no finish read `unknown` and are delivered as they stand. The continuation streams into the
+given, and is read as that one: the thinking-only moves below, then the failure. A clean close
+without a terminal chunk is a cut because litellm 1.112 raises `MidStreamFallbackError` when a
+stream ends without a terminal `finish_reason`: the words the reader has already seen are continued,
+not delivered as an `unknown` whole answer. A backend that never sends a terminal chunk therefore
+has every streamed answer continued, and ends `interrupted` on the partial with `PARTIAL_STREAM_NOTE`
+once `MAX_CONTINUATIONS` is spent. A route whose chunks never enter litellm's OpenAI chat branch
+still ends on the wrapper's made-up `stop`, and its text is delivered as it stands; a body that
+names no finish reads `unknown` and is delivered as it stands too. The continuation streams into the
 step the cut answer opened, and one that calls a tool files the joined words on that call's row as
 they came, inline thought and all, as an uncut call's row is filed. A
 reply with only thinking is PREFILLed twice when there is thinking

@@ -48,6 +48,7 @@ from raven.providers.tool_arguments import object_arguments
 from raven.providers.tool_calls import convert_context_for_model
 from raven.providers.tool_names import normalized_tool_name
 from raven.providers.transport_failure import (
+    answered_with_a_document,
     flag_transport_failure,
     native_finish_reason,
     prompt_chars,
@@ -86,6 +87,12 @@ def _short_tool_id() -> str:
     return "".join(secrets.choice(_ALNUM) for _ in range(9))
 
 
+async def _close_stream(stream: Any) -> None:
+    aclose = getattr(stream, "aclose", None)
+    if aclose is not None:
+        await aclose()
+
+
 def _finish_was_made_up(stream: Any) -> bool:
     """Whether the stream wrapper never received a finish reason from upstream.
 
@@ -101,6 +108,35 @@ def _finish_was_made_up(stream: Any) -> bool:
     if not hasattr(stream, "received_finish_reason") or getattr(stream, "received_finish_reason") is not None:
         return False
     return getattr(stream, "intermittent_finish_reason", None) is None
+
+
+def _clean_eof_failure(provider: Any, model: str | None) -> Exception:
+    """The failure for a stream the upstream closed before sending a single chunk.
+
+    ``CustomStreamWrapper`` raises ``MidStreamFallbackError`` when a stream ends
+    without a terminal chunk, but its guard is behind a flag the *first processed
+    chunk* sets (``uses_openai_chat_stream`` in 1.112.1). A stream that closes
+    before one arrives never sets it, so the wrapper ends it with a fabricated
+    "stop" instead -- measured here: zero upstream chunks yield ``[(None,
+    "stop")]``, while one content chunk yields it and then raises. Left as a
+    synthesized stop, this shape reaches the accumulator as an empty cut and
+    comes back as a retryable error response, where the same event one chunk
+    later arrives as an exception: one event, two outcomes. Raised, so the shape
+    has one -- and rebuilt as the library's own type and message, with the
+    transport error it would have mapped, so the accumulator's ladder, the
+    classifier and the caller cannot tell which arm produced it.
+    """
+    detail = "Stream ended before a finish_reason was received"
+    # The error `CustomStreamWrapper` maps in this situation, so the rebuilt
+    # exception carries the same status and the same text as its own.
+    original = httpx.RemoteProtocolError(detail, request=httpx.Request(method="POST", url="https://litellm.ai"))
+    return litellm.exceptions.MidStreamFallbackError(
+        message=detail,
+        model=model or getattr(provider, "default_model", "") or "",
+        llm_provider=getattr(provider, "provider_name", None) or "litellm",
+        original_exception=original,
+        is_pre_first_chunk=True,
+    )
 
 
 def _merge_extra_body(kwargs: dict[str, Any], wire_extra_body: dict[str, Any]) -> None:
@@ -574,11 +610,6 @@ class LiteLLMProvider(LiteLLMShape):
                 kwargs["tools"] = stripped
             return True
 
-        async def _close(target: Any) -> None:
-            aclose = getattr(target, "aclose", None)
-            if aclose is not None:
-                await aclose()
-
         # Per-chunk idle cap: the timer resets on every chunk, so a long but
         # steadily-progressing generation is fine while a mid-stream stall (no
         # bytes for `stream_idle_timeout` seconds) raises TimeoutError instead
@@ -649,7 +680,7 @@ class LiteLLMProvider(LiteLLMShape):
                     # the replacement keeps at most one live at a time. It is None
                     # when the open itself was what failed, and cleared so a second
                     # failure's `finally` does not close the same object twice.
-                    await _close(stream)
+                    await _close_stream(stream)
                     stream = None
 
             # The transport facts, read off the wrapper while it still holds
@@ -685,6 +716,14 @@ class LiteLLMProvider(LiteLLMShape):
 
             chunk = first
             delivered = False
+            # Whether any delta with a payload -- words, a tool call, a thought -- has
+            # arrived. ``delivered`` is the narrower question of whether an *answer*
+            # did, and the two part ways exactly where the decision below needs them
+            # to: a stream that thought for thousands of tokens and then lost the
+            # connection delivered nothing, yet it is a cut mid-thought rather than an
+            # empty one, and the accumulator's retryable cut response is the answer
+            # for it.
+            saw_payload = False
             while chunk is not done:
                 delta = self._normalize_stream_chunk(chunk)
                 if sdk_stream:
@@ -695,15 +734,36 @@ class LiteLLMProvider(LiteLLMShape):
                         delta = ChatDelta(content=None, usage=usage)
                 if delta is not None:
                     # LiteLLM's stream wrapper answers an upstream that closed the
-                    # connection without a terminal chunk by making up a final
-                    # chunk with finish_reason "stop", and keeps the reason it
-                    # actually received (None, then) beside it. A consumer cannot
-                    # tell that fabricated stop from a real one otherwise, and a
-                    # reply cut mid-thought must not read as a finished one.
+                    # connection without a terminal chunk in one of two ways: it
+                    # makes up a final chunk with finish_reason "stop", keeping the
+                    # reason it actually received (None, then) beside it, or -- once
+                    # a chunk has gone through its OpenAI chat branch and no finish
+                    # was ever seen -- it raises ``MidStreamFallbackError`` (1.112),
+                    # which the accumulator hands back as a cut. This branch reads
+                    # the fabricated stop: a consumer cannot tell it from a real one
+                    # otherwise, and a reply cut mid-thought must not read as a
+                    # finished one.
                     # Except a refusal: the upstream did send it, but at a point where
                     # the wrapper has recorded no finish yet, which is the very state
                     # that marks a stop as made up.
+                    saw_payload = saw_payload or bool(
+                        delta.content or delta.tool_call_delta or delta.reasoning_content or delta.thinking_blocks
+                    )
                     if delta.finish_reason and delta.finish_reason != "refusal" and _finish_was_made_up(stream):
+                        if not saw_payload and answered_with_a_document(record) is None:
+                            # Nothing at all arrived before the upstream closed: no
+                            # words, no tool call, not even a thought. The same shape
+                            # as the cut below, and it has to fail the same way -- see
+                            # `_clean_eof_failure` for why the library leaves this one
+                            # to us. Raised rather than yielded as a retryable cut
+                            # response, so the accumulator's reconnect ladder and then
+                            # the turn see one failure shape for one event.
+                            #
+                            # Except an answer that was a document: the endpoint does
+                            # not speak this protocol, which the accumulator names as
+                            # a protocol mismatch from the media type -- a verdict no
+                            # retry is right for, and one a raise would bury.
+                            raise _clean_eof_failure(self, model)
                         delta.finish_synthesized = True
                     delivered = delivered or bool(delta.content or delta.tool_call_delta)
                     # The terminal delta of a stream that delivered nothing is the
@@ -728,7 +788,7 @@ class LiteLLMProvider(LiteLLMShape):
                         yield ChatDelta(content=None, usage=usage, call_record=None if record_sent else record)
                     break
         finally:
-            await _close(stream)
+            await _close_stream(stream)
 
     def _normalize_usage(self, usage: Any) -> dict[str, Any]:
         """Read protocol usage.cost as reported USD, independently of the endpoint."""
