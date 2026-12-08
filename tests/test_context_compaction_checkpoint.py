@@ -267,6 +267,17 @@ def _with_arrival(session: list[dict]) -> list[dict]:
     return marked
 
 
+def _with_arrival_run(session: list[dict]) -> list[dict]:
+    """The same conversation, with two adjacent messages marked as arrivals.
+
+    A reader typing two corrections back to back while a turn runs leaves two
+    neighbouring user rows; the call seam folds them into one.
+    """
+    marked = _with_arrival(session)
+    marked[3:3] = [{"role": "user", "content": f"one more thing {FILLER}", STORED_MID_TURN_KEY: True}]
+    return marked
+
+
 def _tool_exchange(call_id: str, tool: str, result: str, arguments: str = "{}") -> list[dict]:
     return [
         {
@@ -569,6 +580,88 @@ class TestPrefixReuse:
 
         assert second.meta["byte_prefix_reused"] is True
         assert provider.tools == [sent_tools]
+
+    async def test_a_run_of_adjacent_arrivals_the_seam_folded_still_lends_its_bytes(self, tmp_path: Path) -> None:
+        """A run of arrivals folds to one sent row where the history holds
+        several, so the sent list is shorter than the built one. Refusing the
+        record over that leaves the next summary with the registry's tools and
+        a re-derived prefix -- a whole request the provider has never seen."""
+        from raven.agent.loop._shared import merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        builder.note_request("s1", merge_mid_turn(_request(segment.history), replay=True), "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is True
+        assert provider.tools == [sent_tools]
+
+    async def test_a_run_folded_out_of_order_lends_nothing(self, tmp_path: Path) -> None:
+        """The walk reads the run's words in order. A fold that lists them the
+        other way round is not a fold the seam sends, so the record is left
+        as it was."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER, merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        request = merge_mid_turn(_request(segment.history), replay=True)
+        for row in request:
+            if isinstance(row.get("content"), str) and row["content"].startswith(_MID_TURN_HEADER):
+                words = row["content"].removeprefix(f"{_MID_TURN_HEADER}\n\n").split("\n\n")
+                row["content"] = f"{_MID_TURN_HEADER}\n\n" + "\n\n".join(reversed(words))
+                break
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is False
+        assert provider.tools == [registry]
+
+    async def test_a_run_folded_with_an_arrival_missing_lends_nothing(self, tmp_path: Path) -> None:
+        """A fold that carries only the run's first arrival drops words the
+        turn is on record as having shown the model."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER, merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival_run(_session(UNDER)), tools=registry))
+        request = merge_mid_turn(_request(segment.history), replay=True)
+        for row in request:
+            if isinstance(row.get("content"), str) and row["content"].startswith(_MID_TURN_HEADER):
+                first = row["content"].removeprefix(f"{_MID_TURN_HEADER}\n\n").split("\n\n")[0]
+                row["content"] = f"{_MID_TURN_HEADER}\n\n{first}"
+                break
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival_run(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is False
+        assert provider.tools == [registry]
+
+    async def test_an_ordinary_row_read_as_a_fold_lends_nothing(self, tmp_path: Path) -> None:
+        """The fold match needs the mid-turn mark. A plain user row whose words
+        happen to sit inside a header row is not an arrival, and accepting it
+        would rename one message's bytes as another's."""
+        from raven.agent.loop._shared import _MID_TURN_HEADER
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_session(UNDER), tools=registry))
+        request = _request(segment.history)
+        request[2] = {"role": "user", "content": f"{_MID_TURN_HEADER}\n\n{request[2]['content']}"}
+        builder.note_request("s1", request, "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_session(OVER), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is False
+        assert provider.tools == [registry]
 
     async def test_the_engine_hands_the_turns_tool_list_through_to_the_summary(self, tmp_path: Path) -> None:
         """The loop reports to the engine, not to the strategy; the list has to survive that hop."""
