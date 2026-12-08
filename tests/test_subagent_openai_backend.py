@@ -365,14 +365,16 @@ async def test_a_streamed_error_frame_fails_the_call_instead_of_returning_the_pa
     import pytest
 
     frames = [
-        b'data: {"choices":[{"delta":{"content":"Hal"}}]}\n\n',
+        b'data: {"choices":[{"delta":{"content":"Hal"}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}\n\n',
         b'data: {"error":{"message":"overloaded"}}\n\n',
         b"data: [DONE]\n\n",
     ]
     async with _sse_endpoint(frames) as base_url:
         backend = OpenAIApiBackend(name="Researcher", base_url=base_url, model="m")
-        with pytest.raises(RuntimeError, match="stream error.*overloaded"):
+        with activity.collecting() as did, pytest.raises(RuntimeError, match="stream error.*overloaded"):
             await backend.run("q", task_id="t11", workspace=None, executor=None, on_delta=_no_delta)
+
+    assert (did.tokens_in, did.tokens_out) == (100, 20), "the tokens were spent whether or not it failed"
 
 
 async def test_a_streamed_call_skips_keep_alives_unreadable_frames_and_a_null_error() -> None:
