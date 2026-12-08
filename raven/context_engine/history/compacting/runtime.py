@@ -866,9 +866,9 @@ class CompactingHistoryBuilder:
             logger.warning("Compaction skipped a summary whose request would not close: {}", errors)
             return ((), ())
         # Fold before the walk: the keys read the marks, the fold erases them.
-        keys = _folded_keys((SYSTEM_KEY, *keys), leading)
+        folded_keys = _folded_keys((SYSTEM_KEY, *keys), leading)
         leading = _fold_arrival_runs(leading)
-        return keys, tuple(leading)
+        return folded_keys, tuple(leading)
 
     @staticmethod
     def _keys(
