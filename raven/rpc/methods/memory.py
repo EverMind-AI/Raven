@@ -73,26 +73,26 @@ def _configured_backend() -> str | None:
     return load_raven_config().memory.backend
 
 
-def _backend_for_section() -> str | None:
+def _backend_for_page() -> str | None:
     """The configured name, with an unreadable config answering as "not known".
 
-    ``memory.stats`` never raises: a section that cannot name the selected backend
+    ``memory.stats`` never raises: a page that cannot name the selected backend
     still draws its counts and its switch, and the note says what went wrong.
     """
     try:
         return _configured_backend()
-    except Exception:  # noqa: BLE001 - an unreadable config is not this section's to report
+    except Exception:  # noqa: BLE001 - an unreadable config is not this page's to report
         return None
 
 
 def _available_backends() -> list[str]:
     """The EverOS backends this install can actually select, local first.
 
-    The section draws one segment per name in ``MEMORY_BACKEND_DISTRIBUTIONS`` and
+    The page draws one segment per name in ``MEMORY_BACKEND_DISTRIBUTIONS`` and
     disables the absent ones, so a reader sees what the install has rather than
     only the name the file happens to carry. The probe is ``find_spec`` for the
     same reason the roster's is: presence, not an import that would pay the
-    engine's startup cost on every section load. A plugin the reader put in
+    engine's startup cost on every page load. A plugin the reader put in
     ``plugins.disabled`` is absent too -- offering it would be a segment whose
     write the same config refuses.
     """
@@ -102,7 +102,7 @@ def _available_backends() -> list[str]:
 
     try:
         disabled = set(load_raven_config().plugins.disabled or [])
-    except Exception:  # noqa: BLE001 - an unreadable config is not this section's to report
+    except Exception:  # noqa: BLE001 - an unreadable config is not this page's to report
         disabled = set()
 
     names: list[str] = []
@@ -116,7 +116,7 @@ def _available_backends() -> list[str]:
 def _local_server_running() -> bool:
     """Whether the local EverOS server answers where the local backend reads.
 
-    The section draws its start button off this; the four kind reads below cannot
+    The page draws its start button off this; the four kind reads below cannot
     tell "server not running" apart from "server up and empty" better than a
     probe can, and a probe is what the start button's own answer is checked
     with.
@@ -135,8 +135,8 @@ def _local_startable() -> bool:
 
     Asked, not decided: whose root this is stays the plugin's judgement
     (tests/test_plugin_boundary.py), and a root the user manages is never
-    started, so the section draws that state instead of a Start button. A
-    plugin that cannot answer keeps the panel the section drew before it asked.
+    started, so the page draws that state instead of a Start button. A
+    plugin that cannot answer keeps the panel the page drew before it asked.
     """
     try:
         from raven_everos.server import server_starts_on_demand
@@ -149,7 +149,7 @@ def _local_startable() -> bool:
 def _cloud_key_set() -> bool:
     """Whether the hosted backend has a key on file, or in the environment.
 
-    The memory section needs this before its first store read: a selected cloud
+    The memory page needs this before its first store read: a selected cloud
     backend with no key answers every read with 401, and drawing that as "the
     service is down" hides the one action that fixes it. The same resolution the
     backend uses at runtime, so the panel and the client cannot disagree.
@@ -341,7 +341,7 @@ async def memory_stats(params: dict) -> dict:
     """``memory.stats`` — never raises; the page opens even when EverOS is down."""
     del params
     note = _unavailable_note()
-    backend = _backend_for_section()
+    backend = _backend_for_page()
     available = _available_backends()
     cloud_key_set = _cloud_key_set()
     local_running = False
@@ -352,8 +352,8 @@ async def memory_stats(params: dict) -> dict:
     if note is None and backend == _CLOUD_BACKEND and not cloud_key_set:
         # A missing key is not an unreachable service: answer here instead of
         # sending four requests that can only come back 401, and leave the
-        # section one state to draw -- its key panel.
-        note = "EverOS Cloud has no API key yet; add one in Settings > Memory."
+        # page one state to draw -- its key panel.
+        note = "EverOS Cloud has no API key yet; add one on the Memory page."
     if note is not None:
         # Same shape as an unreachable server plus the one thing that shape
         # could never carry: why. Without it the page says zero and leaves the
@@ -418,7 +418,7 @@ async def memory_list(params: dict) -> dict:
         # failure -- there is simply no EverOS store to list here -- and a
         # retry button offers an action that cannot help.
         return {"items": [], "total": 0, "page": 1, "page_size": 0, "note": note}
-    if _backend_for_section() == _CLOUD_BACKEND and not _cloud_key_set():
+    if _backend_for_page() == _CLOUD_BACKEND and not _cloud_key_set():
         # Same reason as stats: nothing to ask, and a 401 would read as the
         # service being down rather than as the step the reader has not taken.
         return {
@@ -426,7 +426,7 @@ async def memory_list(params: dict) -> dict:
             "total": 0,
             "page": 1,
             "page_size": 0,
-            "note": "EverOS Cloud has no API key yet; add one in Settings > Memory.",
+            "note": "EverOS Cloud has no API key yet; add one on the Memory page.",
         }
     page = max(1, int(params.get("page") or 1))
     page_size = min(100, max(1, int(params.get("page_size") or 20)))
@@ -466,7 +466,7 @@ async def memory_list(params: dict) -> dict:
 
 
 async def memory_start_local(params: dict, *, agent_loop_factory: Any = None) -> dict:
-    """``memory.startLocal`` -- bring the local EverOS server back from the section.
+    """``memory.startLocal`` -- bring the local EverOS server back from the page.
 
     The server comes up the way boot brings it up: the configured local
     backend is rebuilt and the running loop is pointed at it, and that
@@ -497,7 +497,7 @@ async def memory_start_local(params: dict, *, agent_loop_factory: Any = None) ->
         plug = (cfg.plugins.config or {}).get("everos-memory", {})
         base_url = str(plug.get("base_url") or DEFAULT_EVEROS_BASE_URL).rstrip("/")
         selected = cfg.memory.backend
-    except Exception as e:  # noqa: BLE001 - the section shows the detail verbatim
+    except Exception as e:  # noqa: BLE001 - the page shows the detail verbatim
         return {"ok": False, "running": False, "base_url": "", "detail": f"config unreadable: {e}"}
     if selected != _EVEROS_BACKEND:
         return {
@@ -540,7 +540,7 @@ async def memory_start_local(params: dict, *, agent_loop_factory: Any = None) ->
 async def memory_switch_status(params: dict, *, agent_loop_factory: Any = None) -> dict:
     """``memory.switchStatus`` — whether a switch would wait for a turn.
 
-    The section asks before writing anything, so a reader with a conversation
+    The page asks before writing anything, so a reader with a conversation
     in progress can be told the switch lands when that turn finishes instead
     of watching a spinner with no explanation. A loop that cannot answer is
     "not busy": the switch still goes ahead, and ``applyRuntime``'s own wait
@@ -559,7 +559,7 @@ async def memory_apply_runtime(params: dict, *, agent_loop_factory: Any = None) 
     """``memory.applyRuntime`` — point the running loop at the configured backend.
 
     A generation swap rebuilds the whole runtime and closes the document's RPC
-    socket; the section drew that as "not connected" on every switch. The memory
+    socket; the page drew that as "not connected" on every switch. The memory
     backend is a live reference inside the loop, so replacing it in place keeps
     the socket and the prompt layout untouched. The new backend is started
     before the old one stops, so a switch to a local server whose process is
@@ -603,7 +603,7 @@ async def apply_configured_backend(
 
     try:
         loop = agent_loop_factory() if agent_loop_factory is not None else None
-    except Exception as e:  # noqa: BLE001 - the section shows the detail
+    except Exception as e:  # noqa: BLE001 - the page shows the detail
         return {"ok": False, "backend": None, "detail": f"the running loop is not available: {e}", "state": "applied"}
     if loop is None:
         return {"ok": False, "backend": None, "detail": "no running agent loop answered", "state": "applied"}
@@ -665,7 +665,7 @@ async def apply_configured_backend(
                 "detail": "the agent is shutting down; the switch applies at the next start",
                 "state": state,
             }
-    except Exception as e:  # noqa: BLE001 - the section shows the detail
+    except Exception as e:  # noqa: BLE001 - the page shows the detail
         return {"ok": False, "backend": None, "detail": str(e), "state": "applied"}
     return {"ok": True, "backend": cfg.memory.backend, "detail": None, "state": state}
 

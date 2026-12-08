@@ -2977,9 +2977,21 @@
       "zh": "数据与记忆",
       "en": "Data & memory"
     },
+    "gui.mem.hero_eyebrow": {
+      "en": "[ Kept by {source} ]",
+      "zh": "[ 由{source} 保存 ]"
+    },
     "gui.mem.hero_sub": {
-      "zh": "Raven 与你共事沉淀下来的长期记忆，全部存在本机",
-      "en": "The long-term memory Raven builds while working with you, all stored locally"
+      "en": "Every session leaves a trace: episodes, a profile of you, and the cases and skills learned from them.",
+      "zh": "每次会话都会留下痕迹：经历、你的画像，以及从中学到的经验和技能。"
+    },
+    "gui.mem.hero_title": {
+      "en": "What Raven {accent}",
+      "zh": "Raven 记得什么"
+    },
+    "gui.mem.hero_title_accent": {
+      "en": "remembers",
+      "zh": ""
     },
     "gui.mem.hint_case": {
       "zh": "任务复盘沉淀的案例",
@@ -3148,6 +3160,10 @@
     "gui.mem.tab_skill": {
       "zh": "技能",
       "en": "Skills"
+    },
+    "gui.mem.title": {
+      "en": "Memory",
+      "zh": "记忆"
     },
     "gui.meter.running": {
       "en": "Running",
@@ -3658,8 +3674,8 @@
       "zh": "还没有配置 embedding 端点，现在建不了知识库。"
     },
     "gui.kb.unconfigured_where": {
-      "en": "A base is built with an embedding model. Set one under Settings - Memory and personalisation, in the EverOS models group.",
-      "zh": "知识库要用 embedding 模型来建。在「设置 → 记忆与个性化」的 EverOS 模型里配一个。"
+      "en": "A base is built with an embedding model. Set one under Settings - Model, in the EverOS models group.",
+      "zh": "知识库要用 embedding 模型来建。在「设置 → 模型配置」的 EverOS 模型里配一个。"
     },
     "gui.kb.unconfigured_go": {
       "en": "Set it up",
@@ -8637,10 +8653,6 @@
       "en": "Schedules",
       "zh": "定时任务"
     },
-    "gui.settings.nav.memory": {
-      "en": "Memory",
-      "zh": "记忆管理"
-    },
     "gui.settings.nav.archive": {
       "en": "Archive",
       "zh": "归档"
@@ -11892,6 +11904,10 @@
     "gui.page.knowledge": {
       "en": "Knowledge",
       "zh": "知识库"
+    },
+    "gui.page.memory": {
+      "en": "Memory",
+      "zh": "记忆"
     },
     "gui.page.tasks_board": {
       "en": "Task Board",

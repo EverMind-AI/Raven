@@ -1,25 +1,25 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 
+import { PageBar } from '../../components/PageBar'
 import {
   TwoPane, TwoPaneFind, TwoPaneHead, TwoPaneList, TwoPaneNoHit, TwoPaneNone, TwoPaneRow, TwoPaneWait,
 } from '../../components/TwoPane'
 import { t } from '../../i18n/t'
 import { md } from '../../lib/prose'
 import { subscribe as langSubscribe, tag as langTag } from '../../state/lang'
+import { MemoryHero } from './MemoryHero'
+import { BACKENDS, MEM_KINDS } from './names'
 import * as store from './store'
+import './styles.css'
 
-import type { MemItem, MemKind, MemStats } from './types'
+import type { MemItem } from './types'
 import type { JSX } from 'react'
 
-/* Four EverOS memory kinds behind one section of the settings dialog: a kind
-   switch that carries the counts, a semantic search box, the rows, and beside
-   them the picked memory, read-only. */
-const MEM_KINDS: Array<{ kind: MemKind; tab: string; hint: string; stat: keyof MemStats }> = [
-  { kind: 'episode', tab: 'gui.mem.tab_episode', hint: 'gui.mem.hint_episode', stat: 'episodes' },
-  { kind: 'profile', tab: 'gui.mem.tab_profile', hint: 'gui.mem.hint_profile', stat: 'profiles' },
-  { kind: 'agent_case', tab: 'gui.mem.tab_case', hint: 'gui.mem.hint_case', stat: 'agent_cases' },
-  { kind: 'agent_skill', tab: 'gui.mem.tab_skill', hint: 'gui.mem.hint_skill', stat: 'agent_skills' },
-]
+/* The memory module page: a title row with the local/cloud switch, a banner
+   whose counts switch between the four EverOS memory kinds, and under it the
+   rows of the picked kind with a semantic search box, beside them the picked
+   memory, read-only. A store that cannot be read gives the pane under the
+   banner to the state that explains why (store.paneState). */
 
 function memWhen(iso?: string): string {
   if (!iso) return ''
@@ -60,62 +60,61 @@ const MEM_GLYPH = (
   <svg viewBox="0 0 24 24"><path d="m12 4.5 8 4-8 4-8-4z" /><path d="m4 12.5 8 4 8-4" /><path d="m4 16.5 8 4 8-4" /></svg>
 )
 
-/* Which EverOS this section reads. Two segments rather than a checkbox: the
-   question has two answers, and "off" is the wizard's choice, not this section's.
-   A backend whose plugin is not installed keeps its segment, disabled -- the
-   reason it cannot be picked is the useful part. */
-const BACKENDS: Array<{ name: string; label: string }> = [
-  { name: 'everos', label: 'gui.mem.src_local' },
-  { name: 'everos-cloud', label: 'gui.mem.src_cloud' },
-]
-
 /* Whether the install told us enough to draw a switch. A fixture or a failed
    stats read answers nothing, and two segments over no data would offer a
-   write the section cannot justify. */
+   write the page cannot justify. */
 const canSwitch = (s: store.MemoryState): boolean =>
   Boolean(s.stats?.backend) || Boolean(s.stats?.available_backends?.length)
 
-function BackendSwitch({ s }: { s: store.MemoryState }): JSX.Element | null {
-  if (!canSwitch(s)) return null
+/* The local/cloud switch, at the end of the page's title row. */
+function BackendSwitch({ s }: { s: store.MemoryState }): JSX.Element {
   const available = new Set(s.stats?.available_backends ?? [])
   return (
-    <>
-      <div className="memsrc" role="group" aria-label={t('gui.mem.src')}>
-        {BACKENDS.map((b) => (
-          <button
-            key={b.name}
-            type="button"
-            className="memsrcbtn"
-            aria-pressed={s.stats?.backend === b.name}
-            disabled={s.backendBusy || !available.has(b.name)}
-            title={available.has(b.name) ? undefined : t('gui.mem.src_missing')}
-            onClick={() => store.switchBackend(b.name)}
-          >
-            {t(b.label)}
-          </button>
-        ))}
-      </div>
+    <div className="memsrc" role="group" aria-label={t('gui.mem.src')}>
+      {BACKENDS.map((b) => (
+        <button
+          key={b.name}
+          type="button"
+          className="memsrcbtn"
+          aria-pressed={s.stats?.backend === b.name}
+          disabled={s.backendBusy || !available.has(b.name)}
+          title={available.has(b.name) ? undefined : t('gui.mem.src_missing')}
+          onClick={() => store.switchBackend(b.name)}
+        >
+          {t(b.label)}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/* What the switch has to say, under the title row and right-aligned with it:
+   the sentence about a switch that waits, a write that failed, and the link
+   that replaces a working cloud key. The link opens the same panel a missing
+   key does, over a store that already answers; it is offered only while that
+   store is what the pane shows. */
+function SwitchNotes({ s, pane }: { s: store.MemoryState; pane: store.MemPane }): JSX.Element | null {
+  const changeKey = pane === 'store'
+    && s.stats?.backend === 'everos-cloud'
+    && s.stats.cloud_key_set === true
+    && !s.cloudRejected
+  if (!s.backendNotice && !s.backendErr && !changeKey) return null
+  return (
+    <div className="memsrcnotes">
       {s.backendNotice ? <div className="memnote">{s.backendNotice}</div> : null}
       {s.backendErr ? <div className="memnote memerr">{s.backendErr}</div> : null}
-    </>
+      {changeKey ? (
+        <button type="button" className="memchange" onClick={() => store.startCloudEdit()}>
+          {t('gui.mem.cloud_change')}
+        </button>
+      ) : null}
+    </div>
   )
 }
 
-/* A working key can still be replaced: the link opens the same panel over a
-   store that already answers. Without it the only way to change the key would
-   be the settings card this section no longer draws. */
-function ChangeCloudKey({ s }: { s: store.MemoryState }): JSX.Element | null {
-  if (s.switching || s.stats?.backend !== 'everos-cloud' || s.stats?.cloud_key_set !== true || s.cloudRejected) return null
-  return (
-    <button type="button" className="memchange" onClick={() => store.startCloudEdit()}>
-      {t('gui.mem.cloud_change')}
-    </button>
-  )
-}
-
-/* The cloud backend with no key: the section has nothing to read, and the store's
+/* The cloud backend with no key: the page has nothing to read, and the store's
    error frame would blame the service for a step the reader has not taken.
-   One field, one button, one way to get a key -- the panel is the whole column
+   One field, one button, one way to get a key -- the panel is the whole pane
    until the key is on file. */
 function CloudConnect({ s }: { s: store.MemoryState }): JSX.Element {
   const [key, setKey] = useState('')
@@ -222,11 +221,23 @@ export function MemoryApp(): JSX.Element {
      This subscription is what carries the repaint -- the whole-page redraw no
      longer lists this island. */
   useSyncExternalStore(langSubscribe, langTag)
-  /* The names this install can read through. A selected backend missing here
-     has no plugin behind it, and its note is the one thing to say: the key and
-     Start panels would offer steps for a client that cannot exist. */
-  const available = s.stats?.available_backends ?? []
-  if (s.phase === 'down') {
+  const pane = store.paneState(s)
+  /* The fixture source's down note has no switch: there is no backend behind
+     it to switch between. */
+  const switchable = pane !== 'down' && canSwitch(s)
+  return (
+    <div className="memory-page">
+      <PageBar title={t('gui.mem.title')} end={switchable ? <BackendSwitch s={s} /> : undefined} />
+      {switchable ? <SwitchNotes s={s} pane={pane} /> : null}
+      <MemoryHero s={s} />
+      <MemoryPane s={s} pane={pane} />
+    </div>
+  )
+}
+
+/* What fills the pane under the banner, one branch per store.paneState. */
+function MemoryPane({ s, pane }: { s: store.MemoryState; pane: store.MemPane }): JSX.Element {
+  if (pane === 'down') {
     return (
       <TwoPane>
         <TwoPaneNone icon={MEM_GLYPH} title={t('gui.mem.off_t')}>{t('gui.mem.down')}</TwoPaneNone>
@@ -235,42 +246,31 @@ export function MemoryApp(): JSX.Element {
   }
   /* The cloud backend with no key is not a service failure: every read would
      answer 401, and the error frame would ask the reader to retry something
-     only a key can fix. The panel takes the whole column instead -- but only
-     when the cloud backend exists to take a key. */
-  if (
-    !s.switching
-    && s.stats?.backend === 'everos-cloud'
-    && available.includes('everos-cloud')
-    && (s.stats?.cloud_key_set === false || s.cloudRejected || s.cloudEditing)
-  ) {
+     only a key can fix. The panel takes the whole pane instead. */
+  if (pane === 'cloudKey') {
     return (
-      <TwoPane side={canSwitch(s) ? <BackendSwitch s={s} /> : undefined}>
+      <TwoPane>
         <CloudConnect s={s} />
       </TwoPane>
     )
   }
   /* The local backend with no server: the store would answer only zeros, so
-     the column is the one action that brings it back -- when the plugin that
-     runs the server is actually installed. */
-  if (
-    !s.switching
-    && s.stats?.backend === 'everos'
-    && available.includes('everos')
-    && s.stats?.local_running === false
-  ) {
+     the pane is the one action that brings it back. */
+  if (pane === 'localStart') {
     return (
-      <TwoPane side={canSwitch(s) ? <BackendSwitch s={s} /> : undefined}>
+      <TwoPane>
         <LocalStart s={s} />
       </TwoPane>
     )
   }
   /* Not a failure and not an empty store: this install keeps its memories
      somewhere this page does not read. Saying so beats four zeros, which a
-     reader takes for loss. The switch stays beside it: leaving a backend that
-     is missing or turned off is exactly what a reader needs here. */
-  if (!s.switching && s.note) {
+     reader takes for loss. The switch in the title row stays: leaving a
+     backend that is missing or turned off is exactly what a reader needs
+     here. */
+  if (pane === 'note') {
     return (
-      <TwoPane side={canSwitch(s) ? <BackendSwitch s={s} /> : undefined}>
+      <TwoPane>
         <TwoPaneNone icon={MEM_GLYPH} title={t('gui.mem.off_t')}>{s.note}</TwoPaneNone>
       </TwoPane>
     )
@@ -280,9 +280,9 @@ export function MemoryApp(): JSX.Element {
      search and the list nothing to work on, their counts dashes. So it takes
      the whole frame, with the retry as its one control, instead of a red
      paragraph and a full-width button squeezed under a search box. */
-  if (!s.switching && s.phase === 'error') {
+  if (pane === 'error') {
     return (
-      <TwoPane side={canSwitch(s) ? <BackendSwitch s={s} /> : undefined}>
+      <TwoPane>
         <TwoPaneNone
           icon={MEM_GLYPH}
           title={t('gui.mem.err_t')}
@@ -295,12 +295,14 @@ export function MemoryApp(): JSX.Element {
     )
   }
   const none = <TwoPaneNone icon={MEM_GLYPH} title={t('gui.mem.empty_t')}>{t('gui.mem.empty')}</TwoPaneNone>
+  /* A profile is one item with no list to pick it from, so it takes the whole
+     pane rather than sitting beside an empty column. */
   return (
-    <TwoPane side={<MemSide s={s} />}>
-      {s.switching ? (
+    <TwoPane side={s.kind === 'profile' ? undefined : <MemSide s={s} />}>
+      {pane === 'switching' ? (
         /* The switch's wait lives in the pane whose contents are changing; the
-           left column keeps the shape it had, so the switch and the counts do
-           not jump under the pointer. */
+           list column keeps the shape it had, so it does not jump while the
+           new backend is read. */
         <div className="memconnect">
           <div className="memconnect-inner">
             <div className="memconnect-glyph" aria-hidden="true">
@@ -328,43 +330,25 @@ export function MemoryApp(): JSX.Element {
   )
 }
 
-/* The left column: which kind, then the search over it, then the rows.
-   The four kinds carry their counts, because "how much of this is there" is
-   the question the switch is asked while it is being used as a switch. */
+/* The list column: what the picked kind is, the search over it, then the rows.
+   The kind switch and its counts are the banner's. */
 function MemSide({ s }: { s: store.MemoryState }): JSX.Element {
   const kindDef = MEM_KINDS.find((k) => k.kind === s.kind) ?? MEM_KINDS[0]!
   return (
     <>
-      <BackendSwitch s={s} />
-      <ChangeCloudKey s={s} />
-      <div className="memstats">
-        {MEM_KINDS.map((k) => (
-          <button
-            key={k.kind}
-            className="mstat"
-            aria-pressed={s.kind === k.kind}
-            onClick={() => store.setKind(k.kind)}
-          >
-            <div className="k">{t(k.tab)}</div>
-            <div className="v">{s.switching ? '—' : s.stats ? String(s.stats[k.stat]) : '—'}</div>
-          </button>
-        ))}
-      </div>
       <div className="memnote">{t(kindDef.hint)}</div>
-      {s.kind === 'profile' ? null : (
-        /* Keyed by kind: switching kind resets the query, and the remount is
-           what clears the field. */
-        <TwoPaneFind
-          key={s.kind}
-          value={s.q}
-          onChange={(v) => store.search(v.trim())}
-          placeholder={t('gui.mem.search_ph')}
-        />
-      )}
+      {/* Keyed by kind: switching kind resets the query, and the remount is
+          what clears the field. */}
+      <TwoPaneFind
+        key={s.kind}
+        value={s.q}
+        onChange={(v) => store.search(v.trim())}
+        placeholder={t('gui.mem.search_ph')}
+      />
       {/* Keyed by page: a new page starts at its first row, not wherever the
           last one was scrolled to. */}
       <TwoPaneList key={s.page}>
-        {s.kind === 'profile' ? null : s.phase !== 'ready' && s.items.length === 0 ? (
+        {s.phase !== 'ready' && s.items.length === 0 ? (
           <TwoPaneWait />
         ) : s.items.length === 0 ? (
           s.q ? <TwoPaneNoHit>{t('gui.mem.none_found', { q: s.q })}</TwoPaneNoHit> : null
@@ -381,13 +365,13 @@ function MemSide({ s }: { s: store.MemoryState }): JSX.Element {
           ))
         )}
       </TwoPaneList>
-      {s.kind === 'profile' ? null : <Pager s={s} />}
+      <Pager s={s} />
       {/* Kept through a page turn's reload: the rows stay up while the next
           page is read, and dropping this line for that moment moved the pager
           under the pointer that had just clicked it. Absent with no rows: "0
           total" under an empty list is a number about nothing, and the empty
           state beside it already says so. */}
-      {s.kind !== 'profile' && s.items.length > 0 && (s.phase === 'ready' || s.phase === 'loading') ? (
+      {s.items.length > 0 && (s.phase === 'ready' || s.phase === 'loading') ? (
         <div className="memnote">{t(s.q ? 'gui.mem.n_hits' : 'gui.mem.n_total', { n: s.total })}</div>
       ) : null}
     </>
@@ -488,10 +472,9 @@ function ScoreStrip({ rows }: { rows: ScoreRow[] }): JSX.Element | null {
   )
 }
 
-/* The picked memory, in the right column. It used to be the shared drawer the
-   plugin and skill pages also open; inside the settings dialog a drawer is a
-   layer over a layer, and the list it covered is what a reader comparing two
-   memories needs to keep. */
+/* The picked memory, in the right column beside the list rather than in a
+   drawer over it: the list is what a reader comparing two memories needs to
+   keep in view. */
 function MemDetail({ it }: { it: MemItem }): JSX.Element {
   const kindDef = MEM_KINDS.find((k) => k.kind === it.kind) ?? MEM_KINDS[0]!
   const name = it.subject || t(kindDef.tab)

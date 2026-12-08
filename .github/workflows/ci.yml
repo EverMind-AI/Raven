@@ -655,7 +655,7 @@ jobs:
       # shards leave tests/integration out, and happy-dom lays nothing out, so
       # this is the only place these layout facts are measured.
       - name: Measure the page's layout facts in Chromium
-        run: uv run --frozen --python 3.12 --no-sync pytest tests/integration/test_web_task_card_real_browser.py tests/integration/test_web_skills_page_real_browser.py -m integration -q -n 0 --tb=short
+        run: uv run --frozen --python 3.12 --no-sync pytest tests/integration/test_web_task_card_real_browser.py tests/integration/test_web_skills_page_real_browser.py tests/integration/test_web_memory_page_real_browser.py -m integration -q -n 0 --tb=short
 
   page:
     name: page checks

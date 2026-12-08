@@ -1,0 +1,309 @@
+/* The memory page's own rules: the page's layout, its banner and the letter
+ * figure the banner carries.
+ *
+ * Every class here carries the domain's `mem` prefix
+ * (scripts/check-class-namespace.mjs). The rows, the reading pane, the panels
+ * and the source switch are still in styles/page.css beside the two-pane frame
+ * they are drawn in; what is here is what the page added around them.
+ */
+
+/* The page fills the panel: the banner keeps its height and the two-pane
+   takes the rest, each of its columns scrolling on its own, so a long list
+   never carries the banner away. The top, the sides and the cap are the
+   module frame's (scripts/gates/module-page-frame-css); the bottom is this
+   page's, as it is the knowledge page's. A window too short for the list's
+   floor scrolls the page rather than clipping it. */
+#memoryPage .wrap {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 22px;
+}
+
+.memory-page {
+  container: mempage / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  flex: 1;
+  min-height: 0;
+}
+
+.memory-page .memsrc {
+  width: 236px;
+}
+
+/* The switch's sentences and the change-key link, under the title row and
+   right-aligned with the switch they are about. */
+.memsrcnotes {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  margin-top: -10px;
+  text-align: right;
+}
+
+.memsrcnotes > .memnote {
+  margin-top: 0;
+  max-width: 420px;
+}
+
+.memory-page > .two-pane {
+  flex: 1;
+  min-height: 280px;
+  border-radius: 14px;
+}
+
+.memory-page > .two-pane-solo {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* Side by side where the window has room; at 900px and under the shared
+   frame stacks the list over the reading pane, and this page keeps that. The
+   list column is wider here than the frame's 286px -- a memory's title and its
+   first line are what a reader picks one by -- but never more than a share of
+   the frame, so the reading pane keeps its room on a narrow page. */
+@media (min-width: 901px) {
+  .memory-page > .two-pane {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .memory-page > .two-pane:not(.two-pane-solo) {
+    grid-template-columns: min(372px, 45%) minmax(0, 1fr);
+  }
+
+  .memory-page .two-pane-main {
+    padding: 22px 28px;
+  }
+
+  .memory-page > .two-pane-solo > .two-pane-main {
+    padding: 22px 32px;
+  }
+}
+
+/* The banner. Its colours are its own and the same in every theme: the
+   figure's ink is drawn for this ground, and a ground that followed the theme
+   would leave the letters on one of them unreadable. Every text pair on it is
+   at least 4.5:1 against the first colour, not the second -- which is why the
+   ground holds the first colour out to 600px however narrow the card is: the
+   text's widest line (the counts, 540px past a 30px pad) ends before it, and
+   the ramp only ever runs under the figure. */
+.memhero {
+  --memhero-from: #7E6328;
+  --memhero-to: #A3884A;
+  --memhero-eyebrow: #FFE9A6;
+  --memhero-text: #FFFDF5;
+  --memhero-sub: rgba(255, 253, 245, 0.92);
+  --memhero-kpi: rgba(255, 253, 245, 0.88);
+  --memhero-rule: rgba(255, 253, 245, 0.24);
+  /* Read by MemoryFigure from the canvas's computed style. */
+  --memfig-ink: #FCF8EB;
+  --memfig-acc-1: #FFE9A6;
+  --memfig-acc-2: #A8E6CF;
+  --memfig-acc-3: #F4C4CE;
+  position: relative;
+  flex: none;
+  height: 228px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  grid-template-rows: minmax(0, 1fr);
+  border-radius: 18px;
+  overflow: hidden;
+  isolation: isolate;
+  color: var(--memhero-text);
+  background: linear-gradient(
+    100deg,
+    var(--memhero-from) 0%,
+    var(--memhero-from) max(42%, 600px),
+    var(--memhero-to) 100%
+  );
+}
+
+.memhero-txt {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 24px 30px 20px;
+}
+
+.memhero-eyebrow {
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--memhero-eyebrow);
+}
+
+.memhero-title {
+  margin: 8px 0 0;
+  font-size: 30px;
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+  color: var(--memhero-text);
+}
+
+/* No font file is shipped for this: a system serif's italic. */
+.memhero-accent {
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+  font-weight: 500;
+  font-size: 1.16em;
+  letter-spacing: -0.01em;
+}
+
+.memhero-sub {
+  margin: 8px 0 0;
+  max-width: 520px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--memhero-sub);
+}
+
+/* The four counts, which are the kind switch: hairlines between them, and a
+   short underline under the picked one. */
+.memkpis {
+  margin-top: auto;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  max-width: 540px;
+}
+
+.memkpi {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+  padding: 2px 18px 6px;
+  border-left: 1px solid var(--memhero-rule);
+  color: var(--memhero-kpi);
+  text-align: left;
+}
+
+.memkpi:first-child {
+  border-left: 0;
+  padding-left: 0;
+}
+
+.memkpi-v,
+.memkpi-k {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memkpi-v {
+  font-size: 24px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.memkpi-k {
+  font-size: 12.5px;
+}
+
+.memkpi:hover:not(:disabled),
+.memkpi[aria-pressed="true"] {
+  color: var(--memhero-text);
+}
+
+.memkpi[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  left: 18px;
+  bottom: -3px;
+  width: 24px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--memhero-eyebrow);
+}
+
+.memkpi:first-child[aria-pressed="true"]::after {
+  left: 0;
+}
+
+.memkpi:disabled {
+  cursor: default;
+}
+
+.memkpi:focus-visible {
+  outline-color: var(--memhero-eyebrow);
+}
+
+/* MemoryFigure sizes its drawing buffer from this box. */
+.memfig {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* A short window gives the banner's height up before the list's: the
+   description goes, and the title and the counts share the column. */
+@media (max-height: 800px) {
+  .memhero {
+    height: 132px;
+  }
+
+  .memhero-txt {
+    padding: 13px 26px 11px;
+  }
+
+  .memhero-title {
+    margin-top: 3px;
+    font-size: 22px;
+  }
+
+  .memhero-sub {
+    display: none;
+  }
+
+  .memkpi-v {
+    font-size: 20px;
+  }
+}
+
+/* Where the text column would be narrower than the figure's, the figure goes
+   and the text takes the card. 920px is also where four five-digit counts
+   stop fitting beside it: each needs 107px, and the column gives 105. */
+@container mempage (max-width: 919px) {
+  .memhero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .memhero .memfig {
+    display: none;
+  }
+}
+
+/* And where four counts across would cut a number short, they wrap two by
+   two, with the card growing to hold them. */
+@container mempage (max-width: 539px) {
+  .memhero {
+    height: auto;
+  }
+
+  .memkpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 10px;
+    margin-top: 14px;
+  }
+
+  .memkpi:nth-child(3) {
+    border-left: 0;
+    padding-left: 0;
+  }
+
+  .memkpi:nth-child(3)[aria-pressed="true"]::after {
+    left: 0;
+  }
+}
