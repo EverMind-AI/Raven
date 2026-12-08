@@ -1,10 +1,14 @@
-import { createHmac } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { Agent } from 'node:http'
+import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vitest/config'
+
+import type { ProxyOptions } from 'vite'
 
 // Two shapes from one source tree.
 //
@@ -20,38 +24,80 @@ import { defineConfig, type Plugin } from 'vitest/config'
 //
 // vitest reuses this file with mode 'test' and gets neither.
 
-type Gateway = { target: string; bootId: string }
+type Gateway = { target: string; bootId: string; key: Buffer }
+
+const instance = randomBytes(16).toString('hex')
+
+const sign = (key: Buffer, message: string): string => createHmac('sha256', key).update(message).digest('hex')
 
 const gatewayTarget = (): Gateway | undefined => {
   let port: unknown
   let bootId: unknown
+  let key: unknown
   if (process.env.RAVEN_WEB_DEV_GATEWAY_PORT) {
     port = Number(process.env.RAVEN_WEB_DEV_GATEWAY_PORT)
     bootId = process.env.RAVEN_WEB_DEV_BOOT_ID
+    key = process.env.RAVEN_WEB_DEV_PROOF_KEY
   } else {
     try {
       const state = JSON.parse(readFileSync(join(homedir(), '.raven', 'serve.json'), 'utf8'))
       port = state.port
       bootId = state.boot_id
+      if (typeof state.token === 'string' && state.token) key = sign(Buffer.from(state.token), 'raven-web-dev-proof')
     } catch {
       return
     }
   }
   if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port <= 65535
-      && typeof bootId === 'string' && bootId) {
-    return { target: `http://127.0.0.1:${port}`, bootId }
+      && typeof bootId === 'string' && bootId && typeof key === 'string' && /^[0-9a-f]{64}$/.test(key)) {
+    return { target: `http://127.0.0.1:${port}`, bootId, key: Buffer.from(key, 'hex') }
   }
 }
 
-async function gatewayMatches({ target, bootId }: Gateway): Promise<boolean> {
-  try {
-    const response = await fetch(`${target}/health`, { signal: AbortSignal.timeout(1000), redirect: 'error' })
-    if (!response.ok) return false
-    const data = await response.json()
-    return data?.service === 'raven-serve' && data?.boot_id === bootId
-  } catch {
-    return false
+function gatewayAgent({ target, bootId, key }: Gateway): Agent {
+  const agent = new Agent({ keepAlive: true })
+  const { hostname, port, host } = new URL(target)
+  // Give the proxy the socket that answered a credential-free challenge.
+  // A new connection must prove its identity even if the address is unchanged.
+  agent.createConnection = (_options, callback) => {
+    const socket = createConnection({ host: hostname, port: Number(port) })
+    const challenge = randomBytes(16).toString('hex')
+    const expected = Buffer.from(sign(key, `g:${bootId}:${challenge}`), 'hex')
+    let headers = ''
+    const fail = (): void => {
+      detach()
+      socket.destroy()
+      callback?.(new Error('Raven developer proxy could not verify its gateway'))
+    }
+    const onData = (chunk: Buffer): void => {
+      headers += chunk.toString('latin1')
+      if (headers.length > 8192) {
+        fail()
+        return
+      }
+      if (!headers.includes('\r\n\r\n')) return
+      const [status] = headers.split('\r\n', 1)
+      const proof = /\r\nx-raven-dev-gateway-proof: ([0-9a-f]{64})\r\n/i.exec(headers)?.[1]
+      if (!status?.startsWith('HTTP/1.1 200 ') || !proof
+          || !timingSafeEqual(Buffer.from(proof, 'hex'), expected) || /\r\nconnection:\s*close/i.test(headers)) {
+        fail()
+        return
+      }
+      detach()
+      callback?.(null, socket)
+    }
+    const deadline = setTimeout(fail, 1500)
+    const detach = (): void => {
+      clearTimeout(deadline)
+      socket.off('data', onData).off('error', fail).off('end', fail)
+    }
+    socket.once('error', fail).once('end', fail).on('data', onData)
+    socket.once('connect', () => {
+      socket.write(`HEAD /health HTTP/1.1\r\nHost: ${host}\r\nX-Raven-Dev-Challenge: ${challenge}\r\n\r\n`)
+    })
+    return undefined
   }
+  return agent
 }
 
 /* Keep the browser's Host and Origin so the gateway can validate the request
@@ -60,15 +106,24 @@ async function gatewayMatches({ target, bootId }: Gateway): Promise<boolean> {
    See raven/rpc/transports/ws.py for the route table. */
 const gatewayProxy = (gateway: Gateway | undefined) => {
   if (!gateway) return {}
-  // Bypass both HTTP and WebSocket proxying if the original gateway no longer owns the port.
-  const options = { target: gateway.target, bypass: async () => await gatewayMatches(gateway) ? undefined : false as const }
+  const options = { target: gateway.target, agent: gatewayAgent(gateway) }
+  const auth: ProxyOptions = {
+    ...options,
+    configure(proxy) {
+      proxy.on('proxyReq', (proxyReq, req) => {
+        if (req.url?.split('?')[0] === '/auth/exchange') {
+          proxyReq.setHeader('X-Raven-Dev-Exchange', sign(gateway.key, `x:${instance}`))
+        }
+      })
+    },
+  }
   return {
     '/rpc': { ...options, ws: true },
     '/files': options,
     '/file': options,
     '/knowledge/file': options,
     '/health': options,
-    '/auth': options,
+    '/auth': auth,
     '/oauth/callback': options,
   }
 }
@@ -98,16 +153,15 @@ const devPage = (gateway: Gateway | undefined): Plugin => ({
   },
   configureServer(server) {
     // Prove possession of the launch key without passing the gateway credential to Vite.
-    const key = process.env.RAVEN_WEB_DEV_PROOF_KEY
-    server.middlewares.use(async (req, res, next) => {
+    server.middlewares.use((req, res, next) => {
       const challenge = /^\/__raven_dev_proof\?([0-9a-f]{32})$/.exec(req.url ?? '')?.[1]
-      if (req.method !== 'GET' || !challenge || !key || !gateway) return next()
-      if (!await gatewayMatches(gateway)) {
-        res.writeHead(503).end()
-        return
-      }
-      const proof = createHmac('sha256', Buffer.from(key, 'hex')).update(challenge).digest('hex')
-      res.writeHead(204, { 'X-Raven-Dev-Proof': proof, 'Cache-Control': 'no-store' }).end()
+      if (req.method !== 'GET' || !challenge || !gateway) return next()
+      const proof = sign(gateway.key, `v:${instance}:${challenge}`)
+      res.writeHead(204, {
+        'X-Raven-Dev-Proof': proof,
+        'X-Raven-Dev-Instance': instance,
+        'Cache-Control': 'no-store',
+      }).end()
     })
     /* Asset URLs are relative (`assets/providers/x.svg`), so from /src/page.html
        they land on /src/assets -- where they really are, except for the one the
@@ -156,7 +210,14 @@ export default defineConfig(({ command, mode }) => {
     // `..` is the repo root: the message catalogue the demo layer imports is
     // i18n/messages.json, outside this directory on purpose.
     server: dev
-      ? { host: '127.0.0.1', port: 5173, strictPort: true, fs: { allow: ['..'] }, proxy: gatewayProxy(gateway) }
+      ? {
+          host: '127.0.0.1', port: 5173, strictPort: true, proxy: gatewayProxy(gateway),
+          fs: {
+            allow: ['..'],
+            deny: ['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**',
+              '**/serve.json', '**/.raven/**'],
+          },
+        }
       : undefined,
     build: {
       lib: {

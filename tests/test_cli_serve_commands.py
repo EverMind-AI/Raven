@@ -882,12 +882,13 @@ class TestTheWebDevCommand:
         (ui / "package.json").write_text("{}", encoding="utf-8")
         monkeypatch.setattr(serve_commands, "_UI_DIR", ui)
 
-        async def attach(port, _token, _boot_id, *, _retry):
+        async def attach(port, _token, _boot_id, *, _retry, dev_instance):
             assert not _retry
+            assert dev_instance == "a" * 32
             return f"http://127.0.0.1:{port}/auth#dev-nonce"
 
         async def verify(_key):
-            return True
+            return "a" * 32
 
         monkeypatch.setattr(serve_commands, "_attach", attach)
         monkeypatch.setattr(serve_commands, "_verify_web_dev", verify)
@@ -940,7 +941,7 @@ class TestTheWebDevCommand:
         monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
 
         async def refuse(_key):
-            return False
+            return None
 
         async def mint(*_args, **_kwargs):
             pytest.fail("minted a nonce before verifying the developer server")

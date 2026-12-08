@@ -230,6 +230,24 @@ async def test_a_nonce_signs_in_once_and_only_once(gateway_client) -> None:
     assert second.status == 403, "a redeemed nonce must not sign anyone in a second time"
 
 
+async def test_developer_nonce_requires_the_launch_proof(gateway_client) -> None:
+    from hmac import digest
+
+    from raven.rpc.transports.ws import dev_proof_key
+
+    gateway, client = gateway_client
+    instance = "a" * 32
+    minted = await client.post(
+        "/auth/nonce", headers={"X-Raven-Token": gateway.session_token, "X-Raven-Dev-Instance": instance}
+    )
+    assert minted.status == 200
+    body = {"nonce": (await minted.json())["nonce"]}
+    assert (await client.post("/auth/exchange", json=body)).status == 403
+    proof = digest(dev_proof_key(gateway.session_token), f"x:{instance}".encode(), "sha256").hex()
+    assert (await client.post("/auth/exchange", json=body, headers={"X-Raven-Dev-Exchange": proof})).status == 200
+    assert (await client.post("/auth/exchange", json=body, headers={"X-Raven-Dev-Exchange": proof})).status == 403
+
+
 async def test_an_expired_nonce_is_refused(gateway_client, monkeypatch: pytest.MonkeyPatch) -> None:
     """An unredeemed nonce is a live credential; it must not stay live forever.
 

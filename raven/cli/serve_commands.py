@@ -746,7 +746,9 @@ def _read_serve_state() -> Optional[tuple[int, str, int, str]]:
     return port, token, pid, boot
 
 
-async def _attach(port: int, token: str, boot_id: str = "", *, _retry: bool = True) -> Optional[str]:
+async def _attach(
+    port: int, token: str, boot_id: str = "", *, _retry: bool = True, dev_instance: str | None = None
+) -> Optional[str]:
     """A one-time auth URL against the gateway on ``port``, or None if it is gone.
 
     Health first, and the answer has to name this service: a stale file can point
@@ -772,23 +774,48 @@ async def _attach(port: int, token: str, boot_id: str = "", *, _retry: bool = Tr
 
     base = f"http://127.0.0.1:{port}"
     timeout = aiohttp.ClientTimeout(total=2)
+    trace = aiohttp.TraceConfig()
+    verified = False
+
+    async def only_verified_connection(_session: Any, _context: Any, _params: Any) -> None:
+        if verified and dev_instance is not None:
+            raise aiohttp.ClientConnectionError("gateway closed the verified connection")
+
+    health_headers = {}
+    expected = None
+    if dev_instance is not None:
+        from raven.rpc.transports.ws import dev_proof_key
+
+        challenge = secrets.token_hex(16)
+        health_headers["X-Raven-Dev-Challenge"] = challenge
+        expected = hmac.digest(dev_proof_key(token), f"g:{boot_id}:{challenge}".encode(), "sha256").hex()
+        trace.on_connection_create_start.append(only_verified_connection)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(f"{base}/health") as health:
+        async with aiohttp.ClientSession(timeout=timeout, trace_configs=[trace]) as session:
+            async with session.get(f"{base}/health", headers=health_headers, allow_redirects=False) as health:
                 if health.status != 200:
+                    return None
+                proof = health.headers.get("X-Raven-Dev-Gateway-Proof", "")
+                if expected is not None and (not proof.isascii() or not hmac.compare_digest(proof, expected)):
                     return None
                 answered = await health.json()
                 if not isinstance(answered, dict) or answered.get("service") != "raven-serve":
                     return None
                 if boot_id and answered.get("boot_id") != boot_id:
                     return None
-            async with session.post(f"{base}/auth/nonce", headers={"X-Raven-Token": token}) as minted:
+                verified = True
+            headers = {"X-Raven-Token": token}
+            if dev_instance is not None:
+                headers["X-Raven-Dev-Instance"] = dev_instance
+            async with session.post(f"{base}/auth/nonce", headers=headers, allow_redirects=False) as minted:
                 if minted.status != 200:
                     fresh = _read_serve_state()
                     if _retry and fresh is not None:
                         fresh_port, fresh_token, _fresh_pid, fresh_boot = fresh
                         if (fresh_port, fresh_token) != (port, token):
-                            return await _attach(fresh_port, fresh_token, fresh_boot, _retry=False)
+                            return await _attach(
+                                fresh_port, fresh_token, fresh_boot, _retry=False, dev_instance=dev_instance
+                            )
                     # A live gateway of ours that will not mint: the recorded
                     # token is not its token. Starting a second engine would
                     # leave two, so this is reported rather than worked around.
@@ -1712,12 +1739,11 @@ def _await_attach(
     return None
 
 
-async def _verify_web_dev(key: bytes) -> bool:
+async def _verify_web_dev(key: bytes) -> str | None:
     """Check that the loopback origin is running Vite for this Raven session."""
     import aiohttp
 
     challenge = secrets.token_hex(16)
-    expected = hmac.digest(key, challenge.encode(), "sha256").hex()
     timeout = aiohttp.ClientTimeout(total=2)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -1725,9 +1751,13 @@ async def _verify_web_dev(key: bytes) -> bool:
                 f"{_WEB_DEV_ORIGIN}/__raven_dev_proof?{challenge}", allow_redirects=False
             ) as response:
                 proof = response.headers.get("X-Raven-Dev-Proof", "")
-                return response.status == 204 and proof.isascii() and hmac.compare_digest(proof, expected)
+                instance = response.headers.get("X-Raven-Dev-Instance", "")
+                if response.status != 204 or len(instance) != 32 or not all(c in "0123456789abcdef" for c in instance):
+                    return None
+                expected = hmac.digest(key, f"v:{instance}:{challenge}".encode(), "sha256").hex()
+                return instance if proof.isascii() and hmac.compare_digest(proof, expected) else None
     except (aiohttp.ClientError, asyncio.TimeoutError):
-        return False
+        return None
 
 
 def _web_dev(*, print_url: bool = False) -> None:
@@ -1760,13 +1790,16 @@ def _web_dev(*, print_url: bool = False) -> None:
     if not boot_id:
         typer.echo("error: restart the Raven gateway before running `raven web-dev`", err=True)
         raise typer.Exit(1)
-    proof_key = hmac.digest(token.encode(), b"raven-web-dev-proof", "sha256")
+    from raven.rpc.transports.ws import dev_proof_key
+
+    proof_key = dev_proof_key(token)
     if print_url:
-        if not asyncio.run(_verify_web_dev(proof_key)):
+        instance = asyncio.run(_verify_web_dev(proof_key))
+        if instance is None:
             typer.echo("error: start `raven web-dev` for this gateway before requesting a sign-in link", err=True)
             raise typer.Exit(1)
         try:
-            attached = asyncio.run(_attach(port, token, boot_id, _retry=False))
+            attached = asyncio.run(_attach(port, token, boot_id, _retry=False, dev_instance=instance))
         except PermissionError as exc:
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(1) from None
