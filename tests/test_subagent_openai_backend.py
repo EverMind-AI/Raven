@@ -357,3 +357,33 @@ async def test_a_blank_reply_is_no_answer_on_the_streamed_path() -> None:
         backend = OpenAIApiBackend(name="Researcher", base_url=base_url, model="m")
         with pytest.raises(SubagentNoAnswerError, match="reply was empty"):
             await backend.run("q", task_id="t10", workspace=None, executor=None, on_delta=_no_delta)
+
+
+async def test_a_streamed_error_frame_fails_the_call_instead_of_returning_the_partial_text() -> None:
+    """An endpoint that fails after the 200 can only say so inside the stream, and
+    the text that arrived before it is not the answer."""
+    import pytest
+
+    frames = [
+        b'data: {"choices":[{"delta":{"content":"Hal"}}]}\n\n',
+        b'data: {"error":{"message":"overloaded"}}\n\n',
+        b"data: [DONE]\n\n",
+    ]
+    async with _sse_endpoint(frames) as base_url:
+        backend = OpenAIApiBackend(name="Researcher", base_url=base_url, model="m")
+        with pytest.raises(RuntimeError, match="stream error.*overloaded"):
+            await backend.run("q", task_id="t11", workspace=None, executor=None, on_delta=_no_delta)
+
+
+async def test_a_streamed_call_skips_keep_alives_unreadable_frames_and_a_null_error() -> None:
+    frames = [
+        b": keep-alive\n\n",
+        b"data: not json\n\n",
+        b'data: {"error":null,"choices":[{"delta":{"content":"fine"}}]}\n\n',
+        b"data: [DONE]\n\n",
+    ]
+    async with _sse_endpoint(frames) as base_url:
+        backend = OpenAIApiBackend(name="Researcher", base_url=base_url, model="m")
+        reply = await backend.run("q", task_id="t12", workspace=None, executor=None, on_delta=_no_delta)
+
+    assert reply == "fine"

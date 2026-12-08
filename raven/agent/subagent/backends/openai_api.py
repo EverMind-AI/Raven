@@ -224,6 +224,11 @@ class OpenAIApiBackend:
                         continue
                     if not isinstance(frame, dict):
                         continue
+                    # The status is already 200 once the stream is open, so a
+                    # failure after that can only arrive as a frame.
+                    if frame.get("error"):
+                        detail = jsonlib.dumps(frame["error"], ensure_ascii=False)[:2000]
+                        raise RuntimeError(f"OpenAI-API agent {self.name!r} stream error: {detail}")
                     # Read before the delta guard below, which drops a frame
                     # carrying no choices -- and OpenAI's own `include_usage`
                     # frame is exactly that. Kept rather than reported here
