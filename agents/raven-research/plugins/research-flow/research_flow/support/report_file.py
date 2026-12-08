@@ -268,16 +268,18 @@ def _range_bound(hit: re.Match[str]) -> tuple[int, int] | None:
     return (low, high) if 0 < low <= high else None
 
 
-_LOCAL_SCOPE_RE = re.compile(
-    r"\b(?:include|cover|devote|dedicate|spend|allocate|section|subsection|paragraph|intro(?:duction)?|"
-    r"conclusion|appendix|each\s+section|per\s+section)\b",
+# A length can govern one part of the report. The word nearest before it in its clause says
+# what it governs, or a part named straight after it ("500 words per section").
+_PART = r"(?:(?:sub)?sections?|paragraphs?|intro(?:duction)?|conclusion|appendix)\b"
+_SCOPE_RE = re.compile(
+    r"\b(?P<part>" + _PART + r")"
+    r"|\b(?P<part_verb>include|cover|devote|dedicate|spend|allocate)\b"
+    r"|\b(?P<report>report|overall|total|entire|whole|document|article|essay|paper|brief|response|answer)\b"
+    r"|(?P<report_cjk>\u5168\u6587|\u6574\u7bc7|\u603b\u5b57\u6570|\u62a5\u544a)",
     re.I,
 )
-_REPORT_SCOPE_RE = re.compile(
-    r"\b(?:full\s+report|report|overall|total|entire|whole|document|article|essay|paper|brief|response|answer)\b"
-    r"|\u5168\u6587|\u6574\u7bc7|\u603b\u5b57\u6570|\u62a5\u544a",
-    re.I,
-)
+_PART_AFTER_RE = re.compile(r"[ \t]*(?:(?:for|in|on|per|of)[ \t]+)?(?:(?:the|a|an|each|every)[ \t]+)?" + _PART, re.I)
+_WRITING_VERB_RE = re.compile(r"\b(?:write|keep|stay|deliver|produce|compose|draft|limit)\b", re.I)
 
 
 def _is_search_window(hit: re.Match[str]) -> bool:
@@ -292,65 +294,40 @@ def _is_search_window(hit: re.Match[str]) -> bool:
 
 
 def _is_local_scope(hit: re.Match[str]) -> bool:
-    text = hit.string
-    start = 0
-    for sep in _CLAUSE_BREAK_RE.finditer(text, 0, hit.start()):
-        start = sep.end()
-    end_match = _CLAUSE_BREAK_RE.search(text, hit.end())
-    end = end_match.start() if end_match is not None else len(text)
-    clause = text[start:end]
-    return _LOCAL_SCOPE_RE.search(clause) is not None and _REPORT_SCOPE_RE.search(clause) is None
+    if _PART_AFTER_RE.match(hit.string, hit.end()):
+        return True
+    clause = _CLAUSE_BREAK_RE.split(hit.string[: hit.start()])[-1]
+    local = False
+    for word in _SCOPE_RE.finditer(clause):
+        # "include three sources, write ...": a later writing verb ends what "include" governed.
+        if word.group("part_verb") and _WRITING_VERB_RE.search(clause, word.end()):
+            continue
+        local = word.group("part") is not None or word.group("part_verb") is not None
+    return local
 
 
 def length_bound(task: str) -> tuple[int | None, int | None] | None:
-    """The (floor, ceiling) of length the task sets, either side None when open; None when it sets none."""
+    """The (floor, ceiling) of length the task sets for the whole report, either side None when open.
+
+    None when it sets none: a limit on one part of the report is not a limit on its body.
+    """
     text = task or ""
-    report_ranges: list[tuple[int, int]] = []
-    local_ranges: list[tuple[int, int]] = []
     for hit in _RANGE_RE.finditer(text):
-        if _is_search_window(hit):
+        if _is_search_window(hit) or _is_local_scope(hit):
             continue
-        bound = _range_bound(hit)
-        if bound is None:
-            continue
-        (local_ranges if _is_local_scope(hit) else report_ranges).append(bound)
-    if report_ranges:
-        return report_ranges[0]
+        if bound := _range_bound(hit):
+            return bound
 
-    report_low: int | None = None
-    local_low: int | None = None
-    for hit in _AT_LEAST_RE.finditer(text):
-        value = _amount(hit.group(1), hit.group(2))
-        if _is_local_scope(hit):
-            if local_low is None:
-                local_low = value
-        elif report_low is None:
-            report_low = value
+    def first(regex: re.Pattern[str]) -> int | None:
+        return next((_amount(h.group(1), h.group(2)) for h in regex.finditer(text) if not _is_local_scope(h)), None)
 
-    report_high: int | None = None
-    local_high: int | None = None
-    for regex in (_AT_MOST_RE, _WITHIN_RE):
-        for hit in regex.finditer(text):
-            value = _amount(hit.group(1), hit.group(2))
-            if _is_local_scope(hit):
-                if local_high is None:
-                    local_high = value
-            elif report_high is None:
-                report_high = value
-
-    if report_low is not None and report_high is not None and report_low <= report_high:
-        return report_low, report_high
-    if report_low is not None:
-        return report_low, None
-    if report_high is not None:
-        return None, report_high
-    if local_ranges:
-        return local_ranges[0]
-    if local_low is not None:
-        return local_low, None
-    if local_high is not None:
-        return None, local_high
-    return None
+    low = first(_AT_LEAST_RE)
+    high = first(_AT_MOST_RE)
+    if high is None:
+        high = first(_WITHIN_RE)
+    if low is not None and high is not None and low > high:
+        high = None
+    return None if low is None and high is None else (low, high)
 
 
 #: The heading of a section that shows the links were checked. The report clause leaves

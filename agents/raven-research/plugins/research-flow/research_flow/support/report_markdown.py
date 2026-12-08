@@ -247,22 +247,24 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
                 cells.append(parts[index])
                 index += 1
                 continue
-            merged = None
+            merged = index
             for end in range(index + 1, len(parts)):
                 runs = [run for run in _TICK_RUN_RE.finditer(parts[end]) if len(run.group()) == open_width]
                 if not runs:
                     continue
-                # A later segment with an even count of matching runs is already balanced on its own,
-                # and a run set off from the word before it opens that cell's own code, closing nothing.
-                if len(runs) % 2 == 1 and not _opens_a_word(parts[end], runs[0]):
-                    merged = end
-                break
-            if merged is not None:
-                cells.append("|".join(parts[index : merged + 1]))
-                index = merged + 1
-            else:
-                cells.append(parts[index])
-                index += 1
+                # A run set off from the word before it opens that cell's own code, closing nothing.
+                # An even count is balanced on its own, unless the first run ends a word: it then
+                # closes the open span and the next one opens another.
+                if _opens_a_word(parts[end], runs[0]) or (
+                    len(runs) % 2 == 0 and not _closes_a_word(parts[end], runs[0])
+                ):
+                    break
+                merged = end
+                open_width = _unclosed_tick_width_for_cell("|".join(parts[index : end + 1]))
+                if open_width is None:
+                    break
+            cells.append("|".join(parts[index : merged + 1]))
+            index = merged + 1
         # A stray tick in two adjacent cells can still pair across a pipe and leave the row short.
         if len(cells) < width and len(parts) >= width:
             cells = parts

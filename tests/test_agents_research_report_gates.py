@@ -17,7 +17,7 @@ from research_flow.support.report_file import (  # noqa: E402
     measure_report,
 )
 from research_flow.support.report_highlights import _Report  # noqa: E402
-from research_flow.support.report_html import _subheaded  # noqa: E402
+from research_flow.support.report_html import _subheaded, render_page  # noqa: E402
 from research_flow.support.report_markdown import Block, Span, parse_blocks, parse_inline, span_text  # noqa: E402
 
 
@@ -583,3 +583,30 @@ def test_highlight_rejects_partial_match_within_grouped_number(space):
     assert not report.holds("Imported shipments", "500")
     assert not report.holds("Imported shipments", "1")
     assert report.holds("Imported shipments", f"1{space}500")
+
+
+@pytest.mark.parametrize(
+    ("task", "bound"),
+    [
+        (
+            "Write a report with an introduction of 100-150 words. Keep the whole report at most 500 words.",
+            (None, 500),
+        ),
+        ("Keep each section to 100-150 words.", None),
+        ("Keep sections to at most 150 words.", None),
+        ("Write 100-150 words per section.", None),
+        ("Include at least 3 sources, write 1000-1200 words.", (1000, 1200)),
+        ("Write 800-1000 words, with a conclusion.", (800, 1000)),
+    ],
+)
+def test_length_bound_leaves_out_limits_on_one_part(task, bound):
+    assert length_bound(task) == bound
+
+
+def test_two_code_spans_with_pipes_stay_in_their_cell():
+    source = "| A | B |\n| --- | --- |\n| `a | b` and `c | d` | keep |"
+    (table,) = parse_blocks(source)
+    assert table.rows[1] == ("`a | b` and `c | d`", "keep")
+    page = render_page(source)
+    assert "<td><code>a | b</code> and <code>c | d</code></td>" in page
+    assert "<td>keep</td>" in page
