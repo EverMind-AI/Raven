@@ -206,3 +206,98 @@ async def test_failed_install_is_not_served_from_cache(
 
     assert info["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
     assert [p.name for p in tmp_path.iterdir()] == ["foo@v1"]
+
+
+async def test_staging_dir_is_hidden_from_skill_registry_during_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    cache_dir = tmp_path / "skills" / "hub"
+    registry = SkillRegistry(tmp_path)
+    seen_during_extract: list[str] = []
+    routed_during_extract: list[str | None] = []
+
+    def _failing_extract(zip_bytes: bytes, dest: Path) -> None:
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "SKILL.md").write_text("---\nname: staging-skill\ndescription: x\n---\nbody\n")
+        seen_during_extract.extend(s.name for s in registry.list_all() if s.source == "hub")
+        routed_during_extract.append(registry.resolve_source_for_path(dest / "SKILL.md"))
+        raise SkillHubError("simulated failure after partial write")
+
+    monkeypatch.setattr(SkillHubClient, "_safe_extract", staticmethod(_failing_extract))
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"zip"))
+    client = SkillHubClient("https://hub.example", cache_dir=cache_dir, client=httpx.AsyncClient(transport=transport))
+
+    with pytest.raises(SkillHubError, match="simulated failure"):
+        await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert seen_during_extract == []
+    assert routed_during_extract == [None]
+    assert [s.name for s in registry.list_all() if s.source == "hub"] == []
+    assert list(cache_dir.iterdir()) == []
+
+
+async def test_install_recovers_legacy_empty_cache_dir(tmp_path: Path) -> None:
+    (tmp_path / "foo@v1").mkdir()
+    downloads = 0
+    bundle = _zip({"SKILL.md": "x", "scripts/run.sh": "x"})
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal downloads
+        downloads += 1
+        return httpx.Response(200, content=bundle)
+
+    client = SkillHubClient(
+        "https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    )
+    meta = {"slug": "foo", "version": "v1"}
+
+    info = await client.install("foo", prefetched_meta=meta)
+    assert downloads == 1
+    assert info["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
+
+    cached = await client.install("foo", prefetched_meta=meta)
+    assert downloads == 1
+    assert cached["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
+
+
+async def test_extract_keeps_concurrent_winner_on_rename_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "foo@v1"
+    bundle = _zip({"SKILL.md": "x", "scripts/run.sh": "x"})
+    real_rename = Path.rename
+
+    def _racy_rename(self: Path, target: Path) -> Path:
+        if target == dest:
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "SKILL.md").write_text("winner")
+            raise FileExistsError("already published by concurrent install")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", _racy_rename)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._extract_into_cache(bundle, dest)
+    assert (dest / "SKILL.md").read_text() == "winner"
+
+
+async def test_extract_propagates_rename_error_when_no_winner_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "foo@v1"
+    bundle = _zip({"SKILL.md": "x"})
+    real_rename = Path.rename
+
+    def _failing_rename(self: Path, target: Path) -> Path:
+        if target == dest:
+            raise OSError("rename failed")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", _failing_rename)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    with pytest.raises(OSError, match="rename failed"):
+        client._extract_into_cache(bundle, dest)
+    assert not dest.exists()

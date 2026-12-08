@@ -54,6 +54,11 @@ from raven.utils.text import parse_frontmatter
 _DEFAULT_BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
 
 
+def _in_hub_staging(parts: tuple[str, ...]) -> bool:
+    """Whether a bundle is still being extracted by ``SkillHubClient``."""
+    return any(part.startswith(".staging-") for part in parts)
+
+
 def build_skill_meta(
     skill_dir: Path,
     source: str,
@@ -211,7 +216,8 @@ class SkillRegistry:
             corresponding layer-label default
 
         Returns ``None`` when the path lives outside every known layer
-        root, or directly at a layer root (the iterator skips those).
+        root, directly at a layer root, or inside a Hub staging directory
+        (the iterator skips those).
 
         Both ``path`` and the layer roots are passed through
         ``Path.resolve(strict=False)`` before comparison. This matters
@@ -241,8 +247,8 @@ class SkillRegistry:
             except ValueError:
                 continue
             parts = rel.parts
-            if not parts:
-                return None  # SKILL.md directly at root — iterator skips it
+            if not parts or _in_hub_staging(parts):
+                return None  # the iterator skips these
             return default if len(parts) == 1 else parts[0]
         return None
 
@@ -478,6 +484,8 @@ class SkillRegistry:
             if len(parts) == 0:
                 continue
             if len(parts) > max_depth:
+                continue
+            if _in_hub_staging(parts):
                 continue
             parent = skill_md.parent
             is_sub = False

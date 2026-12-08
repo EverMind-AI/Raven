@@ -21,6 +21,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import shutil
 import tempfile
 import uuid
 import zipfile
@@ -293,7 +294,7 @@ class SkillHubClient:
         slug = str(slug).replace("/", "_")
         version = str(meta.get("version") or "v0")
         dest = self._cache_dir / f"{slug}@{version}"
-        if not dest.exists():
+        if not self._is_usable_cache_dir(dest):
             self._extract_into_cache(await self.download(skill_id), dest)
         root = self._bundle_root(dest)
         scripts = root / "scripts"
@@ -305,19 +306,25 @@ class SkillHubClient:
             "skill_md": meta.get("skill_md", ""),
         }
 
+    @staticmethod
+    def _is_usable_cache_dir(dest: Path) -> bool:
+        return dest.is_dir() and any(not p.name.startswith(".") for p in dest.iterdir())
+
     def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
-        """Extract aside and rename into place, so ``dest`` only ever exists
-        as a complete bundle: its presence is what makes a cache hit."""
+        """Extract aside and rename into place, so a failed extraction never
+        reaches ``dest``. An empty ``dest`` is not a cache hit and is replaced."""
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         # No "@" in the prefix: ``<slug>@<version>`` names are read as skills.
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=self._cache_dir) as tmp:
             staging = Path(tmp) / "bundle"
             self._safe_extract(zip_bytes, staging)
+            if dest.is_dir() and not self._is_usable_cache_dir(dest):
+                shutil.rmtree(dest, ignore_errors=True)
             try:
                 staging.rename(dest)
             except OSError:
                 # A concurrent install of the same bundle got there first.
-                if not dest.is_dir():
+                if not self._is_usable_cache_dir(dest):
                     raise
 
     @staticmethod
