@@ -1001,19 +1001,22 @@ def sentinel_behaviors(
     if folded:
         console.print(render_folded_block(events, max_events=10_000), markup=False, emoji=False)
         return
-    banner = Text(str(path), style="dim")
-    banner.append(f" — {len(events)} event(s) after filter\n")
+    path_str = str(path)
+    banner = Text(f"{path_str} — {len(events)} event(s) after filter\n")
+    if console._highlight:
+        banner = console.highlighter(banner)
+    banner.stylize("dim", 0, len(path_str))
     console.print(banner)
     for ev in events:
         # Plain Text instead of markup: escape() doubles a trailing backslash.
         title = f"### {ev.id}"
-        header = console.highlighter(
-            Text(
-                f"{title} — {ev.day} {ev.start}-{ev.end} · session "
-                f"`{ev.session}` · {ev.intent}→{ev.outcome} · "
-                f"{ev.topic}{' #' + ev.project if ev.project else ''}"
-            )
+        header = Text(
+            f"{title} — {ev.day} {ev.start}-{ev.end} · session "
+            f"`{ev.session}` · {ev.intent}→{ev.outcome} · "
+            f"{ev.topic}{' #' + ev.project if ev.project else ''}"
         )
+        if console._highlight:
+            header = console.highlighter(header)
         header.stylize("bold cyan", 0, len(title))
         console.print(header)
         if ev.summary:

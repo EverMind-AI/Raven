@@ -328,6 +328,24 @@ class TestAttentionCommand:
         assert result.exit_code == 0, result.output
         assert "\x1b[1;36m## Pending proposals\x1b[0m" in result.stdout
 
+    def test_attention_preserves_styles(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "raven.cli.sentinel_commands.console",
+            Console(force_terminal=True, color_system="standard", width=200, soft_wrap=True, highlight=False),
+        )
+        missing = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path)])
+        assert missing.exit_code == 1
+        assert f"\x1b[33mNo attention.md at {tmp_path / 'user_memory' / 'attention.md'}\x1b[0m" in missing.stdout
+
+        _seed_attention(tmp_path, "## Pending proposals\n- p\n")
+        absent = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path), "--section", "## Absent"])
+        assert absent.exit_code == 1
+        assert "\x1b[33mSection '## Absent' absent or empty" in absent.stdout
+
+        full = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path)])
+        assert full.exit_code == 0
+        assert f"\x1b[2m{tmp_path / 'user_memory' / 'attention.md'}\x1b[0m" in full.stdout
+
     def test_missing_section_name_is_printed_literally(self, tmp_path: Path) -> None:
         _seed_attention(tmp_path, "## Pending proposals\n- p\n")
         result = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path), "--section", "[/done] :smile:"])
@@ -541,6 +559,43 @@ class TestBehaviorsCommand:
         )
         assert result.exit_code == 0
         assert "No events match" in result.stdout
+
+    def test_behaviors_preserves_styles(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "raven.cli.sentinel_commands.console",
+            Console(force_terminal=True, color_system="standard", width=200, soft_wrap=True),
+        )
+        missing = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path)])
+        assert missing.exit_code == 1
+        assert "\x1b[33mNo behaviors.md at " in missing.stdout
+
+        _seed_behaviors(tmp_path, [_ev()])
+        full = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path)])
+        assert full.exit_code == 0
+        assert "\x1b[2;95mbehaviors.md\x1b[0m" in full.stdout
+
+        bad = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), "--since", "nope"])
+        assert bad.exit_code == 2
+        assert "\x1b[31mBad --since " in bad.stdout
+
+        filtered = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), "--since", "2026-01-01"])
+        assert filtered.exit_code == 0
+        # Banner keeps dim path highlighting and highlighted event count (not flat dim).
+        assert "\x1b[2;95mbehaviors.md\x1b[0m — \x1b[1;36m1\x1b[0m " in filtered.stdout
+        # Event title is bold cyan, followed by unstyled separator.
+        assert "\x1b[1;36m### evt_a1b2c3d4\x1b[0m — " in filtered.stdout
+
+    def test_filtered_behaviors_respects_highlight_false(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "raven.cli.sentinel_commands.console",
+            Console(force_terminal=True, color_system="standard", width=200, soft_wrap=True, highlight=False),
+        )
+        _seed_behaviors(tmp_path, [_ev()])
+        result = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), "--since", "2026-01-01"])
+        assert result.exit_code == 0
+        path = tmp_path / "user_memory" / "behaviors.md"
+        assert f"\x1b[2m{path}\x1b[0m — 1 event(s) after filter" in result.stdout
+        assert "\x1b[1;36m### evt_a1b2c3d4\x1b[0m — 2026-05-29 14:00-14:30" in result.stdout
 
 
 # ── discover-now (smoke; uses mock SentinelRunner) ──────────────────
