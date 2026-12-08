@@ -49,6 +49,7 @@ from raven.acp_client.ask_user import AskUserResponder, clarify_responder
 from raven.acp_client.background_settle import RAW_MESSAGE_METHOD, BackgroundSettle, wake_marker
 from raven.acp_client.capabilities import (
     CapabilitySnapshot,
+    close_offered,
     read_session_current_mode,
     read_session_current_model,
     read_session_effort,
@@ -57,6 +58,7 @@ from raven.acp_client.capabilities import (
     report_now_offered,
     steer_offered,
 )
+from raven.acp_client.client import is_draining
 from raven.acp_client.elicitor import Elicitor
 from raven.acp_client.leftovers import process_identity
 from raven.acp_client.permissions import PERMISSION_METHOD
@@ -87,6 +89,7 @@ from raven.agent.subagent.backends.observability import (
     record_session,
 )
 from raven.agent.subagent.instances import InstanceRegistry, get_registry
+from raven.agent.subagent.live_control import stop_requested
 from raven.agent.subagent.mcp_grant import McpDispatchError, McpGrant, McpSource, acp_target, resolve_grant
 from raven.agent.subagent.mirasim_presets import MIRASIM_SHIM_PRESETS
 from raven.agent.tools.removals import RemovalWatch
@@ -115,6 +118,15 @@ if TYPE_CHECKING:
 # its call is pending or in progress is passed over for the same reason.
 _BREAKING_UPDATES = ("tool_call", "tool_call_update")
 _MESSAGE_BREAK = "\n\n"
+
+_SESSION_CLOSE_S = 10.0
+"""How long ``session/close`` may take while a cancelled turn is stopped.
+
+A ceiling, not an expectation: the release cancels and drains the session and
+answers ``{}``. Kept apart from the cancel budget because it is a different
+operation -- ``session/cancel`` ends the turn, ``session/close`` releases the
+session and the work it owns.
+"""
 
 
 def _uploads_root() -> Path | None:
@@ -2799,30 +2811,23 @@ class AcpAgentBackend:
                                     self.name,
                                     exc_info=True,
                                 )
-                        # An UNSETTLED cancel means the turn outlived its cancel
-                        # budget, so it is still running on the agent while this lock
-                        # is about to be released -- prompting the same session again
-                        # would collide with it. Dropping the binding is the same
-                        # recovery `_open_session` makes when a resume fails: the
-                        # instance keeps its handle and the next dispatch opens a
-                        # fresh session under it.
-                        # Evaluated in this order so take_unsettled_cancel -- a
-                        # consuming read -- always clears the flag; skipping it for a
-                        # stateless agent would leak it.
-                        if client.take_unsettled_cancel(session_id) and self.is_stateful:
+                        unsettled = client.take_unsettled_cancel(session_id)
+                        closed = (
+                            stop_requested() or (control is not None and control.interrupt_requested)
+                        ) and await self._close_stopped_session(
+                            client, connection, session_id, prompt_out=prompt_out, tracker=tracker
+                        )
+                        if not self.is_stateful:
+                            _forget_session(client, session_id)
+                        elif unsettled and not closed:
+                            # A turn that outlived the cancel budget can still be
+                            # running unless close confirmed it was released.
                             await self._registry.unbind(skey, self.name, handle)
                             _forget_session(client, session_id)
-                        elif not self.is_stateful:
-                            _forget_session(client, session_id)
                         elif not resumed:
-                            # A cancel that SETTLED leaves a live session holding the
-                            # partial exchange, and the deferred commit below is
-                            # unreachable from here -- so an instance whose *first*
-                            # turn was interrupted was never bound, and the next
-                            # dispatch opened a fresh session. That reads as the
-                            # sub-agent having forgotten the conversation the user
-                            # just interrupted, which is the one moment they are
-                            # certain it happened.
+                            # The regular commit is unreachable here. Keep the
+                            # partial first exchange addressable after a settled
+                            # cancel or a successful close.
                             await self._registry.commit(skey, self.name, handle, session_id, kind="acp")
                         # The frames of a turn that was cut short are the ones worth
                         # having, and this path returns no result to hang them off:
@@ -3026,6 +3031,37 @@ class AcpAgentBackend:
                         await on_delta(notice)
                     reply += notice
                 return reply
+
+    async def _close_stopped_session(
+        self,
+        client: Any,
+        connection: Any,
+        session_id: str,
+        *,
+        prompt_out: Sequence[int],
+        tracker: Any,
+    ) -> bool:
+        """Release the interrupted delegation's session and report whether the agent confirmed it."""
+        endpoint = getattr(client, "endpoint", None)
+        if (
+            not prompt_out
+            or not close_offered(connection.initialize)
+            or (tracker is not None and remote.leaving())
+            or is_draining()
+            or getattr(endpoint, "offline", False)
+            or getattr(endpoint, "stays", False)
+        ):
+            return False
+        try:
+            await client.request("session/close", {"sessionId": session_id}, timeout=_SESSION_CLOSE_S)
+        except Exception as exc:  # noqa: BLE001 - the cancel is what this path raises
+            logger.warning("acp agent {!r}: session/close for {} failed: {}", self.name, session_id, exc)
+            return False
+        finally:
+            # The agent may release the session before its response is lost
+            # or fails. Reopen on the next dispatch, even after a close error.
+            connection.router.seen.discard(session_id)
+        return True
 
     async def _settle(
         self,
@@ -3367,21 +3403,16 @@ class AcpAgentBackend:
         """The session to prompt, and whether it continues an earlier one."""
 
         async def request_or_busy(method: str, params: dict[str, Any]) -> Any:
-            # Busy and broken demand opposite recoveries, and upstream can only
-            # act on the message it gets: measured 2026-09-02, session opens
-            # timing out behind one long-running turn were judged transport
-            # failures, and the re-dispatch loop ran seven adjudication rounds
-            # against an agent working correctly the whole time.
+            # Keep the connection while a turn may still be making progress.
             try:
                 return await client.request(method, params, timeout=budget)
             except AcpTimeoutError:
                 if getattr(client, "prompting", False) or (in_flight is not None and in_flight()):
                     raise AcpBusyError(
-                        f"acp agent {self.name!r}: {method} waited {budget:.0f}s behind a turn "
-                        f"already running on this agent's one connection. The agent is busy, not "
-                        f"broken: nothing failed and the transport needs no fixing. Wait for the "
-                        f"running turn to end and submit this work again -- re-dispatching now "
-                        f"only queues another wait behind the same turn."
+                        f"acp agent {self.name!r}: {method} timed out after {budget:.0f}s with a turn "
+                        f"still pending on this connection. The agent may be busy. Wait for the turn to end "
+                        f"before re-dispatching. If the turn stalls or requests still time out, check the "
+                        f"agent logs and connection."
                     ) from None
                 # Idle the whole budget and silent: nobody is home on this
                 # connection, and a retry against it would wait out the same

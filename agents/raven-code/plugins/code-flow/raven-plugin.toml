@@ -20,10 +20,10 @@ display_name = "Code Flow"
 enabled_by_default = true
 
 # The turn-frame hook (paper: raven/contracts/loop_hooks.py): the flow's one
-# loop seat. It books each session into the process ledger, tells a session
-# about the others mid-turn in its directory, and clears the mark at the send.
-# Its iteration hook adds repository instructions and concurrency notices
-# to the system message; the inbound query is left intact.
+# loop seat. It books each session into the process ledger and clears the mark
+# at the send. Its iteration hook adds repository instructions and a fixed
+# workspace-safety paragraph to the system message; the inbound query is left
+# intact.
 # The registry serves hook names sorted, so the axis order is part of the
 # class, not the manifest.
 

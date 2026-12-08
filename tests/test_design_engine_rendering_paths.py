@@ -319,6 +319,40 @@ def test_a_render_job_runs_on_the_gateway_the_host_names(tmp_path: Path, gateway
     assert backend._executor(tmp_path / "job")._gateway == gateway
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gateway", ["raven-managed-mxc", None])
+async def test_the_renderer_requires_docker_when_given_the_managed_mxc_gateway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gateway: str | None
+) -> None:
+    pytest.importorskip("openshell")
+    monkeypatch.delenv("OPENSHELL_GATEWAY", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    registration = tmp_path / "openshell"
+    registration.mkdir()
+    (registration / "active_gateway").write_text("raven-managed-mxc\n", encoding="utf-8")
+    policy = _policy(tmp_path)
+    source = policy.workspace / "page.html"
+    source.write_text("<html/>", encoding="utf-8")
+    backend = SandboxRenderBackend(
+        RenderConfig(chrome_path=None, libreoffice_path=None),
+        policy,
+        image="renderer:test",
+        cpus=1,
+        memory_mib=512,
+        create_timeout_seconds=1,
+        gateway=gateway,
+    )
+
+    with pytest.raises(RenderError) as raised:
+        await backend.run(
+            RenderRequest(path=source, output_dir=policy.workspace / "output"),
+            preview_limit=1,
+        )
+
+    assert raised.value.code == "renderer_unavailable"
+    assert "requires a Docker gateway" in raised.value.message
+
+
 def test_the_renderer_sandbox_can_read_the_worker_images_browsers(tmp_path: Path) -> None:
     """The worker re-discovers Chromium inside the sandbox, first under the image's
     /ms-playwright; OpenShell keeps every path it is not given unreadable."""

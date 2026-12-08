@@ -129,7 +129,7 @@ from raven.acp.protocol import (
     notification,
     result_response,
 )
-from raven.acp.stdio import claim_stdout, open_stdin, read_frames, write_frame
+from raven.acp.stdio import claim_stdin, claim_stdout, open_stdin, read_frames, write_frame
 from raven.utils import asyncio_runner
 
 CATALOG_TTL_S = 15 * 60
@@ -1757,9 +1757,9 @@ async def _print_installed(locate: Callable[[], Located] = locate_hosts) -> int:
     return 0
 
 
-async def _main(args: argparse.Namespace, out: BinaryIO) -> None:
+async def _main(args: argparse.Namespace, protocol_fd: int, out: BinaryIO) -> None:
     store = BindingStore(store_path(args.agent))
-    async with open_stdin() as reader:
+    async with open_stdin(protocol_fd) as reader:
         # SIGTERM ends the session the way a closed stdin does, so the turns
         # still running are stopped instead of being left to run unwatched.
         with contextlib.suppress(NotImplementedError, RuntimeError):
@@ -1788,8 +1788,8 @@ def main(argv: list[str] | None = None) -> int:
     # Raven journals this stream, so annotated frames would publish every local
     # a failure carries -- the prompt among them (`raven/cli/_log_file.py`).
     logger.add(sys.stderr, level="INFO" if args.verbose else "WARNING", backtrace=False, diagnose=False)
-    with claim_stdout() as out:
-        asyncio_runner.run(_main(args, out))
+    with claim_stdin() as protocol_fd, claim_stdout() as out:
+        asyncio_runner.run(_main(args, protocol_fd, out))
     return 0
 
 

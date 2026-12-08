@@ -110,21 +110,13 @@ class ContextHeadroomConfig(_Base):
     """
 
     min_tokens: int = 4_096
-    """Floor, applied before anything has been learned.
-
-    Flat on purpose. The alternative -- reserving the model's whole output
-    ceiling -- costs a share of the window that grows as the window shrinks
-    (half of 32768 against a 16384 ceiling, an eighth of 128000), so the
-    deployments with the least room to spare paid the most for a reply that
-    almost never arrives.
-    """
+    """Minimum reply headroom in tokens. Overflow recovery can raise the reservation."""
 
     overflow_backoff_tokens: int = 8_192
-    """Extra room added per refusal the model's own ceiling did not explain.
+    """Step used to increase reply headroom after a context refusal.
 
-    A provider that validates ``prompt + ceiling <= window`` is answered in
-    one refusal by the ceiling itself; this is what the stricter ones back off
-    by, each time, until they stop refusing.
+    When the refused request left room, add this step to the larger of that
+    room and the previous learned headroom, capped at half the window.
     """
 
 
@@ -238,9 +230,14 @@ class ContextSummaryConfig(_Base):
     the cost of the line being unverifiable by the turn that reads it.
     """
 
-    max_tokens: int = Field(default=4_096, ge=256)
-    """Output ceiling for the summarising call. Eight sections of engineering
-    prose, not a document."""
+    max_tokens: int | None = Field(default=None, ge=256)
+    """Output ceiling for the summarising call, or ``None`` for none of its own.
+
+    Unset by default: a summary over a long span is as long as the model lets
+    it be, and a ceiling that cuts the reply off costs the whole request -- the
+    fold that stands in for a cut-off summary throws the call away, tokens and
+    all. Set a value to bound a summarising call that has to stay cheap.
+    """
 
     timeout_seconds: float = Field(default=120.0, gt=0.0)
     """Wall time one summarising call may take before the turn falls back to a
@@ -395,8 +392,7 @@ class ContextCompactionConfig(_Base):
     """
 
     prune: ContextPruneConfig = Field(default_factory=ContextPruneConfig)
-    """Deterministic tool-result pruning -- the rung of the ladder below
-    dropping messages, and the one that often makes dropping unnecessary."""
+    """Shorten eligible tool results when the prompt exceeds the window."""
 
     summary: ContextSummaryConfig = Field(default_factory=ContextSummaryConfig)
     """What replaces the messages removal takes out -- the rung above pruning,

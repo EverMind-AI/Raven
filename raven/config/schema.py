@@ -203,12 +203,7 @@ class AgentDefaults(Base):
     # carries; ``loader`` migrates those once, writing down whichever vendor
     # they were in fact resolving to.
     provider: str = ""
-    # No maxTokens here on purpose. A number in a config file cannot be right
-    # for every model -- too large is a 400, too small truncates silently --
-    # so the ceiling is resolved per model from the catalogue
-    # (providers/rates.resolve_max_output_tokens). An old config carrying the
-    # retired key is ignored rather than rejected: this model does not forbid
-    # extras.
+    # Output limits are provider request parameters. The legacy maxTokens key is ignored.
     # None (or 0) means "figure it out" -- resolved against the model's real
     # window at construction time. A positive value pins the window, taking
     # priority over whatever the model's own catalogue reports.
@@ -365,8 +360,7 @@ class ModelOverlay(Base):
 
     Only what a person states about presentation. Token accounting is not in
     scope here -- `agents.defaults.contextWindowTokens` holds what a person can
-    state about it, and the output ceiling resolves per model with no knob at
-    all. What has no knob either is a *price* for an endpoint no catalogue
+    state about it. A *price* for an endpoint no catalogue
     prices; such a deployment reports unknown spend rather than borrowing a
     hosted model's rate. Adding one is a separate ask.
 
@@ -2895,7 +2889,10 @@ class Config(BaseSettings):
         raw = self.agents.defaults.workspace
         if raw == AgentDefaults.model_fields["workspace"].default:
             return default_workspace()
-        return Path(raw).expanduser()
+        try:
+            return Path(raw).expanduser()
+        except RuntimeError as exc:
+            raise ValueError(f"Invalid workspace path {raw!r}: {exc}") from exc
 
     def channel_workspaces(self) -> dict[str, str]:
         """Every channel that names its own working directory.

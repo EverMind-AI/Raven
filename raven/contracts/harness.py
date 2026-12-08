@@ -116,6 +116,8 @@ class WindowState:
     session_key: str = ""
     """The conversation this turn belongs to, for an engine asked about a refused
     prompt (``ContextEngine.on_context_overflow``); empty outside one."""
+    refused_output_limit: int | None = None
+    """Output limit carried by the rejected request, when reported by its adapter."""
 
 
 @dataclass(frozen=True)

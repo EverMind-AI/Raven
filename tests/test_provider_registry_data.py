@@ -39,6 +39,39 @@ def test_a_reseller_reads_the_vendors_row_without_carrying_a_copy() -> None:
     assert direct.capabilities == gateway.capabilities
 
 
+@pytest.mark.parametrize(("provider", "prefix"), [("minimax", "minimax"), ("minimax_cn_api", "minimax-cn-api")])
+def test_minimax_m4_is_an_optional_direct_model(provider, prefix) -> None:
+    from raven.providers import effort_levels, rates
+    from raven.providers.common_models import common_models_for
+
+    model = f"{prefix}/MiniMax-M4"
+    assert common_models_for(provider)[:2] == [f"{prefix}/MiniMax-M3", model]
+    assert effort_levels.levels_for(model, provider=provider) == ("low", "medium", "high", "xhigh", "max")
+    assert rates.resolve_context_window(model, allow_fetch=False) == 1_000_000
+    assert rates.declared_max_output_tokens(model, allow_fetch=False) == 262_144
+    assert rates.token_rates(model) == pytest.approx((0.80e-6, 3.10e-6))
+
+
+def test_minimax_m4_does_not_declare_minimal_through_per_level_flags() -> None:
+    """The declared ladder wins today, but a reader of the per-level flags must
+    not infer minimal from the absence of a flag either."""
+    from raven.providers import effort_levels
+    from raven.providers.litellm_setup import RAVEN_MODEL_ROWS
+
+    row = RAVEN_MODEL_ROWS["minimax/MiniMax-M4"]
+    assert row["supports_minimal_reasoning_effort"] is False
+    assert "minimal" not in effort_levels._derive(row)
+
+
+@pytest.mark.parametrize("provider", ["minimax", "minimax_cn_api"])
+def test_the_minimax_api_key_shortlists_rank_m4_second_without_duplicates(provider) -> None:
+    from raven.providers.registry_data import curated_for
+
+    rows = curated_for(provider)
+    assert [row.rank for row in rows] == list(range(1, len(rows) + 1))
+    assert [row.api_model_id for row in rows[:2]] == ["MiniMax-M3", "MiniMax-M4"]
+
+
 def test_a_curated_row_lends_tags_to_a_model_its_provider_never_listed() -> None:
     """A Copilot seat publishes no catalogue; the model it serves is still known.
 

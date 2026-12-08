@@ -755,10 +755,10 @@ def _unreadable_config(*_args, **_kwargs):
     raise RuntimeError("the config is unreadable")
 
 
-def test_backend_for_section_answers_none_for_an_unreadable_config(monkeypatch):
+def test_backend_for_page_answers_none_for_an_unreadable_config(monkeypatch):
     monkeypatch.setattr("raven.config.raven.load_raven_config", _unreadable_config)
 
-    assert memory._backend_for_section() is None
+    assert memory._backend_for_page() is None
 
 
 def test_available_backends_survives_an_unreadable_config(monkeypatch):

@@ -1,6 +1,7 @@
 """Tests for model wire protocol defaults and explicit overrides."""
 
 import json
+from copy import deepcopy
 from dataclasses import replace
 
 import httpx
@@ -367,7 +368,7 @@ async def test_a_forced_tool_choice_the_model_refuses_is_retried_under_auto(monk
     monkeypatch.setattr(
         mod.httpx, "AsyncClient", lambda *_a, **_kw: real_client(transport=httpx.MockTransport(handler))
     )
-    monkeypatch.setattr(mod, "send_max_tokens", lambda gen, model, pinned=None, allow_fetch=True: pinned or 64000)
+    monkeypatch.setattr(mod, "resolve_max_output_tokens", lambda *args, **kwargs: 64_000)
     provider = AnthropicMessagesProvider(
         api_key="k", api_base="https://api.anthropic.com/v1", default_model="claude-sonnet-5-5"
     )
@@ -523,7 +524,7 @@ async def test_anthropic_retries_once_at_the_ceiling_the_model_names(monkeypatch
     real_client = httpx.AsyncClient
     monkeypatch.setattr(mod.httpx, "AsyncClient", lambda *_a, **_kw: real_client(transport=transport))
     # An owner that knows nothing about this model, so the request starts at the claude fallback.
-    monkeypatch.setattr(mod, "send_max_tokens", lambda gen, model, pinned=None, allow_fetch=True: pinned or 64000)
+    monkeypatch.setattr(mod, "resolve_max_output_tokens", lambda *args, **kwargs: 64_000)
     provider = AnthropicMessagesProvider(
         api_key="k", api_base="https://api.anthropic.com/v1", default_model="claude-3-5-sonnet-20241022"
     )
@@ -536,6 +537,7 @@ async def test_anthropic_retries_once_at_the_ceiling_the_model_names(monkeypatch
     assert seen[1]["reasoning"] == {"effort": "high"}
     assert "".join(d.content or "" for d in deltas) == "fits" and deltas[-1].finish_reason == "stop"
     assert again[-1].finish_reason == "stop"
+    assert deltas[-1].max_tokens == again[-1].max_tokens == 8192
 
 
 def _stream_ok(text: str) -> bytes:
@@ -549,26 +551,107 @@ def _stream_ok(text: str) -> bytes:
     )
 
 
-def test_anthropic_asks_the_shared_owner_for_the_ceiling(monkeypatch) -> None:
-    """The output ceiling has one owner, `send_max_tokens`, which the loop's
-    reservation also reads. A second definition inside this transport disagreed
-    with it on every model the catalogue knows: asking 64000 of a 32000 model,
-    and half of what a 128000 model offers."""
-    from raven.providers import anthropic_messages_provider as mod
+def test_anthropic_fills_the_required_limit_from_model_metadata(monkeypatch) -> None:
+    from raven.providers import rates
 
-    asked: list[tuple[str, int | None]] = []
-
-    def owner(gen, model, pinned=None, allow_fetch=True):
-        asked.append((model, pinned))
-        return min(pinned, 32000) if pinned else 32000
-
-    monkeypatch.setattr(mod, "send_max_tokens", owner)
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *args, **kwargs: 96_000)
     provider = AnthropicMessagesProvider(api_key="k", default_model="claude-opus-4-1")
     common = dict(messages=[{"role": "user", "content": "hi"}], tools=None, model=None, tool_choice=None, stream=True)
+
     body = provider._body(max_tokens=None, temperature=0.1, reasoning_effort="high", **common)
-    assert asked == [("claude-opus-4-1", None)] and body["max_tokens"] == 32000
     pinned = provider._body(max_tokens=2048, temperature=0.1, reasoning_effort=None, **common)
+
+    assert body["max_tokens"] == 96_000
     assert pinned["max_tokens"] == 2048
+
+
+@pytest.mark.parametrize("pinned", [None, 8192])
+def test_anthropic_required_limit_fits_a_small_custom_window(monkeypatch, pinned) -> None:
+    from raven.providers import rates
+    from raven.providers.binding import ModelBinding, use_binding
+
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *args, **kwargs: None)
+    provider = AnthropicMessagesProvider(api_key="k", default_model="custom-model")
+    binding = ModelBinding(provider=provider, model="custom-model", configured_window=8192)
+
+    with use_binding(binding):
+        body = provider._body(
+            model=None,
+            messages=[{"role": "user", "content": "hi"}],
+            tools=None,
+            max_tokens=pinned,
+            temperature=0.1,
+            reasoning_effort=None,
+            tool_choice=None,
+            stream=True,
+        )
+
+    assert body["max_tokens"] == 4096
+
+
+def test_anthropic_declared_limit_is_bounded_by_the_configured_window(monkeypatch) -> None:
+    """A pinned window is the operator's statement about the endpoint. A declared
+    ceiling above half of it cannot leave room for a prompt whatever the request
+    asks, so the mandatory field follows the same half-window bound the fallback
+    uses."""
+    from raven.providers import rates
+    from raven.providers.binding import ModelBinding, use_binding
+
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *args, **kwargs: 96_000)
+    provider = AnthropicMessagesProvider(api_key="k", default_model="claude-opus-4-1")
+
+    with use_binding(ModelBinding(provider=provider, model="claude-opus-4-1", configured_window=32_768)):
+        body = provider._body(
+            model=None,
+            messages=[{"role": "user", "content": "hi"}],
+            tools=None,
+            max_tokens=None,
+            temperature=0.1,
+            reasoning_effort=None,
+            tool_choice=None,
+            stream=True,
+        )
+        generation = provider.request_generation()
+
+    assert body["max_tokens"] == 16_384
+    assert generation["max_tokens"] == generation["output_ceiling"] == 16_384
+
+
+async def test_anthropic_fallback_keeps_the_configured_window(monkeypatch) -> None:
+    from raven.providers import rates
+    from raven.providers.binding import ModelBinding, use_binding
+    from raven.providers.lazy import LazyProvider
+
+    monkeypatch.setattr(rates, "declared_max_output_tokens", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: None)
+    seen: list[tuple[str, int]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append((body["model"], body["max_tokens"]))
+        if body["model"] == "custom-primary":
+            return httpx.Response(404, json={"error": {"message": "model not found"}})
+        return httpx.Response(
+            200,
+            json={"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"},
+        )
+
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs))
+    inner = AnthropicMessagesProvider(
+        api_key="test", api_base="https://example.test/v1", default_model="custom-primary"
+    )
+    provider = LazyProvider(lambda: inner, inner.default_model, inner.generation)
+    with use_binding(ModelBinding(provider, inner.default_model, configured_window=32_768)):
+        response = await provider.chat_with_retry(
+            [{"role": "user", "content": "hi"}], model=inner.default_model, fallback_models=["custom-fallback"]
+        )
+        generation = provider.request_generation(model="custom-fallback")
+
+    assert response.content == "ok"
+    assert seen == [("custom-primary", 16_384), ("custom-fallback", 16_384)]
+    assert response.max_tokens == generation["max_tokens"] == 16_384
 
 
 async def test_a_400_that_named_no_ceiling_teaches_none(monkeypatch) -> None:
@@ -596,7 +679,7 @@ async def test_a_400_that_named_no_ceiling_teaches_none(monkeypatch) -> None:
     transport = httpx.MockTransport(handler)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(mod.httpx, "AsyncClient", lambda *_a, **_kw: real_client(transport=transport))
-    monkeypatch.setattr(mod, "send_max_tokens", lambda gen, model, pinned=None, allow_fetch=True: pinned or 64000)
+    monkeypatch.setattr(mod, "resolve_max_output_tokens", lambda *args, **kwargs: 64_000)
     provider = AnthropicMessagesProvider(
         api_key="k", api_base="https://api.anthropic.com/v1", default_model="claude-sonnet-4-5"
     )
@@ -772,7 +855,7 @@ async def test_a_200_error_body_is_an_upstream_error(monkeypatch) -> None:
     monkeypatch.setattr(
         mod.httpx, "AsyncClient", lambda *_a, **kw: real_client(transport=httpx.MockTransport(handler), **kw)
     )
-    monkeypatch.setattr(mod, "send_max_tokens", lambda gen, model, pinned=None, allow_fetch=True: pinned or 64000)
+    monkeypatch.setattr(mod, "resolve_max_output_tokens", lambda *args, **kwargs: 64_000)
     provider = AnthropicMessagesProvider(
         api_key="k", api_base="https://api.anthropic.com/v1", default_model="claude-sonnet-5-5"
     )
@@ -1171,6 +1254,7 @@ async def test_responses_model_overrides_unwrap_extra_body(monkeypatch) -> None:
     provider.model_overrides = {"deepseek-v4.1": {"max_output_tokens": 123}}
     await provider.chat(messages=[{"role": "user", "content": "hello again"}], model=provider.default_model)
 
+    assert "max_output_tokens" not in sent[0]
     assert sent[1]["max_output_tokens"] == 123
     assert "extra_body" not in sent[1]
 
@@ -1375,6 +1459,83 @@ async def test_deepseek_gets_its_own_item_id_back(monkeypatch) -> None:
     call = await _replayed_deepseek_call(monkeypatch, "deepseek")
 
     assert call["id"] == "485256fc-a47f-41be-b14f-2c4a662ddbaf"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+async def test_model_switch_replays_paired_unique_tool_ids(monkeypatch, stream: bool) -> None:
+    sent = _capture_responses_requests(monkeypatch)
+    deepseek_id = "485256fc-a47f-41be-b14f-2c4a662ddbaf"
+    stored_ids = [f"call_shared|{deepseek_id}", "call_shared|fc_gpt", "call_shared|fc_gpt"]
+    messages = [{"role": "user", "content": "Read both files"}]
+    for index, stored in enumerate(stored_ids):
+        messages.extend(
+            [
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {"id": stored, "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                    ],
+                },
+                {"role": "tool", "tool_call_id": stored if index < 2 else "call_shared", "content": stored},
+            ]
+        )
+    saved = deepcopy(messages)
+    routes = (
+        ("deepseek", "deepseek/deepseek-flash"),
+        ("custom", "custom/gpt-6.2-sol"),
+        ("deepseek", "deepseek/deepseek-flash"),
+    )
+    for name, model in routes:
+        provider = OpenAIResponsesProvider(
+            api_key="test", api_base="https://api.example/v1", provider_name=name, default_model=model
+        )
+        if stream:
+            assert [delta async for delta in provider.chat_stream(messages)][-1].finish_reason == "stop"
+        else:
+            assert (await provider.chat(messages)).finish_reason == "stop"
+
+    for request in sent:
+        calls = [item for item in request["input"] if item.get("type") == "function_call"]
+        outputs = [item for item in request["input"] if item.get("type") == "function_call_output"]
+        assert len({call["call_id"] for call in calls}) == len(stored_ids)
+        assert len({call["id"] for call in calls}) == len(stored_ids)
+        assert [call["call_id"] for call in calls] == [output["call_id"] for output in outputs]
+        assert [output["output"] for output in outputs] == stored_ids
+    assert next(item["id"] for item in sent[0]["input"] if item.get("type") == "function_call") == deepseek_id
+    assert all(item["id"].startswith("fc_") for item in sent[1]["input"] if item.get("type") == "function_call")
+    assert sent[2]["input"] == sent[0]["input"]
+    assert messages == saved
+
+
+@pytest.mark.parametrize("protocol", ["chat", "anthropic"])
+@pytest.mark.parametrize("result_id", ["call_shared|fc_shared", "call_shared"], ids=["composite", "bare"])
+def test_model_switch_pairs_each_occurrence_of_a_repeated_tool_id(protocol: str, result_id: str) -> None:
+    stored_id = "call_shared|fc_shared"
+    messages = [
+        {"role": "user", "content": "Read both files"},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": stored_id, "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+                {"id": stored_id, "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": stored_id, "content": "first"},
+        {"role": "tool", "tool_call_id": result_id, "content": "second"},
+    ]
+    if protocol == "chat":
+        converted = LiteLLMProvider._sanitize_messages(messages, require_reasoning_key=True)
+        call_ids = [call["id"] for call in converted[1]["tool_calls"]]
+        result_ids = [result["tool_call_id"] for result in converted[2:]]
+        assert converted[1]["reasoning_content"] == " "
+        assert all(len(call_id) == 9 and call_id.isalnum() for call_id in call_ids)
+    else:
+        _, converted = convert_messages(messages)
+        call_ids = [block["id"] for block in converted[1]["content"] if block["type"] == "tool_use"]
+        result_ids = [block["tool_use_id"] for block in converted[2]["content"] if block["type"] == "tool_result"]
+        assert all(call_id.startswith("toolu_") for call_id in call_ids)
+    assert len(set(call_ids)) == 2
+    assert result_ids == call_ids
 
 
 @pytest.mark.parametrize("model", ["claude-opus-5", "anthropic/claude-haiku-4-5"])

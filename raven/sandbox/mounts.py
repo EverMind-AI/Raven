@@ -24,6 +24,10 @@ class MountTable:
         entries.extend((host, guest, mode == "ro") for host, guest, mode in self.extra_volumes)
         return entries
 
+    @property
+    def guest_workspace(self) -> str:
+        return WORKSPACE_MOUNT
+
     def roots(self) -> list[tuple[PurePath, str]]:
         """Every volume's host root and guest mount, longest host root first.
 
@@ -44,8 +48,8 @@ class MountTable:
         """
         guest = self._lookup(cwd)
         if guest is None:
-            logger.warning("cwd '%s' is outside every mounted volume; falling back to %s", cwd, WORKSPACE_MOUNT)
-            return WORKSPACE_MOUNT
+            logger.warning("cwd '%s' is outside every mounted volume; falling back to %s", cwd, self.guest_workspace)
+            return self.guest_workspace
         return guest
 
     def translate_process_cwd(self, cwd: str | None) -> str:
@@ -93,7 +97,7 @@ class MountTable:
 
     def _lookup(self, cwd: str | None) -> str | None:
         if cwd is None:
-            return WORKSPACE_MOUNT
+            return self.guest_workspace
         host_path = Path(cwd).resolve()
         for host_root, guest_root in self.roots():
             try:

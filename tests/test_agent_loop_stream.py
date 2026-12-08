@@ -18,7 +18,7 @@ import pytest
 from raven.agent.loop import AgentLoop
 from raven.agent.loop.recovery import RecoveryLimits
 from raven.providers.base import CallRecord, ChatDelta, ErrorClassification, LLMProvider, LLMResponse
-from raven.providers.rates import DEFAULT_MAX_OUTPUT_TOKENS, resolve_max_output_tokens
+from raven.providers.rates import DEFAULT_MAX_OUTPUT_TOKENS
 from raven.providers.streaming import STREAM_CUT
 
 
@@ -1165,9 +1165,7 @@ async def test_a_clean_stop_with_no_unparsed_call_is_not_truncation() -> None:
     )
 
     assert response.truncated is False
-    assert response.max_tokens == resolve_max_output_tokens("not/in-any-catalogue"), (
-        "the loop names no ceiling, so the flagger asks the same owner the provider asks"
-    )
+    assert response.max_tokens is None
 
 
 def _two_calls_last_one_cut() -> list[ChatDelta]:

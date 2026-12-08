@@ -97,6 +97,7 @@ _THINK_NAMES = ("think", "thinking", "reasoning")
 _TAG_NAMESPACE_RE = re.compile(r"[a-z][\w.-]{0,15}", re.IGNORECASE)
 
 MAX_CONTINUATIONS = 3
+_UNREPORTED_OUTPUT_LIMIT_RETRY_BASE = 16_384
 REASONING_EXCERPT_MAX = 500
 EMPTY_RETRY_BASE_DELAY_S = 5.0
 EMPTY_RETRY_MAX_DELAY_S = 60.0
@@ -275,7 +276,7 @@ class RecoveryState:
     nudges: int = 0
     resends: int = 0
     continuations: int = 0
-    max_tokens_base: int | None = None  # the ceiling the first truncated call carried
+    max_tokens_base: int | None = None
     fallbacks_used: int = 0
     refusal_fell_back: bool = False
     empty_streak: list[EmptyAttempt] = field(default_factory=list)
@@ -391,6 +392,12 @@ def _read_think_tag(tag: str, closing: str | None) -> str | bool | None:
         return True if any(n.startswith(name.lower()) for n in names) else None
     # No colon yet: the text so far may be a name, or the namespace in front of one.
     return True if not name or _TAG_NAMESPACE_RE.fullmatch(name) else None
+
+
+def output_limit_retry_base(response: LLMResponse) -> int:
+    """Base for increasing the limit after an empty output-length truncation."""
+    used = token_count((response.usage or {}).get("completion_tokens"))
+    return response.max_tokens or used or _UNREPORTED_OUTPUT_LIMIT_RETRY_BASE
 
 
 def reply_kind(

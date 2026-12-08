@@ -23,6 +23,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -674,6 +675,7 @@ def _cli_args(workspace: Path, session: str = "conv-1", **overrides):
         "timeout": 0,
         "keep_going": False,
         "verbose": False,
+        "result_json": None,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -689,7 +691,7 @@ def cli_run(grounded, tmp_path, monkeypatch):
     ``calls['raise_timeout']`` kills the run the way a deadline does.
     """
     real_run = subprocess.run
-    calls = {"answer": None, "raise_timeout": False, "rc": 0, "argv": None}
+    calls = {"answer": None, "raise_timeout": False, "rc": 0, "argv": None, "result": None}
 
     def fake_run(argv, cwd=None, timeout=None, capture_output=False, text=False, **kwargs):
         if not (argv and argv[0] == sys.executable and argv[1:4] == ["-m", "raven", "agent"]):
@@ -709,6 +711,9 @@ def cli_run(grounded, tmp_path, monkeypatch):
                 stream.write(json.dumps({"role": "assistant", "content": calls["answer"]}) + "\n")
         if calls["raise_timeout"]:
             raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout or 0)
+        if calls["result"] is not None:
+            path = Path(argv[argv.index("--result-json") + 1])
+            path.write_text(json.dumps(calls["result"]), encoding="utf-8")
         return SimpleNamespace(returncode=calls["rc"], stderr="")
 
     monkeypatch.setattr(grounded.subprocess, "run", fake_run)
@@ -777,6 +782,8 @@ def test_the_transcript_verdict_takes_the_last_committed_answer(grounded, tmp_pa
         {"role": "user", "content": "fix it"},
         {"role": "assistant", "content": "working", "tool_calls": [{"id": "1"}]},
         {"role": "assistant", "content": "the committed answer"},
+        {"role": "assistant", "content": "turn failed", "turn_ended": {"status": "error"}},
+        {"role": "assistant", "content": "silent", "silent": True},
     ]
     transcript.write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert grounded.extract_answer(transcript) == "the committed answer"
@@ -862,21 +869,247 @@ def test_a_committed_answer_survives_the_timeout_kill(cli_run, tmp_path, capsys)
     workspace.mkdir()
     calls["answer"] = "committed before the kill"
     calls["raise_timeout"] = True
-    rc = invoke(_cli_args(workspace, timeout=5))
-    assert rc == 0
+    path = tmp_path / "result.json"
+    rc = invoke(_cli_args(workspace, timeout=5, keep_going=True, result_json=path))
+    assert rc == 124
     out = capsys.readouterr().out
     assert out.startswith("committed before the kill")
     assert "timed out: killed after 5s, after this answer was committed" in out
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["stopped_by"], record["answer_committed"]) == ("interrupted", "timeout", True)
 
 
-def test_exit_1_is_a_config_or_credential_error(cli_run, tmp_path, capsys):
+def test_a_committed_answer_survives_a_signal_kill(cli_run, tmp_path, capsys):
+    """A signal kill with an answer already committed still reports that answer,
+    as the deadline path does; the exit code stays 128 plus the signal."""
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "committed before the signal"
+    calls["rc"] = -15
+    path = tmp_path / "result.json"
+    rc = invoke(_cli_args(workspace, result_json=path))
+    assert rc == 143
+    out = capsys.readouterr().out
+    assert out.startswith("committed before the signal")
+    assert "killed by signal 15: this answer was committed before the process died" in out
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["stopped_by"], record["answer_committed"], record["exit_code"]) == (
+        "interrupted",
+        "signal",
+        True,
+        143,
+    )
+
+
+def test_unclassified_worker_exit_is_reported_without_guessing_the_cause(cli_run, tmp_path, capsys):
     invoke, calls = cli_run
     workspace = tmp_path / "repo"
     workspace.mkdir()
     calls["rc"] = 1
-    rc = invoke(_cli_args(workspace))
+    rc = invoke(_cli_args(workspace, keep_going=True))
     assert rc == 1
-    assert "config or credential error" in capsys.readouterr().out
+    assert "Raven-Code exited 1 (agent_exit)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("child_code", [15, 0xC0000005, 0xC000013A, 130])
+def test_windows_child_exit_keeps_native_status(cli_run, grounded, tmp_path, monkeypatch, capsys, child_code):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "committed before interruption"
+    calls["rc"] = child_code
+    path = tmp_path / "result.json"
+    monkeypatch.setattr(grounded, "sys", SimpleNamespace(**(vars(sys) | {"platform": "win32"})))
+
+    cancelled = child_code in (0xC000013A, 130)
+    assert invoke(_cli_args(workspace, result_json=path, keep_going=True)) == (130 if cancelled else 1)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["agent_exit_code"] == child_code
+    assert record["answer_committed"] is True
+    if cancelled:
+        assert (record["status"], record["stopped_by"], record["error_category"]) == ("cancelled", "cancelled", None)
+        assert "committed before interruption" in capsys.readouterr().out
+    else:
+        assert (record["status"], record["stopped_by"], record["error_category"]) == ("error", None, "agent_exit")
+        assert "Raven-Code exited 1 (agent_exit)" in capsys.readouterr().out
+
+
+def test_windows_uses_matching_child_configuration_result(cli_run, grounded, tmp_path, monkeypatch):
+    invoke, calls = cli_run
+    calls["rc"] = 15
+    calls["result"] = {"status": "error", "error_category": "configuration", "exit_code": 15, "elapsed_ms": 0}
+    path = tmp_path / "result.json"
+    monkeypatch.setattr(grounded, "sys", SimpleNamespace(**(vars(sys) | {"platform": "win32"})))
+
+    assert invoke(_cli_args(tmp_path, result_json=path)) == 15
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["agent_exit_code"], record["error_category"]) == (15, "configuration")
+
+
+def test_posix_keeps_gradeable_exit_when_child_result_is_missing(cli_run, grounded, tmp_path, monkeypatch):
+    invoke, calls = cli_run
+    calls["answer"] = "committed"
+    calls["rc"] = 3
+    path = tmp_path / "result.json"
+    monkeypatch.setattr(grounded, "sys", SimpleNamespace(**(vars(sys) | {"platform": "linux"})))
+
+    assert invoke(_cli_args(tmp_path, result_json=path, keep_going=True)) == 0
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["exit_code"], record["agent_exit_code"], record["error_category"]) == (0, 3, "agent_exit")
+
+
+def test_launcher_preserves_child_result_when_scratch_cleanup_is_denied(cli_run, grounded, tmp_path, monkeypatch):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "done"
+    calls["result"] = {"status": "completed", "exit_code": 0, "elapsed_ms": 0, "model": "stub"}
+    result_path = tmp_path / "result.json"
+    blocked: list[Path] = []
+
+    class BlockedCleanup(tempfile.TemporaryDirectory):
+        def cleanup(self):
+            target = Path(self.name)
+            super().cleanup()
+            blocked.append(target)
+            raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(grounded, "tempfile", SimpleNamespace(TemporaryDirectory=BlockedCleanup))
+    assert invoke(_cli_args(workspace, result_json=result_path)) == 0
+    assert blocked
+    record = json.loads(result_path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["model"]) == ("completed", 0, "stub")
+
+
+@pytest.mark.parametrize("option", ["workspace", "state_root", "host_home", "config"])
+def test_launcher_classifies_unexpandable_paths(cli_run, grounded, tmp_path, monkeypatch, option):
+    invoke, calls = cli_run
+    unexpandable = Path("~missing-user") / "raven"
+    expanduser = Path.expanduser
+
+    def expand(path):
+        if path == unexpandable:
+            raise RuntimeError("Could not determine home directory.")
+        return expanduser(path)
+
+    monkeypatch.setattr(Path, "expanduser", expand)
+    workspace = tmp_path / "repo"
+    overrides = {}
+    if option == "workspace":
+        workspace = unexpandable
+    elif option == "state_root":
+        monkeypatch.setenv("CODE_STATE_ROOT", str(unexpandable))
+    elif option == "host_home":
+        monkeypatch.delenv("CODE_STATE_ROOT")
+        monkeypatch.setattr(
+            grounded.render, "host_config", lambda: {"agents": {"defaults": {"workspace": str(unexpandable)}}}
+        )
+    else:
+        overrides["config"] = str(unexpandable)
+
+    result_path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, result_json=result_path, **overrides)) == 15
+    record = json.loads(result_path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 15, "configuration")
+    assert calls["argv"] is None
+    assert not list(tmp_path.rglob(".config.rendered.*.json"))
+
+
+@pytest.mark.parametrize("contents", ["[]", "null", "42"])
+def test_launcher_classifies_non_object_config_before_auth(cli_run, grounded, tmp_path, monkeypatch, contents):
+    invoke, calls = cli_run
+    monkeypatch.setattr(
+        grounded, "env_value", lambda key: str(tmp_path / "state") if key == "CODE_STATE_ROOT" else None
+    )
+    config = tmp_path / "config.json"
+    config.write_text(contents, encoding="utf-8")
+    result_path = tmp_path / "result.json"
+
+    assert invoke(_cli_args(tmp_path, config=str(config), result_json=result_path)) == 15
+    assert json.loads(result_path.read_text(encoding="utf-8"))["error_category"] == "configuration"
+
+    config.write_text("{}", encoding="utf-8")
+    assert invoke(_cli_args(tmp_path, config=str(config), result_json=result_path)) == 10
+    assert json.loads(result_path.read_text(encoding="utf-8"))["error_category"] == "auth"
+    assert calls["argv"] is None
+    assert not list(tmp_path.rglob(".config.rendered.*.json"))
+
+
+def test_legacy_core_accepts_normal_one_shot_without_child_result_flag(cli_run, tmp_path, monkeypatch):
+    invoke, calls = cli_run
+    monkeypatch.setitem(sys.modules, "raven.cli._agent_result", None)
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "legacy answer"
+
+    assert invoke(_cli_args(workspace)) == 0
+    assert "--result-json" not in calls["argv"]
+
+
+def test_legacy_core_reports_unsupported_result_before_launch(cli_run, tmp_path, monkeypatch, capsys):
+    invoke, calls = cli_run
+    monkeypatch.setitem(sys.modules, "raven.cli._agent_result", None)
+    path = tmp_path / "result.json"
+
+    assert invoke(_cli_args(tmp_path, result_json=path)) == 15
+    assert "--result-json requires" in capsys.readouterr().out
+    assert json.loads(path.read_text(encoding="utf-8"))["error_category"] == "configuration"
+    assert calls["argv"] is None
+
+
+@pytest.mark.parametrize(
+    ("category", "worker_code", "launcher_code"),
+    [
+        ("thinking_only", 1, 0),
+        ("billing", 11, 11),
+        ("context_overflow", 14, 0),
+        ("runtime_error", 1, 1),
+    ],
+)
+def test_launcher_reports_child_outcome_when_grading(cli_run, tmp_path, category, worker_code, launcher_code):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["rc"] = worker_code
+    calls["result"] = {
+        "status": "error",
+        "exit_code": worker_code,
+        "error_category": category,
+        "iterations": 3,
+        "elapsed_ms": 8,
+    }
+    path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, keep_going=True, result_json=path)) == launcher_code
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["exit_code"], record["agent_exit_code"], record["error_category"]) == (
+        launcher_code,
+        worker_code,
+        category,
+    )
+    assert record["iterations"] == 3
+
+
+def test_launcher_rejects_a_mismatched_child_result(cli_run, tmp_path):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "committed"
+    calls["result"] = {"schema_version": 1, "status": "error", "exit_code": 1, "elapsed_ms": 0}
+    path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, keep_going=True, result_json=path)) == 1
+    assert json.loads(path.read_text(encoding="utf-8"))["error_category"] == "missing_result"
+
+
+def test_launcher_reports_an_agent_killed_by_signal(cli_run, tmp_path):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["rc"] = -15
+    path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, keep_going=True, result_json=path)) == 143
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["stopped_by"], record["agent_exit_code"]) == ("interrupted", "signal", -15)
 
 
 def test_keep_going_reports_instead_of_failing(cli_run, tmp_path, capsys):
@@ -1368,13 +1601,22 @@ def test_a_mode_flag_starts_sessions_on_that_tier(grounded, monkeypatch):
     assert list(calls["rendered"]["acp"]["modes"]) == ["medium", "high", "max"]
 
 
-def test_the_mode_flag_is_refused_off_the_acp_path(grounded, monkeypatch):
+@pytest.mark.parametrize("write_result", [False, True])
+def test_the_mode_flag_is_refused_off_the_acp_path(grounded, monkeypatch, tmp_path, capsys, write_result):
     """A tier is a session-level choice the ACP client makes; the one-turn CLI
     path has no session to put it on, and accepting it there would be a flag
     that silently does nothing."""
-    monkeypatch.setattr(sys, "argv", ["run.py", "--task", "x", "--mode", "medium"])
-    with pytest.raises(SystemExit, match="--mode"):
-        grounded.main()
+    path = tmp_path / "result.json"
+    argv = ["run.py", "--task", "x", "--mode", "medium"]
+    if write_result:
+        argv.extend(["--result-json", str(path)])
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert grounded.main() == 2
+    assert "--mode applies to --acp only" in capsys.readouterr().out
+    if write_result:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        assert (record["status"], record["exit_code"], record["error_category"]) == ("error", 2, "usage")
 
 
 # --- the product's own settings: the supersede table and the conduct switches ----
@@ -1541,20 +1783,22 @@ def test_a_non_positive_host_timeout_reaches_the_shell_as_no_setting(grounded, t
     assert tool is not None and tool._timeout == 60
 
 
-@pytest.mark.parametrize(("platform", "expected"), [("linux", "openshell"), ("win32", "none")])
+@pytest.mark.parametrize(("platform", "gateway"), [("linux", "lab"), ("win32", "raven-managed-mxc")])
 def test_the_shell_slice_names_the_sandbox_the_rendered_config_runs_in(
-    grounded, tmp_path, monkeypatch, platform, expected
+    grounded, tmp_path, monkeypatch, platform, gateway
 ):
-    """The rendered config takes the host's OpenShell sandbox where the platform runs
-    one; the shell slice must say the same, or code-flow serves a host shell beside it."""
+    """The shell slice and rendered config agree on where commands run."""
     import sys
 
     monkeypatch.setattr(sys, "platform", platform)
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
-    (home / "config.json").write_text(json.dumps({"tools": {"sandbox": {"backend": "auto"}}}))
+    (home / "config.json").write_text(json.dumps({"tools": {"sandbox": {"backend": "auto", "gateway": gateway}}}))
     rendered = json.loads(grounded.render_config(RUN_PY.parent / "config.json", tmp_path / "part").read_text())
-    assert rendered["tools"]["sandbox"].get("backend", "none") == expected
+    sandbox = rendered["tools"].get("sandbox", {})
+    expected = "none" if platform == "win32" else "openshell"
+    assert sandbox.get("backend", "none") == expected
+    assert sandbox.get("gateway") == (gateway if expected == "openshell" else None)
     assert rendered["plugins"]["config"]["code-flow"]["tools"]["exec"]["sandboxBackend"] == expected
 
 

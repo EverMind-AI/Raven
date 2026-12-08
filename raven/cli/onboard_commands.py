@@ -67,7 +67,7 @@ from raven.providers.registry import (
     auth_shape,
 )
 from raven.providers.wire import stored_model_id
-from raven.sandbox import sandbox_install_hint
+from raven.sandbox import WINDOWS_OPENSHELL_UNAVAILABLE, sandbox_install_hint
 
 if TYPE_CHECKING:
     from raven.plugins import OnboardStep, OnboardUI
@@ -1796,20 +1796,15 @@ def _a2a_enabled() -> bool:
     return bool(((data.get("a2a") or {}).get("server") or {}).get("enabled"))
 
 
-def _persist_sandbox_backend(backend: str) -> None:
-    """Patch ``sandbox.backend`` on the on-disk config via the ops layer."""
+def _persist_sandbox_backend(backend: str, *, gateway: str | None = None) -> None:
+    """Patch the sandbox run location in the on-disk config."""
     from raven.config.update import set_sandbox_backend
 
-    set_sandbox_backend(backend)
+    set_sandbox_backend(backend, gateway=gateway)
 
 
 def _probe_openshell() -> tuple[bool, str]:
-    """Probe the OpenShell sandbox backend. Returns ``(ok, reason)``.
-
-    ``reason`` ∈ ``"ok"`` / ``"missing"`` (the SDK is not installed) /
-    ``"unreachable"`` (no registered gateway answers). Listing sandboxes is the
-    cheapest call that proves both the connection and the client credentials.
-    """
+    """Return whether OpenShell is reachable and a reason when it is unavailable."""
     console.print(t("  [dim]⏳ Checking sandbox availability…[/dim]"))
     try:
         from openshell import SandboxClient
@@ -1852,32 +1847,22 @@ def _confirm_host_run(questionary: Any) -> bool:
 def _step2_sandbox(*, skip: bool, non_interactive: bool) -> object:
     """Step 2 — choose run location (host / OpenShell sandbox)."""
     _step_header(2, t("Choose where Raven runs code / commands"))
+    sandbox_available = sys.platform != "win32"
+    current = _current_sandbox_backend()
 
     if skip or non_interactive:
-        if sys.platform == "win32" and _current_sandbox_backend() != "none":
-            # A kept sandbox backend refuses to start here, and switching to the
-            # host takes the confirmation the interactive choice asks for.
-            console.print(
-                t(
-                    "  [yellow]⚠ The OpenShell sandbox needs Linux or macOS, so commands can't run on this host yet. "
-                    "Run `raven onboard` and choose Host (direct), or set `tools.sandbox.backend` to `none`.[/yellow]"
-                )
-            )
+        if not sandbox_available and current != "none":
+            console.print(f"  {t(WINDOWS_OPENSHELL_UNAVAILABLE)}", style="yellow", markup=False)
             return None
-        run_loc = t("Host (direct)") if _current_sandbox_backend() == "none" else t("Sandbox (OpenShell)")
+        run_loc = t("Host (direct)") if current == "none" else t("Sandbox (OpenShell)")
         console.print(t("  [dim]Keeping run location: {location}.[/dim]", location=run_loc))
-        if _current_sandbox_backend() == "none":
+        if current == "none":
             _warn_host_risk()
         return None
 
     questionary = _require_questionary()
     from raven.cli._styles import RAVEN_STYLE
 
-    # The OpenShell SDK ships for Linux and macOS only, so a Windows host has
-    # no sandbox backend to choose: offering one would end in an install
-    # command that cannot work.
-    sandbox_available = sys.platform != "win32"
-    current = _current_sandbox_backend()
     choices: list[Any] = []
     if current != "none" and sandbox_available:
         choices.append(questionary.Choice(t("Keep current: sandbox (OpenShell)"), value="keep"))
@@ -1891,11 +1876,9 @@ def _step2_sandbox(*, skip: bool, non_interactive: bool) -> object:
                 value="openshell",
             )
         )
+    else:
+        console.print(f"  {t(WINDOWS_OPENSHELL_UNAVAILABLE)}", style="yellow", markup=False)
     choices.append(questionary.Choice(t("Back"), value=_BACK))
-    if not sandbox_available:
-        console.print(
-            t("  [dim]Sandbox isolation (OpenShell) needs Linux or macOS; commands on this host run directly.[/dim]")
-        )
 
     while True:
         picked = questionary.select(t("Run location:"), choices=choices, style=RAVEN_STYLE, qmark=_QMARK).ask()
@@ -1933,7 +1916,7 @@ def _step2_sandbox(*, skip: bool, non_interactive: bool) -> object:
                 )
             )
             console.print(f"  [dim]  {sandbox_install_hint()}[/dim]", soft_wrap=True)
-        else:  # reason == "unreachable": the SDK is here but no gateway answers
+        else:
             console.print(
                 t(
                     "  [yellow]✗ No OpenShell gateway is reachable.[/yellow]\n"
@@ -1942,15 +1925,13 @@ def _step2_sandbox(*, skip: bool, non_interactive: bool) -> object:
                     "check it with `openshell status`, then choose “Retry after install”.[/dim]"
                 )
             )
+        options = [
+            (t("Fall back to host"), "host"),
+            (t("Retry after install"), "retry"),
+            (t("Skip"), "skip"),
+        ]
         while True:
-            choice = _failure_choice(
-                [
-                    (t("Fall back to host"), "host"),
-                    (t("Retry after install"), "retry"),
-                    (t("Skip"), "skip"),
-                ],
-                non_interactive=non_interactive,
-            )
+            choice = _failure_choice(options, non_interactive=non_interactive)
             if choice == "retry":
                 break
             if choice == "host":

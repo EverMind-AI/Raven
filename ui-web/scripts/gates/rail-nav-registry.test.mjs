@@ -41,10 +41,10 @@ function declared() {
 describe('the rail nav registry', () => {
   it('declares every button once, in the page table', () => {
     const buttons = declared()
-    /* The five the page has: the draft row, the one row both connection
-       pages light (state/hub.ts), skills & tools, the task board, and the More
-       group's door, which the knowledge page lights. */
-    expect([...buttons].sort()).toEqual(['agentsBtn', 'boardsBtn', 'navMoreBtn', 'newBtn', 'skillsToolsBtn'])
+    /* The six the page has: the draft row, the one row both connection
+       pages light (state/hub.ts), skills & tools, memory, the task board, and
+       the More group's door, which the knowledge page lights. */
+    expect([...buttons].sort()).toEqual(['agentsBtn', 'boardsBtn', 'memoryBtn', 'navMoreBtn', 'newBtn', 'skillsToolsBtn'])
   })
 
   it('has the mark walk that table rather than a list of its own', () => {

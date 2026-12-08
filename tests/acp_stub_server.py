@@ -126,6 +126,13 @@ Behaviour is chosen by ``ACP_STUB_MODE``:
 - ``cancel_deaf``   - holds the prompt open and ignores ``session/cancel``
                       entirely, so the settle budget expires. Proves the timeout
                       path, which unbinds the session rather than reusing it.
+- ``cancel_close``  - like ``cancel_aware``, and advertises ``session/close``.
+                      The first turn leaves a real background process running;
+                      an interrupt that stops at the turn leaves it alive, and
+                      only the ``session/close`` kills it.
+- ``cancel_close_resume`` - the same with ``loadSession`` off, the shape
+                      (DeepSeek Harness) whose next dispatch must reopen the
+                      closed session with ``session/resume``.
 - ``meta``          - answers like ``ok`` and attaches an agent-authored ``_meta``
                       table to the prompt response, the field ACP reserves for
                       it. Proves the host keeps it on the run record verbatim.
@@ -148,8 +155,10 @@ connection pool only surfaced against ``codex-acp``, which rejects it.
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -213,9 +222,23 @@ _SESSION_EFFORTS: dict[str, str] = {}
 # refuses to resume one of them.
 _HELD: set[str] = set()
 
+# The background command a held prompt left running, by session: a real agent's
+# own work outlives the turn that started it, and only session/close ends it.
+_JOBS: dict[str, subprocess.Popen] = {}
+# Sessions a session/close released, so a prompt on one is refused the way a
+# real agent refuses an id it no longer holds.
+_CLOSED: set[str] = set()
+# The close modes hold only a session's first prompt; a reopened session answers
+# normally, which is what a resumed conversation does.
+_HELD_FIRST: set[str] = set()
+
+_CLOSE_MODES = ("cancel_close", "cancel_close_resume")
+
 _SESSION_CAPS = {"fork": {}, "list": {}, "resume": {}}
 if MODE != "no_session_delete":
     _SESSION_CAPS["delete"] = {}
+if MODE in _CLOSE_MODES:
+    _SESSION_CAPS["close"] = {}
 
 _AGENT_VERSION = os.environ.get("ACP_STUB_AGENT_VERSION", "9.9.9")
 
@@ -240,16 +263,61 @@ CAPABILITIES = {
 if MODE == "reportable":
     CAPABILITIES["agentCapabilities"]["_meta"]["raven.reportNow"] = True
 
+# A close-mode agent that did not declare the method: for the rule that a host
+# may call only what a handshake advertised.
+if os.environ.get("ACP_STUB_NO_CLOSE"):
+    _SESSION_CAPS.pop("close", None)
+
 # An agent that never learned the extension, for the test that a client must
 # not call what was not declared.
 if os.environ.get("ACP_STUB_NO_STEER"):
     del CAPABILITIES["agentCapabilities"]["_meta"]
 if MODE == "resident":
     CAPABILITIES["agentCapabilities"]["_meta"]["raven.residentWork"] = True
-if MODE == "resume_only":
+if MODE in ("resume_only", "cancel_close_resume"):
     del CAPABILITIES["agentCapabilities"]["loadSession"]
 
 _WAKES: list = []
+
+
+def start_job(session_id: str) -> None:
+    """Start the background command a turn leaves running, and name its pid.
+
+    A real process, not a marker: an interrupt that only ends the turn leaves
+    it running, and only ``session/close`` kills it.
+    """
+    if session_id in _JOBS:
+        return
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    _JOBS[session_id] = proc
+    pid_file = os.environ.get("ACP_STUB_JOB_PID_FILE")
+    if pid_file:
+        with open(pid_file, "w", encoding="utf-8") as out:
+            out.write(str(proc.pid))
+
+
+def kill_job(session_id: str) -> None:
+    proc = _JOBS.pop(session_id, None)
+    if proc is None:
+        return
+    proc.kill()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def kill_all_jobs() -> None:
+    for session_id in list(_JOBS):
+        kill_job(session_id)
+
+
+atexit.register(kill_all_jobs)
 
 
 def arm_wake() -> None:
@@ -486,10 +554,14 @@ def _ended() -> dict:
 def _answers_without_a_turn(request_id, session_id: str) -> bool:
     """The prompts that end the turn before any mode's own script runs.
 
-    ``ACP_STUB_EMPTY_PROMPTS`` applies whatever the mode, so it settles first;
-    a resident prompt then arms its wake and ends, and a settle scenario plays
-    its frames and answers.
+    A session this process released is refused first: no later prompt may
+    revive an id ``session/close`` ended. ``ACP_STUB_EMPTY_PROMPTS`` applies
+    whatever the mode, so it settles next; a resident prompt then arms its wake
+    and ends, and a settle scenario plays its frames and answers.
     """
+    if session_id in _CLOSED:
+        err(request_id, -32602, f"unknown session {session_id}")
+        return True
     if _PROMPTS <= int(os.environ.get("ACP_STUB_EMPTY_PROMPTS", "0")):
         ok(request_id, _ended())
         return True
@@ -617,6 +689,27 @@ def settle_prompt(request_id, session_id: str, scenario: str) -> None:
             _later(0.5, wake)
 
     _later(0.3, task_ends)
+
+
+def _hold_for_cancel(request_id, session_id) -> bool:
+    """Hold this prompt open, for the modes that end it on ``session/cancel``.
+
+    The close modes hold only a session's first turn and leave a real background
+    command running; a resumed session answers normally.
+    """
+    if MODE in _CLOSE_MODES:
+        if session_id in _HELD_FIRST:
+            return False
+        _HELD_FIRST.add(session_id)
+        start_job(session_id)
+        update(session_id, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}})
+        _AWAITING_CANCEL.append((request_id, session_id))
+        return True
+    if MODE in ("cancel_aware", "cancel_deaf"):
+        update(session_id, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}})
+        _AWAITING_CANCEL.append((request_id, session_id))
+        return True
+    return False
 
 
 def handle_prompt(request_id, params) -> None:
@@ -933,9 +1026,7 @@ def handle_prompt(request_id, params) -> None:
         update(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "completed"})
         ok(request_id, {"stopReason": "end_turn"})
         return
-    if MODE in ("cancel_aware", "cancel_deaf"):
-        update(session_id, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}})
-        _AWAITING_CANCEL.append((request_id, session_id))
+    if _hold_for_cancel(request_id, session_id):
         return
     if MODE in ("steerable", "reportable"):
         hold_prompt_for_steer(request_id, session_id, params)
@@ -1024,14 +1115,40 @@ def handle_cancel(params) -> None:
     if MODE == "settle":
         print(f"stub: session/cancel {params.get('sessionId')}", file=sys.stderr, flush=True)
         return
-    if MODE != "cancel_aware":
+    if (MODE != "cancel_aware" and MODE not in _CLOSE_MODES) or os.environ.get("ACP_STUB_NO_CANCEL_REPLY"):
         return
-    session_id = params.get("sessionId")
+    settle_cancelled_prompt(params.get("sessionId"))
+
+
+def settle_cancelled_prompt(session_id) -> None:
     for held in list(_AWAITING_CANCEL):
         if held[1] != session_id:
             continue
         _AWAITING_CANCEL.remove(held)
         ok(held[0], {"stopReason": "cancelled"})
+
+
+def handle_close(request_id, params) -> None:
+    """Release a session: its background work ends and its id is no longer held."""
+    sid = str(params.get("sessionId"))
+    print(f"stub: session/close {sid}", file=sys.stderr, flush=True)
+    reply = os.environ.get("ACP_STUB_CLOSE_REPLY")
+    if reply == "refused":
+        err(request_id, -32603, "close refused")
+        return
+    settle_cancelled_prompt(sid)
+    kill_job(sid)
+    _HELD.discard(sid)
+    _CLOSED.add(sid)
+    if reply != "lost":
+        ok(request_id, {})
+
+
+def handle_session_control(method, request_id, params) -> None:
+    if method == "session/close":
+        handle_close(request_id, params)
+    else:
+        handle_cancel(params)
 
 
 def _reopened(sid: str) -> dict:
@@ -1042,6 +1159,7 @@ def _reopened(sid: str) -> dict:
     restore the override it meant to undo.
     """
     _HELD.add(sid)
+    _CLOSED.discard(sid)
     return {
         "configOptions": [
             {
@@ -1180,8 +1298,8 @@ def main() -> None:
 
                     time.sleep(60)
                     return
-        elif method == "session/cancel":
-            handle_cancel(params)
+        elif method in ("session/cancel", "session/close"):
+            handle_session_control(method, request_id, params)
             continue
         elif not _INITIALIZED:
             err(request_id, -32603, "Internal error: no initialize was received on this connection")

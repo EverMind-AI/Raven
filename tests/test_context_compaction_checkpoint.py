@@ -64,7 +64,7 @@ from raven.context_engine.history.compacting.writer import (
     shrink_prefix,
 )
 from raven.context_engine.history.markers import HISTORY_PINNED_KEY, HISTORY_PRIVATE_KEYS
-from raven.context_engine.history_trimmer import HistoryTrimmer
+from raven.context_engine.history_trimmer import STORED_MID_TURN_KEY, HistoryTrimmer
 from raven.contracts.assembled import TokenBudget
 from raven.contracts.context import AssembledPrefix, AssemblyContext, SessionRevision
 from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
@@ -258,6 +258,13 @@ def _more(count: int, *, start: int) -> list[dict]:
         messages.append({"role": "user", "content": f"question {index} {FILLER}"})
         messages.append({"role": "assistant", "content": f"answer {index} {FILLER}"})
     return messages
+
+
+def _with_arrival(session: list[dict]) -> list[dict]:
+    """The same conversation, with one message marked as a mid-turn arrival."""
+    marked = [dict(message) for message in session]
+    marked[2] = {**marked[2], STORED_MID_TURN_KEY: True}
+    return marked
 
 
 def _tool_exchange(call_id: str, tool: str, result: str, arguments: str = "{}") -> list[dict]:
@@ -542,6 +549,25 @@ class TestPrefixReuse:
         builder.note_request("s1", _request(segment.history), "stub", tools=sent_tools)
         await builder.build(_ctx(_session(OVER), tools=registry))
 
+        assert provider.tools == [sent_tools]
+
+    async def test_a_mid_turn_arrival_the_seam_folded_still_lends_its_bytes(self, tmp_path: Path) -> None:
+        """The call seam folds each run of mid-turn arrivals under one header on
+        the way to the provider, so the row a turn sends is not the row the
+        history holds. Refusing the record over that leaves the next summary
+        with the registry's tools and a re-derived prefix -- a whole request
+        the provider has never seen."""
+        from raven.agent.loop._shared import merge_mid_turn
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        builder = _builder(tmp_path, provider, tools=registry)
+        segment = await builder.build(_ctx(_with_arrival(_session(UNDER)), tools=registry))
+        builder.note_request("s1", merge_mid_turn(_request(segment.history), replay=True), "stub", tools=sent_tools)
+        second = await builder.build(_ctx(_with_arrival(_session(OVER)), tools=registry))
+
+        assert second.meta["byte_prefix_reused"] is True
         assert provider.tools == [sent_tools]
 
     async def test_the_engine_hands_the_turns_tool_list_through_to_the_summary(self, tmp_path: Path) -> None:
@@ -1428,9 +1454,11 @@ class TestTheFallbacks:
         assert segment.meta["checkpoint_kind"] == "fold"
         assert provider.sent == []
 
-    async def test_shortening_a_tool_result_still_avoids_the_whole_ladder(self, tmp_path: Path) -> None:
-        """The rung order the design turns on: a turn the pruner brings back
-        under the line keeps every message and never asks a model anything."""
+    async def test_a_prompt_the_window_cannot_hold_is_pruned_and_then_summarised(self, tmp_path: Path) -> None:
+        """The rung order the design turns on: the pruner runs only when the
+        prompt cannot be sent, and it never ends the turn on its own -- the
+        summary follows it in the same turn, because a prune that crosses back
+        under the line has cost the cached prefix and bought nothing else."""
         big = ("Traceback (most recent call last):\n  File auth.ts, line 214\n" * 600)[:40_000]
         session = [{"role": "user", "content": "why is auth failing?"}]
         session += _tool_exchange("big-1", "exec", big, '{"command": "pytest -x"}')
@@ -1441,10 +1469,10 @@ class TestTheFallbacks:
         provider = _RecordingProvider()
         segment = await _builder(tmp_path, provider).build(_ctx(session))
 
-        assert segment.meta["compaction_action"] == "pass"
+        assert segment.meta["compaction_action"] == "compact"
         assert segment.meta["pruned_messages"] >= 1
-        assert provider.sent == []
-        assert len(segment.history) == len(session)
+        assert provider.sent != []
+        assert len(segment.history) < len(session)
 
     async def test_turning_the_pruner_off_does_not_turn_the_summary_off(self, tmp_path: Path) -> None:
         config = ContextConfig(

@@ -197,6 +197,7 @@ class TestBuildExecutor:
         e = build_executor(SandboxConfig(backend="none"), tmp_path)
         assert isinstance(e, DirectExecutor)
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="exercises Docker bind mounts")
     def test_backend_openshell_builds_an_openshell_executor_from_the_config(self, tmp_path):
         pytest.importorskip("openshell")
         cfg = SandboxConfig(
@@ -221,16 +222,18 @@ class TestBuildExecutor:
             ("/home/u", "/agent-home", False),
         ]
 
-    def test_an_executor_built_with_no_network_source_has_no_network(self, tmp_path):
+    def test_an_executor_built_with_no_network_source_has_no_network(self, tmp_path, monkeypatch):
         """The sandbox package reads no config: a caller names the policy, or there is none."""
         pytest.importorskip("openshell")
         from raven.home import get_config_path
 
+        monkeypatch.setattr(sys, "platform", "linux")
         get_config_path().write_text('{"permissions": {"network": {"default": "open"}}}')
         assert build_executor(SandboxConfig(backend="openshell"), tmp_path)._network_source() == {}
 
-    def test_a_network_source_reaches_the_executor(self, tmp_path):
+    def test_a_network_source_reaches_the_executor(self, tmp_path, monkeypatch):
         pytest.importorskip("openshell")
+        monkeypatch.setattr(sys, "platform", "linux")
 
         def source():
             return {"raven_rule_x": {"name": "raven_rule_x"}}
@@ -238,8 +241,9 @@ class TestBuildExecutor:
         e = build_executor(SandboxConfig(backend="openshell"), tmp_path, network_source=source)
         assert e._network_source is source
 
-    def test_a_retired_backend_name_still_builds_the_openshell_executor(self, tmp_path):
+    def test_a_retired_backend_name_still_builds_the_openshell_executor(self, tmp_path, monkeypatch):
         pytest.importorskip("openshell")
+        monkeypatch.setattr(sys, "platform", "linux")
         cfg = SandboxConfig.model_validate({"backend": "boxlite"})
         assert isinstance(build_executor(cfg, tmp_path), OpenShellExecutor)
 
@@ -312,13 +316,29 @@ class TestSandboxInstallHint:
         # The extra is a packaging context the command does not have.
         assert "extra ==" not in hint
 
-    def test_windows_is_told_the_sdk_is_not_published_there(self, monkeypatch):
-        import raven.sandbox as sandbox_mod
+    def test_the_standalone_extra_marker_is_removed(self, monkeypatch):
+        import importlib.metadata as metadata
 
-        monkeypatch.setattr(sandbox_mod.sys, "platform", "win32")
-        hint = sandbox_mod.sandbox_install_hint()
-        assert "not published for Windows" in hint
-        assert "uv pip install" not in hint
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(metadata, "requires", lambda name: ['openshell<0.2,>=0.1.8; extra == "sandbox"'])
+        from raven.sandbox import sandbox_install_hint
+
+        assert sandbox_install_hint().endswith("'openshell<0.2,>=0.1.8'")
+
+    def test_windows_gets_a_powershell_sdk_install_command(self, monkeypatch):
+        import importlib.metadata as metadata
+
+        from raven.sandbox import sandbox_install_hint
+
+        executable = r"C:\Raven's Env\python.exe"
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "executable", executable)
+        monkeypatch.setattr(metadata, "requires", lambda name: ['openshell<0.2,>=0.1.8; extra == "sandbox"'])
+
+        assert sandbox_install_hint() == (
+            "Install the OpenShell SDK into this raven's environment using PowerShell: "
+            r"uv pip install --python 'C:\Raven''s Env\python.exe' 'openshell<0.2,>=0.1.8'"
+        )
 
 
 async def _stop_holder(pid: int) -> None:
@@ -930,10 +950,11 @@ class TestExecToolWithMockExecutor:
         assert isinstance(builtin.ruling("exec", {"command": "osascript -e x"}), Deny)
         assert builtin._policy.approval_reason("git push origin main") == "push_command"
 
-    async def test_path_append_sandboxed_injects_export(self, tmp_path):
+    async def test_path_append_sandboxed_injects_export(self, tmp_path, monkeypatch):
         """path_append with sandboxed executor: wraps command with export PATH."""
         from raven.agent.tools.shell import ExecTool
 
+        monkeypatch.setattr(ExecTool, "_WINDOWS_SHELL", False)
         executor = MockExecutor()
         tool = ExecTool(executor=executor, working_dir=str(tmp_path), path_append="/custom/bin")
         await tool.execute("mycommand")
@@ -941,6 +962,18 @@ class TestExecToolWithMockExecutor:
         assert "export PATH=" in call["command"]
         assert "/custom/bin" in call["command"]
         assert call["env"] is None
+
+    async def test_path_append_in_a_windows_sandbox_supplies_only_path(self, tmp_path, monkeypatch):
+        from raven.agent.tools.shell import ExecTool
+
+        monkeypatch.setattr(ExecTool, "_WINDOWS_SHELL", True)
+        executor = MockExecutor()
+        tool = ExecTool(executor=executor, working_dir=str(tmp_path), path_append=r"C:\Tools With Spaces")
+        await tool.execute("echo hello")
+        call = executor.calls[0]
+        assert call["command"] == "echo hello"
+        assert set(call["env"]) == {"PATH"}
+        assert call["env"]["PATH"].endswith(r"C:\Tools With Spaces")
 
     async def test_path_append_non_sandboxed_uses_env(self, tmp_path):
         """path_append with non-sandboxed executor: env dict has extended PATH."""

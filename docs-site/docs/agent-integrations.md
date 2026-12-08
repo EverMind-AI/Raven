@@ -188,6 +188,45 @@ background jobs read [Long-running work (Oncall)](oncall.md). See the
 [implementation case study](building-agent.md#case-study-raven-code) for the
 launcher and harness details.
 
+For unattended callers, both `raven agent -m` and the Raven-Code launcher
+accept `--result-json PATH`. The JSON includes `schema_version`, `status`,
+`stopped_by`, `error_category`, `exit_code`, `iterations`, `model`,
+`elapsed_ms`, and observed `usage` when available. Usage counts input
+tokens excluding cached tokens, lists cache counts separately, and uses
+`null` for unavailable measurements. The launcher also reports
+`agent_exit_code` and `answer_committed`.
+
+| Code | Meaning |
+| --- | --- |
+| `0` | The turn returned, including a partial answer after a turn budget expired. Use `status` and `stopped_by` to identify that case. |
+| `1` | The turn or agent process failed. See `error_category`. |
+| `2` / `3` | Invalid invocation / actions refused because approval was unavailable. |
+| `10` / `11` | Credentials rejected or missing / billing or quota failure. |
+| `12` | Provider connection, rate limit, or server failure. |
+| `13` / `14` / `15` | Model unavailable / context overflow / configuration failure. |
+| `124` / `130` | Launcher deadline expired / run cancelled. |
+| `128 + N` | On POSIX, the launcher saw the agent process killed by signal `N` (for example, `137` after `SIGKILL`). A committed answer is still printed. |
+
+On Windows, the launcher reports console interruption (`0xC000013A`) as
+cancellation (`130`) and prints any committed answer. When another nonzero
+Windows exit has no matching child result, the launcher reports `1` with
+`error_category: agent_exit` and preserves the original status in
+`agent_exit_code`. Windows can use the same status for a normal exit and
+external termination.
+
+A Raven-Code launcher used with an older Raven core can still serve ACP and
+run ordinary one-shot tasks. Requesting `--result-json` requires a core that
+supports one-shot result records.
+
+Run the launcher with `--keep-going` to hand gradeable outcomes to an external
+verifier. It returns 0 for known answerless turns, context overflow, and
+unattended action refusals, while preserving the child exit code and error
+category in JSON. A provider failure that blocks grading still returns a
+nonzero code if another turn in the same run has a gradeable failure. A
+launcher deadline also returns a nonzero code. Use a fresh result path for
+each invocation. Argument-parser exits such as `--help` or an unknown option,
+output write failures, and abrupt termination can leave the result unwritten.
+
 ## Connect external agents { #connect-external-agents }
 
 The following presets are declared in the current source. This is a list of

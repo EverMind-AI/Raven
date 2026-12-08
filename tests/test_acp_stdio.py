@@ -1,10 +1,6 @@
 """The ACP stdio channel: fd hygiene, framing, and recovery from bad input.
 
-These pin the two properties the protocol cannot be spoken without. First, that
-a write to stdout by any route lands in the log rather than in the frame stream.
-Second, that a frame the agent cannot read produces an answer and a
-resynchronised stream, rather than a dead agent and a client holding a promise
-that will never settle.
+These pin private protocol input, clean output, and recovery after a bad frame.
 """
 
 from __future__ import annotations
@@ -14,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -24,7 +21,9 @@ import pytest
 from raven.acp.stdio import (
     INVALID_REQUEST,
     PARSE_ERROR,
+    claim_stdin,
     claim_stdout,
+    open_stdin,
     read_frames,
     write_frame,
 )
@@ -81,6 +80,55 @@ async def _collect(data: bytes, **kwargs: Any) -> tuple[list[dict], list[dict]]:
     errors: list[dict] = []
     frames = [f async for f in read_frames(_reader(data), errors.append, **kwargs)]
     return frames, errors
+
+
+class TestClaimStdin:
+    @pytest.mark.slow
+    async def test_a_child_inherits_eof_while_protocol_input_still_arrives(self):
+        saved = os.dup(0)
+        inheritable = os.get_inheritable(0)
+        read_fd, write_fd = os.pipe()
+        try:
+            os.dup2(read_fd, 0)
+            with claim_stdin() as protocol_fd:
+                assert not os.get_inheritable(protocol_fd)
+                async with open_stdin(protocol_fd) as reader:
+                    child = subprocess.run(
+                        [sys.executable, "-c", "import sys; assert sys.stdin.buffer.read(1) == b''"],
+                        capture_output=True,
+                        check=False,
+                        timeout=10,
+                    )
+                    assert child.returncode == 0, child.stderr
+                    os.write(write_fd, b"request\n")
+                    assert await asyncio.wait_for(reader.readline(), timeout=5) == b"request\n"
+                    os.write(write_fd, b"response\n")
+                    assert await asyncio.wait_for(reader.readline(), timeout=5) == b"response\n"
+        finally:
+            os.dup2(saved, 0, inheritable=inheritable)
+            for fd in (saved, read_fd, write_fd):
+                os.close(fd)
+
+    def test_restores_stdin_and_closes_the_private_descriptor_on_error(self, tmp_path):
+        source = tmp_path / "stdin"
+        source.write_bytes(b"request\n")
+        saved = os.dup(0)
+        inheritable = os.get_inheritable(0)
+        try:
+            with source.open("rb") as stream:
+                os.dup2(stream.fileno(), 0, inheritable=False)
+            with pytest.raises(RuntimeError, match="server failed"):
+                with claim_stdin() as protocol_fd:
+                    assert os.read(0, 1) == b""
+                    raise RuntimeError("server failed")
+
+            assert not os.get_inheritable(0)
+            with pytest.raises(OSError):
+                os.fstat(protocol_fd)
+            assert os.read(0, 8) == b"request\n"
+        finally:
+            os.dup2(saved, 0, inheritable=inheritable)
+            os.close(saved)
 
 
 class TestClaimStdout:
@@ -149,8 +197,8 @@ class TestClaimStdout:
         turns the same condition into an exception the caller can act on.
 
         fd 1 is a non-blocking pipe here because that is the shape
-        ``_open_stdin`` produces: ``connect_read_pipe`` sets ``O_NONBLOCK`` on
-        fd 0's open file description, and a shell hands a foreground job fd 0, 1
+        ``open_stdin`` produces: ``connect_read_pipe`` sets ``O_NONBLOCK`` on
+        the original stdin's open file description, and a shell hands a foreground job fd 0, 1
         and 2 as dups of one description. The writer under test is the one
         ``claim_stdout`` builds, not one this test opened, so the assertion is
         about the channel rather than about ``BufferedWriter``.

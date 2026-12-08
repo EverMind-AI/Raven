@@ -30,8 +30,8 @@ from raven.providers.base import (
     RunMeta,
     ToolCallRequest,
     format_llm_error,
-    send_max_tokens,
 )
+from raven.providers.binding import active_binding
 from raven.providers.call_timeout import bounded_stream
 from raven.providers.first_byte import (
     BOUND_NAME,
@@ -40,29 +40,15 @@ from raven.providers.first_byte import (
     stream_first_byte_budget,
 )
 from raven.providers.prompt_cache import accepts_cache_control
-from raven.providers.rates import DEFAULT_MAX_OUTPUT_TOKENS
+from raven.providers.rates import DEFAULT_MAX_OUTPUT_TOKENS, resolve_max_output_tokens
 from raven.providers.relay import relayed
 from raven.providers.replay import BLOCKS, replayed_reasoning
+from raven.providers.tool_calls import convert_context_for_model
 from raven.providers.tool_names import normalized_tool_name
 from raven.providers.usage import reported_cost, token_count
 
 _DEFAULT_BASE = "https://api.anthropic.com"
 _ANTHROPIC_VERSION = "2023-06-01"
-# The Messages API requires ``max_tokens``. The number a request carries is
-# decided by the one owner every path shares, ``send_max_tokens``
-# (``rates.DEFAULT_MAX_OUTPUT_TOKENS``, lowered to what the model's catalogue
-# row declares when it declares less); the previous 4096 here cut a page's
-# HTML on every write. A
-# model whose real ceiling is below what the catalogue said names it in a 400;
-# `clamp_to_model_limit` retries at that number and the provider remembers it.
-# How much of that ceiling thinking may take is nobody's number here: the effort
-# goes out as the label the caller named and whoever serves the model sizes it
-# (OpenRouter's `reasoning.effort` is documented as a share of ``max_tokens``;
-# Anthropic's own adaptive models read `output_config.effort`). The table that
-# used to sit here was written against a 16384 ceiling -- ``high: 8192`` was half
-# of it -- and outlived that ceiling by an order of magnitude. A number is
-# reached for only when a vendor refuses the label (`rewrite_on_400`), and it
-# comes from litellm rather than from us.
 _MODEL_LIMIT_RE = re.compile(r"max_tokens: (\d+) > (\d+)")
 # Claude 4.7 and later think adaptively: ``thinking.type: "enabled"`` with a
 # budget is a 400 there, and depth is ``output_config.effort``. Earlier models
@@ -135,15 +121,11 @@ def build_headers(
     return _merge_headers(defaults, extra_headers)
 
 
-def _safe_tool_id(value: Any, mapping: dict[str, str]) -> str:
+def _safe_tool_id(value: Any) -> str:
     raw = str(value or "toolu_unknown")
-    if raw in mapping:
-        return mapping[raw]
     if _TOOL_ID_RE.fullmatch(raw):
-        mapping[raw] = raw
         return raw
-    mapping[raw] = f"toolu_{hashlib.sha256(raw.encode()).hexdigest()[:24]}"
-    return mapping[raw]
+    return f"toolu_{hashlib.sha256(raw.encode()).hexdigest()[:24]}"
 
 
 def _parse_json_object(raw: Any) -> tuple[dict[str, Any], bool]:
@@ -264,7 +246,7 @@ def _tool_choice(choice: str | dict[str, Any] | None) -> dict[str, Any] | None:
     return None
 
 
-def _assistant_message(message: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
+def _assistant_message(message: dict[str, Any]) -> dict[str, Any]:
     blocks: list[dict[str, Any]] = []
     for block in replayed_reasoning(message, BLOCKS).get(BLOCKS, ()):
         blocks.append(deepcopy(block))
@@ -281,7 +263,7 @@ def _assistant_message(message: dict[str, Any], ids: dict[str, str]) -> dict[str
         blocks.append(
             {
                 "type": "tool_use",
-                "id": _safe_tool_id(call.get("id"), ids),
+                "id": call["id"],
                 "name": fn["name"],
                 "input": arguments,
             }
@@ -289,7 +271,7 @@ def _assistant_message(message: dict[str, Any], ids: dict[str, str]) -> dict[str
     return {"role": "assistant", "content": blocks or [_text_block("(empty)")]}
 
 
-def _tool_result_message(message: dict[str, Any], ids: dict[str, str]) -> dict[str, Any]:
+def _tool_result_message(message: dict[str, Any]) -> dict[str, Any]:
     content = _content_blocks(message.get("content"))
     # Anthropic accepts a string or a block list for tool_result content. A list
     # preserves images and cache metadata without a lossy JSON round-trip.
@@ -298,7 +280,7 @@ def _tool_result_message(message: dict[str, Any], ids: dict[str, str]) -> dict[s
         "content": [
             {
                 "type": "tool_result",
-                "tool_use_id": _safe_tool_id(message.get("tool_call_id"), ids),
+                "tool_use_id": message["tool_call_id"],
                 "content": content,
             }
         ],
@@ -359,9 +341,7 @@ def convert_messages(messages: list[dict[str, Any]]) -> tuple[str | list[dict[st
     """Convert Raven history to native Anthropic Messages history."""
     system_blocks: list[dict[str, Any]] = []
     converted: list[dict[str, Any]] = []
-    ids: dict[str, str] = {}
-
-    for message in messages:
+    for message in convert_context_for_model(messages, normalize_call_id=_safe_tool_id):
         role = message.get("role")
         if role == "system":
             blocks = _content_blocks(message.get("content"))
@@ -370,9 +350,9 @@ def convert_messages(messages: list[dict[str, Any]]) -> tuple[str | list[dict[st
             system_blocks.extend(blocks)
             continue
         if role == "assistant":
-            item = _assistant_message(message, ids)
+            item = _assistant_message(message)
         elif role == "tool":
-            item = _tool_result_message(message, ids)
+            item = _tool_result_message(message)
         else:
             item = {"role": "user", "content": _content_blocks(message.get("content"))}
         item = _attach_message_cache_marker(item, message)
@@ -692,7 +672,6 @@ def parse_message(payload: dict[str, Any]) -> LLMResponse:
     reasoning: list[str] = []
     thinking_blocks: list[dict[str, Any]] = []
     calls: list[ToolCallRequest] = []
-    ids: dict[str, str] = {}
     for block in payload.get("content") or []:
         if not isinstance(block, dict):
             continue
@@ -710,7 +689,7 @@ def parse_message(payload: dict[str, Any]) -> LLMResponse:
             arguments, repaired = _parse_json_object(block.get("input"))
             calls.append(
                 ToolCallRequest(
-                    id=_safe_tool_id(block.get("id"), ids),
+                    id=_safe_tool_id(block.get("id")),
                     name=normalized_tool_name(block.get("name") or ""),
                     arguments=arguments,
                     run_meta=RunMeta(arguments_repaired=True) if repaired else None,
@@ -952,13 +931,25 @@ class AnthropicMessagesProvider(LLMProvider):
         """Expose the normalized parser for provider-level tests and probes."""
         return parse_message(payload)
 
+    def _model_max_tokens(self, wire_id: str, *, allow_fetch: bool = True) -> int:
+        binding = active_binding()
+        window = binding.configured_window if binding is not None else None
+        limit = resolve_max_output_tokens(wire_id, fallback_window=window, allow_fetch=allow_fetch)
+        if window:
+            # A pinned window is the operator's statement about the endpoint. An
+            # undeclared fallback and the learned reply headroom already cap
+            # themselves at half of it, and a mandatory field above that leaves no
+            # room for the prompt it must fit beside.
+            limit = max(1, min(limit, window // 2))
+        return limit
+
     def request_generation(self, **asked: Any) -> dict[str, Any]:
         """See ``LLMProvider.request_generation``; adds this wire's reasoning shape."""
         record = super().request_generation(**asked)
-        # The Messages API requires the field, so this wire always names a ceiling
-        # even where nobody pinned one.
-        record["max_tokens"] = record["output_ceiling"]
         wire_id = self.wire_model_id(asked.get("model") or self.default_model)
+        ceiling = self._model_max_tokens(wire_id, allow_fetch=False)
+        limit = min(ceiling, record["max_tokens"] or ceiling, self._ceilings.get(wire_id, ceiling))
+        record.update(max_tokens=limit, output_ceiling=limit)
         keys = generation_keys(wire_id, record.get("temperature"), record.get("reasoning_effort"))
         record["temperature"] = keys.pop("temperature", None)
         record.update(keys)
@@ -987,11 +978,14 @@ class AnthropicMessagesProvider(LLMProvider):
         stream: bool,
     ) -> dict[str, Any]:
         wire_id = self.wire_model_id(model or self.default_model)
+        pinned = self.generation.max_tokens if max_tokens is None else max_tokens
+        ceiling = self._model_max_tokens(wire_id)
+        limit = ceiling if pinned is None else max(1, min(ceiling, pinned))
         body = build_request_body(
             model=wire_id,
             messages=messages,
             tools=tools,
-            max_tokens=send_max_tokens(self.generation, wire_id, pinned=max_tokens),
+            max_tokens=limit,
             temperature=temperature,
             reasoning_effort=reasoning_effort,
             tool_choice=tool_choice,
@@ -1060,6 +1054,7 @@ class AnthropicMessagesProvider(LLMProvider):
             stream=False,
         )
         relaxed_tool_choice = False
+        sent_limit = None
         try:
             # A non-streaming completion's first response byte and its last are
             # the same byte, so the wait stays on the whole-call budget; what is
@@ -1071,6 +1066,7 @@ class AnthropicMessagesProvider(LLMProvider):
                 timeout=httpx_timeout(self.generation) or self.generation.timeout, verify=self.tls_verify
             ) as client:
                 for _attempt in range(3):
+                    sent_limit = token_count(body["max_tokens"])
                     response = await asyncio.wait_for(
                         client.post(url, headers=build_headers(self.api_key or "", url, self.extra_headers), json=body),
                         self.generation.timeout,
@@ -1093,9 +1089,12 @@ class AnthropicMessagesProvider(LLMProvider):
                 error = error if isinstance(error, dict) else {}
                 detail = ": ".join(str(part) for part in (error.get("type"), error.get("message")) if part)
                 raise RuntimeError(f"Anthropic Messages returned an error: {detail or payload}")
-            return self._parse_response(payload)
+            answer = self._parse_response(payload)
+            answer.max_tokens = sent_limit
+            return answer
         except Exception as exc:
             failed = self._error_response(exc)
+            failed.max_tokens = sent_limit
             if relaxed_tool_choice and failed.error_classification is not None:
                 failed.error_classification = forced_tool_choice.already_relaxed(failed.error_classification)
             return failed
@@ -1134,12 +1133,14 @@ class AnthropicMessagesProvider(LLMProvider):
         # client's own float bounded neither -- for a stream, waiting on the
         # response headers is a read, and httpx leaves read on the call budget.
         first_byte = stream_first_byte_budget(self.generation)
+        sent_limit = None
         try:
             async with httpx.AsyncClient(
                 timeout=httpx_timeout(self.generation) or self.generation.timeout, verify=self.tls_verify
             ) as client:
                 for _attempt in range(3):
                     async with contextlib.AsyncExitStack() as opened:
+                        sent_limit = token_count(body["max_tokens"])
                         response = await self._open_stream(opened, client, url, body, first_byte)
                         if response.status_code != 200:
                             detail = await _error_text_async(response)
@@ -1157,6 +1158,8 @@ class AnthropicMessagesProvider(LLMProvider):
                         # the call budget.
                         idle_timeout = getattr(self.generation, "stream_idle_timeout", None) or self.generation.timeout
                         async for delta in consume_message_stream(response, idle_timeout, first_byte=first_byte):
+                            if delta.finish_reason:
+                                delta.max_tokens = sent_limit
                             yield delta
                     break
         except asyncio.CancelledError:
@@ -1167,6 +1170,7 @@ class AnthropicMessagesProvider(LLMProvider):
                 content=format_llm_error(exc, classification, provider=self._provider_name),
                 finish_reason="error",
                 error_classification=classification,
+                max_tokens=sent_limit,
             )
 
     async def _open_stream(

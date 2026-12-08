@@ -242,14 +242,16 @@ def test_doctor_timeout_flag_passed_through(healthy_config: Path, monkeypatch: p
 # --------------------------------------------------------------------------- --json
 
 
-def test_doctor_json_default_structure(healthy_config: Path) -> None:
+def test_doctor_json_default_structure(healthy_config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """``--json`` emits a parseable doc with the documented top-level keys."""
+    monkeypatch.setattr("raven.providers.rates.declared_max_output_tokens", lambda model: None)
     r = runner.invoke(app, ["doctor", "--json"])
     assert r.exit_code == 0, r.stdout
     data = json.loads(r.stdout)
     assert data["version"] == 1
     for key in ("paths", "routing", "features", "gateway"):
         assert key in data, f"missing top-level key: {key}"
+    assert data["routing"]["max_tokens"] is None
     assert "running" in data["gateway"]
     # No probe was requested → key present but null
     assert data["probe"] is None

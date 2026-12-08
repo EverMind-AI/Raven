@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -46,6 +47,7 @@ from raven.contracts.participant import StepView
 from raven.contracts.subagent_backend import SubagentActionAbortedError, SubagentNoAnswerError
 from raven.contracts.tool import SKIPPED_AFTER_BLOCKED_CALL, Continuation
 from raven.memory_engine import filter_by_required_tools
+from raven.providers import usage_record
 from raven.providers.reasoning_loop import LOOP_REDIRECT_NOTE, MAX_LOOP_REDIRECTS, REASONING_LOOP
 from raven.providers.streaming import generation_kwargs, stream_llm_call
 from raven.providers.text_tool_calls import recover_text_tool_calls
@@ -56,6 +58,7 @@ from raven.spine.turn import TurnReport
 from raven.utils.messages import build_assistant_message
 
 if TYPE_CHECKING:
+    from raven.contracts.llm_provider import LLMResponse
     from raven.memory_engine import LocalSkillCatalog
     from raven.providers.binding import ModelBinding
 
@@ -662,6 +665,24 @@ class RavenLoopBackend:
         # node's work as this node's.
         own_turns_from = len(messages)
 
+        async def call_with_usage(call: Awaitable[LLMResponse]) -> LLMResponse:
+            # The delegated row carries the child session and bills the parent turn.
+            with usage_record.recorded_by_caller() if session_key else nullcontext():
+                response = await call
+            usage = response.usage or {}
+            if response.finish_reason == "error" and not usage:
+                activity.note_usage(usage)
+            else:
+                await activity.note_provider_usage(
+                    usage,
+                    model=str(model or ""),
+                    session_key=session_key,
+                    task_id=task_id,
+                    counts_known=bool(usage) or response.finish_reason != REASONING_LOOP,
+                    finish_reason=response.finish_reason,
+                )
+            return response
+
         final_result: str | None = None
         # Whether the run ended on a reply with nothing visible in it, as against
         # running out of rounds: the one wrap-up call below is worded for each,
@@ -695,22 +716,14 @@ class RavenLoopBackend:
                     _append_participant_note(messages, advice)
             reply_streamed = False
             if on_delta is None:
-                response = await provider.chat_with_retry(
-                    messages=messages,
-                    tools=tools.get_definitions(),
-                    model=model,
+                response = await call_with_usage(
+                    provider.chat_with_retry(messages=messages, tools=tools.get_definitions(), model=model)
                 )
                 if response.finish_reason == "error" and not response.has_tool_calls:
                     # The ladder was chat_with_retry's own, so an error here is
                     # one it already gave up on. Raised rather than returned: the
                     # error text would otherwise be the run's answer and the
                     # record would read completed (see SubagentNoAnswerError).
-                    await activity.note_provider_usage(
-                        response.usage,
-                        model=str(model or ""),
-                        session_key=session_key,
-                        task_id=task_id,
-                    )
                     verdict = response.error_classification
                     raise SubagentNoAnswerError(
                         "sub-agent's model call failed"
@@ -728,15 +741,17 @@ class RavenLoopBackend:
                 # The generation settings are passed on so this run answers under
                 # the same budget as the same instance's spawns -- chat_stream's
                 # signature would otherwise cap it at its own literal 4096.
-                response = await stream_llm_call(
-                    provider,
-                    messages=messages,
-                    tools=tools.get_definitions(),
-                    model=model,
-                    on_token_delta=on_delta,
-                    retry_delays=self.retry_delays,
-                    retry_after_output=self.retry_after_output,
-                    **generation_kwargs(provider),
+                response = await call_with_usage(
+                    stream_llm_call(
+                        provider,
+                        messages=messages,
+                        tools=tools.get_definitions(),
+                        model=model,
+                        on_token_delta=on_delta,
+                        retry_delays=self.retry_delays,
+                        retry_after_output=self.retry_after_output,
+                        **generation_kwargs(provider),
+                    )
                 )
                 reply_streamed = True
                 if response.finish_reason == "error" and not response.has_tool_calls:
@@ -748,12 +763,6 @@ class RavenLoopBackend:
                     # call's tokens were still spent -- a cut mid-thought is 11-15k
                     # reasoning tokens -- so they are billed before the reply is
                     # replaced.
-                    await activity.note_provider_usage(
-                        response.usage,
-                        model=str(model or ""),
-                        session_key=session_key,
-                        task_id=task_id,
-                    )
                     verdict = response.error_classification
                     if verdict is None and (classify := getattr(provider, "classify_error", None)) is not None:
                         verdict = classify(content=response.content or None)
@@ -776,36 +785,15 @@ class RavenLoopBackend:
                         task_id,
                         (response.content or "")[:160],
                     )
-                    response = await provider.chat_with_retry(
-                        messages=messages,
-                        tools=tools.get_definitions(),
-                        model=model,
+                    response = await call_with_usage(
+                        provider.chat_with_retry(messages=messages, tools=tools.get_definitions(), model=model)
                     )
                     reply_streamed = False
                     if response.finish_reason == "error" and not response.has_tool_calls:
-                        await activity.note_provider_usage(
-                            response.usage,
-                            model=str(model or ""),
-                            session_key=session_key,
-                            task_id=task_id,
-                        )
                         raise SubagentNoAnswerError(
                             "sub-agent's model call failed in transport twice: " + (response.content or "")[:200]
                         )
-            # Per iteration, because that is how the cost accrues: this loop calls
-            # the model once per round and the run's cost is their sum, unlike an
-            # ACP agent's one cumulative report for the whole turn. Both arms
-            # land here -- a streamed reply costs the same as a waited-for one.
-            # A stream stopped for looping closed before its usage frame came, so
-            # its counts are unknown rather than zero.
             looped = response.finish_reason == REASONING_LOOP
-            await activity.note_provider_usage(
-                response.usage,
-                model=str(model or ""),
-                session_key=session_key,
-                task_id=task_id,
-                counts_known=not (looped and not response.usage),
-            )
             if looped and redirects < MAX_LOOP_REDIRECTS:
                 # Dropped, not carried: re-fed, a looping thought is continued. The
                 # (empty) assistant keeps the note from following a tool result.
@@ -1000,37 +988,27 @@ class RavenLoopBackend:
                     max_iterations,
                 )
                 reason = "You have used the whole tool budget for this task."
-            wrap_up = await provider.chat_with_retry(
-                messages=[
-                    *messages,
-                    {
-                        "role": "user",
-                        "content": (
-                            f"{reason} Answer now from what you already gathered above -- no more "
-                            "tool calls are available. If it is incomplete, say what you have and "
-                            "name what is missing."
-                        ),
-                    },
-                ],
-                model=model,
+            wrap_up = await call_with_usage(
+                provider.chat_with_retry(
+                    messages=[
+                        *messages,
+                        {
+                            "role": "user",
+                            "content": (
+                                f"{reason} Answer now from what you already gathered above -- no more "
+                                "tool calls are available. If it is incomplete, say what you have and "
+                                "name what is missing."
+                            ),
+                        },
+                    ],
+                    model=model,
+                )
             )
             if wrap_up.finish_reason == "error":
-                await activity.note_provider_usage(
-                    wrap_up.usage,
-                    model=str(model or ""),
-                    session_key=session_key,
-                    task_id=task_id,
-                )
                 raise SubagentNoAnswerError("sub-agent's wrap-up model call failed: " + (wrap_up.content or "")[:200])
             final_result = (wrap_up.content or "").strip() or None
             if final_result is not None and reporting and (run := activity.current()) is not None:
                 run.reported_early = True
-            await activity.note_provider_usage(
-                wrap_up.usage,
-                model=str(model or ""),
-                session_key=session_key,
-                task_id=task_id,
-            )
             cut_at_ceiling = wrap_up.truncated
         # Reported before the raise below, so a run that ends with no answer at
         # all carries the reason as well -- that is the shape this exists for.

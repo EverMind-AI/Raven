@@ -224,6 +224,7 @@ class _Produced:
     reasoning_ms: int | None
     hand_back: bool
     finish_reason: str | None = None
+    max_tokens: int | None = None
 
 
 async def _hand_back(produced: _Produced, cause: str) -> LLMResponse | None:
@@ -319,6 +320,7 @@ async def _answer_to_error_delta(
         error_classification=error_classification,
         usage=produced.usage or {},
         call_record=produced.record,
+        max_tokens=produced.max_tokens,
     )
 
 
@@ -431,7 +433,7 @@ async def stream_llm_call(
         longer exists.
         """
         nonlocal final_usage, thinking_blocks, record, upstream_finish_reason, upstream_truncation_reason
-        nonlocal think_t0, reasoning_ms, content_released
+        nonlocal think_t0, reasoning_ms, content_released, upstream_max_tokens
         content_buf.clear()
         content_released = False
         reasoning_buf.clear()
@@ -441,6 +443,7 @@ async def stream_llm_call(
         record = None
         upstream_finish_reason = None
         upstream_truncation_reason = None
+        upstream_max_tokens = None
         # Left standing, the clock spans the ladder's waits and reports a minute
         # of sleep as a minute of thought -- the only evidence of how long a
         # round that showed nothing actually thought for.
@@ -458,6 +461,7 @@ async def stream_llm_call(
     error_classification: ErrorClassification | None = None
     upstream_finish_reason: str | None = None
     upstream_truncation_reason: str | None = None
+    upstream_max_tokens: int | None = None
     transport_evidence: str | None = None
 
     def produced() -> _Produced:
@@ -475,6 +479,7 @@ async def stream_llm_call(
             reasoning_ms,
             hand_back_partial,
             upstream_finish_reason,
+            upstream_max_tokens,
         )
 
     for attempt in range(max_reconnects + len(retry_delays) + 1):
@@ -498,6 +503,7 @@ async def stream_llm_call(
                         had_error = True
                         error_content = delta.content
                         error_classification = delta.error_classification
+                        upstream_max_tokens = getattr(delta, "max_tokens", None) or upstream_max_tokens
                         if getattr(delta, "call_record", None) is not None:
                             record = delta.call_record
                         if delta.usage is not None:
@@ -517,6 +523,7 @@ async def stream_llm_call(
                             upstream_truncation_reason = (
                                 getattr(delta, "truncation_reason", None) or upstream_truncation_reason
                             )
+                            upstream_max_tokens = getattr(delta, "max_tokens", None) or upstream_max_tokens
                     reasoning_delta = getattr(delta, "reasoning_content", None)
                     if reasoning_delta:
                         if think_t0 is None:
@@ -737,20 +744,14 @@ async def stream_llm_call(
 
     tool_calls = _finalize_tool_calls(tool_call_slots)
 
-    # Asked of the same owner the request body asks, rather than passed in: the
-    # loop calls chat_stream with no ceiling, and the provider resolves its own
-    # from this function. Two calls to one owner agree by construction, which is
-    # why ``send_max_tokens`` exists; leaving it out is what made every one of a
-    # deck run's truncation lines read ``max_tokens=None``.
+    pinned = stream_kwargs.get("max_tokens", getattr(getattr(provider, "generation", None), "max_tokens", None))
+    wire_id = getattr(provider, "wire_model_id", lambda m: m)(model or getattr(provider, "default_model", "") or "")
+    sent = upstream_max_tokens or send_max_tokens(wire_id, pinned=pinned, allow_fetch=False)
     sent_max_tokens, truncated = flag_truncation(
         finish_reason=upstream_finish_reason,
         usage=final_usage,
         tool_calls=tool_calls,
-        sent=stream_kwargs.get("max_tokens")
-        or send_max_tokens(
-            getattr(provider, "generation", None),
-            getattr(provider, "wire_model_id", lambda m: m)(model or getattr(provider, "default_model", "") or ""),
-        ),
+        sent=sent,
         truncation_reason=upstream_truncation_reason,
     )
 

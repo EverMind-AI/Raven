@@ -86,6 +86,17 @@ describe('the settings dialog', () => {
     expect(marks).toEqual(['markNew'])
   })
 
+  it('tells a watcher after each open and close, the flag already written, until it unsubscribes', () => {
+    render()
+    const seen: boolean[] = []
+    const stop = settings.onToggle(() => seen.push(settings.isOpen()))
+    settings.open()
+    settings.close()
+    stop()
+    settings.open()
+    expect(seen).toEqual([true, false])
+  })
+
   it('closes from the close button in the header', () => {
     render()
     settings.open()

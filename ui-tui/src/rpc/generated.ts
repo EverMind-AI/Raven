@@ -6818,23 +6818,23 @@ export interface MemoryStatsResult {
    */
   note?: string | null;
   /**
-   * memory.backend as the file names it at read time; null when backend-driven memory is off. The section marks this name's segment as the selected one.
+   * memory.backend as the file names it at read time; null when backend-driven memory is off. The Memory page marks this name's segment as the selected one.
    */
   backend?: string | null;
   /**
-   * The EverOS backends this install can select: the plugin is importable and not in plugins.disabled, in a stable order -- 'everos' for the local server, 'everos-cloud' for the hosted one. The section draws one segment per name, disabled for the names this list omits.
+   * The EverOS backends this install can select: the plugin is importable and not in plugins.disabled, in a stable order -- 'everos' for the local server, 'everos-cloud' for the hosted one. The Memory page draws one segment per name, disabled for the names this list omits.
    */
   available_backends?: string[];
   /**
-   * Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). The memory section draws its key-entry panel in place of the store when the cloud backend is selected and this is false.
+   * Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). The Memory page draws its key-entry panel in place of the store when the cloud backend is selected and this is false.
    */
   cloud_key_set?: boolean;
   /**
-   * Whether the local EverOS server answers where the local backend reads. The section draws its start panel when the local backend is selected and this is false.
+   * Whether the local EverOS server answers where the local backend reads. The Memory page draws its start panel when the local backend is selected and this is false.
    */
   local_running?: boolean;
   /**
-   * Whether the plugin starts the local EverOS server when it is not running: false for a root the user manages, which Raven reads and never starts. The section offers no Start button there, only the step that is the user's own.
+   * Whether the plugin starts the local EverOS server when it is not running: false for a root the user manages, which Raven reads and never starts. The Memory page offers no Start button there, only the step that is the user's own.
    */
   local_startable?: boolean;
 }

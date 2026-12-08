@@ -446,7 +446,9 @@ jobs:
         run: uv run --frozen --python 3.13 --no-sync pytest tests/integration/test_subagent_cli_launcher_windows_real_process.py -m integration -q -n 0 --tb=short
 
       - name: Test Windows ACP teardown
-        run: uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_acp.py -k close_without_killpg -q -n 0 --tb=short
+        run: >-
+          uv run --frozen --python 3.13 --no-sync pytest tests/test_subagent_acp.py
+          -k 'close_without_killpg or acp_interrupt' -q -n 0 --tb=short
 
       # The composer's drop detector runs on the host the terminal runs on, so
       # its file-URI and path candidates are Windows-shaped there. The cases
@@ -655,7 +657,7 @@ jobs:
       # shards leave tests/integration out, and happy-dom lays nothing out, so
       # this is the only place these layout facts are measured.
       - name: Measure the page's layout facts in Chromium
-        run: uv run --frozen --python 3.12 --no-sync pytest tests/integration/test_web_task_card_real_browser.py tests/integration/test_web_skills_page_real_browser.py -m integration -q -n 0 --tb=short
+        run: uv run --frozen --python 3.12 --no-sync pytest tests/integration/test_web_task_card_real_browser.py tests/integration/test_web_skills_page_real_browser.py tests/integration/test_web_memory_page_real_browser.py -m integration -q -n 0 --tb=short
 
   page:
     name: page checks

@@ -359,12 +359,12 @@ children -- and every table that names a page derives from them:
 `chrome/Rail.tsx`'s nav strip, `features/rail/store.ts`'s marks and
 `src/test/regions.test.ts`'s goldens. Adding a page is adding a row.
 
-Five rows today -- the **connections hub**'s two (the agents Raven hands work
+Six rows today -- the **connections hub**'s two (the agents Raven hands work
 to and the channels it can be reached from), the **Skills & Tools page**, the
-knowledge base and the **Task Board page** -- because a place and a setting are
-different things: those are where a reader goes TO, while schedules and memory
-are set up once and then left alone, so those two are **settings sections**
-instead.
+knowledge base, the **Memory page** and the **Task Board page** -- because a
+place and a setting are different things: those are where a reader goes TO,
+while schedules are set up once and then left alone, so they are a **settings
+section** instead.
 _Avoid_: "page" for the whole document, or for a dialog -- the settings dialog
 and the model picker are overlays, not module pages.
 
@@ -396,15 +396,15 @@ _Avoid_: "agent hub" for the whole -- that is the agents module, one of its two.
 
 **Settings section**:
 One row of `features/settings/store.ts`'s `SECTIONS`: a pane of the settings
-dialog. Six of the eight are that domain's own components. The other two --
-schedules and memory -- are another domain's island, rooted in a box
-`src/App.tsx` renders beside `#spanels` and named by that store's `HOSTED`,
-because a React root inside the settings island's own tree would be unmounted
-the moment the reader picked another section. Which one is on screen is
-`data-section` on the veil, written by the settings island on every draw, and
-the stylesheet is what shows the box it names. A domain that is a section
-registers what arriving at it costs on `state/settings.ts`'s `onEnter`, and
-what leaving it costs on `onLeave`.
+dialog. Six of the seven are that domain's own components. The other one --
+schedules -- is another domain's island, rooted in a box `src/App.tsx` renders
+beside `#spanels` and named by that store's `HOSTED`, because a React root
+inside the settings island's own tree would be unmounted the moment the reader
+picked another section. Which one is on screen is `data-section` on the veil,
+written by the settings island on every draw, and the stylesheet is what shows
+the box it names. A domain that is a section registers what arriving at it
+costs on `state/settings.ts`'s `onEnter`, and what leaving it costs on
+`onLeave`.
 _Avoid_: "page" for one -- a page is a row of `state/pages.ts` and has a rail
 button.
 

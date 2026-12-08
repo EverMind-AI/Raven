@@ -4270,16 +4270,16 @@ Avoid treating a `completed` status as verified - the plan is the model's, and a
 marks done is a claim, not evidence.
 Avoid reading a pasted `<system-reminder>` as a plan - only the saved record decides.
 
-**Concurrency Notice** (`agents/raven-code/plugins/code-flow/code_flow/flow.py`,
-`code_flow/sessions.py`):
-The paragraph code-flow contributes to the volatile part of the system message when other
-sessions of the same process are mid-turn in the same working directory - the parallel
+**Workspace Safety Notice** (`agents/raven-code/plugins/code-flow/code_flow/flow.py`):
+The fixed paragraph code-flow contributes to the system message on every turn, whatever the
+directory holds: other sessions of the same process may be working in it - the parallel
 nodes of one DAG, which the host serves through one connection and one session each - and
-only then; a lone session hears nothing. It replaces the lock: re-read before every write,
-touch only the task's own files, stop and report on a file that changed underneath. The
-count comes from the process's own session ledger (in flight from inbound to send, refreshed
-at every iteration so a long turn stays counted, a mark a failed turn left behind expiring),
-not from the host, which has no per-node place to say it.
+nothing locks the tree. It replaces the lock: re-read before every write, touch only the
+task's own files, stop and report on a file that changed underneath. It carries no count: a
+number that moved with every neighbour's turn rewrote the system prompt and cost every
+session reading it the provider's cached prefix. The process's own session ledger
+(`code_flow/sessions.py`) still records which sessions shared a directory, for the workspace
+report.
 _Avoid_: calling it isolation - nothing prevents two sessions from writing one file; it is
 the cooperation contract that stands where the worktree used to.
 

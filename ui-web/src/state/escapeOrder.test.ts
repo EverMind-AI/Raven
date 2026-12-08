@@ -63,6 +63,7 @@ const LAYER_IDS = [
   '#connectionsPage',
   '#skillsToolsPage',
   '#knowledgePage',
+  '#memoryPage',
   '#tasksBoardPage',
   'setIsOpen()',
   'desk.escapeOpen()',
@@ -96,6 +97,7 @@ const PAGE = [
   '<section class="page" id="connectionsPage" data-open="false"></section>',
   '<section class="page" id="skillsToolsPage" data-open="false"></section>',
   '<section class="page" id="knowledgePage" data-open="false"></section>',
+  '<section class="page" id="memoryPage" data-open="false"></section>',
   '<section class="page" id="tasksBoardPage" data-open="false"></section>',
   '<aside class="detail" id="detail" data-open="false"><div class="body" id="dBody"></div></aside>',
   '<div class="veil setveil" id="setVeil" data-open="false"><div id="setModal"></div></div>',
@@ -160,6 +162,7 @@ const LAYERS: Record<string, { up: () => void; taken: () => boolean }> = {
      pages therefore answer by the same spy, which is why PAIRS below leaves
      their pairs out. */
   '#knowledgePage': { up: flag('knowledgePage'), taken: called(spies.pageShow) },
+  '#memoryPage': { up: flag('memoryPage'), taken: called(spies.pageShow) },
   '#tasksBoardPage': { up: flag('tasksBoardPage'), taken: called(spies.pageShow) },
   'setIsOpen()': { up: () => settingsDialog.open(), taken: () => !settingsDialog.isOpen() },
   /* Its four-rung retreat (fullscreen -> node -> pane -> collapse) is
@@ -269,8 +272,8 @@ describe('the Escape priority order', () => {
   /* The table's whole point: with two layers up, which one goes is the table's
      order and not the order they were raised in. A stack would answer the
      second of each pair. */
-  /* Every pair but three. The three pages with no close verb of their own are
-     all taken back by `page.show(null)`, so one spy answers for all three and
+  /* Every pair but ten. The five pages with no close verb of their own are
+     all taken back by `page.show(null)`, so one spy answers for all five and
      no assertion here can tell which of them the order reached -- the case
      below pins that instead, by the one thing that does differ. Not a state
      the page can be in either way: `page.show` opens one page and clears the
@@ -278,25 +281,30 @@ describe('the Escape priority order', () => {
   const SHARED_CLOSE: ReadonlyArray<readonly [string, string]> = [
     ['#connectionsPage', '#skillsToolsPage'],
     ['#connectionsPage', '#knowledgePage'],
+    ['#connectionsPage', '#memoryPage'],
     ['#connectionsPage', '#tasksBoardPage'],
     ['#skillsToolsPage', '#knowledgePage'],
+    ['#skillsToolsPage', '#memoryPage'],
     ['#skillsToolsPage', '#tasksBoardPage'],
+    ['#knowledgePage', '#memoryPage'],
     ['#knowledgePage', '#tasksBoardPage'],
+    ['#memoryPage', '#tasksBoardPage'],
   ]
   const shared = (a: string, b: string): boolean =>
     SHARED_CLOSE.some(([x, y]) => (x === a && y === b) || (x === b && y === a))
   const pairs = LAYER_IDS.flatMap((first, i) =>
     LAYER_IDS.slice(i + 1).filter((second) => !shared(first, second)).map((second) => ({ first, second })))
 
-  it('has a hundred and sixty-five pairs to answer for, every pair but the six that share a close', () => {
-    expect(pairs).toHaveLength(165)
+  it('has a hundred and eighty pairs to answer for, every pair but the ten that share a close', () => {
+    expect(pairs).toHaveLength(180)
   })
 
-  it('reaches the four pages that share a close in table order', () => {
+  it('reaches the five pages that share a close in table order', () => {
     const ids = escapeOrder.ESCAPE_ORDER.map((layer) => layer.id)
     expect(ids.indexOf('#connectionsPage')).toBeLessThan(ids.indexOf('#skillsToolsPage'))
     expect(ids.indexOf('#skillsToolsPage')).toBeLessThan(ids.indexOf('#knowledgePage'))
-    expect(ids.indexOf('#knowledgePage')).toBeLessThan(ids.indexOf('#tasksBoardPage'))
+    expect(ids.indexOf('#knowledgePage')).toBeLessThan(ids.indexOf('#memoryPage'))
+    expect(ids.indexOf('#memoryPage')).toBeLessThan(ids.indexOf('#tasksBoardPage'))
   })
 
   it.each(pairs)('takes back $first and leaves $second alone', ({ first, second }) => {

@@ -23,12 +23,17 @@ Drain = Callable[[], list[TurnRequest]]
 
 @dataclass(frozen=True)
 class TurnOutcome:
-    """What a finished run hands back; the worker fills TurnEnded from it."""
+    """What a finished run hands back, with its Turn End Record and usage."""
 
     usage: Usage
     explicit_reply: bool
     # The turn ended on a silence marker, not on an answer.
     silent: bool = False
+    status: str = "completed"
+    stopped_by: str | None = None
+    failure: str | None = None
+    iterations: int | None = None
+    model: str | None = None
 
 
 @runtime_checkable

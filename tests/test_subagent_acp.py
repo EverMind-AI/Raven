@@ -66,16 +66,19 @@ from raven.agent.subagent.registry import _row_for
 from raven.config.schema import SubagentsConfig, ThirdPartyAcpSubagentConfig, ThirdPartyCliSubagentConfig
 from raven.config.update_subagents import reject_unsupported_acp_fields
 from raven.utils.commands import command_quote
+from raven.utils.pid import pid_alive
 from tests._windows_dirs import scratch_root, windows_removal
 
 _STUB = Path(__file__).with_name("acp_stub_server.py")
 
 
-def stub_config(name: str = "stub", *, mode: str = "ok", **kw: Any) -> ThirdPartyAcpSubagentConfig:
+def stub_config(
+    name: str = "stub", *, mode: str = "ok", env: dict[str, str] | None = None, **kw: Any
+) -> ThirdPartyAcpSubagentConfig:
     return ThirdPartyAcpSubagentConfig(
         name=name,
         command=f"{command_quote(sys.executable)} {command_quote(str(_STUB))}",
-        env={"ACP_STUB_MODE": mode},
+        env={"ACP_STUB_MODE": mode, **(env or {})},
         ready_timeout_ms=kw.pop("ready_timeout_ms", 15000),
         **kw,
     )
@@ -4508,6 +4511,315 @@ async def test_an_unsettled_cancel_still_drops_the_binding(tmp_path: Path) -> No
     assert await registry.lookup("s", "a", "work", kind="acp") is None
     # The instance itself stays on the strip; only the stale id went.
     assert [(r["agent"], r["handle"]) for r in registry.list_instances("s")] == [("a", "work")]
+
+
+async def _wait_for_pid(path: Path, timeout: float = 5.0) -> int:
+    """The pid the stub wrote once its first turn started background work."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return int(text)
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"the stub never started its background work ({path})")
+
+
+async def _wait_gone(pid: int, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while pid_alive(pid):
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(0.05)
+    return True
+
+
+async def _cancel_acp_turn_with_background_work(
+    backend: AcpAgentBackend, workspace: Path, pid_file: Path, *, interrupt_delegation: bool
+) -> int:
+    from raven.agent.subagent import activity
+    from raven.agent.subagent.dag_control_tools import CancelSubagentTool
+    from raven.agent.subagent.live_control import LiveDelegation, controlling
+
+    def interrupt() -> None:
+        turn.cancel()
+
+    with activity.collecting(instance=("s", "a", "work")) as run:
+        with contextlib.ExitStack() as stack:
+            if interrupt_delegation:
+                stack.enter_context(controlling(run, LiveDelegation("t1", "a", "work", interrupt)))
+            turn = asyncio.create_task(
+                backend.run(
+                    "work on", task_id="t1", workspace=workspace, session_key="s", instance="work", executor=None
+                )
+            )
+            try:
+                pid = await _wait_for_pid(pid_file, timeout=15)
+                assert pid_alive(pid)
+                if interrupt_delegation:
+                    tool = CancelSubagentTool(SimpleNamespace())
+                    tool.set_context("web", "s", "s")
+                    receipt = await tool.execute(agent="a", instance="work", call_id="t1")
+                    assert isinstance(receipt, str) and receipt.startswith("interrupt_requested:")
+                else:
+                    turn.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await turn
+                return pid
+            finally:
+                if not turn.done():
+                    turn.cancel()
+                    await asyncio.gather(turn, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("interrupt_delegation", "advertises_close", "should_close"),
+    [(True, True, True), (False, True, False), (True, False, False)],
+    ids=["delegation-interrupt", "turn-cancel", "no-close-capability"],
+)
+async def test_acp_interrupt_closes_only_an_explicitly_interrupted_delegation(
+    tmp_path: Path, interrupt_delegation: bool, advertises_close: bool, should_close: bool
+) -> None:
+    pid_file = tmp_path / "job.pid"
+    env = {"ACP_STUB_JOB_PID_FILE": str(pid_file)}
+    if not advertises_close:
+        env["ACP_STUB_NO_CLOSE"] = "1"
+    cfg = stub_config("a", mode="cancel_close", env=env)
+    backend = AcpAgentBackend(
+        name="a",
+        command=cfg.command,
+        env=dict(cfg.env),
+        snapshot=_snapshot("a", cfg, can_resume=True, can_load=True),
+        registry=InstanceRegistry(path=tmp_path / "instances.json"),
+    )
+    pid = await _cancel_acp_turn_with_background_work(
+        backend, tmp_path, pid_file, interrupt_delegation=interrupt_delegation
+    )
+    stderr = "".join(connection.client.stderr_tail() for connection in get_pool().live("a"))
+    assert ("stub: session/close stub-session-1" in stderr) == should_close
+    if should_close:
+        assert await _wait_gone(pid)
+    else:
+        assert pid_alive(pid)
+
+
+@pytest.mark.parametrize("close_case", ["acknowledged", "lost", "refused", "unsettled-cancel"])
+async def test_acp_interrupt_rechecks_the_same_session_after_a_close_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, close_case: str
+) -> None:
+    from raven.acp_client import acp_agent as backend_mod
+    from raven.acp_client import client as client_mod
+
+    pid_file = tmp_path / "job.pid"
+    env = {"ACP_STUB_JOB_PID_FILE": str(pid_file), "ACP_STUB_CLOSE_REPLY": close_case}
+    if close_case == "unsettled-cancel":
+        env["ACP_STUB_NO_CANCEL_REPLY"] = "1"
+        monkeypatch.setattr(client_mod, "_CANCEL_SETTLE_S", 0.3)
+    if close_case == "lost":
+        monkeypatch.setattr(backend_mod, "_SESSION_CLOSE_S", 0.3)
+    cfg = stub_config("a", mode="cancel_close_resume", env=env)
+    registry = InstanceRegistry(path=tmp_path / "instances.json")
+    backend = AcpAgentBackend(
+        name="a",
+        command=cfg.command,
+        env=dict(cfg.env),
+        snapshot=_snapshot("a", cfg, can_resume=True),
+        registry=registry,
+    )
+
+    pid = await _cancel_acp_turn_with_background_work(backend, tmp_path, pid_file, interrupt_delegation=True)
+    if close_case == "refused":
+        assert pid_alive(pid)
+    else:
+        assert await _wait_gone(pid)
+    (connection,) = get_pool().live("a")
+    if close_case == "refused":
+        assert "stub-session-1" not in connection.router.seen
+    assert await registry.lookup("s", "a", "work", kind="acp") == "stub-session-1"
+    out = await backend.run("again", task_id="t2", workspace=tmp_path, session_key="s", instance="work", executor=None)
+    assert out == "pong"
+    assert "stub-session-1" in connection.router.seen
+    if close_case != "refused":
+        assert "stub: session/resume stub-session-1" in connection.client.stderr_tail()
+    assert await registry.lookup("s", "a", "work", kind="acp") == "stub-session-1"
+
+
+@pytest.fixture
+def acp_interrupt_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[SubagentManager, Path]:
+    pid_file = tmp_path / "job.pid"
+    cfg = stub_config("a", mode="cancel_close_resume", env={"ACP_STUB_JOB_PID_FILE": str(pid_file)})
+    snapshot_path = tmp_path / "caps.json"
+    monkeypatch.setattr("raven.acp_client.capabilities.default_snapshot_path", lambda: snapshot_path)
+    monkeypatch.setattr("raven.agent.subagent.instances._registry", InstanceRegistry(path=tmp_path / "instances.json"))
+    SnapshotStore(path=snapshot_path).record(_snapshot("a", cfg, can_resume=True))
+    manager = SubagentManager(provider=_StubProvider(), workspace=tmp_path, agents=[cfg])
+    return manager, pid_file
+
+
+@pytest.mark.parametrize("route", ["spawn-id", "spawn-instance", "spawn-session", "direct-instance"])
+async def test_acp_interrupt_from_rpc_stops_session_work(
+    acp_interrupt_manager: tuple[SubagentManager, Path], route: str
+) -> None:
+    from raven.rpc.methods.delegation import subagent_cancel_instance, subagent_cancel_session, subagent_interrupt
+
+    manager, pid_file = acp_interrupt_manager
+    session_key = "web:s1"
+
+    def loop_factory():
+        return SimpleNamespace(subagents=manager)
+
+    direct = None
+    if route == "direct-instance":
+        direct = asyncio.create_task(manager.chat(session_key=session_key, agent="a", handle="work", text="work on"))
+    else:
+        receipt = await manager.spawn("work on", session_key=session_key, agent="a", instance="work")
+        call_id = receipt.split("(id: ", 1)[1].split(")", 1)[0]
+    try:
+        pid = await _wait_for_pid(pid_file, timeout=15)
+        assert pid_alive(pid)
+        if route == "spawn-id":
+            result = await subagent_interrupt({"subagent_id": call_id}, agent_loop_factory=loop_factory)
+            assert result["found"]
+        elif route == "spawn-session":
+            result = await subagent_cancel_session({"session_key": session_key}, agent_loop_factory=loop_factory)
+            assert result["cancelled"] == 1
+        else:
+            result = await subagent_cancel_instance(
+                {"session_key": session_key, "agent": "a", "handle": "work"}, agent_loop_factory=loop_factory
+            )
+            assert result["found"]
+        (connection,) = get_pool().live("a")
+        assert "stub: session/close stub-session-1" in connection.client.stderr_tail()
+        assert await _wait_gone(pid)
+        reply, _ = await manager.chat(session_key=session_key, agent="a", handle="work", text="continue")
+        assert reply.endswith("pong")
+        assert "stub: session/resume stub-session-1" in connection.client.stderr_tail()
+    finally:
+        if direct is not None:
+            direct.cancel()
+            await asyncio.gather(direct, return_exceptions=True)
+        await manager.cancel_all()
+
+
+@pytest.mark.parametrize("route", ["web-rpc", "session-rpc", "graph-tool", "task-cancel"])
+async def test_acp_interrupt_of_a_graph_reaches_its_running_node(
+    acp_interrupt_manager: tuple[SubagentManager, Path], tmp_path: Path, route: str
+) -> None:
+    from raven.agent.subagent.dag_tool import SubAgentDagTool
+    from raven.rpc.methods.delegation import subagent_cancel_session, subagent_interrupt
+
+    manager, pid_file = acp_interrupt_manager
+    session_key = "web:s1"
+
+    def loop_factory():
+        return SimpleNamespace(subagents=manager)
+
+    async def announce(*args, **kwargs):
+        pass
+
+    tool = SubAgentDagTool(
+        workspace=tmp_path,
+        registry=manager.registry,
+        announce=announce,
+        gate=manager.dispatch_gate,
+        adopt=manager.adopt_background_run,
+    )
+    tool.set_context("web", "default", session_key)
+    receipt = await tool.execute(
+        task_summary="run the graph under test",
+        nodes=[{"id": "a", "subagent": "a", "node_summary": "node a", "prompt_template": "work on"}],
+    )
+    run_id = str(receipt.model_text).split()[2]
+    task = tool._runs[run_id]
+    try:
+        pid = await _wait_for_pid(pid_file, timeout=15)
+        assert pid_alive(pid)
+        if route == "web-rpc":
+            assert (await subagent_interrupt({"subagent_id": run_id}, agent_loop_factory=loop_factory))["found"]
+        elif route == "session-rpc":
+            assert (await subagent_cancel_session({"session_key": session_key}, agent_loop_factory=loop_factory))[
+                "cancelled"
+            ] == 1
+        elif route == "graph-tool":
+            assert tool.request_cancel(run_id)
+            await asyncio.wait_for(task, timeout=15)
+        else:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        (connection,) = get_pool().live("a")
+        closed = "stub: session/close stub-session-1" in connection.client.stderr_tail()
+        assert closed == (route != "task-cancel")
+        if closed:
+            assert await _wait_gone(pid)
+        else:
+            assert pid_alive(pid)
+    finally:
+        await manager.cancel_all()
+
+
+async def test_acp_interrupt_leaves_another_session_on_the_same_connection_running(
+    acp_interrupt_manager: tuple[SubagentManager, Path],
+) -> None:
+    manager, pid_file = acp_interrupt_manager
+    target = asyncio.create_task(manager.chat(session_key="web:s1", agent="a", handle="work", text="work on"))
+    other = None
+    try:
+        target_pid = await _wait_for_pid(pid_file, timeout=15)
+        pid_file.unlink()
+        other = asyncio.create_task(manager.chat(session_key="web:s2", agent="a", handle="other", text="work on"))
+        other_pid = await _wait_for_pid(pid_file, timeout=15)
+        assert target_pid != other_pid
+        assert pid_alive(target_pid) and pid_alive(other_pid)
+        assert await manager.cancel_by_instance("web:s1", "a", "work")
+        assert target.cancelled() and not other.done()
+        (connection,) = get_pool().live("a")
+        assert "stub: session/close stub-session-1" in connection.client.stderr_tail()
+        assert await _wait_gone(target_pid)
+        assert pid_alive(other_pid)
+    finally:
+        tasks = [target] if other is None else [target, other]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def test_acp_interrupt_finishes_after_the_stop_request_is_retried(
+    acp_interrupt_manager: tuple[SubagentManager, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager, pid_file = acp_interrupt_manager
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    close_session = AcpAgentBackend._close_stopped_session
+
+    async def pause_close(self, *args, **kwargs):
+        closing.set()
+        await release.wait()
+        return await close_session(self, *args, **kwargs)
+
+    monkeypatch.setattr(AcpAgentBackend, "_close_stopped_session", pause_close)
+    turn = asyncio.create_task(manager.chat(session_key="web:s1", agent="a", handle="work", text="work on"))
+    try:
+        pid = await _wait_for_pid(pid_file, timeout=15)
+        first = asyncio.create_task(manager.cancel_by_instance("web:s1", "a", "work"))
+        await asyncio.wait_for(closing.wait(), timeout=5)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        retry = asyncio.create_task(manager.cancel_by_instance("web:s1", "a", "work"))
+        await asyncio.sleep(0)
+        assert not turn.done()
+        release.set()
+        assert await retry
+        assert turn.cancelled()
+        (connection,) = get_pool().live("a")
+        assert connection.client.stderr_tail().count("stub: session/close stub-session-1") == 1
+        assert await _wait_gone(pid)
+    finally:
+        release.set()
+        await manager.cancel_all()
+        await asyncio.gather(turn, return_exceptions=True)
 
 
 async def test_a_pruned_session_falls_back_to_a_fresh_one(tmp_path: Path) -> None:
@@ -10136,13 +10448,7 @@ async def test_a_call_with_no_verdict_is_not_called_a_failure() -> None:
     assert col.failed_call_without_answer is None
 
 
-async def test_a_session_open_behind_a_running_turn_says_busy_not_broken(tmp_path: Path) -> None:
-    """One connection carries every session of an agent, so a session open can
-    only queue behind a turn in flight. Measured 2026-09-02: opens timing out
-    behind one long watch turn were judged transport failures, and the
-    re-dispatch loop ran seven adjudication rounds against an agent working
-    correctly the whole time. Busy means wait; broken means fix -- the error
-    has to say which."""
+async def test_a_session_open_timeout_during_a_turn_reports_possible_contention(tmp_path: Path) -> None:
     from raven.acp_client.protocol import AcpBusyError, AcpTimeoutError
 
     cfg = stub_config("a")
@@ -10163,8 +10469,10 @@ async def test_a_session_open_behind_a_running_turn_says_busy_not_broken(tmp_pat
     with pytest.raises(AcpBusyError) as exc:
         await backend._open_session(_BusyClient(), cwd=str(tmp_path), skey="s", handle="w", budget=5, mcp_servers=[])
     message = str(exc.value)
-    assert "busy, not" in message and "broken" in message
-    assert "Wait for the" in message and "re-dispatching" in message.lower() or "re-dispatching" in message
+    assert "session/new timed out after 5s with a turn still pending" in message
+    assert "may be busy" in message
+    assert "Wait for the turn to end before re-dispatching" in message
+    assert "check the agent logs and connection" in message
 
 
 async def test_a_session_open_timeout_with_no_turn_in_flight_drops_the_connection(tmp_path: Path) -> None:

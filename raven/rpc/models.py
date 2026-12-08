@@ -4055,14 +4055,15 @@ class SessionSetEffortResult(_Strict):
     effort: str | None = Field(
         None,
         description="The session's own pick as this model takes it: the word where the model declares it, else "
-        "the highest word it declares below it, which is what the next turn runs at; null when the model "
-        "declares nothing at or below the pick, and the turn runs at default.",
+        "the highest word it declares below it, else its lowest declared word when the pick sits below the "
+        "whole ladder, which is what the next turn runs at; null only when the model declares no level, and "
+        "the turn runs at default.",
     )
     default: str | None = Field(
         None,
         description="What the session runs at with no pick of its own: its mode's effort where the catalogue sets "
-        "one, else agents.defaults.reasoningEffort, else null for the provider's own default. Not narrowed by the "
-        "model.",
+        "one, else agents.defaults.reasoningEffort, else null for the provider's own default. Bounded by the "
+        "model the way the turn bounds it; a model declaring no level leaves it as it stands.",
     )
     options: list[str] = Field(default_factory=list, description="The words this model accepts, least first.")
 
@@ -4473,10 +4474,11 @@ class SessionInitInfo(_Strict):
     reasoning_effort: str | None = Field(
         default=None,
         description=(
-            "The reasoning effort this session's own model calls run at: its own pick bounded by the model, "
-            "else its mode's, else agents.defaults.reasoningEffort; null when the provider's own default "
-            "stands. A pick the model declares runs as named; a pick it does not declare runs at the highest "
-            "word it declares below that pick."
+            "The reasoning effort this session's own model calls run at: its own pick, else its mode's, else "
+            "agents.defaults.reasoningEffort, then bounded by the model, which is what the next turn sends; null "
+            "when no place names a word and the provider's own default stands. A word the model declares runs as "
+            "named; one it does not runs at the highest word it declares below it, or at its lowest declared word "
+            "when the word sits below the whole ladder; a model declaring no level leaves the word as it stands."
         ),
     )
     read_only: bool | None = Field(
@@ -5530,7 +5532,7 @@ class MemoryStatsResult(_Strict):
         default=None,
         description=(
             "memory.backend as the file names it at read time; null when backend-driven "
-            "memory is off. The section marks this name's segment as the selected one."
+            "memory is off. The Memory page marks this name's segment as the selected one."
         ),
     )
     available_backends: list[str] = Field(
@@ -5538,7 +5540,7 @@ class MemoryStatsResult(_Strict):
         description=(
             "The EverOS backends this install can select: the plugin is importable and not "
             "in plugins.disabled, in a stable order -- 'everos' for the local server, "
-            "'everos-cloud' for the hosted one. The section draws one segment per name, "
+            "'everos-cloud' for the hosted one. The Memory page draws one segment per name, "
             "disabled for the names this list omits."
         ),
     )
@@ -5546,14 +5548,14 @@ class MemoryStatsResult(_Strict):
         default=False,
         description=(
             "Whether the hosted backend has an API key on file (or in EVEROS_CLOUD_API_KEY). "
-            "The memory section draws its key-entry panel in place of the store when the cloud "
+            "The Memory page draws its key-entry panel in place of the store when the cloud "
             "backend is selected and this is false."
         ),
     )
     local_running: bool = Field(
         default=False,
         description=(
-            "Whether the local EverOS server answers where the local backend reads. The section "
+            "Whether the local EverOS server answers where the local backend reads. The Memory page "
             "draws its start panel when the local backend is selected and this is false."
         ),
     )
@@ -5561,7 +5563,7 @@ class MemoryStatsResult(_Strict):
         default=True,
         description=(
             "Whether the plugin starts the local EverOS server when it is not running: false for "
-            "a root the user manages, which Raven reads and never starts. The section offers no "
+            "a root the user manages, which Raven reads and never starts. The Memory page offers no "
             "Start button there, only the step that is the user's own."
         ),
     )

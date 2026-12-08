@@ -1,11 +1,12 @@
 """Size the product's system addition against the remaining prompt allowance.
 
-The host has already selected history. The allowance includes tools and the
-active model's full reply ceiling; the transcript is never shrunk to make room
+The host has already selected history. The allowance includes tools and local
+reply headroom; the transcript is never shrunk to make room
 for product instructions -- when they do not fit, they are truncated, and when
-even the notice cannot fit, the turn is ended with the fix named. The splice
-itself (and taking the previous iteration's addition back out) is the participant
-adapter's job; this module only answers what the addition should say.
+not even the truncation marker and the guidance fit, the turn is ended with the
+fix named. The splice itself (and taking the previous iteration's addition back
+out) is the participant adapter's job; this module only answers what the
+addition should say.
 """
 
 from __future__ import annotations
@@ -13,8 +14,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from raven.context_engine.headroom import reply_headroom
 from raven.contracts.participant import Answer, Intake
-from raven.providers.base import send_max_tokens
 from raven.providers.binding import active_binding
 from raven.utils.tokens import estimate_prompt_tokens
 
@@ -22,10 +23,13 @@ _TRUNCATED = (
     "\n\n[Repository instructions truncated to fit the context window. "
     "Read the relevant instruction files before changing code.]"
 )
-_NO_SYSTEM_MESSAGE = "Raven-Code could not find a system message for repository instructions."
+_NO_SYSTEM_MESSAGE = (
+    "Raven-Code could not find a system message for repository instructions and the workspace safety note."
+)
 _UNFIT = (
-    "Raven-Code could not fit repository instructions and workspace notices alongside this conversation "
-    "and the model's reply allowance. Shorten the conversation or use a model with a larger context window."
+    "Raven-Code could not fit repository instructions and the workspace safety note alongside this "
+    "conversation and the model's reply allowance. Shorten the conversation or use a model with a "
+    "larger context window."
 )
 
 
@@ -33,20 +37,23 @@ def sized_addendum(
     transcript: Sequence[dict[str, Any]],
     tools: Sequence[dict[str, Any]],
     repository: str,
-    concurrency: str,
     *,
+    guidance: str = "",
     window: int | None = None,
+    min_reply_headroom_tokens: int | None = None,
     pending_note: str | None = None,
 ) -> Answer | None:
     """The system addition this call carries, sized to fit, or the reply that ends the turn.
 
     ``transcript`` is the prompt as the call will send it, without any earlier
     addition of this participant's (the adapter strips that before asking).
+    ``guidance`` is what every turn carries whatever the repository holds; it
+    is kept whole when the repository text has to shrink.
     ``pending_note`` is counted in the sizing because it lands on the prompt in
     the same call. Nothing to add answers nothing; a prompt with no system
     message to splice into ends the turn with the fix named.
     """
-    if not repository and not concurrency:
+    if not repository and not guidance:
         return None
     messages = list(transcript)
     if not messages:
@@ -69,19 +76,19 @@ def sized_addendum(
 
     binding = active_binding()
     if binding is not None:
-        # Production turns carry a binding. A standalone caller without one has
-        # no model ceiling to consult, so it retains half of its stated window.
         window = binding.context_window
     allowance = None
     if window:
-        reserved = window // 2
+        wire_id = ""
         if binding is not None:
             provider = binding.provider
-            reserved = send_max_tokens(
-                getattr(provider, "generation", None),
-                getattr(provider, "wire_model_id", lambda model: model)(binding.model),
-                allow_fetch=False,
-            )
+            wire_id = getattr(provider, "wire_model_id", lambda model: model)(binding.model)
+        if min_reply_headroom_tokens is not None:
+            reserved = reply_headroom(wire_id, window=window, minimum=min_reply_headroom_tokens)
+        elif binding is not None:
+            reserved = min(window // 2, reply_headroom(wire_id, window=window))
+        else:
+            reserved = window // 2
         allowance = max(0, window - reserved - 32)
 
     def fits(text: str) -> bool:
@@ -92,11 +99,11 @@ def sized_addendum(
             candidate.append({"role": "user", "content": pending_note})
         return estimate_prompt_tokens(candidate, list(tools) or None) <= allowance
 
-    tail = ("\n\n" if repository and concurrency else "") + concurrency
+    tail = ("\n\n" if repository else "") + guidance
     text = repository + tail
     if not fits(text):
-        # Keep the complete concurrency warning even when repository text has
-        # to shrink. If even the notice cannot fit, do not send an oversized call.
+        # Keep the complete guidance even when repository text has to shrink.
+        # If even that cannot fit, do not send an oversized call.
         suffix = (_TRUNCATED if repository else "") + tail
         if not fits(suffix):
             return Intake(text="", reply=_UNFIT)

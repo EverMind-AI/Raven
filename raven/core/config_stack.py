@@ -18,7 +18,10 @@ def load_runtime_config(config: str | None = None, home: str | None = None) -> C
 
     config_path = None
     if config:
-        config_path = Path(config).expanduser().resolve()
+        try:
+            config_path = Path(config).expanduser().resolve()
+        except RuntimeError as exc:
+            raise ValueError(f"Invalid config path {config!r}: {exc}") from exc
         if not config_path.exists():
             raise FileNotFoundError(f"Config file not found: {config_path}")
         set_config_path(config_path)
