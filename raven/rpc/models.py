@@ -7376,8 +7376,12 @@ class SkillsManageParams(_Strict):
 
 
 class SkillsManageResult(_Strict):
-    skills: dict[str, list[SkillListRow]] | None = Field(
-        default=None, description="`list`: rows with name, source and blocked status grouped by source."
+    skills: dict[str, list[str]] | None = Field(
+        default=None, description="`list`: skill names grouped by source; the wire shape older clients read."
+    )
+    rows: dict[str, list[SkillListRow]] | None = Field(
+        default=None,
+        description="`list`: additive rows with name, source and blocked status grouped by source; read `rows` first and `skills` when absent.",
     )
     info: dict[str, JsonValue] | None = Field(
         default=None, description="`inspect`: one skill's metadata, {} when unknown."

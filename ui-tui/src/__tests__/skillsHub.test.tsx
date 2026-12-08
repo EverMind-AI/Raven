@@ -20,11 +20,11 @@ const normalize = (raw: string) =>
     .replace(ESC_RE, ' ')
     .replace(/\s+/g, ' ')
 
-const mount = (skills: unknown, columns = 100) => {
+const mount = (response: { rows?: unknown; skills?: unknown }, columns = 100) => {
   const gw = {
     request: async (method: string, params: Record<string, unknown> = {}) => {
       if (method === 'skills.manage' && params.action === 'list') {
-        return { skills }
+        return response
       }
       return {}
     }
@@ -74,10 +74,12 @@ const waitForFrame = async (app: ReturnType<typeof mount>, text: string) => {
 describe('SkillsHub blocked marker', () => {
   it('marks a blocked skill without hiding it', async () => {
     const app = mount({
-      workspace: [
-        { blocked: false, name: 'active', source: 'workspace' },
-        { blocked: true, name: 'paused', source: 'workspace' }
-      ]
+      skills: {
+        workspace: [
+          { blocked: false, name: 'active', source: 'workspace' },
+          { blocked: true, name: 'paused', source: 'workspace' }
+        ]
+      }
     })
 
     await waitForFrame(app, 'workspace')
@@ -89,11 +91,33 @@ describe('SkillsHub blocked marker', () => {
     app.unmount()
   })
 
+  it('prefers the additive rows when the legacy names ride along', async () => {
+    // The list answers `skills` as bare names for older clients and puts the
+    // block state in `rows`; the overlay must read `rows`, not the names.
+    const app = mount({
+      skills: { workspace: ['active', 'paused'] },
+      rows: {
+        workspace: [
+          { blocked: false, name: 'active', source: 'workspace' },
+          { blocked: true, name: 'paused', source: 'workspace' }
+        ]
+      }
+    })
+
+    await waitForFrame(app, 'workspace')
+    await app.type('\r')
+    await waitForFrame(app, '[blocked] paused')
+
+    expect(app.frame()).toContain('active')
+    expect(app.frame()).not.toContain('undefined')
+    app.unmount()
+  })
+
   it('shows a bare-name list from an older server without inventing fields', async () => {
     // A server that predates the row shape sends the names alone. Read as a
     // row, every field of a bare name is undefined, and the overlay draws
     // "undefined" for a skill that is really there.
-    const app = mount({ workspace: ['active', 'paused'] })
+    const app = mount({ skills: { workspace: ['active', 'paused'] } })
 
     await waitForFrame(app, 'workspace')
     await app.type('\r')
@@ -107,7 +131,9 @@ describe('SkillsHub blocked marker', () => {
   it('keeps the marker readable when the name overruns a narrow overlay', async () => {
     const app = mount(
       {
-        workspace: [{ blocked: true, name: 'a-name-long-enough-to-overrun-the-overlay-width', source: 'workspace' }]
+        skills: {
+          workspace: [{ blocked: true, name: 'a-name-long-enough-to-overrun-the-overlay-width', source: 'workspace' }]
+        }
       },
       40
     )

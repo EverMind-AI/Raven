@@ -79,13 +79,14 @@ def _factory(
 async def test_list_groups_names_by_origin() -> None:
     result = await skills_manage({"action": "list"}, agent_loop_factory=_factory(_Registry(_METAS)))
     assert result == {
-        "skills": {
+        "skills": {"builtin": ["archive", "triage"], "workspace": ["deploy"]},
+        "rows": {
             "builtin": [
                 {"blocked": False, "name": "archive", "source": "builtin"},
                 {"blocked": False, "name": "triage", "source": "builtin"},
             ],
             "workspace": [{"blocked": False, "name": "deploy", "source": "workspace"}],
-        }
+        },
     }
 
 
@@ -95,11 +96,24 @@ async def test_list_marks_blocked_skills_without_removing_them() -> None:
         agent_loop_factory=_factory(_Registry(_METAS), blocklist=frozenset({"triage"})),
     )
 
-    assert result["skills"]["builtin"] == [
+    assert result["rows"]["builtin"] == [
         {"blocked": False, "name": "archive", "source": "builtin"},
         {"blocked": True, "name": "triage", "source": "builtin"},
     ]
     SkillsManageResult.model_validate(result)
+
+
+async def test_list_keeps_the_legacy_bare_name_skills_field() -> None:
+    # A deployed TUI reads `skills` as bare names and renders the objects of
+    # the rows shape as an Ink error, so the legacy field stays strings and
+    # the block state rides beside it in `rows` only.
+    result = await skills_manage(
+        {"action": "list"},
+        agent_loop_factory=_factory(_Registry(_METAS), blocklist=frozenset({"triage"})),
+    )
+
+    assert result["skills"] == {"builtin": ["archive", "triage"], "workspace": ["deploy"]}
+    assert set(result["rows"]) == set(result["skills"])
 
 
 async def test_list_block_matching_ignores_name_case_and_marks_each_source() -> None:
@@ -113,8 +127,8 @@ async def test_list_block_matching_ignores_name_case_and_marks_each_source() -> 
         agent_loop_factory=_factory(_Registry(metas), blocklist=frozenset({"triage"})),
     )
 
-    assert result["skills"]["builtin"] == [{"blocked": True, "name": "Triage", "source": "builtin"}]
-    assert result["skills"]["workspace"] == [
+    assert result["rows"]["builtin"] == [{"blocked": True, "name": "Triage", "source": "builtin"}]
+    assert result["rows"]["workspace"] == [
         {"blocked": False, "name": "deploy", "source": "workspace"},
         {"blocked": True, "name": "triage", "source": "workspace"},
     ]
@@ -138,7 +152,7 @@ async def test_list_reads_the_blocklist_once() -> None:
     result = await skills_manage({"action": "list"}, agent_loop_factory=lambda: loop)
 
     assert reads["n"] == 1
-    assert result["skills"]["builtin"][-1] == {"blocked": True, "name": "triage", "source": "builtin"}
+    assert result["rows"]["builtin"][-1] == {"blocked": True, "name": "triage", "source": "builtin"}
 
 
 async def test_inspect_returns_the_fields_the_panel_renders() -> None:

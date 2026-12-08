@@ -34,6 +34,7 @@ interface SkillInfo {
 }
 
 interface SkillsListResponse {
+  rows?: unknown
   skills?: unknown
 }
 
@@ -560,7 +561,7 @@ export const opsCommands: SlashCommand[] = [
         rpc<SkillsListResponse>('skills.manage', { action: 'list' })
           .then(
             ctx.guarded<SkillsListResponse>(r => {
-              const cats = Object.entries(skillRows(r.skills)).sort()
+              const cats = Object.entries(skillRows(r.rows ?? r.skills)).sort()
 
               if (!cats.length) {
                 return sys('no skills available')

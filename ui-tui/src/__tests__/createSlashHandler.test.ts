@@ -384,7 +384,8 @@ describe('createSlashHandler', () => {
         ...buildGateway(),
         rpc: vi.fn(() =>
           Promise.resolve({
-            skills: {
+            skills: { workspace: ['active', 'paused'] },
+            rows: {
               workspace: [
                 { name: 'active', source: 'workspace', blocked: false },
                 { name: 'paused', source: 'workspace', blocked: true }

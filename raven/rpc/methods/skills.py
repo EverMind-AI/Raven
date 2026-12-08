@@ -241,18 +241,26 @@ async def _action_project_list(project_dir: str, factory: "AgentLoopFactory | No
 
 
 async def _action_list(_query: str, _page: int, factory: "AgentLoopFactory | None") -> dict:
-    """Skill names grouped by origin, with each row carrying its block state."""
+    """Skill names grouped by origin, with an additive ``rows`` view per group.
+
+    ``skills`` stays the bare-name list deployed TUIs render; the block state
+    rides only in ``rows``, which a client reads first and ``skills`` when
+    absent.
+    """
     from raven.skill_hub.policy import is_blocked
 
     blocklist = _blocklist(factory)
-    grouped: dict[str, list[dict[str, object]]] = {}
+    names: dict[str, list[str]] = {}
+    rows: dict[str, list[dict[str, object]]] = {}
     for meta in _all_local(factory):
         source = meta.source or "local"
-        grouped.setdefault(source, []).append(
+        names.setdefault(source, []).append(meta.name)
+        rows.setdefault(source, []).append(
             {"name": meta.name, "source": source, "blocked": is_blocked(blocklist, meta.name)}
         )
     return {
-        "skills": {group: sorted(rows, key=lambda row: str(row["name"])) for group, rows in sorted(grouped.items())}
+        "skills": {group: sorted(items) for group, items in sorted(names.items())},
+        "rows": {group: sorted(items, key=lambda row: str(row["name"])) for group, items in sorted(rows.items())},
     }
 
 

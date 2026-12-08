@@ -8816,9 +8816,15 @@ export interface SkillsManageParams {
  */
 export interface SkillsManageResult {
   /**
-   * `list`: rows with name, source and blocked status grouped by source.
+   * `list`: skill names grouped by source; the wire shape older clients read.
    */
   skills?: {
+    [k: string]: string[];
+  };
+  /**
+   * `list`: additive rows with name, source and blocked status grouped by source; read `rows` first and `skills` when absent.
+   */
+  rows?: {
     [k: string]: SkillListRow[];
   };
   /**

@@ -10948,11 +10948,21 @@
             "skills": {
               "additionalProperties": {
                 "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "description": "`list`: skill names grouped by source; the wire shape older clients read.",
+              "type": "object"
+            },
+            "rows": {
+              "additionalProperties": {
+                "items": {
                   "$ref": "#/components/schemas/SkillListRow"
                 },
                 "type": "array"
               },
-              "description": "`list`: rows with name, source and blocked status grouped by source.",
+              "description": "`list`: additive rows with name, source and blocked status grouped by source; read `rows` first and `skills` when absent.",
               "type": "object"
             },
             "info": {
