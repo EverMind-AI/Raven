@@ -606,7 +606,7 @@ class TestBehaviorsCommand:
         assert missing.exit_code == 1
         assert "\x1b[33mNo behaviors.md at " in missing.stdout
 
-        _seed_behaviors(tmp_path, [_ev()])
+        _seed_behaviors(tmp_path, [_ev(topic='Review "notes"')])
         path = tmp_path / "user_memory" / "behaviors.md"
         with console.capture() as cap:
             console.print(str(path), style="dim", markup=False, emoji=False, end="")
@@ -624,20 +624,22 @@ class TestBehaviorsCommand:
         assert filtered.exit_code == 0
         # Banner keeps dim path styling and highlighted event count (not flat dim).
         assert f"{expected_path} — \x1b[1;36m1\x1b[0m " in filtered.stdout
-        # Event title is bold cyan, followed by unstyled separator.
+        # Event title is bold cyan, followed by unstyled separator and highlighted metadata.
         assert "\x1b[1;36m### evt_a1b2c3d4\x1b[0m — " in filtered.stdout
+        assert 'Review \x1b[32m"notes"\x1b[0m' in filtered.stdout
 
     def test_filtered_behaviors_respects_highlight_false(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             "raven.cli.sentinel_commands.console",
             Console(force_terminal=True, color_system="standard", width=200, soft_wrap=True, highlight=False),
         )
-        _seed_behaviors(tmp_path, [_ev()])
+        _seed_behaviors(tmp_path, [_ev(topic='Review "notes"')])
         result = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), "--since", "2026-01-01"])
         assert result.exit_code == 0
         path = tmp_path / "user_memory" / "behaviors.md"
         assert f"\x1b[2m{path}\x1b[0m — 1 event(s) after filter" in result.stdout
         assert "\x1b[1;36m### evt_a1b2c3d4\x1b[0m — 2026-05-29 14:00-14:30" in result.stdout
+        assert '· Review "notes" #' in result.stdout
 
 
 # ── discover-now (smoke; uses mock SentinelRunner) ──────────────────
