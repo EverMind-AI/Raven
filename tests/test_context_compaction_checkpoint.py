@@ -600,6 +600,36 @@ class TestPrefixReuse:
         assert second.meta["byte_prefix_reused"] is True
         assert provider.tools == [sent_tools]
 
+    async def test_a_cut_inside_an_arrival_run_does_not_replay_the_retained_arrival(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from raven.agent.loop._shared import merge_mid_turn
+        from raven.context_engine.history.compacting.retention import Selection
+
+        provider = _RecordingProvider()
+        builder = _builder(tmp_path, provider)
+        session = _session(OVER)
+        session[78:80] = [
+            {"role": "user", "content": "arrival 78", STORED_MID_TURN_KEY: True},
+            {"role": "user", "content": "arrival 79", STORED_MID_TURN_KEY: True},
+        ]
+        first = await builder.build(_ctx(session[: 2 * UNDER]))
+        builder.note_request("s1", merge_mid_turn(_request(first.history), replay=True), "stub")
+        monkeypatch.setattr(
+            builder,
+            "_select",
+            lambda ledger, *_args, **_kwargs: Selection(
+                kept=tuple(range(79, len(ledger))), dropped=tuple(range(79)), kept_tokens=0, exhausted=False
+            ),
+        )
+
+        second = await builder.build(_ctx(session))
+
+        assert _stored(tmp_path)[-1].retired[-1] == 78
+        assert "arrival 78" in json.dumps(provider.sent[0])
+        assert ("arrival 79" in json.dumps(provider.sent[0]), second.meta["byte_prefix_reused"]) == (False, False)
+        assert "arrival 79" in json.dumps(second.history)
+
     async def test_a_run_folded_out_of_order_lends_nothing(self, tmp_path: Path) -> None:
         """The walk reads the run's words in order. A fold that lists them the
         other way round is not a fold the seam sends, so the record is left
