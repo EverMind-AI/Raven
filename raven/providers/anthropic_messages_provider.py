@@ -42,6 +42,7 @@ from raven.providers.first_byte import (
 from raven.providers.prompt_cache import accepts_cache_control
 from raven.providers.rates import DEFAULT_MAX_OUTPUT_TOKENS, resolve_max_output_tokens
 from raven.providers.relay import relayed
+from raven.providers.replay import BLOCKS, replayed_reasoning
 from raven.providers.tool_calls import convert_context_for_model
 from raven.providers.tool_names import normalized_tool_name
 from raven.providers.usage import reported_cost, token_count
@@ -247,16 +248,8 @@ def _tool_choice(choice: str | dict[str, Any] | None) -> dict[str, Any] | None:
 
 def _assistant_message(message: dict[str, Any]) -> dict[str, Any]:
     blocks: list[dict[str, Any]] = []
-    for block in message.get("thinking_blocks") or []:
-        if not isinstance(block, dict):
-            continue
-        # Only what the API signed goes back. A stream cut at the output ceiling
-        # ends inside the thinking and leaves the block unsigned; replayed, the
-        # API refuses it as a modified thinking block and the turn dies.
-        if block.get("type") == "thinking" and block.get("signature"):
-            blocks.append(deepcopy(block))
-        elif block.get("type") == "redacted_thinking" and block.get("data"):
-            blocks.append(deepcopy(block))
+    for block in replayed_reasoning(message, BLOCKS).get(BLOCKS, ()):
+        blocks.append(deepcopy(block))
     content = message.get("content")
     if content not in (None, "", []):
         blocks.extend(_content_blocks(content, placeholder=False))

@@ -26,6 +26,7 @@ from raven.providers.registry import (
     find_by_name,
     find_gateway,
 )
+from raven.providers.replay import is_anthropic_destination
 from raven.providers.wire import wire_model
 
 _ANTHROPIC_EXTRA_KEYS = frozenset({"thinking_blocks"})
@@ -309,19 +310,15 @@ class LiteLLMShape(LLMProvider):
     def _is_anthropic_family(original_model: str, resolved_model: str) -> bool:
         """Whether this request is bound for an Anthropic model, by any spelling.
 
-        One rule for the two decisions that must agree: whether
-        ``thinking_blocks`` ride on the wire (``_extra_msg_keys``) and whether
-        the request may end on an assistant message
-        (``supports_assistant_prefill``). The request Anthropic rejects is
-        exactly those blocks plus a trailing assistant message, so deciding the
-        two separately would let them drift apart.
+        See :func:`raven.providers.replay.is_anthropic_destination`: one rule
+        for the decisions that must agree -- whether ``thinking_blocks`` ride
+        on the wire (``_extra_msg_keys``), whether the request may end on an
+        assistant message (``supports_assistant_prefill``), and which
+        representation the window measurement charges. The request Anthropic
+        rejects is exactly those blocks plus a trailing assistant message, so
+        deciding the two separately would let them drift apart.
         """
-        spec = find_by_model(original_model) or find_by_model(resolved_model)
-        return bool(
-            (spec and spec.name == "anthropic")
-            or "claude" in original_model.lower()
-            or resolved_model.startswith("anthropic/")
-        )
+        return is_anthropic_destination(original_model, resolved_model)
 
     @staticmethod
     def _extra_msg_keys(original_model: str, resolved_model: str) -> frozenset[str]:

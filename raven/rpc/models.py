@@ -465,8 +465,12 @@ class TurnUsage(_Strict):
     context_parts: dict[str, int] | None = Field(
         default=None,
         description=(
-            "The window divided: tokens by part, keyed system / tools / conversation / "
-            "files / memory / skills. Absent when no breakdown was measured for this turn."
+            "The window divided: tokens by part, keyed system / reasoning / tools / "
+            "tool_calls / conversation / files / memory / skills. The tools key is the tool "
+            "prompt, the schemas sent beside the messages, and the card groups it with "
+            "tool_calls under a Tools total whose value is their sum. The reasoning is the "
+            "model's own thinking, cut out of the conversation. Absent when no breakdown "
+            "was measured for this turn."
         ),
     )
 
@@ -2269,9 +2273,13 @@ class SessionUsageResult(_Strict):
     context_parts: dict[str, int] | None = Field(
         default=None,
         description=(
-            "The window divided: tokens by part, keyed system / tools / conversation / "
-            "files / memory / skills, as the last measured turn recorded them. Absent when "
-            "that turn measured none, or the conversation predates the record."
+            "The window divided: tokens by part, keyed system / reasoning / tools / "
+            "tool_calls / conversation / files / memory / skills, as the last measured turn "
+            "recorded them. The tools key is the tool prompt, the schemas sent beside the "
+            "messages, and the card groups it with tool_calls under a Tools total whose value "
+            "is their sum. The reasoning is the model's own thinking, cut out of the "
+            "conversation. Absent when that turn measured none, or the conversation predates "
+            "the record."
         ),
     )
 
@@ -4430,9 +4438,13 @@ class SessionUsage(_Strict):
     context_parts: dict[str, int] | None = Field(
         default=None,
         description=(
-            "The window divided: tokens by part, keyed system / tools / conversation / "
-            "files / memory / skills, as the last measured turn recorded them. Absent when "
-            "that turn measured none, or the conversation predates the record."
+            "The window divided: tokens by part, keyed system / reasoning / tools / "
+            "tool_calls / conversation / files / memory / skills, as the last measured turn "
+            "recorded them. The tools key is the tool prompt, the schemas sent beside the "
+            "messages, and the card groups it with tool_calls under a Tools total whose value "
+            "is their sum. The reasoning is the model's own thinking, cut out of the "
+            "conversation. Absent when that turn measured none, or the conversation predates "
+            "the record."
         ),
     )
 

@@ -44,6 +44,7 @@ from raven.providers.registry import (
     find_by_keywords,
     find_by_model,
 )
+from raven.providers.replay import BLOCKS, TEXT, reasoning_carrier, replayed_reasoning
 from raven.providers.tool_arguments import object_arguments
 from raven.providers.tool_calls import convert_context_for_model
 from raven.providers.tool_names import normalized_tool_name
@@ -270,17 +271,27 @@ class LiteLLMProvider(LiteLLMShape):
         extra_keys: frozenset[str] = frozenset(),
         *,
         require_reasoning_key: bool = False,
+        reasoning_carrier: str | None = None,
     ) -> list[dict[str, Any]]:
         """Strip non-standard keys and ensure assistant messages have a content key.
 
         With ``require_reasoning_key`` every tool-call message also carries
         ``reasoning_content``, a non-empty placeholder where the model did not
         think.
+
+        With ``reasoning_carrier`` each row's reasoning is replaced by exactly
+        what the destination replays (``providers.replay``): the signed blocks
+        of an Anthropic destination, or the text of every other one. Without
+        it the allowlist alone answers, which is the history's own shape.
         """
         allowed = _ALLOWED_MSG_KEYS | extra_keys
         converted = convert_context_for_model(messages, normalize_call_id=LiteLLMProvider._normalize_tool_call_id)
         sanitized = LLMProvider._sanitize_request_messages(converted, allowed)
-        for clean in sanitized:
+        for original, clean in zip(converted, sanitized):
+            if reasoning_carrier is not None:
+                clean.pop(TEXT, None)
+                clean.pop(BLOCKS, None)
+                clean.update(replayed_reasoning(original, reasoning_carrier))
             # DeepSeek's thinking mode refuses (400) a request that continues
             # from a tool result unless each tool-call message carries this key.
             # A step taken without thinking has none, and the ids rewritten above
@@ -399,6 +410,7 @@ class LiteLLMProvider(LiteLLMShape):
         model = self._resolve_model(original_model)
         extra_msg_keys = self._extra_msg_keys(original_model, model)
         require_reasoning_key = self._is_deepseek_family(model)
+        carrier = reasoning_carrier(original_model, model)
 
         if self._supports_cache_control(original_model):
             # Asked of this request, not of the process. A strategy that placed
@@ -423,6 +435,7 @@ class LiteLLMProvider(LiteLLMShape):
                 self._sanitize_empty_content(messages),
                 extra_keys=extra_msg_keys,
                 require_reasoning_key=require_reasoning_key,
+                reasoning_carrier=carrier,
             ),
             "temperature": temperature,
             # Per-phase httpx caps forwarded to the underlying client: connect,
@@ -541,6 +554,7 @@ class LiteLLMProvider(LiteLLMShape):
         model = self._resolve_model(original_model)
         extra_msg_keys = self._extra_msg_keys(original_model, model)
         require_reasoning_key = self._is_deepseek_family(model)
+        carrier = reasoning_carrier(original_model, model)
 
         if self._supports_cache_control(original_model):
             # Asked of this request, not of the process. A strategy that placed
@@ -558,6 +572,7 @@ class LiteLLMProvider(LiteLLMShape):
                 self._sanitize_empty_content(messages),
                 extra_keys=extra_msg_keys,
                 require_reasoning_key=require_reasoning_key,
+                reasoning_carrier=carrier,
             ),
             "temperature": temperature,
             "stream": True,

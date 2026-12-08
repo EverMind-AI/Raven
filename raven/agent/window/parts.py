@@ -1,10 +1,30 @@
 """How the window is divided: the parts of one request's prompt.
 
 A window is one number -- how full it is -- and a reader who asks what is
-filling it needs the parts: the system prompt, the tool schemas, the
-conversation, the files it carries, the skill material the prompt carries,
-and what this turn recalled on top of it. This measures the parts apart on
-the request that was sent, so a page can say which of them grew.
+filling it needs the parts: the system prompt, what the model reasoned before
+it spoke, the tool schemas, the tool traffic, the conversation, the files it
+carries, the skill material the prompt carries, and what this turn recalled on
+top of it. This measures the parts apart on the request that was sent, so a
+page can say which of them grew.
+
+The reasoning is a row of its own because it is a part of the request the
+reader never sees in the transcript: a model that thinks before it answers is
+billed for the thought, and the thought is neither the words it published nor
+the calls it made. It is cut out of the conversation, never counted beside it,
+so the same byte does not land in two buckets. Which representation of the
+thought reaches the request is the destination's to say, and it changes with
+an ordinary model switch; this module reads that choice from
+``providers.replay``, the same place the senders read it.
+
+The tool traffic is one row: a ``tool_use`` block only exists because the
+schemas were offered and an answer only exists because a call was made, so the
+ask and the receipt of one transaction are counted together. A request that
+reads a thousand lines of output is mostly its answers, and the row says so.
+
+The schemas and the traffic are two rows under one Tools group: the tool
+prompt is what the request offered the model, and the traffic is what the turn
+spent using it. The group is their sum, derived by the card, and is not a part
+here: measuring it beside them would count the same tokens twice.
 
 Each part is measured on its own content and never as "what is left of the
 whole": the estimator caches a prompt it has already counted and counts a
@@ -16,21 +36,56 @@ from __future__ import annotations
 
 from typing import Any
 
+from raven.providers.replay import (
+    REASONING_KEYS,
+    carrier_for,
+    carries_thought,
+    replayed_reasoning,
+)
 from raven.utils.images import estimate_content_part_tokens, is_image_part
 from raven.utils.tokens import estimate_prompt_tokens
 from raven.utils.wire import TURN_SCRATCH_PARTS_KEY
 
 SYSTEM = "system"
-TOOLS = "tools"
+REASONING = "reasoning"
+"""The model's own thinking: ``reasoning_content`` and ``thinking_blocks`` on
+the request's assistant rows.
+
+Cut out of the conversation rather than counted beside it: a model billed for
+a thought and then for the words it published paid for both, and the reader
+who sees only the words cannot tell which of the two filled the window.
+"""
+TOOL_PROMPT = "tools"
+"""The tool prompt: the schemas sent beside the messages, under the wire key
+it has always had.
+
+The card calls the row Tool prompt and groups it with the tool traffic under
+Tools (:data:`TOOL_PARTS`); the key stays ``tools`` so a breakdown stored, or
+read by a client, from before the rename still reads.
+"""
+TOOL_CALLS = "tool_calls"
+"""The tool traffic: the calls the model made and the answers they got.
+
+One row, because the two are one transaction. A skill tool's result is not in
+it: that body is skill material (:data:`SKILLS`) and is counted once there.
+"""
 CONVERSATION = "conversation"
 FILES = "files"
 MEMORY = "memory"
 SKILLS = "skills"
 
-# The parts, in the order a window fills: what is fixed first, then the
-# conversation with the files riding in it, and last the memory and the
-# skill material it carries.
-PARTS = (SYSTEM, TOOLS, CONVERSATION, FILES, MEMORY, SKILLS)
+# The parts, in the order a window fills: what is fixed first, then what the
+# model thought, the tools it was offered and their traffic, then the
+# conversation with the files riding in it, and last the memory and the skill
+# material it carries.
+PARTS = (SYSTEM, REASONING, TOOL_PROMPT, TOOL_CALLS, CONVERSATION, FILES, MEMORY, SKILLS)
+
+TOOL_PARTS = (TOOL_PROMPT, TOOL_CALLS)
+"""The two rows under the Tools group, whose value is their sum.
+
+A group is a display row, never a measurement: counting it beside its parts
+would count the same tokens twice.
+"""
 
 ATTACHMENT_NOTES_KEY = "_attachment_notes"
 """Set on the user message the attachment notes were appended to, holding them.
@@ -69,15 +124,38 @@ def measure_parts(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
     window_parts: dict[str, str] | None = None,
+    *,
+    provider: Any | None = None,
+    model: str | None = None,
 ) -> dict[str, int]:
     """The prompt's tokens, by part.
 
-    The system prompt is the request's system message; the tools are the
-    schemas sent beside the messages; the memory and the skills are the
-    recalled texts, each measured on its own text; the files are the
-    attachment notes recorded on the messages that carry them plus the
-    pictures sent as image blocks; and the conversation is what the rest of
-    the prompt is, with the skill results and both taken out.
+    The system prompt is the request's system message; the tool prompt is the
+    schemas sent beside the messages; the reasoning is what the model thought
+    before it spoke; the tool traffic is the ``tool_use`` blocks the model
+    wrote together with what the tools answered; the memory and the skills are
+    the recalled texts, each measured on its own text; the files are the
+    attachment notes recorded on the messages that carry them plus the pictures
+    sent as image blocks; and the conversation is what the rest of the prompt
+    is, with the skill results, the tool traffic and the reasoning taken out.
+
+    The two tool parts are returned apart (:data:`TOOL_PARTS`): the card adds
+    them under one Tools group, and the sum is the group's value.
+
+    The traffic is one number, and it is taken out of the conversation rather
+    than counted beside it. A skill tool's result is skill material and stays
+    with the skills -- it is counted once, there, and not again as traffic.
+
+    The reasoning is likewise cut out of the conversation: it reaches the
+    request on the assistant row that also carries the words and the calls, and
+    a row holding all three has each of them counted in its own part and none
+    of them twice. A blank reasoning is no reasoning and adds nothing.
+
+    ``provider`` and ``model`` name the request's destination: the reasoning
+    is charged under the representation that destination replays (see
+    :func:`raven.providers.replay.replayed_reasoning`), so a model switch
+    between an Anthropic and a LiteLLM target measures what each one sends.
+    Without them an unsent prompt is measured by its own shape.
 
     A user row that sent a turn scratch carries its own parts
     (:data:`TURN_SCRATCH_PARTS_KEY`, ``[source, text]`` pairs): the current
@@ -102,6 +180,7 @@ def measure_parts(
     same way either way.
     """
     scoped = window_parts or {}
+    carrier = carrier_for(provider, model)
     memory_texts = list(_texts(scoped, MEMORY))
     skill_texts = list(_texts(scoped, SKILLS))
     marks = [t for t in (_mark(m) for m in messages) if t]
@@ -120,11 +199,15 @@ def measure_parts(
     system_messages = [m for m in kept if m.get("role") == "system"]
     rest = [_without_images(m) for m in kept if m.get("role") != "system"]
     skill_results = [m for m in rest if _is_skill_result(m)]
-    conversation = [m for m in rest if not _is_skill_result(m)]
+    tool_results = [m for m in rest if _is_tool_result(m) and not _is_skill_result(m)]
+    talk = [m for m in rest if not _is_skill_result(m) and not _is_tool_result(m)]
+    traffic = _calls_tokens(talk) + (estimate_prompt_tokens(tool_results) if tool_results else 0)
     return {
         SYSTEM: estimate_prompt_tokens(system_messages) if system_messages else 0,
-        TOOLS: estimate_prompt_tokens([], tools) if tools else 0,
-        CONVERSATION: estimate_prompt_tokens(conversation) if conversation else 0,
+        REASONING: _reasoning_tokens(talk, carrier),
+        TOOL_PROMPT: estimate_prompt_tokens([], tools) if tools else 0,
+        TOOL_CALLS: traffic,
+        CONVERSATION: estimate_prompt_tokens([_talk_only(m) for m in talk]) if talk else 0,
         FILES: _texts_tokens(marks) + _image_tokens(messages),
         MEMORY: _texts_tokens(tuple(memory_texts)),
         SKILLS: _texts_tokens(tuple(skill_texts)) + (estimate_prompt_tokens(skill_results) if skill_results else 0),
@@ -159,6 +242,61 @@ def _texts_tokens(texts: tuple[str, ...]) -> int:
 def _is_skill_result(message: dict[str, Any]) -> bool:
     name = message.get("name")
     return message.get("role") == "tool" and isinstance(name, str) and name in SKILL_TOOLS
+
+
+def _is_tool_result(message: dict[str, Any]) -> bool:
+    """Whether the row is a tool's answer -- the ``tool_result`` a call got."""
+    return message.get("role") == "tool"
+
+
+def _has_tool_calls(message: dict[str, Any]) -> bool:
+    """Whether the row carries the model's own ``tool_use`` blocks.
+
+    An empty list is no calls: the estimator counts none of it either, so the
+    row stays whole and the two measurements agree.
+    """
+    return bool(message.get("tool_calls"))
+
+
+def _calls_only(message: dict[str, Any]) -> dict[str, Any]:
+    """The row's tool calls alone, without the words beside them.
+
+    The calls are what the model asked for; the words beside them are the
+    talk, and the talk is the conversation's.
+    """
+    return {"role": "assistant", "tool_calls": message["tool_calls"]}
+
+
+def _has_reasoning(message: dict[str, Any]) -> bool:
+    """Whether the row carries a thought, under either wire spelling."""
+    return any(carries_thought(message.get(key)) for key in REASONING_KEYS)
+
+
+def _talk_only(message: dict[str, Any]) -> dict[str, Any]:
+    """The row's words alone: no calls, no reasoning.
+
+    The calls are :data:`TOOL_CALLS` and the reasoning is :data:`REASONING`;
+    what is left is what the people in the conversation exchanged.
+    """
+    if not _has_tool_calls(message) and not _has_reasoning(message):
+        return message
+    return {k: v for k, v in message.items() if k != "tool_calls" and k not in REASONING_KEYS}
+
+
+def _calls_tokens(talk: list[dict[str, Any]]) -> int:
+    """The model's tool calls, measured on the calls alone."""
+    calls = [_calls_only(m) for m in talk if _has_tool_calls(m)]
+    return estimate_prompt_tokens(calls) if calls else 0
+
+
+def _reasoning_tokens(talk: list[dict[str, Any]], carrier: str | None) -> int:
+    """The model's reasoning, measured as the destination replays it."""
+    thoughts = []
+    for message in talk:
+        fields = replayed_reasoning(message, carrier)
+        if fields:
+            thoughts.append({"role": "assistant", **fields})
+    return estimate_prompt_tokens(thoughts) if thoughts else 0
 
 
 def _mark(message: dict[str, Any]) -> str:
