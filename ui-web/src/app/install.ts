@@ -50,7 +50,7 @@ import {
   onBoardUpdating, onNodeUpdated, onRunCompleted, onRunReplanned, onRunStarted, onSubagentStatus,
   refresh as refreshTasks,
   refreshBoard as refreshTaskBoard, reset as resetTasks, running as runningTasks,
-  subscribe as subscribeTasks, takeMoveOn,
+  settleSwitch as settleTaskSwitch, subscribe as subscribeTasks, takeMoveOn,
 } from '../features/tasks/store'
 import * as trajectoryDetails from '../features/trajectory/detailStore'
 import * as trajectoryPoll from '../features/trajectory/poll'
@@ -85,7 +85,7 @@ import { ds, sources } from '../state/sources'
 import { show as toast } from '../state/toast'
 import * as visibility from '../state/visibility'
 import { redraw as redrawWorkdir, staged as stagedWorkdir } from '../state/workdir'
-import { onReset as onWsReset } from '../state/ws'
+import { onReset as onWsReset, onSettle as onWsSettle } from '../state/ws'
 import { installConnectionUI, onReconnect, surface } from './connection'
 import { orbsOf } from './subagentOrbs'
 import { showUpNote } from './updates'
@@ -496,6 +496,10 @@ export function installActions(): void {
      count would keep it alive. Registered here for the same reason the
      three slots above are: state/ws.ts does not import features/. */
   onWsReset('tasks', resetTasks)
+  /* And the switch that never lands: its reset marked the conversation being
+     left, and the pointer never moved, so the mark has to be spent here or the
+     conversation still on screen stays unreadable. */
+  onWsSettle('tasks', settleTaskSwitch)
   /* And the read for the conversation arrived at: the reset above runs before
      the pointer moves (state/session/registry.ts's switchTo), so the panel's
      own "not loaded yet" effect would otherwise fire under the session being

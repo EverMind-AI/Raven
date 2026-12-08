@@ -185,6 +185,25 @@ export function onReset(domain: string, fn: (nextKey?: string | null) => void): 
   alsoReset.set(domain, fn)
 }
 
+/* What a switch that never landed tells the same domains. A reset marks the
+   conversation being left, and the mark lifts when the pointer moves; a switch
+   that failed never moves it, so the conversation still on screen would stay
+   marked for as long as the reader stays on it. Registered for the same reason
+   `onReset` is: this layer does not import features/. */
+const alsoSettle = new Map<string, () => void>()
+
+/** Registers what a domain does when the switch its `onReset` marked has
+ *  settled without landing. Keyed by that domain, as `onReset` is. */
+export function onSettle(domain: string, fn: () => void): void {
+  alsoSettle.set(domain, fn)
+}
+
+/** The switch has settled without landing: the pointer still names the
+ *  conversation it was leaving. */
+export function settle(): void {
+  for (const fn of alsoSettle.values()) fn()
+}
+
 export function reset(nextKey?: string | null): void {
   tab = 'diff'
   picked = false

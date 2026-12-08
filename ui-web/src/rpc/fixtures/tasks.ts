@@ -471,8 +471,16 @@ export function createTasks(env: FixtureEnv): TasksFixture {
   })
 
   /* The board state the fixture server is at: every read answers where the
-     writes below have left it, and each write takes the next change_seq. */
-  let seq = 0
+     writes below have left it, and each write takes that conversation's next
+     change_seq. One counter per conversation, as the server keeps it: a shared
+     one moved every conversation's reads when any conversation was written. */
+  const seqs = new Map<string, number>()
+  const seqOf = (key: string): number => seqs.get(key) ?? 0
+  const nextSeq = (key: string): number => {
+    const next = seqOf(key) + 1
+    seqs.set(key, next)
+    return next
+  }
 
   const findRow = (id: string, kind?: string): { rows: TaskRow[]; at: number; row: TaskRow } | null => {
     for (const rows of bySession.values()) {
@@ -486,7 +494,7 @@ export function createTasks(env: FixtureEnv): TasksFixture {
     fixtures: {
       'tasks.board': (p) => ({
         board: boards.get(p.session_key) ?? { version: 1, groups: [], unassigned: [] },
-        change_seq: seq,
+        change_seq: seqOf(p.session_key),
         lineage: {},
         /* The offline library runs no post-turn update, so nothing is ever queued
            or running behind this answer. */
@@ -517,11 +525,10 @@ export function createTasks(env: FixtureEnv): TasksFixture {
         boards.set(p.session_key, next)
         const group = next.groups.find((g) => g.id === p.group_id)
         if (!group) {
-          return { session_key: p.session_key, change_seq: seq, upserted_groups: [], removed_groups: [] }
+          return { session_key: p.session_key, change_seq: seqOf(p.session_key), upserted_groups: [], removed_groups: [] }
         }
-        seq += 1
         return {
-          session_key: p.session_key, change_seq: seq,
+          session_key: p.session_key, change_seq: nextSeq(p.session_key),
           upserted_groups: [group], removed_groups: [],
         }
       },
@@ -546,12 +553,11 @@ export function createTasks(env: FixtureEnv): TasksFixture {
         }
         boards.set(p.session_key, next)
         if (!changed) {
-          return { session_key: p.session_key, change_seq: seq, upserted_groups: [], removed_groups: [] }
+          return { session_key: p.session_key, change_seq: seqOf(p.session_key), upserted_groups: [], removed_groups: [] }
         }
-        seq += 1
         const group = next.groups.find((g) => g.id === p.group_id)
         return {
-          session_key: p.session_key, change_seq: seq,
+          session_key: p.session_key, change_seq: nextSeq(p.session_key),
           upserted_groups: group ? [group] : [], removed_groups: [],
         }
       },

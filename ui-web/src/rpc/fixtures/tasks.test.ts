@@ -60,4 +60,28 @@ describe('a Task Board write in the offline library', () => {
     expect(delta.upserted_groups.find((g) => g.id === group.id)!.steps.find((s) => s.id === step.id)!.questions)
       .not.toContain(question)
   })
+
+  /* change_seq is one conversation's own: the server keeps it per session
+     (raven/agent/task_board/store.py), so a write on one conversation must not
+     move what another conversation's reads answer. A shared counter left the
+     offline page seeing a gap on every conversation but the one written to. */
+  it('keeps change_seq per conversation', async () => {
+    const t = transport()
+    const beforeOther = (await t.call('tasks.board', { session_key: 'c' })).change_seq
+
+    const first = (await t.call('tasks.board', { session_key: 'h' })).board
+    const group = first.groups[0]!
+    const delta = await t.call('tasks.set_group_status', {
+      session_key: 'h',
+      group_id: group.id,
+      status: group.status === 'completed' ? 'idle' : 'completed',
+    })
+
+    const afterOther = (await t.call('tasks.board', { session_key: 'c' })).change_seq
+    const afterWritten = (await t.call('tasks.board', { session_key: 'h' })).change_seq
+
+    expect(afterOther).toBe(beforeOther)
+    expect(afterWritten).toBe(delta.change_seq)
+    expect(delta.change_seq).toBe(beforeOther + 1)
+  })
 })

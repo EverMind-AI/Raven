@@ -168,11 +168,20 @@ def read_change_seq(session_dir: Path) -> int:
     return seq if seq is not None else 0
 
 
-def save_board(session_dir: Path, board: Board, *, previous: Board | None = None) -> WriteResult:
+def save_board(session_dir: Path, board: Board, *, previous: Board | None = None, start_seq: int = 0) -> WriteResult:
+    """Write the board; ``start_seq`` is where ``change_seq`` begins in a database
+    this call creates.
+
+    A caller recreating a damaged database passes the seq that database stood at,
+    so the counter keeps moving instead of restarting: a client that saw the board
+    at a higher seq drops every later read and delta as stale.
+    """
     directory = Path(session_dir)
     existed = (directory / BOARD_DB_FILENAME).is_file()
     try:
-        connection = _open_writer(directory)
+        # Only a caller recreating a database names where the counter starts, so
+        # the ordinary write keeps the two-argument call it has always made.
+        connection = _open_writer(directory, start_seq=start_seq) if start_seq else _open_writer(directory)
     except sqlite3.Error as exc:
         raise OSError(f"task board database could not be opened: {exc}") from exc
     try:
@@ -407,7 +416,48 @@ def _cleanup_uninitialized_db(directory: Path) -> None:
             pass
 
 
-def _open_writer(session_dir: Path) -> sqlite3.Connection:
+def _unusable_as_a_database(exc: BaseException) -> bool:
+    """Whether SQLite read the file as no database at all, rather than could not read it.
+
+    ``file is not a database`` and ``database disk image is malformed`` name the
+    content, so there is nothing to lose by setting the file aside. A file the
+    process may not open -- permissions, a directory in its place -- reports
+    ``OperationalError`` and may have nothing wrong with it, so it is left alone.
+    """
+    if isinstance(exc, sqlite3.OperationalError):
+        return False
+    if not isinstance(exc, sqlite3.DatabaseError):
+        return False
+    message = str(exc).lower()
+    return "not a database" in message or "malformed" in message
+
+
+def _set_aside(directory: Path) -> bool:
+    """Move a database SQLite reads as none under a name of its own, and say whether it went.
+
+    ``False`` when the database itself stays where it is: a read-only filesystem,
+    a handle another program holds, a scanner between us and the file. The write
+    is refused then, as a legacy board that cannot be opened is, rather than
+    opening the same file again.
+    """
+    path = directory / BOARD_DB_FILENAME
+    aside = path.with_name(f"{path.name}.unreadable-{int(time.time() * 1000)}")
+    try:
+        files.move(path, aside)
+    except OSError as exc:
+        logger.warning("Task board {} could not be set aside: {}", path, exc)
+        return False
+    for suffix in ("-wal", "-shm"):
+        sidecar = directory / f"{BOARD_DB_FILENAME}{suffix}"
+        if sidecar.is_file():
+            try:
+                files.move(sidecar, aside.with_name(f"{aside.name}{suffix}"))
+            except OSError as exc:
+                logger.warning("Task board {} could not be set aside: {}", sidecar, exc)
+    return True
+
+
+def _open_writer(session_dir: Path, *, start_seq: int = 0) -> sqlite3.Connection:
     directory = Path(session_dir)
     directory.mkdir(parents=True, exist_ok=True)
     existed = (directory / BOARD_DB_FILENAME).is_file()
@@ -415,7 +465,12 @@ def _open_writer(session_dir: Path) -> sqlite3.Connection:
         connection = sqlite3.connect(directory / BOARD_DB_FILENAME, timeout=5.0, isolation_level=None)
         connection.row_factory = sqlite3.Row
         try:
-            _prepare_writer(connection, directory)
+            # The schema is created once per open, so where the counter starts is
+            # named only by a caller recreating the database.
+            if start_seq:
+                _prepare_writer(connection, directory, start_seq=start_seq)
+            else:
+                _prepare_writer(connection, directory)
             return connection
         except sqlite3.OperationalError as exc:
             connection.close()
@@ -427,15 +482,25 @@ def _open_writer(session_dir: Path) -> sqlite3.Connection:
                     _cleanup_uninitialized_db(directory)
                 raise
             time.sleep(_OPEN_PAUSE_S)
-        except BaseException:
+        except BaseException as exc:
             connection.close()
             if not existed:
                 _cleanup_uninitialized_db(directory)
+            elif _unusable_as_a_database(exc):
+                # A file SQLite reads as no database has nothing to lose by being
+                # set aside, and a board that could never be written again is
+                # worse than one that starts over with the file kept by hand.
+                # One that will not move is left where it is and the write is
+                # refused: opening it again would meet the same file.
+                if not _set_aside(directory):
+                    raise
+                logger.warning("Task board {} is no database ({}); set aside and starting over", directory, exc)
+                return _open_writer(session_dir, start_seq=start_seq)
             raise
     raise AssertionError("unreachable")
 
 
-def _prepare_writer(connection: sqlite3.Connection, directory: Path) -> None:
+def _prepare_writer(connection: sqlite3.Connection, directory: Path, *, start_seq: int = 0) -> None:
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("PRAGMA synchronous=NORMAL")
     connection.execute("PRAGMA busy_timeout=5000")
@@ -450,7 +515,7 @@ def _prepare_writer(connection: sqlite3.Connection, directory: Path) -> None:
             for statement in _SCHEMA_STATEMENTS:
                 connection.execute(statement)
             _set_meta(connection, "schema_version", SCHEMA_VERSION)
-            _set_meta(connection, "change_seq", "0")
+            _set_meta(connection, "change_seq", str(start_seq))
         _import_legacy_once(connection, directory)
         connection.commit()
     except BaseException:

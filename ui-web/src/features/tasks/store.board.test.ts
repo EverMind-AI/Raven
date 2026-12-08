@@ -313,6 +313,31 @@ describe('an action drawn before its write answers', () => {
     expect(store.get().board!.groups[0]!.steps[0]!.questions).toEqual(['Same?'])
     expect(store.get().board!.groups[0]!.status).toBe('needs_you')
   })
+
+  /* The withdrawal rebuilds the group from what the board held when the edit
+     was made. A whole read that replaced the board since then is the
+     authoritative state, and the edit it was made against is gone with the
+     board it was made on: restoring it would paint a group the server no longer
+     has. */
+  it('leaves the board a whole read replaced alone when the edit it withdraws is refused', async () => {
+    const g = group('g_1', 1, 'needs_you')
+    answers.s1 = answer([g], 1)
+    await store.refreshBoard()
+
+    const withdraw = store.applyStatusLocally('g_1', 'completed', 99)
+    expect(store.get().board!.groups[0]!.status).toBe('completed')
+
+    /* The read the refusal asked for answers, and the server renamed the group. */
+    answers.s1 = answer([{ ...g, title: 'Server renamed', updated_at: 500 }], 2)
+    await store.refreshBoard()
+    expect(store.get().board!.groups[0]!.title).toBe('Server renamed')
+
+    withdraw()
+
+    expect(store.get().board!.groups[0]!.title).toBe('Server renamed')
+    expect(store.get().board!.groups[0]!.updated_at).toBe(500)
+    expect(store.get().board!.groups[0]!.status).toBe('needs_you')
+  })
 })
 
 describe('the board updating flag', () => {
@@ -436,6 +461,56 @@ describe('a switch in flight', () => {
   })
 })
 
+/* A switch that never lands leaves the pointer where it was, so the mark the
+   reset put on the conversation still on screen has nothing to lift it: the
+   switch tells the store the mark is spent, and the conversation the reader is
+   still looking at reads and updates again. */
+describe('a switch that failed', () => {
+  it('reads the conversation still on screen again', async () => {
+    store.reset('s2')
+    store.settleSwitch()
+    answers.s1 = answer([group('g_1', 1)], 7)
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1'])
+  })
+
+  it('applies a delta and an updating event for the conversation still on screen', async () => {
+    answers.s1 = answer([group('g_1', 1)], 7)
+    await store.refreshBoard()
+    store.reset('s2')
+    store.settleSwitch()
+    /* The reset emptied the board and the counters with it, so the delta that
+       arrives for the conversation still on screen is a gap: it must ask for a
+       read rather than be dropped, and the event must land. */
+    store.onBoardUpdated(delta(8, [group('g_2', 1)]))
+    store.onBoardUpdating({ session_key: 's1', updating: true })
+    expect(store.boardUpdating()).toBe(true)
+    await settle()
+    expect(asked).toEqual(['s1', 's1'])
+    answers.s1 = answer([group('g_1', 1), group('g_2', 1)], 8)
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1', 'g_2'])
+  })
+
+  it('keeps refusing a conversation the pointer has moved to', async () => {
+    store.reset('s2')
+    setCurrent('s2')
+    store.settleSwitch()
+    answers.s1 = answer([group('g_old', 1)], 7)
+    answers.s2 = answer([group('g_new', 1)], 1)
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new'])
+  })
+
+  it('leaves a same-session reopen readable without being told', async () => {
+    store.reset('s1')
+    store.settleSwitch()
+    answers.s1 = answer([group('g_1', 1)], 1)
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1'])
+  })
+})
+
 describe('a read that fails', () => {
   const down = async (): Promise<TasksBoardResult> => { throw new Error('gateway down') }
 
@@ -465,6 +540,44 @@ describe('a read that fails', () => {
     asked = []
     await store.noticeUnplaced()
     expect(asked).toEqual(['s1'])
+  })
+
+  /* A failed read says nothing about where the conversation's change_seq stands:
+     the server may have recreated the board while it could not be read, and the
+     counter with it. Holding the seq seen before the failure as the floor would
+     drop every later read and delta as stale, for good. */
+  it('takes the first read after a failure as the board, whatever its change_seq', async () => {
+    answers.s1 = answer([group('g_old', 1)], 57)
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_old'])
+
+    source.board = down
+    await expect(store.refreshBoard()).resolves.toBe(false)
+
+    /* The server's board was recreated while it could not be read. */
+    answers.s1 = answer([group('g_new', 1)], 1)
+    source.board = async (key) => { asked.push(key); return answers[key]! }
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new'])
+
+    /* And a delta for the new state lands. */
+    store.onBoardUpdated(delta(2, [group('g_newer', 1)]))
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new', 'g_newer'])
+  })
+
+  it('still drops a read older than a delta seen since the last good read', async () => {
+    answers.s1 = answer([group('g_new', 1)], 5)
+    await expect(store.refreshBoard()).resolves.toBe(true)
+    store.onBoardUpdated(delta(6, [group('g_newer', 1)]))
+
+    /* A read that was already out when the delta landed describes the board
+       before it: no failure happened, so the floor stands. */
+    const gate = held()
+    const pending = store.refreshBoard()
+    store.onBoardUpdated(delta(7, [group('g_newest', 1)]))
+    gate.release(answer([group('g_stale', 1)], 6))
+    await expect(pending).resolves.toBe(false)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new', 'g_newer', 'g_newest'])
   })
 })
 

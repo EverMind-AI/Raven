@@ -689,6 +689,38 @@ describe('the live session switch', () => {
     expect(h.state.fresh).toBe('1')
   })
 
+  /* The tasks panel marks the conversation a switch is leaving, and the mark
+     lifts when the pointer moves. A switch opened from the Task Board page
+     does not move the pointer first, so a `session.resume` that fails leaves
+     the mark on the conversation still on screen: the failure has to spend it
+     itself, or that conversation can neither be read nor updated again. */
+  it('spends the tasks panel\'s leaving mark when an open from the board page fails', async () => {
+    const h = await harness({ rows: [{ id: 'a' }, { id: 'b' }] })
+    const tasks = await import('../../features/tasks/store')
+    const ws = await import('../ws')
+    ws.onReset('tasks', tasks.reset)
+    ws.onSettle('tasks', tasks.settleSwitch)
+
+    h.openLiveSession({ id: 'a', title: 'Alpha' })
+    await h.settle('a')
+    expect(h.env.sessionCurrent()).toBe('a')
+
+    /* openCard: no pointer move, the switch marks `a` as leaving. */
+    h.openLiveSession({ id: 'b', title: 'Bravo' })
+    expect(h.resetKeys()).toEqual(['a', 'b'])
+    await h.fail('b')
+
+    expect(h.env.sessionCurrent()).toBe('a')
+    expect(h.calls.filter((c) => c[0] === 'toast')).toHaveLength(1)
+    /* `a` is still the conversation on screen, so its board must read again. */
+    const { setSources } = await import('../sources')
+    setSources({
+      tasks: { board: async () => ({ board: { version: 1, groups: [], unassigned: [] }, change_seq: 1, lineage: {} }) },
+    } as never)
+    await expect(tasks.refreshBoard()).resolves.toBe(true)
+    expect(tasks.get().boardLoaded).toBe(true)
+  })
+
   it('leaves the new-task screen when the switch starts, not when it lands', async () => {
     const h = await harness({ rows: [{ id: 'a' }] })
 

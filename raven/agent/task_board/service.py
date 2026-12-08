@@ -37,6 +37,7 @@ from raven.agent.task_board.store import (
     WriteResult,
     ignore_question_with_group,
     load_board,
+    read_change_seq,
     remove_embeddings,
     reset_board,
     save_board,
@@ -127,11 +128,17 @@ class TaskBoardService:
     def lineage(self, session_key: str, board: Board) -> dict[str, str]:
         return board_lineage(self.session_dir(session_key), board)
 
-    async def write(self, session_key: str, board: Board, *, previous: Board | None = None) -> dict[str, Any]:
-        return await _finish_write(self._write(session_key, board, previous=previous))
+    async def write(
+        self, session_key: str, board: Board, *, previous: Board | None = None, start_seq: int = 0
+    ) -> dict[str, Any]:
+        return await _finish_write(self._write(session_key, board, previous=previous, start_seq=start_seq))
 
-    async def _write(self, session_key: str, board: Board, *, previous: Board | None) -> dict[str, Any]:
-        result = await asyncio.to_thread(save_board, self.session_dir(session_key), board, previous=previous)
+    async def _write(
+        self, session_key: str, board: Board, *, previous: Board | None, start_seq: int = 0
+    ) -> dict[str, Any]:
+        result = await asyncio.to_thread(
+            save_board, self.session_dir(session_key), board, previous=previous, start_seq=start_seq
+        )
         upserted = set(result.upserted)
         payload: dict[str, Any] = {
             "session_key": session_key,
@@ -206,8 +213,14 @@ class TaskBoardService:
                 logger.warning(
                     "Task board database for {} could not be reset in place; recreating: {}", session_key, exc
                 )
+                # Where the damaged database stood, read before it goes: a client
+                # that saw the board at that seq drops every later read and delta
+                # below it, so the recreated one starts there and its first write
+                # lands one past it. A database that is not readable at all
+                # answers 0 here and starts over.
+                start_seq = read_change_seq(session_dir)
                 reset_board(session_dir)
-                await self.write(session_key, Board([], []), previous=None)
+                await self.write(session_key, Board([], []), previous=None, start_seq=start_seq)
             legacy = session_dir / LEGACY_BOARD_FILENAME
             if legacy.is_file():
                 files.remove(legacy)

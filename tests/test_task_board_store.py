@@ -735,6 +735,82 @@ def test_a_board_that_cannot_be_opened_is_left_where_it_is(tmp_path):
     assert list(tmp_path.glob(f"{LEGACY_BOARD_FILENAME}.unreadable-*")) == []
 
 
+def test_a_database_that_is_not_one_is_set_aside_and_the_write_lands(tmp_path):
+    """A file SQLite reads as no database at all has nothing to lose by being set
+    aside, and a board that could never be written again is worse than one that
+    starts over with the file kept under a name of its own."""
+    garbage = b"this is not a sqlite database" * 4
+    (tmp_path / BOARD_DB_FILENAME).write_bytes(garbage)
+
+    save_board(tmp_path, _one_group())
+
+    aside = list(tmp_path.glob(f"{BOARD_DB_FILENAME}.unreadable-*"))
+    assert [p.read_bytes() for p in aside] == [garbage]
+    assert load_board(tmp_path).groups[0].title == "Fix bug A"
+
+
+def test_a_database_that_cannot_be_opened_is_left_where_it_is(tmp_path):
+    """Not a bad file but a bad read: there may be nothing wrong with it, and
+    replacing it with an empty board would shadow it for every later read."""
+    (tmp_path / BOARD_DB_FILENAME).mkdir()
+
+    with pytest.raises(OSError, match="could not be opened"):
+        save_board(tmp_path, _one_group())
+
+    assert (tmp_path / BOARD_DB_FILENAME).is_dir()
+    assert list(tmp_path.glob(f"{BOARD_DB_FILENAME}.unreadable-*")) == []
+
+
+def test_a_malformed_database_is_set_aside_and_the_write_lands(tmp_path):
+    """Truncated by a crash: SQLite names the image, which is as final as a file
+    that is no database."""
+    save_board(tmp_path, _two_groups())
+    path = tmp_path / BOARD_DB_FILENAME
+    whole = path.read_bytes()
+    path.write_bytes(whole[: len(whole) // 3])
+
+    save_board(tmp_path, _one_group())
+
+    assert [p.read_bytes() for p in tmp_path.glob(f"{BOARD_DB_FILENAME}.unreadable-*")] == [whole[: len(whole) // 3]]
+    assert load_board(tmp_path).groups[0].title == "Fix bug A"
+
+
+def test_a_database_that_only_cannot_be_read_is_left_where_it_is(tmp_path, monkeypatch):
+    """``unable to open database file`` names the read, not the content: a file
+    another user owns, a directory in its place, a filesystem not mounted yet.
+    There may be nothing wrong with it, so it stays and the write is refused."""
+    save_board(tmp_path, _one_group())
+    whole = (tmp_path / BOARD_DB_FILENAME).read_bytes()
+
+    def denied(_connection):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(store, "_has_schema", denied)
+    with pytest.raises(OSError, match="could not be opened"):
+        save_board(tmp_path, _one_group())
+
+    assert (tmp_path / BOARD_DB_FILENAME).read_bytes() == whole
+    assert list(tmp_path.glob(f"{BOARD_DB_FILENAME}.unreadable-*")) == []
+
+
+def test_a_database_that_cannot_be_set_aside_refuses_the_write(tmp_path, monkeypatch):
+    """A read-only filesystem, a Windows handle, a scanner holding the file: the
+    file stays, so the write is refused rather than retried against the same
+    file, and the only copy of it is not replaced by an empty board."""
+    garbage = b"this is not a sqlite database" * 4
+    (tmp_path / BOARD_DB_FILENAME).write_bytes(garbage)
+
+    def denied(path, to):
+        raise PermissionError(13, "Access is denied", str(path))
+
+    monkeypatch.setattr(store.files, "move", denied)
+    with pytest.raises(OSError, match="could not be opened"):
+        save_board(tmp_path, _one_group())
+
+    assert (tmp_path / BOARD_DB_FILENAME).read_bytes() == garbage
+    assert list(tmp_path.glob(f"{BOARD_DB_FILENAME}.unreadable-*")) == []
+
+
 def test_reset_and_copy(tmp_path):
     src, dst = tmp_path / "a", tmp_path / "b"
     save_board(src, _one_group())

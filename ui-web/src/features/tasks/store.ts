@@ -81,6 +81,7 @@ export function _resetForTests(): void {
   maxSeenSeq = 0
   resetGeneration += 1
   leavingKey = null
+  seqUnknown = false
   groupEdits.clear()
 }
 
@@ -103,6 +104,7 @@ export function reset(nextKey?: string | null): void {
      the one arrived at. */
   appliedSeq = 0
   maxSeenSeq = 0
+  seqUnknown = false
   groupEdits.clear()
   /* A board read still out was asked for the conversation being left, and the
      switch resets this store before it moves the pointer: by the session guard
@@ -116,6 +118,16 @@ export function reset(nextKey?: string | null): void {
      conversation, and the switch is what resets this store, before the board it
      asked for exists. Each names its own conversation. */
   store.set({ ...initial, focus: store.get().focus, moveOn: store.get().moveOn })
+}
+
+/** The switch `reset` marked has settled: it landed, or it failed and the
+    pointer never moved. Either way the mark is spent, so the conversation the
+    pointer names reads and updates again. A failed switch leaves that
+    conversation on screen, and without this its mark would stand for as long
+    as the reader stays on it. */
+export function settleSwitch(): void {
+  leavingKey = null
+  resetGeneration += 1
 }
 
 export const rows = (): TaskRow[] => store.get().rows
@@ -167,6 +179,12 @@ let updateEpoch = 0
 /* The last read failed: the next change to the Tasks asks again (`noticeUnplaced`),
    since the panel's own effect runs once per load. */
 let boardFailed = false
+/* A read has failed since the last one that answered, so what the conversation's
+   change_seq stands at is unknown: the server may have recreated the board while
+   it could not be read, and the counter with it. The next answer is taken as the
+   board whatever it says, rather than dropped as older than what was seen before
+   the failure. */
+let seqUnknown = false
 
 function showBoard(board: TaskBoard | null, lineage: Record<string, string> | undefined): void {
   boardFailed = false
@@ -187,7 +205,7 @@ export async function refreshBoard(): Promise<boolean> {
   try {
     got = await src.board(key)
   } catch {
-    if (key === sessionCurrent()) boardFailed = true
+    if (key === sessionCurrent()) { boardFailed = true; seqUnknown = true }
     return false
   }
   /* A reset moved on while the read was out: it was asked for the state being
@@ -198,8 +216,10 @@ export async function refreshBoard(): Promise<boolean> {
   if (leavingBoard(key)) return false
   if (key !== sessionCurrent()) return true
   /* A write landed while the read was out: the answer describes the board before
-     it, and the write's own state stands. */
-  if (got.change_seq < maxSeenSeq) return false
+     it, and the write's own state stands. Not after a failure, though: then what
+     was seen before it says nothing about where the counter stands now. */
+  if (!seqUnknown && got.change_seq < maxSeenSeq) return false
+  seqUnknown = false
   showBoard(got.board, got.lineage)
   appliedSeq = got.change_seq
   maxSeenSeq = got.change_seq

@@ -37,7 +37,7 @@ import { adopt as adoptBases, clearStaged as clearStagedBases } from '../mention
 import { load as loadTier } from '../tier'
 import { show as toast } from '../toast'
 import { clearStaged as clearStagedWorkdir } from '../workdir'
-import { reset as wsReset, setOpen as setWs } from '../ws'
+import { reset as wsReset, settle as wsSettle, setOpen as setWs } from '../ws'
 import { noteRow, pitch, readOnly, unpitch } from './conversation'
 import { applyUsage } from './ctxReport'
 import { drop as dropHost, dropAll as dropHeldHosts } from './hosts'
@@ -503,6 +503,10 @@ export async function switchTo(s: SessRow, turnOver = false, reload = false): Pr
     /* Same for the failure: a session the reader has already left must not
        empty their stage, and must not raise a toast about a page nobody is on. */
     if (gen !== switches) return
+    /* The pointer never moved, so whatever `resetView` above marked as being
+       left is still the conversation on screen. A spent ticket has already had
+       its mark overwritten by the switch that overtook it. */
+    wsSettle()
     pitch()
     toast(t('gui.op.open_failed', { detail: (e as Error).message || e }))
   }
