@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import shutil
 import sqlite3
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path, PureWindowsPath
 
@@ -1839,6 +1841,114 @@ def test_dirty_detects_same_length_revision_content_change(tmp_path):
 
     assert result.upserted == (before.groups[0].id,)
     assert load_board(tmp_path).groups[0].revisions == after.groups[0].revisions
+
+
+def _rich_group() -> TaskGroup:
+    """One group carrying a value in every field of every dataclass a write compares."""
+    return TaskGroup(
+        "g_1",
+        "Fix the blank page",
+        "Where the matter stands",
+        "needs_you",
+        1000,
+        2000,
+        steps=[
+            ProgressStep(
+                "s_1",
+                "T1",
+                "turn-1",
+                "Found it",
+                "What this step moved",
+                [TaskLink("spawn", "n_1", "the run it placed")],
+                ["Which fix?"],
+            ),
+            ProgressStep("s_2", "T2", None, "Also this", "And this", [], []),
+        ],
+        revisions=[GroupRevision("T0", {"title": "old"}, {"title": "new"}, {"s_0": (["a"], ["b"])})],
+    )
+
+
+def _mutations(group: TaskGroup) -> dict[str, Callable[[TaskGroup], None]]:
+    """One change per field of every dataclass the write compares, keyed by where it lands.
+
+    Read off ``dataclasses.fields`` rather than listed by hand: a field added to
+    one of these dataclasses later has to be named here, or this test stops
+    covering it and says so.
+    """
+    step = group.steps[0]
+    link = step.tasks[0]
+    revision = group.revisions[0]
+    return {
+        "group.id": lambda g: setattr(g, "id", "g_renamed"),
+        "group.title": lambda g: setattr(g, "title", "another title"),
+        "group.summary": lambda g: setattr(g, "summary", "another summary"),
+        "group.status": lambda g: setattr(g, "status", "completed"),
+        "group.created_at": lambda g: setattr(g, "created_at", 1),
+        "group.updated_at": lambda g: setattr(g, "updated_at", 1),
+        "group.steps": lambda g: g.steps.pop(),
+        "group.revisions": lambda g: g.revisions.clear(),
+        "step.id": lambda g: setattr(g.steps[0], "id", "s_renamed"),
+        "step.turn_at": lambda g: setattr(g.steps[0], "turn_at", "T9"),
+        "step.turn_id": lambda g: setattr(g.steps[0], "turn_id", "turn-9"),
+        "step.title": lambda g: setattr(g.steps[0], "title", "another step title"),
+        "step.summary": lambda g: setattr(g.steps[0], "summary", "another step summary"),
+        "step.tasks": lambda g: g.steps[0].tasks.append(TaskLink("dag", "run_1", "another link")),
+        "step.questions": lambda g: g.steps[0].questions.append("And this one?"),
+        "link.kind": lambda g: setattr(g.steps[0].tasks[0], "kind", "dag"),
+        "link.id": lambda g: setattr(g.steps[0].tasks[0], "id", "n_9"),
+        "link.summary": lambda g: setattr(g.steps[0].tasks[0], "summary", "another link summary"),
+        "revision.turn_at": lambda g: setattr(g.revisions[0], "turn_at", "T9"),
+        "revision.before": lambda g: setattr(g.revisions[0], "before", {"title": "other"}),
+        "revision.after": lambda g: setattr(g.revisions[0], "after", {"title": "other"}),
+        "revision.questions": lambda g: setattr(g.revisions[0], "questions", {"s_0": (["x"], ["y"])}),
+    }
+
+
+def _covered_fields() -> set[str]:
+    """Every field name the mutations above touch, as ``<class>.<field>``."""
+    return {
+        f"{cls.__name__}.{field.name}"
+        for cls in (TaskGroup, ProgressStep, TaskLink, GroupRevision)
+        for field in dataclasses.fields(cls)
+    }
+
+
+def test_dirty_names_every_field_of_every_dataclass_it_compares():
+    """A field no mutation names would be a field this test cannot see change.
+
+    ``_dirty`` decides which groups a write rewrites, so a field it stops
+    comparing is a field whose change silently stays off disk.
+    """
+    named = {
+        key.replace("group.", "TaskGroup.")
+        .replace("step.", "ProgressStep.")
+        .replace("link.", "TaskLink.")
+        .replace("revision.", "GroupRevision.")
+        for key in _mutations(_rich_group())
+    }
+    # `steps` and `revisions` are named as the lists they are, and `tasks` and
+    # `questions` likewise; the fields inside them are the per-element ones.
+    named -= {"TaskGroup.steps", "TaskGroup.revisions", "ProgressStep.tasks", "ProgressStep.questions"}
+    named |= {"TaskGroup.steps", "TaskGroup.revisions", "ProgressStep.tasks", "ProgressStep.questions"}
+
+    assert named == _covered_fields()
+
+
+def test_dirty_is_true_for_a_change_to_any_single_field():
+    for where, mutate in _mutations(_rich_group()).items():
+        before = _rich_group()
+        after = copy.deepcopy(before)
+        mutate(after)
+        assert store._dirty(after, before), f"a change to {where} went unnoticed"
+
+
+def test_dirty_is_false_for_a_group_that_is_equal_but_not_the_same_object():
+    before = _rich_group()
+    after = copy.deepcopy(before)
+
+    assert after is not before
+    assert after == before
+    assert not store._dirty(after, before)
 
 
 def test_set_group_status_and_ignore_question_with_group_read_within_one_transaction(tmp_path):

@@ -43,7 +43,6 @@ from raven.agent.task_board.board import (
     TaskGroup,
     TaskLink,
     board_from_dict,
-    board_to_dict,
 )
 from raven.agent.task_board.notes import NOTES_FILENAME
 
@@ -733,15 +732,21 @@ def _write_changed(
     return tuple(group.id for group in dirty), removed, unassigned_changed
 
 
-def _view(group: TaskGroup) -> dict[str, Any]:
-    return board_to_dict(Board([group], []))["groups"][0]
-
-
 def _dirty(group: TaskGroup, previous: TaskGroup) -> bool:
-    return (
-        _view(group) != _view(previous)
-        or tuple(step.id for step in group.steps) != tuple(step.id for step in previous.steps)
-        or group.revisions != previous.revisions
+    """Whether the group differs from what the board holds, field for field.
+
+    The dataclasses compare by value, so the two lists cover their elements'
+    every field; a field these compare is a field whose change stays off disk.
+    """
+    return not (
+        group.id == previous.id
+        and group.title == previous.title
+        and group.summary == previous.summary
+        and group.status == previous.status
+        and group.created_at == previous.created_at
+        and group.updated_at == previous.updated_at
+        and group.steps == previous.steps
+        and group.revisions == previous.revisions
     )
 
 
