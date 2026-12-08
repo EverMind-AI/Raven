@@ -30,7 +30,7 @@ import { redraw as redrawSettings } from '../features/settings/store'
 import { refreshState as refreshTrajectoryState } from '../features/trajectory/store'
 import { hostPlatformSet } from '../lib/platform'
 import { setCurrent as sessionSet } from '../lib/session'
-import { hasUpdateFlag } from '../rpc/capabilities'
+import { hasUpdateFlag, TASK_BOARD_DELTA_CAPABILITY } from '../rpc/capabilities'
 import { gateway } from '../rpc/gateway'
 import { draw as drawCtx } from '../state/ctxWindow'
 import { load as loadEffort } from '../state/effort'
@@ -104,7 +104,9 @@ async function sequence(): Promise<void> {
      reconnect UI in app/connection.ts. */
   if (!(await gateway().connect())) { authFail(); return }
   try {
-    const hello = await gateway().call('system.hello', { client_version: '0.1.0', surface: surface() })
+    const hello = await gateway().call('system.hello', {
+      client_version: '0.1.0', surface: surface(), client_capabilities: [TASK_BOARD_DELTA_CAPABILITY],
+    })
     if (hello && hello.platform) hostPlatformSet(hello.platform)
     void loadSelection(null)
     // Before the first paint of anything data-driven: config.language decides

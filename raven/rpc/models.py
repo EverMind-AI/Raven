@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator
 
 from raven.spine.message import SOURCE_NAME_RE
 
@@ -1769,6 +1769,8 @@ class TasksBoardsResult(_Strict):
 
 class TasksBoardResult(_Strict):
     board: TaskBoard
+    change_seq: int | None = None
+    board_epoch: str | None = None
     lineage: dict[str, str]
     updating: bool = False
 
@@ -1779,9 +1781,28 @@ class TasksSetGroupStatusParams(_Strict):
     status: Literal["completed", "idle"]
 
 
-class TasksSetGroupStatusResult(_Strict):
+class TasksBoardDelta(_Strict):
+    """One write's delta: the groups it changed, at the state its ``change_seq`` names."""
+
+    session_key: str
+    change_seq: int
+    board_epoch: str | None = None
+    upserted_groups: list[TaskGroup]
+    removed_groups: list[str]
+    unassigned: list[PendingDispatch] | None = None
+    lineage: dict[str, str] | None = None
+
+
+class TasksBoardSnapshot(_Strict):
     board: TaskBoard
     lineage: dict[str, str]
+
+
+class TasksSetGroupStatusResult(RootModel):
+    """A delta for an opted-in client, or the full board for an older client."""
+
+    model_config = ConfigDict(defer_build=True)
+    root: TasksBoardDelta | TasksBoardSnapshot
 
 
 class TasksIgnoreQuestionParams(_Strict):
@@ -1791,22 +1812,19 @@ class TasksIgnoreQuestionParams(_Strict):
     question: str
 
 
-class TasksIgnoreQuestionResult(_Strict):
-    board: TaskBoard
-    lineage: dict[str, str]
+class TasksIgnoreQuestionResult(TasksSetGroupStatusResult):
+    """A delta for an opted-in client, or the full board for an older client."""
 
 
-class TasksBoardUpdatedPayload(_Strict):
+class TasksBoardUpdatedSnapshot(TasksBoardSnapshot):
     session_key: str
-    board: TaskBoard
-    lineage: dict[str, str]
 
 
 class TasksBoardUpdatedEvent(_Strict):
-    """A session's Task Board after a write; a reconnecting client reads ``tasks.board``."""
+    """A task board write, as a delta or a full snapshot depending on the subscriber."""
 
     type: Literal["tasks.board_updated"]
-    payload: TasksBoardUpdatedPayload
+    payload: TasksBoardDelta | TasksBoardUpdatedSnapshot
 
 
 class TasksBoardUpdatingPayload(_Strict):

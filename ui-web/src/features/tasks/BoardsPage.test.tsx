@@ -20,7 +20,7 @@ import * as tasks from './store'
 
 import type { RailSource, SessRow } from '../rail/types'
 import type { CardThread } from './boards'
-import type { ProgressStep, TaskBoard, TaskBoardCard, TaskGroup, TaskRow, TasksBoardsResult, TasksSource } from './types'
+import type { ProgressStep, TaskBoard, TaskBoardCard, TaskGroup, TaskRow, TasksBoardsResult, TasksBoardDelta, TasksSource } from './types'
 
 vi.mock('../transcript/source', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../transcript/source')>()),
@@ -324,6 +324,15 @@ describe('the page', () => {
   let rowsOf: Record<string, TaskRow[]> = {}
   let boardAsks: string[] = []
   let writes: string[][] = []
+  /* The fake server's change_seq: every whole read answers the current value,
+     every write's delta takes the next. */
+  let seq = 0
+
+  /* One write's delta, as the server sends it: the group it changed, whole, and
+     the next change_seq. */
+  const delta = (key: string, gid: string): TasksBoardDelta => ({
+    session_key: key, change_seq: ++seq, upserted_groups: [boardOf[key]!.groups.find((g) => g.id === gid)!], removed_groups: [],
+  })
 
   const tasksSource = (): TasksSource => ({
     list: async (key) => rowsOf[key] ?? [],
@@ -339,7 +348,7 @@ describe('the page', () => {
     },
     board: async (key) => {
       boardAsks.push(key)
-      return { board: boardOf[key] ?? boardWith(), lineage: {} }
+      return { board: boardOf[key] ?? boardWith(), change_seq: seq, lineage: {} }
     },
     /* The server's rule: the question leaves its step, and a group whose
        latest step then asks nothing goes idle. */
@@ -350,12 +359,12 @@ describe('the page', () => {
         const steps = g.steps.map((s) => (s.id === sid ? { ...s, questions: s.questions.filter((q) => q !== question) } : s))
         return { ...g, steps, status: steps.at(-1)!.questions.length ? g.status : 'idle' }
       }))
-      return { board: boardOf[key]!, lineage: {} }
+      return delta(key, gid)
     },
     setGroupStatus: async (key, gid, status) => {
       writes.push(['status', key, gid, status])
       boardOf[key] = boardWith(...boardOf[key]!.groups.map((g) => (g.id === gid ? { ...g, status } : g)))
-      return { board: boardOf[key]!, lineage: {} }
+      return delta(key, gid)
     },
   })
 
@@ -399,6 +408,7 @@ describe('the page', () => {
     rowsOf = { 'web:a': [spawn('n1', 'running')] }
     boardAsks = []
     writes = []
+    seq = 0
     localStorage.clear()
     setSources({
       tasks: tasksSource(),
@@ -571,17 +581,21 @@ describe('the page', () => {
     await settle()
     expect(writes.at(-1)).toEqual(['status', 'web:a', 'g1', 'completed'])
     expect(asked).toHaveLength(3)
+    expect(tasks.get().board).toBeNull()
   })
 
-  it('a write from the page reaches the sidebar when the card s conversation is the one on screen', async () => {
+  it('a write from the page applies its delta to the sidebar when the card s conversation is the one on screen', async () => {
     setCurrent('web:a')
     const root = await mount()
+    await act(async () => { await tasks.refreshBoard() })
     const thread = await unfold(root, 'g1')
+    const reads = boardAsks.length
 
     fireEvent.click(thread.querySelector<HTMLButtonElement>('.tkq .tkqignore')!)
     await settle()
 
     expect(tasks.get().board!.groups[0]!.steps.at(-1)!.questions).toEqual(['Ship today?'])
+    expect(boardAsks.slice(reads)).toEqual(['web:a'])
   })
 
   it('Answer opens the card s conversation, then drafts the answers there', async () => {

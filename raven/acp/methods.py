@@ -595,13 +595,13 @@ class AcpMethods:
         if manager is not None:
             from raven.agent.task_board.service import remove_unheard
 
-            # Found before the transcript goes, as the store finds it for its observers.
-            board_dir = manager.session_dir(session_id)
-            removed = manager.delete(session_id)
-            transcript_kept = not removed and manager.exists(session_id)
-            remove_unheard(
-                getattr(self._agent_loop, "task_board", None), session_id, board_dir, transcript_kept=transcript_kept
-            )
+            board = getattr(self._agent_loop, "task_board", None)
+            async with board.lock(session_id) if board is not None else contextlib.nullcontext():
+                # Found before the transcript goes, as the store finds it for its observers.
+                board_dir = manager.session_dir(session_id)
+                removed = manager.delete(session_id)
+                transcript_kept = not removed and manager.exists(session_id)
+                remove_unheard(board, session_id, board_dir, transcript_kept=transcript_kept)
         self._titles.pop(session_id, None)
         logger.info("acp: deleted session {}", session_id)
         return {}

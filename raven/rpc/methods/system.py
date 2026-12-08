@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from raven.rpc import LOCAL_CHANNEL
+from raven.rpc.connection import TASK_BOARD_DELTA_CAPABILITY, declare_task_board_delta
 from raven.rpc.errors import ConfigValidationError
 from raven.rpc.folder_dialog import folder_dialog_available
 from raven.trajectory import policy as trajectory_policy
@@ -37,7 +38,13 @@ if TYPE_CHECKING:
 # raven_version: the raven package version (from installed metadata).
 SERVER_VERSION = "0.1.0"
 SCHEMA_VERSION = "0.1.0"
-SERVER_CAPABILITIES = ["jsonrpc-2.0", "subscriptions", "cli-dispatch", "model.options.selection_only"]
+SERVER_CAPABILITIES = [
+    "jsonrpc-2.0",
+    "subscriptions",
+    "cli-dispatch",
+    "model.options.selection_only",
+    TASK_BOARD_DELTA_CAPABILITY,
+]
 # Announced while the trajectory policy is on, which it is by default. A page
 # reads the announcement at the handshake only, so one that does not see it
 # there has nothing to ask the trajectory surface and never polls it.
@@ -112,6 +119,9 @@ async def system_hello(params: dict, *, channel: str = LOCAL_CHANNEL) -> dict:
         declare_surface(surface)
 
     client_capabilities = params.get("client_capabilities", []) or []
+    declare_task_board_delta(
+        isinstance(client_capabilities, list) and TASK_BOARD_DELTA_CAPABILITY in client_capabilities
+    )
     # pid distinguishes concurrent `raven tui` processes sharing one log file.
     logger.info(
         "rpc: handshake — pid={} client_version={} client_capabilities={} surface={}",

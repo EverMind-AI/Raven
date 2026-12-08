@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 264 methods, 155 component schemas.
+// 264 methods, 157 component schemas.
 
 /* eslint-disable */
 /**
@@ -84,6 +84,14 @@ export type TaskKind = 'spawn' | 'dag';
  * A task's state, derived from its nodes' recorded states, first rule that matches: a run superseded by a replan that started is cancelled (one that did not start is failed); any failed node -> failed; any interrupted -> interrupted; any pending/running/exception -> running; any cancelled or skipped -> cancelled; else completed. A spawn is its one node's state. A node a branch left out (not_executed) sits on none of these rungs: an unselected branch does not stop a run.
  */
 export type TaskStatus = 'running' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
+/**
+ * Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.
+ */
+export type TasksSetGroupStatusResult = TasksBoardDelta | TasksBoardSnapshot;
+/**
+ * Clients that declare task-board-delta-v1 in system.hello receive a delta. Other callers receive the full board.
+ */
+export type TasksIgnoreQuestionResult = TasksBoardDelta | TasksBoardSnapshot;
 
 export interface BrowserTab {
   index: number;
@@ -2173,29 +2181,43 @@ export interface MediaEvent {
   };
 }
 /**
- * A session's Task Board after a write -- the post-turn update or the reader's own action. Not replayed: a client that reconnects reads tasks.board.
+ * One Task Board write. Clients that declare task-board-delta-v1 in system.hello receive a delta. Other subscribers receive the full board.
  */
 export interface TasksBoardUpdatedEvent {
   type: 'tasks.board_updated';
-  payload: TasksBoardUpdatedPayload;
-}
-export interface TasksBoardUpdatedPayload {
-  session_key: string;
-  board: TaskBoard;
-  /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
-   */
-  lineage: {
-    [k: string]: string;
-  };
+  payload: TasksBoardDelta | TasksBoardUpdatedSnapshot;
 }
 /**
- * One host session's Task Board: its Task Groups and any dispatch still waiting for a place.
+ * One write's delta: the groups it changed, at the board state its change_seq names.
  */
-export interface TaskBoard {
-  version: number;
-  groups: TaskGroup[];
-  unassigned: PendingDispatch[];
+export interface TasksBoardDelta {
+  session_key: string;
+  /**
+   * The board state this delta leaves.
+   */
+  change_seq: number;
+  /**
+   * The SQLite database identity; a delta for a different database requires a whole read.
+   */
+  board_epoch?: string;
+  /**
+   * The groups the write touched, whole.
+   */
+  upserted_groups: TaskGroup[];
+  /**
+   * The ids the write removed from the board.
+   */
+  removed_groups: string[];
+  /**
+   * The pending dispatches; present only when the write changed them.
+   */
+  unassigned?: PendingDispatch[];
+  /**
+   * Each run that continued a placed run, mapped to the run it descends from; present only when the write could change it.
+   */
+  lineage?: {
+    [k: string]: string;
+  };
 }
 /**
  * One matter a session is pushing, spanning any number of turns, with its Progress Steps in time order. summary says where the matter stands; any turn may rewrite it.
@@ -2237,6 +2259,21 @@ export interface PendingDispatch {
   summary: string;
   turn_at: string;
   turn_id?: string | null;
+}
+export interface TasksBoardUpdatedSnapshot {
+  board: TaskBoard;
+  lineage: {
+    [k: string]: string;
+  };
+  session_key: string;
+}
+/**
+ * One host session's Task Board: its Task Groups and any dispatch still waiting for a place.
+ */
+export interface TaskBoard {
+  version: number;
+  groups: TaskGroup[];
+  unassigned: PendingDispatch[];
 }
 /**
  * A session's Task Board update started or ended. Not replayed: a client that connects mid-update reads tasks.board.
@@ -3187,6 +3224,12 @@ export interface TaskBoardCard {
   running_since_ms?: number | null;
   events: number;
   sub_agents: number;
+}
+export interface TasksBoardSnapshot {
+  board: TaskBoard;
+  lineage: {
+    [k: string]: string;
+  };
 }
 /**
  * One MCP server an Agent Plugin package declares.
@@ -6788,6 +6831,14 @@ export interface TasksBoardParams {
 export interface TasksBoardResult {
   board: TaskBoard;
   /**
+   * The board state this answer describes; 0 when no board has been written.
+   */
+  change_seq?: number;
+  /**
+   * The SQLite database identity, omitted for a board without one.
+   */
+  board_epoch?: string;
+  /**
    * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
    */
   lineage: {
@@ -6814,29 +6865,11 @@ export interface TasksSetGroupStatusParams {
   group_id: string;
   status: 'completed' | 'idle';
 }
-export interface TasksSetGroupStatusResult {
-  board: TaskBoard;
-  /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
-   */
-  lineage: {
-    [k: string]: string;
-  };
-}
 export interface TasksIgnoreQuestionParams {
   session_key: string;
   group_id: string;
   step_id: string;
   question: string;
-}
-export interface TasksIgnoreQuestionResult {
-  board: TaskBoard;
-  /**
-   * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
-   */
-  lineage: {
-    [k: string]: string;
-  };
 }
 export interface ImportScanParams {}
 export interface ImportScanResult {

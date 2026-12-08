@@ -832,7 +832,7 @@ class TestSessionDelete:
         """No board service hears this delete -- this engine keeps none -- and a key a client
         deleted may come back: the board a host wrote for it goes with the conversation."""
         from raven.agent.task_board.board import Board, TaskGroup
-        from raven.agent.task_board.store import BOARD_FILENAME, save_board
+        from raven.agent.task_board.store import BOARD_DB_FILENAME, save_board
 
         session = rig.engine.sessions.get_or_create("acp:gone")
         session.add_message("user", "hi")
@@ -844,7 +844,7 @@ class TestSessionDelete:
         response = await rig.call("session/delete", {"sessionId": "acp:gone"})
 
         assert response["result"] == {}
-        assert not (board_dir / BOARD_FILENAME).exists()
+        assert not (board_dir / BOARD_DB_FILENAME).exists()
 
     async def test_it_drops_a_held_session_from_the_connection(self, rig):
         await rig.handshake()

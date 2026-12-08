@@ -17,17 +17,20 @@ Persistence semantics:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
-from raven.agent.task_board.store import copy_board, reset_board
+from raven.agent.task_board.board import board_to_dict
+from raven.agent.task_board.store import copy_board, load_board, reset_board
 from raven.cli._log_silence import mute_subsystem_logs_unless_debug
 from raven.config.paths import get_workspace_path
 from raven.session.export import default_export_path, write_transcript
 from raven.session.manager import SessionManager, new_chat_id
+from raven.utils.paths import ensure_dir
 
 console = Console()
 
@@ -307,4 +310,57 @@ def session_export(
     console.print(f"[green]✓[/green] Exported to [cyan]{written}[/cyan]")
 
 
-__all__ = ["session_app", "resolve_session", "resolve_session_cross_channel"]
+# ── board ─────────────────────────────────────────────────────────────
+
+
+board_app = typer.Typer(help="Inspect a session's Task Board.", no_args_is_help=True)
+session_app.add_typer(board_app, name="board")
+
+
+@board_app.command("export")
+def board_export(
+    id_or_prefix: str = typer.Argument(..., metavar="ID", help="Session id, prefix, or full channel:chat_id key"),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Write the board JSON to this path instead of stdout",
+    ),
+) -> None:
+    """Print a session's Task Board as JSON, or write it to a file.
+
+    Resolves the id across channels (full key / bare id / unique prefix). A
+    value matching no session exits non-zero rather than creating one, since
+    export is read-only.
+    """
+    manager = _open_manager()
+    res = manager.resolve_key(id_or_prefix)
+    if res.status == "ambiguous":
+        cands = ", ".join(res.candidates[:8])
+        console.print(f"[red]Ambiguous id {id_or_prefix!r} — candidates: {cands}[/red]")
+        raise typer.Exit(code=1)
+    if res.status != "resolved" or res.key is None:
+        console.print(f"[red]No session matching {id_or_prefix!r}[/red]")
+        raise typer.Exit(code=1)
+    if manager.peek(res.key) is None:
+        console.print(f"[red]No session matching {id_or_prefix!r}[/red]")
+        raise typer.Exit(code=1)
+    try:
+        board = load_board(manager.session_dir(res.key))
+    except OSError as exc:
+        console.print(f"[red]Failed to read board for {res.key}: {exc}[/red]")
+        raise typer.Exit(code=1)
+    text = json.dumps(board_to_dict(board, revisions=True), ensure_ascii=False, indent=1)
+    if output is None:
+        typer.echo(text)
+        return
+    try:
+        ensure_dir(output.parent)
+        output.write_text(text + "\n", encoding="utf-8")
+    except OSError as exc:
+        console.print(f"[red]Failed to write board export to {output}: {exc}[/red]")
+        raise typer.Exit(code=1)
+    console.print(f"[green]✓[/green] Exported board to [cyan]{output}[/cyan]")
+
+
+__all__ = ["board_app", "session_app", "resolve_session", "resolve_session_cross_channel"]

@@ -14,7 +14,7 @@ import { makeStore } from '../../state/store'
 import * as tasks from './store'
 
 import type { PageId } from '../../state/page'
-import type { TaskBoard, TaskBoardCard, TaskGroup, TaskRow, TasksBoardResult } from './types'
+import type { TaskBoard, TaskBoardCard, TaskGroup, TaskRow, TasksBoardResult, TasksBoardUpdatedPayload } from './types'
 
 export type BoardsView = 'board' | 'list'
 export type Category = TaskBoardCard['category']
@@ -113,7 +113,7 @@ let asked = 0
 let cardsDrawn = 0
 const threadDrawn = new Map<string, number>()
 
-export async function refresh(): Promise<void> {
+async function refreshAll(skipThread?: string): Promise<void> {
   const ask = sources.tasks?.boards
   if (!ask) return
   const mine = ++asked
@@ -135,7 +135,11 @@ export async function refresh(): Promise<void> {
   }
   /* The badge's poll wants the count alone: unfolded cards are read again
      only while the page that shows them is open. */
-  if (open) await Promise.all(unfoldedSessions().map(readThread))
+  if (open) await Promise.all(unfoldedSessions().filter((k) => k !== skipThread).map(readThread))
+}
+
+export async function refresh(): Promise<void> {
+  return refreshAll()
 }
 
 function unfoldedSessions(): string[] {
@@ -177,13 +181,14 @@ export function toggleCard(card: TaskBoardCard): void {
 }
 
 /* The reader's writes on an unfolded card go to that card's conversation,
-   which need not be the one on screen. The board they answer with is the
-   card's thread now, the sidebar's too when that conversation is the one open
-   there, and the cards are read again for where the group stands. */
-async function adopt(sessionKey: string, got: TasksBoardResult): Promise<void> {
-  keepThread(sessionKey, got, ++asked)
-  tasks.onBoardUpdated({ session_key: sessionKey, board: got.board, lineage: got.lineage })
-  await refresh()
+   which need not be the one on screen. The delta they answer with lands in the
+   sidebar when that conversation is the one open there; the thread is read
+   whole again -- a delta carries only the touched group, not the whole board
+   or lineage -- and the cards as well, for where the group stands. */
+async function adopt(sessionKey: string, delta: TasksBoardUpdatedPayload): Promise<void> {
+  tasks.onBoardUpdated({ ...delta, session_key: sessionKey })
+  await readThread(sessionKey)
+  await refreshAll(sessionKey)
 }
 
 export async function ignoreQuestion(sessionKey: string, groupId: string, stepId: string, question: string): Promise<void> {

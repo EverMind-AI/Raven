@@ -15,23 +15,36 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from raven.agent.task_board import files
 from raven.agent.task_board.board import (
     Board,
+    TaskGroup,
     UpdateRejectedError,
     board_to_dict,
     drop_turns,
-    ignore_question,
-    set_group_status,
 )
 from raven.agent.task_board.lineage import board_lineage
 from raven.agent.task_board.notes import Note, add_move_on, add_note, load_notes, note_line, save_notes
-from raven.agent.task_board.store import load_board, remove_embeddings, reset_board, save_board
+from raven.agent.task_board.store import (
+    BOARD_DB_FILENAME,
+    LEGACY_BOARD_FILENAME,
+    WriteResult,
+    ignore_question_with_group,
+    is_foreign_database,
+    load_board,
+    read_change_seq,
+    remove_embeddings,
+    reset_board,
+    save_board,
+    set_aside_unusable,
+    set_group_status_with_group,
+)
 
 if TYPE_CHECKING:
     from raven.session.manager import SessionManager
@@ -43,6 +56,37 @@ Sink = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 def _wall_ms() -> int:
     return int(time.time() * 1000)
+
+
+async def _finish_write[T](operation: Coroutine[Any, Any, T]) -> T:
+    # A cancelled await cannot stop a SQLite worker. Keep its caller's lock until
+    # the transaction and its announcement have both finished.
+    pending = asyncio.create_task(operation)
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        while not pending.done():
+            try:
+                await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not pending.cancelled() and (error := pending.exception()) is not None:
+            logger.opt(exception=error).warning("Task board write failed after cancellation")
+        raise
+
+
+def _reader_delta(session_key: str, result: WriteResult, group: TaskGroup | None) -> dict[str, Any]:
+    payload = {
+        "session_key": session_key,
+        "change_seq": result.change_seq,
+        "upserted_groups": board_to_dict(Board([group], []))["groups"] if group is not None else [],
+        "removed_groups": list(result.removed),
+    }
+    if result.board_epoch is not None:
+        payload["board_epoch"] = result.board_epoch
+    return payload
 
 
 class TaskBoardService:
@@ -89,16 +133,37 @@ class TaskBoardService:
     def lineage(self, session_key: str, board: Board) -> dict[str, str]:
         return board_lineage(self.session_dir(session_key), board)
 
-    async def write(self, session_key: str, board: Board) -> None:
-        save_board(self.session_dir(session_key), board)
+    async def write(
+        self, session_key: str, board: Board, *, previous: Board | None = None, start_seq: int = 0
+    ) -> dict[str, Any]:
+        return await _finish_write(self._write(session_key, board, previous=previous, start_seq=start_seq))
+
+    async def _write(
+        self, session_key: str, board: Board, *, previous: Board | None, start_seq: int = 0
+    ) -> dict[str, Any]:
+        result = await asyncio.to_thread(
+            save_board, self.session_dir(session_key), board, previous=previous, start_seq=start_seq
+        )
+        upserted = set(result.upserted)
+        payload: dict[str, Any] = {
+            "session_key": session_key,
+            "change_seq": result.change_seq,
+            "upserted_groups": board_to_dict(Board([g for g in board.groups if g.id in upserted], []))["groups"],
+            "removed_groups": list(result.removed),
+        }
+        if result.unassigned_changed:
+            payload["unassigned"] = board_to_dict(Board([], board.unassigned))["unassigned"]
+        if result.board_epoch is not None:
+            payload["board_epoch"] = result.board_epoch
+        payload["lineage"] = self.lineage(session_key, board)
+        await self._announce_board(payload)
+        return payload
+
+    async def _announce_board(self, payload: dict[str, Any]) -> None:
         sink = self._sink
         if sink is None:
             return
-        payload = {
-            "session_key": session_key,
-            "board": board_to_dict(board),
-            "lineage": self.lineage(session_key, board),
-        }
+        session_key = payload["session_key"]
         try:
             await sink(session_key, {"type": "tasks.board_updated", "payload": payload})
         except Exception:
@@ -143,16 +208,35 @@ class TaskBoardService:
         async with self.lock(session_key):
             self._generation[session_key] = self.generation(session_key) + 1
             self._shown.pop(session_key, None)
-            session_dir = self.session_dir(session_key)
-            save_notes(session_dir, [])
-            remove_embeddings(session_dir)
-            await self.write(session_key, Board([], []))
+            await _finish_write(self._reset(session_key))
+
+    async def _reset(self, session_key: str) -> None:
+        session_dir = self.session_dir(session_key)
+        save_notes(session_dir, [])
+        remove_embeddings(session_dir)
+        try:
+            previous = self.load(session_key)
+            await self._write(session_key, Board([], []), previous=previous)
+        except OSError as exc:
+            if not (session_dir / BOARD_DB_FILENAME).is_file():
+                raise
+            if is_foreign_database(exc):
+                # A database this build cannot open, or one whose schema it does not
+                # know, may be a newer board: the clear is refused, not unlinked.
+                raise
+            logger.warning("Task board database for {} could not be reset in place; recreating: {}", session_key, exc)
+            # The epoch lets clients discard their old snapshot even if the sequence restarts.
+            start_seq = read_change_seq(session_dir)
+            set_aside_unusable(session_dir, exc)
+            reset_board(session_dir)
+            await self._write(session_key, Board([], []), previous=None, start_seq=start_seq)
+        files.remove(session_dir / LEGACY_BOARD_FILENAME)
 
     def on_session_deleted(self, session_key: str, removed: bool, *, session_dir: Path | None = None) -> None:
         """The session store's delete observer: the board and its notes go with the
-        conversation, so one that later takes the same key starts with none. Called
-        synchronously by the store, so it takes no lock: the clear it records is what
-        turns away an update still on its way, which checks it and writes in one step.
+        conversation, so one that later takes the same key starts with none.
+        The delete handlers hold the write lock while the store calls this observer.
+        The generation change turns away a post-turn update still in its model call.
 
         The store calls it with the outcome of every delete it is asked for. One the disk
         refused leaves the transcript, and the conversation with it, so its board stays;
@@ -177,34 +261,51 @@ class TaskBoardService:
             board = self.load(session_key)
             kept = drop_turns(board, removed)
             if board_to_dict(kept, revisions=True) != board_to_dict(board, revisions=True):
-                await self.write(session_key, kept)
+                await self.write(session_key, kept, previous=board)
         return kept
 
-    async def ignore_question(self, session_key: str, group_id: str, step_id: str, question: str) -> Board:
+    async def ignore_question(self, session_key: str, group_id: str, step_id: str, question: str) -> dict[str, Any]:
         """The reader sets one question aside; nothing is written when the step no longer lists it."""
         async with self.lock(session_key):
-            board = self.load(session_key)
-            after = ignore_question(board, group_id, step_id, question, now_ms=self.now_ms())
-            if after is not board:
-                await self.write(session_key, after)
-                title = next(g.title for g in after.groups if g.id == group_id)
-                add_note(self.session_dir(session_key), title, question)
-        return after
+            session_dir = self.session_dir(session_key)
+            now_ms = self.now_ms()
 
-    async def set_status(self, session_key: str, group_id: str, status: str) -> Board:
+            def change() -> tuple[WriteResult, TaskGroup | None, str | None]:
+                result, group = ignore_question_with_group(session_dir, group_id, step_id, question, now_ms=now_ms)
+                return result, group, group.title if group is not None else None
+
+            return await _finish_write(self._apply_reader_change(session_key, session_dir, change, question))
+
+    async def set_status(self, session_key: str, group_id: str, status: str) -> dict[str, Any]:
         """The reader's two actions: mark a group completed, or reopen it."""
         if status not in READER_STATUSES:
             raise UpdateRejectedError(f"a group can only be marked completed or reopened, not {status!r}")
         async with self.lock(session_key):
-            before = self.load(session_key)
-            board = set_group_status(before, group_id, status, now_ms=self.now_ms())
-            await self.write(session_key, board)
-            # Ignore on a group that named no question puts it down from waiting:
-            # the same set-aside as one question's, for the whole of what it asked.
-            was = next(g for g in before.groups if g.id == group_id)
-            if was.status == "needs_you" and status == "idle":
-                add_note(self.session_dir(session_key), was.title)
-        return board
+            session_dir = self.session_dir(session_key)
+            now_ms = self.now_ms()
+
+            def change() -> tuple[WriteResult, TaskGroup | None, str | None]:
+                result, group, prior_status = set_group_status_with_group(session_dir, group_id, status, now_ms=now_ms)
+                # Ignore on a waiting group with no question sets the whole group aside.
+                title = group.title if prior_status == "needs_you" and status == "idle" else None
+                return result, group, title
+
+            return await _finish_write(self._apply_reader_change(session_key, session_dir, change))
+
+    async def _apply_reader_change(
+        self,
+        session_key: str,
+        session_dir: Path,
+        change: Callable[[], tuple[WriteResult, TaskGroup | None, str | None]],
+        question: str | None = None,
+    ) -> dict[str, Any]:
+        result, group, title = await asyncio.to_thread(change)
+        payload = _reader_delta(session_key, result, group)
+        if result.upserted:
+            await self._announce_board(payload)
+        if title is not None:
+            await asyncio.to_thread(add_note, session_dir, title, question)
+        return payload
 
     async def move_on(self, session_key: str, group_id: str) -> None:
         """The reader's next message moves this group on; ``KeyError`` for a group the board lacks."""

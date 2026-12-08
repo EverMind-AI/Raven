@@ -15,7 +15,7 @@ import * as desk from '../desk/store'
 import * as store from './store'
 import { TasksPanel } from './TasksPage'
 
-import type { TaskBoard, TaskGroup, TaskRow, TasksSource } from './types'
+import type { TaskBoard, TaskGroup, TaskRow, TasksBoardDelta, TasksSource } from './types'
 
 vi.mock('../transcript/source', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../transcript/source')>()),
@@ -54,6 +54,16 @@ let rows: TaskRow[] = []
 let board: TaskBoard = { version: 1, groups: [], unassigned: [] }
 let statusCalls: [string, string, string][] = []
 let ignoreCalls: [string, string, string, string][] = []
+/* The fixture server's change_seq: every read answers the current value, every
+   write's delta takes the next. */
+let seq = 0
+let tasksSource: TasksSource
+
+/* One write's delta, as the server sends it: the changed group whole, one
+   change_seq on. */
+const deltaFor = (g: TaskGroup, patch: Partial<TaskGroup> = {}): TasksBoardDelta => ({
+  session_key: 's1', change_seq: ++seq, upserted_groups: [{ ...g, ...patch }], removed_groups: [],
+})
 
 const source = (): TasksSource => ({
   list: async () => rows,
@@ -61,11 +71,12 @@ const source = (): TasksSource => ({
   stop: async () => true,
   node: async () => ({ dispatch: null, steps: [], answer: null, outputTruncated: false, messages: [] }),
   roster: async () => [],
-  board: async () => ({ board, lineage: {} }),
+  board: async () => ({ board, change_seq: seq, lineage: {} }),
   setGroupStatus: async (key, gid, status) => {
     statusCalls.push([key, gid, status])
-    board = { ...board, groups: board.groups.map((g) => (g.id === gid ? { ...g, status } : g)) }
-    return { board, lineage: {} }
+    board = { ...board, groups: board.groups.map((g) => (g.id === gid ? { ...g, status, updated_at: Date.now() } : g)) }
+    const changed = board.groups.find((g) => g.id === gid)
+    return deltaFor(changed ?? group(gid, Date.now(), status))
   },
   /* The server's rule, as the board model keeps it: the question leaves its
      step, and a group whose latest step then asks nothing goes idle. */
@@ -77,10 +88,11 @@ const source = (): TasksSource => ({
         if (g.id !== gid) return g
         const steps = g.steps.map((st) => (st.id === sid ? { ...st, questions: st.questions.filter((q) => q !== question) } : st))
         const waits = steps[steps.length - 1]!.questions.length > 0
-        return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status }
+        return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status, updated_at: Date.now() }
       }),
     }
-    return { board, lineage: {} }
+    const changed = board.groups.find((g) => g.id === gid)
+    return deltaFor(changed ?? group(gid, Date.now(), 'idle'))
   },
 })
 
@@ -97,12 +109,14 @@ beforeEach(() => {
   board = { version: 1, groups: [], unassigned: [] }
   statusCalls = []
   ignoreCalls = []
+  seq = 0
+  tasksSource = source()
   store._resetForTests()
   desk._resetForTests()
   installWsPane()
   setTranslator((key, vars) => (vars ? `${key} ${JSON.stringify(vars)}` : key))
   setSources({
-    tasks: source(),
+    tasks: tasksSource,
     workspace: { shortPath: (p: string) => p, hostPlatform: () => 'mac', canBrowse: false, openPath: () => {} },
   })
   setCurrent('s1')
@@ -340,6 +354,84 @@ describe('the task board', () => {
     await act(async () => { fireEvent.click(document.querySelector('.tkqignore') as HTMLElement) })
     expect(board.groups[0]!.status).toBe('idle')
     expect(document.querySelector('.tkask')).toBeNull()
+  })
+
+  /* The click answers itself: the question leaves on the click frame, and the
+     write's delta -- or, when the write is refused, the whole read it falls
+     back to -- says whether that was right. */
+  it('an Ignore removes the question before the RPC answers', async () => {
+    let release: (d: TasksBoardDelta) => void = () => {}
+    tasksSource.ignoreQuestion = () => new Promise((resolve) => { release = resolve })
+    board.groups = [asking(group('a', NOW - 3e6, 'needs_you'), ['Which fix?'])]
+    await draw()
+
+    await act(async () => { fireEvent.click(document.querySelector('.tkqignore') as HTMLElement) })
+    expect(document.querySelector('.tkq')).toBeNull()
+    const g = board.groups[0]!
+    await act(async () => {
+      release(deltaFor(g, { status: 'idle', steps: g.steps.map((s) => ({ ...s, questions: [] })) }))
+    })
+    expect(document.querySelector('.tkq')).toBeNull()
+  })
+
+  it('a refused Ignore restores the question', async () => {
+    let refuse: (e: Error) => void = () => {}
+    tasksSource.ignoreQuestion = () => new Promise((_, reject) => { refuse = reject })
+    board.groups = [asking(group('a', NOW - 3e6, 'needs_you'), ['Which fix?'])]
+    await draw()
+
+    await act(async () => { fireEvent.click(document.querySelector('.tkqignore') as HTMLElement) })
+    expect(document.querySelector('.tkq')).toBeNull()
+    await act(async () => { refuse(new Error('refused')) })
+    expect(document.querySelector('.tkq')).not.toBeNull()
+  })
+
+  it('restores a refused Ignore even when all the resync reads fail', async () => {
+    tasksSource.ignoreQuestion = async () => { throw new Error('write refused') }
+    board.groups = [asking(group('a', NOW - 3e6, 'needs_you'), ['Which fix?'])]
+    await draw()
+
+    const read = vi.fn(async () => { throw new Error('read refused') })
+    tasksSource.board = read
+    await act(async () => { fireEvent.click(document.querySelector('.tkqignore') as HTMLElement) })
+
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(document.querySelector('.tkqtext')?.textContent).toBe('Which fix?')
+  })
+
+  /* A refused write re-reads the board, but a read that a pushed delta outran
+     answers an older change_seq and is dropped (store.refreshBoard) -- one
+     attempt would leave the optimistic removal on screen for good. */
+  it('a refused Ignore asks again when a push outruns the first board read', async () => {
+    let refuse: (e: Error) => void = () => {}
+    tasksSource.ignoreQuestion = () => new Promise((_, reject) => { refuse = reject })
+    board.groups = [
+      asking(group('a', NOW - 3e6, 'needs_you'), ['Which fix?']),
+      group('b', NOW - 2e6, 'idle'),
+    ]
+    await draw()
+
+    /* The first read after the refusal describes the board before the push,
+       and the second answers the state the push left. */
+    let reads = 0
+    tasksSource.board = async () => {
+      reads += 1
+      return { board, change_seq: reads === 1 ? 0 : 1, lineage: {} }
+    }
+
+    await act(async () => { fireEvent.click(document.querySelector('.tkqignore') as HTMLElement) })
+    expect(document.querySelector('.tkq')).toBeNull()
+    await act(async () => {
+      /* A delta about another group lands while the write is in flight, so the
+         read started by the refusal is behind it. */
+      store.onBoardUpdated({
+        session_key: 's1', change_seq: 1, upserted_groups: [board.groups[1]!], removed_groups: [],
+      })
+      refuse(new Error('refused'))
+    })
+
+    expect(reads).toBe(2)
+    expect(document.querySelector('.tkq')).not.toBeNull()
   })
 
   /* Ignore, then Answer on the right: the order the confirm sheet keeps, the
@@ -725,7 +817,8 @@ describe('cards moving when the board is replaced', () => {
     groupButtons().find((b) => b.dataset.group === id)!.closest<HTMLElement>('.tkgcard')!
   const update = async (groups: TaskGroup[]): Promise<void> => {
     board = { ...board, groups }
-    await act(async () => { store.onBoardUpdated({ session_key: 's1', board, lineage: {} }) })
+    const delta = { session_key: 's1', change_seq: ++seq, upserted_groups: groups, removed_groups: [] }
+    await act(async () => { store.onBoardUpdated(delta) })
   }
 
   beforeEach(() => {
@@ -848,8 +941,10 @@ describe('cards moving when the board is replaced', () => {
        re-reads on reset, so this is what that read finds. */
     board = { version: 1, groups: [group('a', NOW - 1e6, 'idle')], unassigned: [] }
     await act(async () => {
+      /* The switch resets the store before it moves the pointer; the read for
+         the conversation arrived at follows. */
+      store.reset('s2')
       setCurrent('s2')
-      store.reset()
       await store.refreshBoard()
     })
 
@@ -874,5 +969,55 @@ describe('cards moving when the board is replaced', () => {
     expect(fold.from).toBe('translate(0px, 100px)')
     const moved = slides.find((s) => s.el === card('a'))!
     expect(moved.from).toBe('translate(0px, -100px)')
+  })
+
+  it('keeps the optimistic Ignore and triggers one resync read on first SQLite migration', async () => {
+    board.groups = [asking(group('a', NOW - 3e6, 'needs_you'), ['Which fix?'])]
+    await draw()
+
+    let boardReads = 0
+    let releaseRead: (res: { board: TaskBoard; change_seq: number; board_epoch: string; lineage: Record<string, string> }) => void = () => {}
+    tasksSource.board = () => {
+      boardReads += 1
+      return new Promise((resolve) => { releaseRead = resolve })
+    }
+
+    let releaseIgnore: (d: TasksBoardDelta) => void = () => {}
+    tasksSource.ignoreQuestion = () => new Promise((resolve) => { releaseIgnore = resolve })
+
+    await act(async () => { fireEvent.click(document.querySelector('.tkqignore') as HTMLElement) })
+    expect(document.querySelector('.tkq')).toBeNull()
+
+    const migratedGroup = {
+      ...board.groups[0]!,
+      status: 'idle' as const,
+      updated_at: NOW,
+      steps: board.groups[0]!.steps.map((s) => ({ ...s, questions: [] })),
+    }
+    const migratedDelta: TasksBoardDelta = {
+      session_key: 's1',
+      change_seq: 1,
+      board_epoch: 'sqlite-1',
+      upserted_groups: [migratedGroup],
+      removed_groups: [],
+    }
+
+    await act(async () => {
+      store.onBoardUpdated(migratedDelta)
+      releaseIgnore(migratedDelta)
+    })
+
+    expect(document.querySelector('.tkq')).toBeNull()
+    expect(boardReads).toBe(1)
+
+    await act(async () => {
+      releaseRead({
+        board: { version: 1, groups: [migratedGroup], unassigned: [] },
+        change_seq: 1,
+        board_epoch: 'sqlite-1',
+        lineage: {},
+      })
+    })
+    expect(document.querySelector('.tkq')).toBeNull()
   })
 })
