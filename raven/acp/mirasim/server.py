@@ -877,7 +877,7 @@ class MirasimAgent:
             frame["model"] = mirasim_model
         if effort := self._effort(session, catalog, model):
             frame["effort"] = effort
-        route = catalog.route_for(session.model)
+        route = catalog.route_for(model)
         if route is not None:
             frame["route"] = WIRE_ROUTES[route]
         if content.attachments:

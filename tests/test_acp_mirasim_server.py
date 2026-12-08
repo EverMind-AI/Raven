@@ -403,13 +403,34 @@ async def test_a_platform_only_pick_sets_the_route_even_without_dual_route_model
     harness.use("qwen")
     sid = await harness.new()
     await harness.ok("session/prompt", sessionId=sid, prompt=text("hi"))
-    assert "route" not in harness.prompts()[0]
+    assert harness.prompts()[0]["route"] is None
     await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="glm-5.3-flash")
     await harness.ok("session/prompt", sessionId=sid, prompt=text("hi"))
     assert harness.prompts()[-1]["route"] == "cloud"
     await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="qwen-max")
     await harness.ok("session/prompt", sessionId=sid, prompt=text("hi"))
     assert harness.prompts()[-1]["route"] is None
+
+
+@pytest.mark.parametrize("resume", [False, True])
+async def test_a_relay_default_model_sets_the_platform_route(harness: Harness, resume: bool) -> None:
+    harness.host.catalogs["qwen"] = {
+        "defaultModel": "glm-5.3-flash",
+        "models": [{"id": "glm-5.3-flash"}],
+        "routeByModel": {"glm-5.3-flash": "relay"},
+        "effort": [],
+    }
+    harness.use("qwen")
+    sid = await harness.new()
+    if resume:
+        await harness.ok("session/prompt", sessionId=sid, prompt=text("start a conversation"))
+        harness.use("qwen")
+        await harness.ok("session/load", sessionId=sid, cwd=str(harness.tmp_path), mcpServers=[])
+
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("hi"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "glm-5.3-flash"
+    assert sent["route"] == "cloud"
 
 
 async def test_an_unoffered_model_or_effort_is_refused_with_what_is_offered(harness: Harness) -> None:
