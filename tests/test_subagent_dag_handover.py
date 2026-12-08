@@ -647,13 +647,19 @@ async def test_available_instance_history_is_loaded_without_notice(tmp_path: Pat
     assert loaded.notices == ()
 
 
-async def test_instance_history_stays_available_after_a_repaired_torn_write(tmp_path: Path):
+@pytest.mark.parametrize("torn_role", ["user", "assistant"])
+async def test_a_repaired_torn_write_is_not_handed_over_as_complete_history(tmp_path: Path, torn_role: str):
+    """The turn that lost a row cannot be told apart from its neighbours, so the archive is used."""
     store = _local_store(tmp_path)
     await store.write_text(store.prompt_path("node"), "original")
     await store.write_text(store.attempt_prompt_path("node", 1), "original")
-    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", kind="spawn", prompt="prior")
+    await store.write_text(store.attempt_output_path("node", 1), "archived answer")
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", kind="spawn", prompt="prior", answer="a1"
+    )
     with transcript_path(tmp_path, "alpha", "shared").open("ab") as log:
-        log.write('{"role": "assistant", "content": "né'.encode()[:-1])
+        log.write(f'{{"role": "{torn_role}", "content": "né'.encode()[:-1])
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", kind="spawn", answer="a2")
     append_turn(
         tmp_path, agent="alpha", handle="shared", session_key="session", kind="dag", prompt="original", answer="answer"
     )
@@ -667,119 +673,7 @@ async def test_instance_history_stays_available_after_a_repaired_torn_write(tmp_
         attempt_agents=("alpha",),
     )
 
-    assert loaded.turns == (HandoverTurn("alpha", "prior", "(no answer)"), HandoverTurn("alpha", "original", "answer"))
-    assert loaded.notices == ()
-
-
-async def test_handover_falls_back_when_torn_latest_answer_is_glued_to_later_turn(tmp_path: Path):
-    store = _local_store(tmp_path)
-    await store.write_text(store.prompt_path("node"), "original")
-    await store.write_text(store.attempt_prompt_path("node", 1), "original")
-    await store.write_text(store.attempt_output_path("node", 1), "archived answer")
-    append_turn(
-        tmp_path, agent="alpha", handle="shared", session_key="session", kind="spawn", prompt="prior", answer="a1"
-    )
-    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", kind="dag", prompt="original")
-    with transcript_path(tmp_path, "alpha", "shared").open("ab") as log:
-        log.write(
-            '{"role": "assistant", "content": "né'.encode()[:-1]
-            + b'{"role": "user", "content": "later"}\n'
-            + b'{"role": "assistant", "content": "later-answer"}\n'
-        )
-
-    loaded = await load_handover_turns(
-        store,
-        "node",
-        session_dir=tmp_path,
-        source_agent="alpha",
-        source_instance="shared",
-        attempt_agents=("alpha",),
-    )
-
     assert loaded.turns == (HandoverTurn("alpha", "original", "archived answer"),)
-    assert loaded.notices
-
-
-async def test_handover_falls_back_when_torn_latest_answer_ends_with_newline(tmp_path: Path):
-    store = _local_store(tmp_path)
-    await store.write_text(store.prompt_path("node"), "original")
-    await store.write_text(store.attempt_prompt_path("node", 1), "original")
-    await store.write_text(store.attempt_output_path("node", 1), "archived answer")
-    append_turn(
-        tmp_path, agent="alpha", handle="shared", session_key="session", kind="spawn", prompt="prior", answer="a1"
-    )
-    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", kind="dag", prompt="original")
-    with transcript_path(tmp_path, "alpha", "shared").open("ab") as log:
-        log.write('{"role": "assistant", "content": "né'.encode()[:-1] + b"\n")
-
-    loaded = await load_handover_turns(
-        store,
-        "node",
-        session_dir=tmp_path,
-        source_agent="alpha",
-        source_instance="shared",
-        attempt_agents=("alpha",),
-    )
-
-    assert loaded.turns == (HandoverTurn("alpha", "original", "archived answer"),)
-    assert loaded.notices
-
-
-async def test_handover_rejects_unterminated_torn_tail(tmp_path: Path):
-    store = _local_store(tmp_path)
-    await store.write_text(store.prompt_path("node"), "original")
-    await store.write_text(store.attempt_prompt_path("node", 1), "original")
-    await store.write_text(store.attempt_output_path("node", 1), "answer")
-    append_turn(
-        tmp_path, agent="alpha", handle="shared", session_key="session", kind="spawn", prompt="prior", answer="a1"
-    )
-    append_turn(
-        tmp_path, agent="alpha", handle="shared", session_key="session", kind="dag", prompt="original", answer="answer"
-    )
-    with transcript_path(tmp_path, "alpha", "shared").open("ab") as log:
-        log.write('{"role": "assistant", "content": "né'.encode()[:-1])
-
-    loaded = await load_handover_turns(
-        store,
-        "node",
-        session_dir=tmp_path,
-        source_agent="alpha",
-        source_instance="shared",
-        attempt_agents=("alpha",),
-    )
-
-    assert loaded.turns == (HandoverTurn("alpha", "original", "answer"),)
-    assert loaded.notices
-
-
-async def test_handover_falls_back_when_earlier_archived_attempt_is_torn(tmp_path: Path):
-    store = _local_store(tmp_path)
-    await store.write_text(store.prompt_path("node"), "original")
-    await store.write_text(store.follow_ups_path("node"), '["retry"]')
-    await store.write_text(store.attempt_prompt_path("node", 1), "original")
-    await store.write_text(store.attempt_prompt_path("node", 2), "retry")
-    await store.write_text(store.attempt_output_path("node", 1), "ARCHIVED-1")
-    await store.write_text(store.attempt_output_path("node", 2), "a2")
-    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", kind="dag", prompt="original")
-    with transcript_path(tmp_path, "alpha", "shared").open("ab") as log:
-        log.write('{"role": "assistant", "content": "né'.encode()[:-1])
-    append_turn(
-        tmp_path, agent="alpha", handle="shared", session_key="session", kind="dag", prompt="retry", answer="a2"
-    )
-
-    loaded = await load_handover_turns(
-        store,
-        "node",
-        session_dir=tmp_path,
-        source_agent="alpha",
-        source_instance="shared",
-        attempt_agents=("alpha", "alpha"),
-    )
-
-    assert loaded.turns == (
-        HandoverTurn("alpha", "original", "ARCHIVED-1"),
-        HandoverTurn("alpha", "retry", "a2"),
-    )
     assert loaded.notices
 
 

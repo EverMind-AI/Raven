@@ -143,9 +143,9 @@ def _ends_mid_line(path: Path) -> bool:
             fh.seek(-1, os.SEEK_END)
             return fh.read(1) != b"\n"
     except OSError:
-        # An empty file has no last byte. Whatever stopped the read, appending
-        # without the repair beats dropping the turn.
-        return False
+        # The tail is unknown. A spare blank line is skipped by every reader,
+        # while a turn glued onto a torn record loses its first row.
+        return True
 
 
 def build_turn(

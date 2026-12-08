@@ -211,7 +211,7 @@ def test_a_turn_is_appended_to_an_empty_transcript(tmp_path: Path) -> None:
 
 
 def test_a_failed_tail_probe_does_not_drop_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="one")
+    _tear_last_record(tmp_path)
     path = transcript_path(tmp_path, "coder", "h1")
     real_open = Path.open
 
@@ -224,7 +224,7 @@ def test_a_failed_tail_probe_does_not_drop_the_turn(tmp_path: Path, monkeypatch:
         patch.setattr(Path, "open", refuse_binary_read)
         append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="two")
 
-    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["one", "two"]
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["café", "two"]
 
 
 def test_a_header_torn_inside_a_character_has_no_title(tmp_path: Path) -> None:
