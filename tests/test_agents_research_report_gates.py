@@ -597,6 +597,8 @@ def test_highlight_rejects_partial_match_within_grouped_number(space):
         ("Write 100-150 words per section.", None),
         ("Include at least 3 sources, write 1000-1200 words.", (1000, 1200)),
         ("Write 800-1000 words, with a conclusion.", (800, 1000)),
+        ("Write a report with three sections in 1500-2000 words.", (1500, 2000)),
+        ("Include 3 sections, 1000-1200 words.", (1000, 1200)),
     ],
 )
 def test_length_bound_leaves_out_limits_on_one_part(task, bound):

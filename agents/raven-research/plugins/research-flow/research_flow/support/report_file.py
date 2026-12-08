@@ -268,18 +268,17 @@ def _range_bound(hit: re.Match[str]) -> tuple[int, int] | None:
     return (low, high) if 0 < low <= high else None
 
 
-# A length can govern one part of the report. The word nearest before it in its clause says
-# what it governs, or a part named straight after it ("500 words per section").
+# A length can govern one part of the report: a part named straight after it ("500 words per
+# section"), or one whose name or verb leads into the number. Naming a part is not enough.
 _PART = r"(?:(?:sub)?sections?|paragraphs?|intro(?:duction)?|conclusion|appendix)\b"
-_SCOPE_RE = re.compile(
-    r"\b(?P<part>" + _PART + r")"
-    r"|\b(?P<part_verb>include|cover|devote|dedicate|spend|allocate)\b"
-    r"|\b(?P<report>report|overall|total|entire|whole|document|article|essay|paper|brief|response|answer)\b"
-    r"|(?P<report_cjk>\u5168\u6587|\u6574\u7bc7|\u603b\u5b57\u6570|\u62a5\u544a)",
+_PART_BEFORE_RE = re.compile(
+    r"(?:\b" + _PART + r"(?:\s+(?:(?:should|must)\s+be|of|to|at|under|within|is)\b|\s*[:\uff1a])+"
+    r"|\b(?:each|every|per)\s+" + _PART + r"[^,]*"
+    r"|\b(?:include|cover|devote|dedicate|spend|allocate)\b(?:(?!\b" + _PART + r")[^,])*)"
+    r"(?:\s*\b(?:about|around|roughly|approximately|between)\b)?\s*\Z",
     re.I,
 )
 _PART_AFTER_RE = re.compile(r"[ \t]*(?:(?:for|in|on|per|of)[ \t]+)?(?:(?:the|a|an|each|every)[ \t]+)?" + _PART, re.I)
-_WRITING_VERB_RE = re.compile(r"\b(?:write|keep|stay|deliver|produce|compose|draft|limit)\b", re.I)
 
 
 def _is_search_window(hit: re.Match[str]) -> bool:
@@ -297,13 +296,7 @@ def _is_local_scope(hit: re.Match[str]) -> bool:
     if _PART_AFTER_RE.match(hit.string, hit.end()):
         return True
     clause = _CLAUSE_BREAK_RE.split(hit.string[: hit.start()])[-1]
-    local = False
-    for word in _SCOPE_RE.finditer(clause):
-        # "include three sources, write ...": a later writing verb ends what "include" governed.
-        if word.group("part_verb") and _WRITING_VERB_RE.search(clause, word.end()):
-            continue
-        local = word.group("part") is not None or word.group("part_verb") is not None
-    return local
+    return _PART_BEFORE_RE.search(clause) is not None
 
 
 def length_bound(task: str) -> tuple[int | None, int | None] | None:
