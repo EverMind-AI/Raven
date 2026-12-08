@@ -911,7 +911,7 @@ def sentinel_attention(
     ws = Path(workspace) if workspace else get_workspace_path()
     path = ws / "user_memory" / "attention.md"
     if not path.exists():
-        console.print(f"No attention.md at {path}", style="yellow", markup=False, emoji=False)
+        console.print(f"No attention.md at {path}", style="yellow", markup=False, emoji=False, highlight=False)
         raise typer.Exit(code=1)
     text = path.read_text(encoding="utf-8")
     if section:
@@ -923,9 +923,10 @@ def sentinel_attention(
                 style="yellow",
                 markup=False,
                 emoji=False,
+                highlight=False,
             )
             raise typer.Exit(code=1)
-        console.print(f"{section}\n", style="bold cyan", markup=False, emoji=False)
+        console.print(f"{section}\n", style="bold cyan", markup=False, emoji=False, highlight=False)
         console.print(body, markup=False, emoji=False)
         return
     console.print(f"{path}\n", style="dim", markup=False, emoji=False)
@@ -969,7 +970,7 @@ def sentinel_behaviors(
     ws = Path(workspace) if workspace else get_workspace_path()
     path = ws / "user_memory" / "behaviors.md"
     if not path.exists():
-        console.print(f"No behaviors.md at {path}", style="yellow", markup=False, emoji=False)
+        console.print(f"No behaviors.md at {path}", style="yellow", markup=False, emoji=False, highlight=False)
         raise typer.Exit(code=1)
     text = path.read_text(encoding="utf-8")
     if not since and not session_key and not folded:
@@ -990,6 +991,7 @@ def sentinel_behaviors(
                 style="red",
                 markup=False,
                 emoji=False,
+                highlight=False,
             )
             raise typer.Exit(code=2)
     if session_key:

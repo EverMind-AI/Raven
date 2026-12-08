@@ -381,6 +381,45 @@ class TestAttentionCommand:
         assert result.exit_code == 1
         assert "absent or empty" in result.stdout
 
+    @pytest.mark.parametrize(
+        ("argv", "sgr", "expected"),
+        [
+            (["attention"], "\x1b[33m", "No attention.md at {attention}"),
+            (["behaviors"], "\x1b[33m", "No behaviors.md at {behaviors}"),
+            (
+                ["attention", "--section", "## Missing 42"],
+                "\x1b[33m",
+                "Section '## Missing 42' absent or empty in {attention}",
+            ),
+            (["attention", "--section", '## Review "notes" 42'], "\x1b[1;36m", '## Review "notes" 42'),
+            (["behaviors", "--since", "2026/01/01"], "\x1b[31m", "Bad --since '2026/01/01', expected YYYY-MM-DD"),
+        ],
+    )
+    def test_styled_lines_keep_one_color_with_highlighting_on(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        argv: list[str],
+        sgr: str,
+        expected: str,
+    ) -> None:
+        monkeypatch.setattr(
+            "raven.cli.sentinel_commands.console",
+            Console(force_terminal=True, color_system="standard", width=500, soft_wrap=True),
+        )
+        if "--section" in argv:
+            _seed_attention(tmp_path, '## Review "notes" 42\nbody\n')
+        if "--since" in argv:
+            _seed_behaviors(tmp_path, [_ev()])
+
+        result = runner.invoke(sentinel_app, [*argv, "-w", str(tmp_path)], color=True)
+
+        memory = tmp_path / "user_memory"
+        line = expected.format(attention=memory / "attention.md", behaviors=memory / "behaviors.md")
+        # The whole line is a single SGR run: no highlighter colour inside it.
+        assert f"{sgr}{line}\x1b[0m" in result.stdout
+
 
 # ── sentinel behaviors ───────────────────────────────────────────────
 
