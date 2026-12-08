@@ -602,6 +602,10 @@ def test_highlight_rejects_partial_match_within_grouped_number(space):
         ("Cover the tradeoffs in 800-1000 words.", (800, 1000)),
         ("Write a report of 800-1000 words on sections 3 and 4 of the manual.", (800, 1000)),
         ("Cover costs in 100-150 words. Write within 1,000-1,200 words.", (1000, 1200)),
+        ("Write a report. Devote 200-300 words to the conclusion.", None),
+        ("Spend 100-150 words on the introduction.", None),
+        ("Allocate at most 300 words to each section.", None),
+        ("Spend 100-150 words on the final section.", None),
     ],
 )
 def test_length_bound_leaves_out_limits_on_one_part(task, bound):
