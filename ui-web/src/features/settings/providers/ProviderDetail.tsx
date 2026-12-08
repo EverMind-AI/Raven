@@ -99,10 +99,15 @@ function Connection({ p }: { p: ProviderRow }): JSX.Element {
     setKey(saved)
     setRevealed(saved)
   }
-  const shownBase = p.apiBase || rawStr(store.get().snap.raw, p.id, 'apiBase') || p.defaultApiBase || ''
-  const [base, setBase] = useState(shownBase)
+  const { snap, pendingProviderBases } = store.get()
+  /* model.options can share a catalogue read that started before the write. */
+  const configuredBase = rawStr(snap.raw, p.id, 'apiBase') || rawStr(snap.raw, p.id, 'api_base')
+  const shownBase = configuredBase || p.apiBase || p.defaultApiBase || ''
+  const pendingBase = pendingProviderBases[p.id]
+  const [base, setBase] = useState(pendingBase ?? shownBase)
   const kind = kindOf(p)
-  const checking = store.isBusy(busy(p.id))
+  const savingBase = pendingBase !== undefined
+  const checking = savingBase || store.isBusy(busy(p.id))
   /* Where this block draws the address field, if anywhere: above the key for a
      provider reached by address, or alone for a vendor that takes no key. One
      answer serves both places and the send. Two conditions once let a local
@@ -113,6 +118,7 @@ function Connection({ p }: { p: ProviderRow }): JSX.Element {
      field for, and sending it stored an address nobody typed. */
   const basePlace = kind === 'oauth' ? null : !needsKey(p) && takesBase(p) ? 'above' : !takesKey(p) ? 'alone' : null
   const save = (): void => {
+    if (savingBase || store.isBusy(busy(p.id))) return
     /* A key the eye put there, unedited, is the stored one: saving it again
        would rewrite the config (and restart EverOS when one of its roles runs
        here) for no change, so it goes as an empty field does. */
@@ -125,12 +131,14 @@ function Connection({ p }: { p: ProviderRow }): JSX.Element {
     const endpointKey = p.kind === 'endpoint' && takesKey(p)
     if ((needsKey(p) || endpointKey) && !k && !p.on) { store.refuse(t('gui.settings.providers.key_first')); return }
     if (takesBase(p) && !b) { store.refuse(t('gui.settings.providers.base_first')); return }
+    const baseChanged = !!basePlace && !!b && b !== shownBase.trim()
     if (!k && (endpointKey || (needsKey(p) && !(b && basePlace)))) {
       /* An endpoint's edited address with no new key goes on its own, the way
          any other field does (`model.set_fields`, as AddressRow sends it):
          `model.save_key` would demand the key again. */
-      if (endpointKey && b !== shownBase.trim()) {
-        void store.run(busy(p.id), () => store.source().setFields(p.id, { api_base: b }))
+      if (endpointKey && baseChanged) {
+        void store.withPendingProviderBase(p.id, b, () =>
+          store.run(busy(p.id), () => store.source().setFields(p.id, { api_base: b })))
         return
       }
       /* Nothing new to send: the save could only be refused, in English, or
@@ -141,16 +149,18 @@ function Connection({ p }: { p: ProviderRow }): JSX.Element {
     const params: Record<string, unknown> = { slug: p.id }
     if (k) params.api_key = k
     if (b && basePlace) params.api_base = b
-    void store.connect(busy(p.id), p.id, params).then((ok) => { if (ok) { setKey(''); setRevealed('') } })
+    const connect = (): Promise<boolean> => store.connect(busy(p.id), p.id, params)
+    const saved = baseChanged ? store.withPendingProviderBase(p.id, b, connect) : connect()
+    void saved.then((ok) => { if (ok) { setKey(''); setRevealed('') } })
   }
   const btn = p.on ? t('gui.settings.update') : t('gui.settings.providers.connect')
   const tested = !!store.get().probes[p.id] || store.isBusy(`probe:${p.id}`)
   const baseField = (
     <Sec label={t('gui.settings.providers.base')}>
       <span className="settings-taglist">
-        <input className="settings-tbox" value={base} aria-label={t('gui.settings.providers.base')} placeholder="http://localhost:11434"
+        <input className="settings-tbox" value={base} aria-label={t('gui.settings.providers.base')} placeholder="http://localhost:11434" readOnly={savingBase}
           onChange={(e) => setBase(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') save() }} />
-        <button type="button" className="mini" disabled={store.isBusy(busy(p.id))} onClick={save}>{btn}</button>
+        <button type="button" className="mini" disabled={checking} onClick={save}>{btn}</button>
       </span>
     </Sec>
   )

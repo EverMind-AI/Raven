@@ -93,6 +93,7 @@ export interface SettingsState {
   err: string
   /* Writes in flight, by a key the row chooses; drawn as "connecting". */
   busy: string[]
+  pendingProviderBases: Record<string, string>
   /* A model write said the gateway has to restart before it can chat on it:
      it started with no model to build a loop from. Set once and kept -- the
      restart that clears it reloads the page. The onboarding wizard reads it
@@ -142,6 +143,7 @@ const initial = (): SettingsState => ({
   epoch: 0,
   err: '',
   busy: [],
+  pendingProviderBases: {},
   needsRestart: false,
   range: { kind: '30', ...lastDays(30) },
   usage: undefined,
@@ -214,6 +216,7 @@ settingsDialog.onRefresh(refreshSoon)
    and the deferred first draw can both ask, and `model.options` is seconds of
    work on a home with many providers. */
 let loading: Promise<void> | null = null
+let writeRevision = 0
 
 /* Whether a reload brought anything new. The epoch remounts the whole page,
    and a reopen draws the values it already has and reloads behind them: a
@@ -234,9 +237,11 @@ const sameSnap = (a: SettingsSnapshot, b: SettingsSnapshot): boolean => {
 
 export async function refresh(): Promise<void> {
   if (loading) return loading
+  const revision = writeRevision
   loading = (async () => {
     try {
       const snap = await source().load()
+      if (revision !== writeRevision) return
       /* The cloud probe lands after the snapshot; patch it in so the card leaves
          its checking state without a second open of the dialog. */
       void source().everosCloud?.().then((everosCloud) => {
@@ -331,7 +336,10 @@ export async function run(key: string, work: () => Promise<SettingsSnapshot | vo
   set({ busy: [...get().busy, key], err: '' })
   try {
     const snap = await work()
-    if (snap) set({ snap, epoch: opts?.remount === false ? get().epoch : get().epoch + 1 })
+    if (snap) {
+      writeRevision += 1
+      set({ snap, epoch: opts?.remount === false ? get().epoch : get().epoch + 1 })
+    }
     return true
   } catch (e) {
     if (!(e as { handled?: boolean }).handled) {
@@ -347,6 +355,18 @@ export const write = (key: string, value: unknown, opts?: { remount?: boolean })
   run(`set:${key}`, () => source().set(key, value), opts)
 
 export const isBusy = (key: string): boolean => get().busy.includes(key)
+
+/* A settings refresh can remount the connection form before its write settles. */
+export async function withPendingProviderBase(slug: string, base: string, save: () => Promise<boolean>): Promise<boolean> {
+  set({ pendingProviderBases: { ...get().pendingProviderBases, [slug]: base } })
+  try {
+    return await save()
+  } finally {
+    const pendingProviderBases = { ...get().pendingProviderBases }
+    delete pendingProviderBases[slug]
+    set({ pendingProviderBases })
+  }
+}
 
 /* A page-side refusal: nothing is written, the page says why. */
 export function refuse(msg: string): void {

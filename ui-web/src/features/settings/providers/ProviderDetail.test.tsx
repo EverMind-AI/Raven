@@ -7,7 +7,7 @@ import { install, modelSource, mount, snap, source as settingsSource } from '../
 import * as store from '../store'
 
 import type { Call } from '../../../test/settingsHarness'
-import type { ModelCandidate } from '../types'
+import type { ModelCandidate, SettingsSource } from '../types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -712,6 +712,7 @@ describe('an endpoint provider (custom, Azure) saved without a new key', () => {
     return data
   }
   const baseField = (): HTMLInputElement => screen.getByLabelText('gui.settings.providers.base') as HTMLInputElement
+  const baseUpdate = (): HTMLButtonElement => baseField().parentElement!.querySelector('button')!
   const keyUpdate = (): HTMLButtonElement =>
     keyField().closest('.settings-taglist')!.querySelector(':scope > button.mini') as HTMLButtonElement
   const saves = (calls: Call[]): unknown[] => calls.filter(([name]) => name === 'provider').map(([, args]) => args)
@@ -733,6 +734,92 @@ describe('an endpoint provider (custom, Azure) saved without a new key', () => {
     expect(calls.filter(([name]) => name === 'setFields'))
       .toEqual([['setFields', { slug: 'custom', fields: { api_base: 'https://relay2.example/v1' } }]])
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each(['apiBase', 'api_base'])('keeps the submitted address visible through refreshes with %s in the config', async (field) => {
+    const oldBase = 'https://relay.example/v1'
+    const newBase = 'https://relay2.example/v1'
+    const data = withCustom(true)
+    data.providers.find((p) => p.id === 'custom')!.apiBase = oldBase
+    let loaded = data
+    let finish!: (value: typeof data) => void
+    const saved = new Promise<typeof data>((resolve) => { finish = resolve })
+    const setFields = vi.fn(() => saved)
+    install(data, { load: async () => loaded, setFields })
+    await open('custom')
+    expect(baseField().value).toBe(oldBase)
+
+    fireEvent.change(baseField(), { target: { value: newBase } })
+    fireEvent.click(baseUpdate())
+    expect(baseUpdate().disabled).toBe(true)
+
+    loaded = { ...data, configPath: '/reloaded.json' }
+    await act(async () => { await store.refresh() })
+    expect(baseField().value).toBe(newBase)
+    fireEvent.keyDown(baseField(), { key: 'Enter' })
+    expect(setFields.mock.calls).toEqual([['custom', { api_base: newBase }]])
+
+    const fresh = { ...loaded, raw: { ...data.raw, providers: { custom: { [field]: newBase } } } }
+    await act(async () => { finish(fresh) })
+    expect(baseField().value).toBe(newBase)
+    expect(baseUpdate().disabled).toBe(false)
+    expect(baseField().readOnly).toBe(false)
+
+    loaded = { ...fresh, configPath: data.configPath }
+    await act(async () => { await store.refresh() })
+    expect(baseField().value).toBe(newBase)
+
+    loaded = { ...fresh, providers: data.providers.map((p) => p.id === 'custom' ? { ...p, apiBase: newBase } : p) }
+    await act(async () => { await store.refresh() })
+    expect(baseField().value).toBe(newBase)
+  })
+
+  it('keeps the saved address when an older refresh completes afterwards', async () => {
+    const data = withCustom(true)
+    const address = 'https://relay2.example/v1'
+    const saved = { ...data, raw: { ...data.raw, providers: { custom: { apiBase: address } } } }
+    let finish!: (value: typeof data) => void
+    const stale = new Promise<typeof data>((resolve) => { finish = resolve })
+    install(data, {
+      load: vi.fn<SettingsSource['load']>().mockResolvedValueOnce(data).mockReturnValueOnce(stale).mockResolvedValue(saved),
+      setFields: async () => saved,
+    })
+    await open('custom')
+    const refresh = store.refresh()
+
+    fireEvent.change(baseField(), { target: { value: address } })
+    await act(async () => { fireEvent.click(baseUpdate()) })
+    expect(baseField().value).toBe(address)
+
+    await act(async () => {
+      finish(data)
+      await refresh
+    })
+    expect(baseField().value).toBe(address)
+  })
+
+  it('keeps a rejected address available to edit and retry', async () => {
+    const data = withCustom(true)
+    const address = 'https://relay2.example/v1'
+    const retry = 'https://relay3.example/v1'
+    const setFields = vi.fn<SettingsSource['setFields']>()
+      .mockRejectedValueOnce({ handled: true })
+      .mockResolvedValueOnce({ ...data, raw: { ...data.raw, providers: { custom: { apiBase: retry } } } })
+    install(data, { setFields })
+    await open('custom')
+
+    fireEvent.change(baseField(), { target: { value: address } })
+    await act(async () => { fireEvent.click(baseUpdate()) })
+    expect(baseField().value).toBe(address)
+    expect(baseField().readOnly).toBe(false)
+
+    fireEvent.change(baseField(), { target: { value: retry } })
+    await act(async () => { fireEvent.click(baseUpdate()) })
+    expect(baseField().value).toBe(retry)
+    expect(setFields.mock.calls).toEqual([
+      ['custom', { api_base: address }],
+      ['custom', { api_base: retry }],
+    ])
   })
 
   it('saves an edited address on its own with the revealed key still unedited in the field', async () => {
