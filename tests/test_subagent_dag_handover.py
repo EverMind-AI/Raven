@@ -19,7 +19,7 @@ from raven.agent.subagent.dag_handover import (
     turns_from_rows,
 )
 from raven.agent.subagent.dag_store import DagRunStore
-from raven.agent.subagent.instance_log import append_turn, open_instance_log, transcript_path
+from raven.agent.subagent.instance_log import append_turn, message_rows, open_instance_log, transcript_path
 from raven.agent.subagent.prompt_backend import LocalFileBackend
 from raven.agent.subagent.prompt_errors import DagValidationError
 from raven.security.trust import wrap_untrusted
@@ -660,6 +660,7 @@ async def test_a_repaired_torn_write_is_not_handed_over_as_complete_history(tmp_
     with transcript_path(tmp_path, "alpha", "shared").open("ab") as log:
         log.write(f'{{"role": "{torn_role}", "content": "né'.encode()[:-1])
     append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", kind="spawn", answer="a2")
+    assert "a2" in [row["content"] for row in message_rows(tmp_path, "alpha", "shared")]
     append_turn(
         tmp_path, agent="alpha", handle="shared", session_key="session", kind="dag", prompt="original", answer="answer"
     )
