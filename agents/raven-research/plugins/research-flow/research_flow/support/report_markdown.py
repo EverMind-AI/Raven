@@ -246,6 +246,7 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
     else:
         cells = []
         index = 0
+        has_non_span_merge = False
         while index < len(parts):
             open_width = _unclosed_tick_width_for_cell(parts[index])
             if open_width is None:
@@ -268,10 +269,16 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
                 open_width = _unclosed_tick_width_for_cell("|".join(parts[index : end + 1]))
                 if open_width is None:
                     break
-            cells.append("|".join(parts[index : merged + 1]))
+            cell = "|".join(parts[index : merged + 1])
+            if merged > index:
+                stripped = cell.strip()
+                if open_width is not None or not (stripped.startswith("`") and stripped.endswith("`")):
+                    has_non_span_merge = True
+            cells.append(cell)
             index = merged + 1
-        # A stray tick in two adjacent cells can still pair across a pipe and leave the row short.
-        if len(cells) < width and len(parts) >= width:
+        # A stray tick in two adjacent cells can still pair across a pipe and leave the row short;
+        # keep merges that form an edge-to-edge balanced code span (e.g. `left|right`) in short rows.
+        if len(cells) < width and len(parts) >= width and has_non_span_merge:
             cells = parts
     return tuple(cell.strip().replace("\\|", "|") for cell in cells)
 

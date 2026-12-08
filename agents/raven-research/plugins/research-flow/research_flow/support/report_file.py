@@ -278,7 +278,16 @@ _PART_BEFORE_RE = re.compile(
     r"(?:\s*\b(?:about|around|roughly|approximately|between)\b)?\s*\Z",
     re.I,
 )
-_PART_AFTER_RE = re.compile(r"[ \t]*(?:(?:for|in|per|of)[ \t]+)?(?:(?:the|a|an|each|every)[ \t]+)?" + _PART, re.I)
+_PART_AFTER_RE = re.compile(
+    r"[ \t]*(?:"
+    r"(?:(?:for|per|of)[ \t]+)?(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?)?"
+    + _PART
+    + r"|in[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?"
+    + _PART
+    + r"|(?:intro(?:duction)?|conclusion|appendix)\b)"
+    r")",
+    re.I,
+)
 # After a verb that hands out words, "to" or "on" names where they go ("Devote 200 words to the
 # conclusion"), so a part named there owns the number.
 _PART_TARGET_RE = re.compile(r"[ \t]*(?:to|on)[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?)?" + _PART, re.I)

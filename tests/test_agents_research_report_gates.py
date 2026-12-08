@@ -497,12 +497,18 @@ def test_length_range_follows_the_clause_it_governs(task, bound):
         ("| Note `open | State `pending |", ("Note `open", "State `pending")),
         ("| Note `open | State `pending | extra |", ("Note `open", "State `pending")),
         ("| 5` | 6` |", ("5`", "6`")),
+        ("| it`s | don`t |", ("it`s", "don`t")),
         ("| `a | b` | c | extra |", ("`a | b`", "c")),
     ],
 )
 def test_two_unmatched_ticks_keep_their_cells(row, cells):
     table = parse_blocks("| Note | State |\n| --- | --- |\n" + row)[0]
     assert table.rows[1] == cells
+
+
+def test_mid_word_ticks_in_three_column_row_keep_their_cells():
+    (table,) = parse_blocks("| A | B | C |\n| --- | --- | --- |\n| a`b | c`d | e |")
+    assert table.rows[1] == ("a`b", "c`d", "e")
 
 
 @pytest.mark.parametrize("lead", ["1.2 results for each query", "1.2\u78c5\u91cd"])
@@ -606,6 +612,9 @@ def test_highlight_rejects_partial_match_within_grouped_number(space):
         ("Spend 100-150 words on the introduction.", None),
         ("Allocate at most 300 words to each section.", None),
         ("Spend 100-150 words on the final section.", None),
+        ("Write 800-1000 words in sections with descriptive headings.", (800, 1000)),
+        ("Write 800-1000 words in paragraphs.", (800, 1000)),
+        ("Use 100-150 words for each substantive section. Write 800-1000 words total.", (800, 1000)),
     ],
 )
 def test_length_bound_leaves_out_limits_on_one_part(task, bound):
@@ -628,3 +637,11 @@ def test_escaped_backtick_does_not_merge_table_cells():
     page = render_page(source)
     assert "<td>`draft</td>" in page
     assert "<td>State`</td>" in page
+
+
+def test_balanced_code_span_in_short_table_row_is_preserved():
+    source = "| A | B | C |\n| --- | --- | --- |\n| `left|right` | done |"
+    (table,) = parse_blocks(source)
+    assert table.rows[1] == ("`left|right`", "done", "")
+    page = render_page(source)
+    assert "<td><code>left|right</code></td><td>done</td><td></td>" in page
