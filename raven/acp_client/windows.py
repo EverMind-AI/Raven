@@ -481,12 +481,20 @@ async def launch(argv: list[str], **kwargs: Any) -> tuple[asyncio.subprocess.Pro
         return proc, job
     except BaseException:
         try:
-            job.close()
+            try:
+                job.close()
+            except Exception:  # noqa: BLE001 - teardown must not mask the original error
+                pass
         finally:
             if proc is not None:
                 try:
                     proc.kill()
                 except OSError:
                     pass
-                proc._transport.close()
+                transport = getattr(proc, "_transport", None)
+                if transport is not None:
+                    try:
+                        transport.close()
+                    except Exception:  # noqa: BLE001 - teardown must not mask the original error
+                        pass
         raise

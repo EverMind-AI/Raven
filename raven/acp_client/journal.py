@@ -64,6 +64,8 @@ step span cannot replace it."""
 
 _TRUNCATED = "truncated"
 _DIR_NAME = "acp-frames"
+_FLUSH_BYTES = 16 * 1024
+_FLUSH_INTERVAL_S = 0.25
 
 FRAME = "acp_frame"
 CALL = "acp_call"
@@ -157,14 +159,20 @@ class FrameJournal:
     def __init__(self, path: Path, *, max_bytes: int = MAX_BYTES) -> None:
         self.path = path
         self._max_bytes = max_bytes
+        self._marker = json.dumps({"_type": MARKER, _TRUNCATED: max_bytes}, ensure_ascii=False) + "\n"
+        self._marker_bytes = len(self._marker.encode("utf-8"))
         self._offset = 0
         self._handle: TextIO | None = None
         self._closed = False
         self._full = False
+        self._buffered_bytes = 0
+        self._last_flush = time.monotonic()
 
     @property
     def offset(self) -> int:
         """Bytes written so far -- the cursor a call marks its range with."""
+        if self._buffered_bytes > 0:
+            self.flush()
         return self._offset
 
     def _open(self) -> TextIO | None:
@@ -180,7 +188,8 @@ class FrameJournal:
             # byte position, and a reader seeks it. ``newline=None`` would write
             # CRLF on Windows while ``_offset`` counted LF, so every range came
             # up one byte per preceding line short.
-            self._handle = os.fdopen(fd, "a", buffering=1, encoding="utf-8", newline="")
+            self._handle = os.fdopen(fd, "a", buffering=_FLUSH_BYTES, encoding="utf-8", newline="")
+            self._last_flush = time.monotonic()
         except OSError as exc:
             logger.warning("acp journal: {} could not be opened ({}); frames go unrecorded", self.path, exc)
             self._closed = True
@@ -199,8 +208,9 @@ class FrameJournal:
 
         Called from the connection's read loop and from whichever task is
         sending, so it is synchronous and short: one ``json.dumps`` and one
-        line-buffered write, which flushes on the newline so a killed process
-        keeps everything up to its last complete line.
+        buffered write. Flushes are batched by byte and time thresholds, and
+        forced on ``err`` frames, ``CALL``/terminal frames, truncation, offset
+        reads, explicit ``flush()``, and ``close()``.
         """
         if self._closed or self._full:
             return
@@ -231,6 +241,8 @@ class FrameJournal:
         and for a stateless agent, which never registers an instance row, that
         join has no other side.
         """
+        if self._closed or self._full:
+            return
         if identity:
             self._write({"_type": CALL, "timestamp": _stamp(), **dict(identity)})
 
@@ -244,35 +256,60 @@ class FrameJournal:
             return
         if record.get("dir") == "out":
             line = scrub_held_secrets(line)
-        marker = json.dumps({"_type": MARKER, _TRUNCATED: self._max_bytes}, ensure_ascii=False) + "\n"
         size = len(line.encode("utf-8"))
         # The marker is budgeted before the frame is, so the file never exceeds
         # the ceiling it reports -- the same order the partial-reply notice uses,
         # and for the same reason: the one line saying the record stops here must
         # not be the part that does not fit.
-        if self._offset + size > self._max_bytes - len(marker.encode("utf-8")):
+        if self._offset + size > self._max_bytes - self._marker_bytes:
             self._full = True
-            self._append(marker)
+            self._append(self._marker, self._marker_bytes, flush_now=True)
             logger.warning(
                 "acp journal: {} reached {} bytes; later frames are not recorded", self.path, self._max_bytes
             )
             return
-        self._append(line)
+        frame = record.get("frame")
+        flush_now = (
+            record.get("_type") == CALL
+            or record.get("dir") == "err"
+            or (isinstance(frame, dict) and ("error" in frame or ("result" in frame and "id" in frame)))
+        )
+        self._append(line, size, flush_now=flush_now)
 
-    def _append(self, line: str) -> None:
+    def _append(self, line: str, size: int, *, flush_now: bool = False) -> None:
         handle = self._open()
         if handle is None:
             return
         try:
             handle.write(line)
+            self._buffered_bytes += size
+            now = time.monotonic()
+            if flush_now or self._buffered_bytes >= _FLUSH_BYTES or (now - self._last_flush) >= _FLUSH_INTERVAL_S:
+                handle.flush()
+                self._buffered_bytes = 0
+                self._last_flush = now
         except OSError as exc:
             logger.warning("acp journal: write to {} failed ({}); frames go unrecorded", self.path, exc)
             self._closed = True
             return
-        self._offset += len(line.encode("utf-8"))
+        self._offset += size
+
+    def flush(self) -> None:
+        """Flush any buffered lines to disk."""
+        handle = self._handle
+        if handle is None or self._closed or self._buffered_bytes == 0:
+            return
+        try:
+            handle.flush()
+            self._buffered_bytes = 0
+            self._last_flush = time.monotonic()
+        except OSError as exc:
+            logger.warning("acp journal: flush to {} failed ({}); frames go unrecorded", self.path, exc)
+            self._closed = True
 
     def close(self) -> None:
         """Close the file. Idempotent; the offset stays readable afterwards."""
+        self.flush()
         self._closed = True
         handle, self._handle = self._handle, None
         if handle is not None:
