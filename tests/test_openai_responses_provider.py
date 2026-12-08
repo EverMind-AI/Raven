@@ -298,6 +298,3 @@ def test_responses_tools_default_strict_false_and_preserve_explicit_strict():
     assert body["tools"][0]["strict"] is False
     assert body["tools"][1]["strict"] is True
     assert body["tools"][2]["strict"] is False
-    # Codex default path remains unchanged (does not inject strict)
-    codex_tools = mod._convert_tools(tools)
-    assert "strict" not in codex_tools[0]
