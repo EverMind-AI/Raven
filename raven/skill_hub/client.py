@@ -21,6 +21,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import tempfile
 import uuid
 import zipfile
 from pathlib import Path
@@ -293,7 +294,7 @@ class SkillHubClient:
         version = str(meta.get("version") or "v0")
         dest = self._cache_dir / f"{slug}@{version}"
         if not dest.exists():
-            self._safe_extract(await self.download(skill_id), dest)
+            self._extract_into_cache(await self.download(skill_id), dest)
         root = self._bundle_root(dest)
         scripts = root / "scripts"
         return {
@@ -303,6 +304,21 @@ class SkillHubClient:
             "scripts_dir": str(scripts) if scripts.is_dir() else None,
             "skill_md": meta.get("skill_md", ""),
         }
+
+    def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
+        """Extract aside and rename into place, so ``dest`` only ever exists
+        as a complete bundle: its presence is what makes a cache hit."""
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        # No "@" in the prefix: ``<slug>@<version>`` names are read as skills.
+        with tempfile.TemporaryDirectory(prefix=".staging-", dir=self._cache_dir) as tmp:
+            staging = Path(tmp) / "bundle"
+            self._safe_extract(zip_bytes, staging)
+            try:
+                staging.rename(dest)
+            except OSError:
+                # A concurrent install of the same bundle got there first.
+                if not dest.is_dir():
+                    raise
 
     @staticmethod
     def _bundle_root(dest: Path) -> Path:

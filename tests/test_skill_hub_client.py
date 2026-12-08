@@ -180,3 +180,29 @@ def test_an_invalid_override_disables_the_client_rather_than_falling_back(monkey
 
     assert resolve_hub_endpoint("https://hub.internal.test") is None
     assert resolve_hub_endpoint(None) is None
+
+
+@pytest.mark.parametrize(
+    ("bad_bundle", "error"),
+    [
+        (b"<html>gateway error</html>", zipfile.BadZipFile),
+        (_zip({"SKILL.md": "x", "../evil.sh": "x"}), SkillHubError),
+    ],
+    ids=["not-a-zip", "rejected-midway"],
+)
+async def test_failed_install_is_not_served_from_cache(
+    tmp_path: Path, bad_bundle: bytes, error: type[Exception]
+) -> None:
+    responses = [bad_bundle, _zip({"SKILL.md": "x", "scripts/run.sh": "x"})]
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=responses.pop(0)))
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=transport))
+    meta = {"slug": "foo", "version": "v1"}
+
+    with pytest.raises(error):
+        await client.install("foo", prefetched_meta=meta)
+    assert list(tmp_path.iterdir()) == []
+
+    info = await client.install("foo", prefetched_meta=meta)
+
+    assert info["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
+    assert [p.name for p in tmp_path.iterdir()] == ["foo@v1"]
