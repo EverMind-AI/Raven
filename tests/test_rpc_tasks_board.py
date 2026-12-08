@@ -147,9 +147,10 @@ async def test_an_empty_conversation_answers_seq_zero(workspace):
 
 
 async def test_tasks_board_answers_the_change_seq(workspace):
-    save_board(_dir(workspace), _board())  # seq 1
+    written = save_board(_dir(workspace), _board())
     answer = await tasks_board({"session_key": KEY}, agent_loop_factory=lambda: _Loop(workspace))
     assert answer["change_seq"] == 1
+    assert answer["board_epoch"] == written.board_epoch
     assert answer["board"]["groups"][0]["title"] == "Fix bug A"
     TasksBoardResult.model_validate(answer)
 
@@ -223,12 +224,12 @@ async def test_an_ignore_answers_and_announces_the_same_delta(workspace):
 
     answer = await loop.task_board.ignore_question(KEY, gid, sid, "Which fix?")
 
-    assert set(answer) == {"session_key", "change_seq", "upserted_groups", "removed_groups"}
+    assert set(answer) == {"session_key", "change_seq", "board_epoch", "upserted_groups", "removed_groups"}
     assert answer["session_key"] == KEY and answer["change_seq"] == 2
     assert [g["id"] for g in answer["upserted_groups"]] == [gid]
     assert answer["removed_groups"] == []
     event = loop.heard[0]["payload"]
-    assert event["change_seq"] == answer["change_seq"]
+    assert event == answer
     assert "board" not in event
     assert event["upserted_groups"] == answer["upserted_groups"]
     assert load_board(_dir(workspace)).groups[0].steps[-1].questions == ["Clear the session too?"]
@@ -247,6 +248,7 @@ async def test_ignoring_a_question_the_step_no_longer_lists_announces_nothing(wo
     assert again == {
         "session_key": KEY,
         "change_seq": first["change_seq"],
+        "board_epoch": first["board_epoch"],
         "upserted_groups": [],
         "removed_groups": [],
     }
@@ -261,12 +263,12 @@ async def test_set_status_answers_a_delta(workspace):
 
     answer = await loop.task_board.set_status(KEY, gid, "completed")
 
-    assert set(answer) == {"session_key", "change_seq", "upserted_groups", "removed_groups"}
+    assert set(answer) == {"session_key", "change_seq", "board_epoch", "upserted_groups", "removed_groups"}
     assert answer["session_key"] == KEY and answer["change_seq"] == 2
     assert [(g["id"], g["status"]) for g in answer["upserted_groups"]] == [(gid, "completed")]
     assert answer["removed_groups"] == []
     event = loop.heard[0]["payload"]
-    assert event["change_seq"] == answer["change_seq"]
+    assert event == answer
     assert "board" not in event
     assert event["upserted_groups"] == answer["upserted_groups"]
     assert load_board(_dir(workspace)).groups[0].status == "completed"
@@ -283,6 +285,7 @@ async def test_reset_keeps_the_change_seq_moving(workspace):
     assert written["change_seq"] == 1
     event = loop.heard[-1]["payload"]
     assert event["change_seq"] == 2
+    assert event["board_epoch"] == written["board_epoch"]
     assert event["upserted_groups"] == []
     assert event["removed_groups"] == [gid]
     assert "lineage" in event

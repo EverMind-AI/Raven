@@ -1227,7 +1227,8 @@ def test_the_first_write_imports_the_legacy_board_and_bumps_once(tmp_path):
     after.groups[0].title = "Renamed"
     after.groups[0].updated_at = 20
     result = save_board(tmp_path, after, previous=before)
-    assert result == WriteResult(1, (gid,), (), False)
+    assert result == WriteResult(1, (gid,), (), False, store.load_board_snapshot(tmp_path)[2])
+    assert result.board_epoch
     assert (tmp_path / LEGACY_BOARD_FILENAME).is_file()  # the snapshot stays
     assert load_board(tmp_path).groups[0].title == "Renamed"
     assert load_board_with_seq(tmp_path)[1] == 1
@@ -1240,6 +1241,28 @@ def test_the_migration_write_does_not_resurrect_a_group_the_new_board_dropped(tm
     result = save_board(tmp_path, kept, previous=legacy)
     assert result.removed == ("g_a",)
     assert [group.id for group in load_board(tmp_path).groups] == ["g_b"]
+
+
+def test_first_delta_write_preserves_a_reader_change_committed_during_migration(tmp_path, monkeypatch):
+    legacy = _two_groups()
+    _write_legacy(tmp_path, legacy)
+    updated = copy.deepcopy(legacy)
+    updated.groups[1].summary = "New summary"
+    open_writer = store._open_writer
+
+    def open_after_reader(directory):
+        monkeypatch.setattr(store, "_open_writer", open_writer)
+        assert store.set_group_status(directory, "g_a", "completed", now_ms=20).change_seq == 1
+        return open_writer(directory)
+
+    monkeypatch.setattr(store, "_open_writer", open_after_reader)
+    result = save_board(tmp_path, updated, previous=legacy)
+
+    assert result.change_seq == 2
+    assert result.upserted == ("g_b",)
+    first, second = load_board(tmp_path).groups
+    assert first.status == "completed"
+    assert second.summary == "New summary"
 
 
 def test_save_board_with_previous_rewrites_only_changed_groups(tmp_path):
@@ -1400,7 +1423,7 @@ def test_a_no_op_ignore_keeps_the_change_seq(tmp_path):
 
     result = store.ignore_question(tmp_path, gid, sid, "Gone already?", now_ms=9)
 
-    assert result == WriteResult(1, (), (), False)
+    assert result == WriteResult(1, (), (), False, store.load_board_snapshot(tmp_path)[2])
     loaded, change_seq = load_board_with_seq(tmp_path)
     assert change_seq == 1
     assert board_to_dict(loaded) == board_to_dict(board)
@@ -1413,7 +1436,7 @@ def test_a_no_op_ignore_imports_a_legacy_board_without_a_bump(tmp_path):
 
     result = store.ignore_question(tmp_path, gid, sid, "Gone already?", now_ms=9)
 
-    assert result == WriteResult(0, (), (), False)
+    assert result == WriteResult(0, (), (), False, store.load_board_snapshot(tmp_path)[2])
     assert (tmp_path / BOARD_DB_FILENAME).is_file()
     assert load_board_with_seq(tmp_path) == (board, 0)
 
@@ -1506,7 +1529,7 @@ def test_board_stamp_reads_the_database_seq_or_the_legacy_mtime(tmp_path):
 
     save_board(tmp_path, board)
 
-    assert store.board_stamp(tmp_path) == ("db", 1)
+    assert store.board_stamp(tmp_path) == (f"db:{store.load_board_snapshot(tmp_path)[2]}", 1)
 
 
 def _first_writers(session_dir, board, *, previous=None):
@@ -1715,7 +1738,7 @@ def test_a_unc_session_board_reads_and_copies(tmp_path):
         assert board_to_dict(load_board(tmp_path / "copy"), revisions=True) == board_to_dict(board, revisions=True)
 
 
-def test_a_failed_first_write_cleans_up_the_empty_database_and_keeps_legacy_stamp(tmp_path, monkeypatch):
+def test_a_failed_first_write_leaves_an_uninitialized_database_and_keeps_legacy_stamp(tmp_path, monkeypatch):
     board = _two_groups()
     _write_legacy(tmp_path, board)
     legacy = tmp_path / LEGACY_BOARD_FILENAME
@@ -1731,11 +1754,7 @@ def test_a_failed_first_write_cleans_up_the_empty_database_and_keeps_legacy_stam
     with pytest.raises(OSError, match="could not be read"):
         save_board(tmp_path, board)
 
-    assert not (tmp_path / BOARD_DB_FILENAME).exists()
-    assert store.board_stamp(tmp_path) == ("json", mtime)
-
-    # An uninitialized database file mid-first-open also falls back to the legacy mtime.
-    (tmp_path / BOARD_DB_FILENAME).write_bytes(b"")
+    assert (tmp_path / BOARD_DB_FILENAME).is_file()
     assert store.board_stamp(tmp_path) == ("json", mtime)
 
 
@@ -1800,41 +1819,30 @@ def test_set_group_status_and_ignore_question_with_group_read_within_one_transac
     assert updated_group.updated_at == 11
 
 
-def test_cleanup_uninitialized_db_never_removes_locked_or_committed_database(tmp_path, monkeypatch):
-    locked_dir = tmp_path / "uninitialized"
-    locked_dir.mkdir()
-    locked_db = locked_dir / BOARD_DB_FILENAME
-    writer = sqlite3.connect(locked_db, timeout=5.0, isolation_level=None)
-    try:
-        writer.execute("PRAGMA journal_mode=WAL")
-        writer.execute("BEGIN IMMEDIATE")
-        store._cleanup_uninitialized_db(locked_dir)
-        assert locked_db.is_file()
-    finally:
-        writer.rollback()
-        writer.close()
+def test_failed_first_write_leaves_the_database_for_another_writer(tmp_path, monkeypatch):
+    board = _one_group()
+    _write_legacy(tmp_path, board)
+    db_path = tmp_path / BOARD_DB_FILENAME
+    read_legacy, remove = store._read_legacy, store.files.remove
 
-    committed_dir = tmp_path / "committed"
-    committed_dir.mkdir()
-    save_board(committed_dir, _one_group())
-    committed_db = committed_dir / BOARD_DB_FILENAME
-    committed_writer = sqlite3.connect(committed_db, timeout=5.0, isolation_level=None)
-    try:
-        committed_writer.execute("BEGIN IMMEDIATE")
-        store._cleanup_uninitialized_db(committed_dir)
-    finally:
-        committed_writer.rollback()
-        committed_writer.close()
+    def fail_import_once(directory):
+        monkeypatch.setattr(store, "_read_legacy", read_legacy)
+        return None
 
-    def probe_error(_connection):
-        raise sqlite3.OperationalError("database is locked")
+    def write_before_unlink(path):
+        if path == db_path:
+            assert store.set_group_status(tmp_path, "g_1", "completed", now_ms=20).change_seq == 1
+        remove(path)
 
-    monkeypatch.setattr(store, "_has_schema", probe_error)
-    store._cleanup_uninitialized_db(committed_dir)
-    monkeypatch.undo()
+    monkeypatch.setattr(store, "_read_legacy", fail_import_once)
+    monkeypatch.setattr(store.files, "remove", write_before_unlink)
+    with pytest.raises(OSError, match="could not be read"):
+        save_board(tmp_path, board)
 
-    assert committed_db.is_file()
-    assert [group.id for group in load_board(committed_dir).groups] == ["g_1"]
+    assert db_path.is_file()
+    assert load_board_with_seq(tmp_path) == (board, 0)
+    assert store.set_group_status(tmp_path, "g_1", "completed", now_ms=20).change_seq == 1
+    assert load_board(tmp_path).groups[0].status == "completed"
 
 
 def test_concurrent_first_writer_lock_failure_does_not_delete_winners_database(tmp_path, monkeypatch):

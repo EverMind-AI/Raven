@@ -29,7 +29,7 @@ from raven.agent.task_board.lineage import board_lineage
 from raven.agent.task_board.overview import Rows, Session
 from raven.agent.task_board.overview import answer as board_answer
 from raven.agent.task_board.overview import scan as scan_boards
-from raven.agent.task_board.store import load_board_with_seq
+from raven.agent.task_board.store import load_board_snapshot
 from raven.config.loader import load_config
 from raven.rpc.errors import InvalidParamsError
 from raven.rpc.methods.session import _safe_invoke_factory
@@ -113,19 +113,17 @@ async def tasks_list(
     return {"tasks": tasks}
 
 
-def _board_answer(
-    board: Board, lineage: dict[str, str], change_seq: int, updating: bool | None = None
-) -> dict[str, Any]:
-    answer: dict[str, Any] = {"board": board_to_dict(board), "change_seq": change_seq, "lineage": lineage}
-    if updating is not None:
-        answer["updating"] = updating
+def _read_board(session_dir: Path, updating: bool) -> dict[str, Any]:
+    board, change_seq, board_epoch = load_board_snapshot(session_dir)
+    answer: dict[str, Any] = {
+        "board": board_to_dict(board),
+        "change_seq": change_seq,
+        "lineage": board_lineage(session_dir, board),
+        "updating": updating,
+    }
+    if board_epoch is not None:
+        answer["board_epoch"] = board_epoch
     return answer
-
-
-def _read_board(session_dir: Path) -> tuple[Board, int, dict[str, str]]:
-    """The board, its change seq and its lineage, read as one worker-thread job."""
-    board, change_seq = load_board_with_seq(session_dir)
-    return board, change_seq, board_lineage(session_dir, board)
 
 
 async def tasks_board(
@@ -149,8 +147,7 @@ async def tasks_board(
     loop = _safe_invoke_factory(agent_loop_factory)
     service = getattr(loop, "task_board", None) if loop is not None else None
     updating = service.updating(session_key) if service is not None else False
-    board, change_seq, lineage = await asyncio.to_thread(_read_board, session_dir)
-    return _board_answer(board, lineage, change_seq, updating)
+    return await asyncio.to_thread(_read_board, session_dir, updating)
 
 
 @dataclass(frozen=True)

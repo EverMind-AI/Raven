@@ -26,6 +26,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
@@ -93,6 +94,7 @@ class WriteResult:
     upserted: tuple[str, ...]
     removed: tuple[str, ...]
     unassigned_changed: bool
+    board_epoch: str | None
 
 
 @dataclass(frozen=True)
@@ -131,6 +133,12 @@ def load_board(session_dir: Path) -> Board:
 
 
 def load_board_with_seq(session_dir: Path) -> tuple[Board, int]:
+    board, change_seq, _ = load_board_snapshot(session_dir)
+    return board, change_seq
+
+
+def load_board_snapshot(session_dir: Path) -> tuple[Board, int, str | None]:
+    """Read the board and its sequence and database identity from one snapshot."""
     directory = Path(session_dir)
     path = directory / BOARD_DB_FILENAME
     if path.is_file():
@@ -140,44 +148,42 @@ def load_board_with_seq(session_dir: Path) -> tuple[Board, int]:
             raise OSError(f"task board database could not be read: {exc}") from exc
         if not isinstance(loaded, _Uninitialized):
             return loaded
-    return _load_legacy(directory), 0
+    return _load_legacy(directory), 0, None
 
 
-def _read_seq_if_initialized(path: Path) -> int | None:
-    """Return ``change_seq`` when ``path`` has a committed schema, ``None`` if uninitialized."""
+def _read_database_stamp(path: Path) -> tuple[str, int] | None:
+    """Read the database identity and sequence, or None before initialization."""
     try:
         connection = _connect_ro(path)
         try:
             connection.execute("BEGIN")
             if not _has_schema(connection):
                 return None
-            row = connection.execute("SELECT v FROM meta WHERE k = 'change_seq'").fetchone()
+            epoch = _board_epoch(connection)
+            return (f"db:{epoch}" if epoch else "db", _change_seq(connection))
         finally:
             connection.close()
-        return int(row["v"]) if row is not None else 0
     except (sqlite3.Error, ValueError, TypeError) as exc:
         logger.warning("Task board {} could not be stamped; reading it as unchanged: {}", path, exc)
-        return 0
+        return "db", 0
 
 
 def read_change_seq(session_dir: Path) -> int:
     path = Path(session_dir) / BOARD_DB_FILENAME
     if not path.is_file():
         return 0
-    seq = _read_seq_if_initialized(path)
-    return seq if seq is not None else 0
+    stamp = _read_database_stamp(path)
+    return stamp[1] if stamp is not None else 0
 
 
 def save_board(session_dir: Path, board: Board, *, previous: Board | None = None, start_seq: int = 0) -> WriteResult:
     """Write the board; ``start_seq`` is where ``change_seq`` begins in a database
     this call creates.
 
-    A caller recreating a damaged database passes the seq that database stood at,
-    so the counter keeps moving instead of restarting: a client that saw the board
-    at a higher seq drops every later read and delta as stale.
+    A caller replacing a damaged database can carry over its last readable sequence.
+    The new database identity lets clients recognize the replacement either way.
     """
     directory = Path(session_dir)
-    existed = (directory / BOARD_DB_FILENAME).is_file()
     try:
         # Only a caller recreating a database names where the counter starts, so
         # the ordinary write keeps the two-argument call it has always made.
@@ -188,7 +194,12 @@ def save_board(session_dir: Path, board: Board, *, previous: Board | None = None
         try:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                if previous is None or not existed:
+                # The opener imports legacy data before this transaction. A
+                # competing writer may have committed since we loaded previous.
+                if (
+                    previous is None
+                    or connection.execute("SELECT 1 FROM meta WHERE k = 'board_version'").fetchone() is None
+                ):
                     existing_ids = (
                         tuple(row["id"] for row in connection.execute("SELECT id FROM grp ORDER BY rowid"))
                         if previous is None
@@ -205,6 +216,7 @@ def save_board(session_dir: Path, board: Board, *, previous: Board | None = None
                 else:
                     upserted, removed, unassigned_changed = _write_changed(connection, board, previous)
                 change_seq = _bump(connection)
+                epoch = _board_epoch(connection)
                 connection.commit()
             except BaseException:
                 connection.rollback()
@@ -213,7 +225,7 @@ def save_board(session_dir: Path, board: Board, *, previous: Board | None = None
             raise OSError(f"task board database could not be written: {exc}") from exc
     finally:
         connection.close()
-    return WriteResult(change_seq, upserted, removed, unassigned_changed)
+    return WriteResult(change_seq, upserted, removed, unassigned_changed, epoch)
 
 
 def ignore_question_with_group(
@@ -243,8 +255,9 @@ def ignore_question_with_group(
                 ]
                 if question not in questions:
                     change_seq = _change_seq(connection)
+                    epoch = _board_epoch(connection)
                     connection.rollback()
-                    return WriteResult(change_seq, (), (), False), None
+                    return WriteResult(change_seq, (), (), False, epoch), None
                 kept = list(questions)
                 del kept[kept.index(question)]
                 connection.execute("DELETE FROM q WHERE step_id = ?", (step_id,))
@@ -267,6 +280,7 @@ def ignore_question_with_group(
                 else:
                     connection.execute("UPDATE grp SET updated_at = ? WHERE id = ?", (now_ms, group_id))
                 change_seq = _bump(connection)
+                epoch = _board_epoch(connection)
                 updated = _read_group_on(connection, group_id)
                 connection.commit()
             except BaseException:
@@ -276,7 +290,7 @@ def ignore_question_with_group(
             raise OSError(f"task board database could not be written: {exc}") from exc
     finally:
         connection.close()
-    return WriteResult(change_seq, (group_id,), (), False), updated
+    return WriteResult(change_seq, (group_id,), (), False, epoch), updated
 
 
 def ignore_question(session_dir: Path, group_id: str, step_id: str, question: str, *, now_ms: int) -> WriteResult:
@@ -309,6 +323,7 @@ def set_group_status_with_group(
                 prior_status = str(row["status"])
                 connection.execute("UPDATE grp SET status = ?, updated_at = ? WHERE id = ?", (status, now_ms, group_id))
                 change_seq = _bump(connection)
+                epoch = _board_epoch(connection)
                 updated = _read_group_on(connection, group_id)
                 if updated is None:
                     raise KeyError(group_id)
@@ -320,7 +335,7 @@ def set_group_status_with_group(
             raise OSError(f"task board database could not be written: {exc}") from exc
     finally:
         connection.close()
-    return WriteResult(change_seq, (group_id,), (), False), updated, prior_status
+    return WriteResult(change_seq, (group_id,), (), False, epoch), updated, prior_status
 
 
 def set_group_status(session_dir: Path, group_id: str, status: str, *, now_ms: int) -> WriteResult:
@@ -357,16 +372,16 @@ def scan_board(session_dir: Path) -> ScanBoard | None:
 
 
 def board_stamp(session_dir: Path) -> tuple[str, int]:
-    """What the scan cache compares: the database's ``change_seq`` or the legacy JSON's mtime.
+    """The database's identity and sequence, or the legacy JSON's mtime.
 
     It never creates a board: ``("none", 0)`` when there is neither.
     """
     directory = Path(session_dir)
     path = directory / BOARD_DB_FILENAME
     if path.is_file():
-        seq = _read_seq_if_initialized(path)
-        if seq is not None:
-            return "db", seq
+        stamp = _read_database_stamp(path)
+        if stamp is not None:
+            return stamp
     try:
         return "json", (directory / LEGACY_BOARD_FILENAME).stat().st_mtime_ns
     except OSError:
@@ -385,35 +400,6 @@ def _connect_ro(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=5.0)
     connection.row_factory = sqlite3.Row
     return connection
-
-
-def _cleanup_uninitialized_db(directory: Path) -> None:
-    db_path = directory / BOARD_DB_FILENAME
-    if not db_path.is_file():
-        return
-    uri = _readonly_uri(db_path.resolve().as_uri())
-    try:
-        probe = sqlite3.connect(f"{uri}?mode=rw", uri=True, timeout=0.0, isolation_level=None)
-    except sqlite3.Error:
-        return
-    try:
-        probe.execute("BEGIN EXCLUSIVE")
-        if _has_schema(probe):
-            return
-    except sqlite3.Error:
-        return
-    finally:
-        with closing(probe):
-            if probe.in_transaction:
-                try:
-                    probe.rollback()
-                except sqlite3.Error:
-                    pass
-    for name in (BOARD_DB_FILENAME, f"{BOARD_DB_FILENAME}-wal", f"{BOARD_DB_FILENAME}-shm"):
-        try:
-            files.remove(directory / name)
-        except OSError:
-            pass
 
 
 def _unusable_as_a_database(exc: BaseException) -> bool:
@@ -478,15 +464,13 @@ def _open_writer(session_dir: Path, *, start_seq: int = 0) -> sqlite3.Connection
             # winner's transaction and starts again.
             locked = "locked" in str(exc).lower() or "busy" in str(exc).lower()
             if not locked or attempt == _OPEN_ATTEMPTS - 1:
-                if not existed and not locked:
-                    _cleanup_uninitialized_db(directory)
                 raise
             time.sleep(_OPEN_PAUSE_S)
         except BaseException as exc:
             connection.close()
-            if not existed:
-                _cleanup_uninitialized_db(directory)
-            elif _unusable_as_a_database(exc):
+            # A failed initialization leaves no committed schema. A retry can
+            # use the file, and another writer may already be initializing it.
+            if existed and _unusable_as_a_database(exc):
                 # A file SQLite reads as no database has nothing to lose by being
                 # set aside, and a board that could never be written again is
                 # worse than one that starts over with the file kept by hand.
@@ -516,6 +500,7 @@ def _prepare_writer(connection: sqlite3.Connection, directory: Path, *, start_se
                 connection.execute(statement)
             _set_meta(connection, "schema_version", SCHEMA_VERSION)
             _set_meta(connection, "change_seq", str(start_seq))
+            _set_meta(connection, "board_epoch", uuid4().hex)
         _import_legacy_once(connection, directory)
         connection.commit()
     except BaseException:
@@ -681,13 +666,18 @@ def _change_seq(connection: sqlite3.Connection) -> int:
     return int(row["v"]) if row is not None else 0
 
 
+def _board_epoch(connection: sqlite3.Connection) -> str | None:
+    row = connection.execute("SELECT v FROM meta WHERE k = 'board_epoch'").fetchone()
+    return row["v"] if row is not None else None
+
+
 def _bump(connection: sqlite3.Connection) -> int:
     change_seq = _change_seq(connection) + 1
     _set_meta(connection, "change_seq", str(change_seq))
     return change_seq
 
 
-def _read_board(path: Path) -> tuple[Board, int] | _Uninitialized:
+def _read_board(path: Path) -> tuple[Board, int, str | None] | _Uninitialized:
     connection = _connect_ro(path)
     try:
         # One read transaction, so every table and change_seq come from one commit;
@@ -744,7 +734,7 @@ def _read_board(path: Path) -> tuple[Board, int] | _Uninitialized:
         ]
     finally:
         connection.close()
-    return Board(groups, unassigned, version=int(meta.get("board_version") or 1)), change_seq
+    return Board(groups, unassigned, version=int(meta.get("board_version") or 1)), change_seq, meta.get("board_epoch")
 
 
 def _revision(row: sqlite3.Row) -> GroupRevision:

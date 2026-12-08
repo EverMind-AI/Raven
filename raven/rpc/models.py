@@ -1770,6 +1770,7 @@ class TasksBoardsResult(_Strict):
 class TasksBoardResult(_Strict):
     board: TaskBoard
     change_seq: int
+    board_epoch: str | None = None
     lineage: dict[str, str]
     updating: bool = False
 
@@ -1785,6 +1786,7 @@ class TasksBoardDelta(_Strict):
 
     session_key: str
     change_seq: int
+    board_epoch: str | None = None
     upserted_groups: list[TaskGroup]
     removed_groups: list[str]
     unassigned: list[PendingDispatch] | None = None

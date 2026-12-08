@@ -2189,6 +2189,10 @@ export interface TasksBoardUpdatedPayload {
    */
   change_seq: number;
   /**
+   * The SQLite database identity; a delta for a different database requires a whole read.
+   */
+  board_epoch?: string;
+  /**
    * The groups the write touched, whole.
    */
   upserted_groups: TaskGroup[];
@@ -6810,6 +6814,10 @@ export interface TasksBoardResult {
    */
   change_seq: number;
   /**
+   * The SQLite database identity, omitted for a board without one.
+   */
+  board_epoch?: string;
+  /**
    * Each run that continued a placed run without a tool call of its own (a replan's successor, a later stint round), mapped to the placed run it descends from.
    */
   lineage: {
@@ -6843,6 +6851,10 @@ export interface TasksSetGroupStatusResult {
    */
   change_seq: number;
   /**
+   * The SQLite database identity; a delta for a different database requires a whole read.
+   */
+  board_epoch?: string;
+  /**
    * The groups the write touched, whole.
    */
   upserted_groups: TaskGroup[];
@@ -6873,6 +6885,10 @@ export interface TasksIgnoreQuestionResult {
    * The board state this delta leaves.
    */
   change_seq: number;
+  /**
+   * The SQLite database identity; a delta for a different database requires a whole read.
+   */
+  board_epoch?: string;
   /**
    * The groups the write touched, whole.
    */

@@ -11252,6 +11252,10 @@
               "type": "integer",
               "description": "The board state this answer describes; 0 when no board has been written."
             },
+            "board_epoch": {
+              "type": "string",
+              "description": "The SQLite database identity, omitted for a board without one."
+            },
             "lineage": {
               "type": "object",
               "additionalProperties": {
@@ -11361,6 +11365,10 @@
               "type": "integer",
               "description": "The board state this delta leaves."
             },
+            "board_epoch": {
+              "type": "string",
+              "description": "The SQLite database identity; a delta for a different database requires a whole read."
+            },
             "upserted_groups": {
               "type": "array",
               "items": {
@@ -11446,6 +11454,10 @@
             "change_seq": {
               "type": "integer",
               "description": "The board state this delta leaves."
+            },
+            "board_epoch": {
+              "type": "string",
+              "description": "The SQLite database identity; a delta for a different database requires a whole read."
             },
             "upserted_groups": {
               "type": "array",
@@ -20332,6 +20344,10 @@
           "change_seq": {
             "type": "integer",
             "description": "The board state this delta leaves."
+          },
+          "board_epoch": {
+            "type": "string",
+            "description": "The SQLite database identity; a delta for a different database requires a whole read."
           },
           "upserted_groups": {
             "type": "array",

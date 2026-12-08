@@ -78,10 +78,11 @@ export { get, set, subscribe }
 export function _resetForTests(): void {
   resetValue()
   appliedSeq = 0
-  maxSeenSeq = 0
+  boardEpoch = undefined
+  seenSeq.clear()
   resetGeneration += 1
   leavingKey = null
-  seqUnknown = false
+  boardFailed = false
   groupEdits.clear()
 }
 
@@ -103,8 +104,8 @@ export function reset(nextKey?: string | null): void {
   /* change_seq is the conversation's own; the one just left says nothing about
      the one arrived at. */
   appliedSeq = 0
-  maxSeenSeq = 0
-  seqUnknown = false
+  boardEpoch = undefined
+  seenSeq.clear()
   groupEdits.clear()
   /* A board read still out was asked for the conversation being left, and the
      switch resets this store before it moves the pointer: by the session guard
@@ -148,13 +149,11 @@ export function clearFocus(): void {
 
 /* ── the task board ─────────────────────────────────────────────────────── */
 
-/* The board on screen is the state at `appliedSeq`; `maxSeenSeq` is the newest
-   change_seq seen from either a whole read or a delta. A delta applies only when
-   it is the very next state after the board; a gap asks for a whole read
-   instead, and a read beaten by a newer change_seq describes the board before it
-   and is dropped. */
+/* A sequence orders snapshots and deltas within one database. A new database
+   needs a whole read, and null marks a database that a newer snapshot replaced. */
 let appliedSeq = 0
-let maxSeenSeq = 0
+let boardEpoch: string | undefined
+const seenSeq = new Map<string | undefined, number | null>()
 /* Moves on every reset. A read captures it when it asks and may not adopt once
    it has moved: the switch resets before it moves the pointer, so the session
    guard alone would still let the leaving conversation's answer through. */
@@ -179,12 +178,6 @@ let updateEpoch = 0
 /* The last read failed: the next change to the Tasks asks again (`noticeUnplaced`),
    since the panel's own effect runs once per load. */
 let boardFailed = false
-/* A read has failed since the last one that answered, so what the conversation's
-   change_seq stands at is unknown: the server may have recreated the board while
-   it could not be read, and the counter with it. The next answer is taken as the
-   board whatever it says, rather than dropped as older than what was seen before
-   the failure. */
-let seqUnknown = false
 
 function showBoard(board: TaskBoard | null, lineage: Record<string, string> | undefined): void {
   boardFailed = false
@@ -199,13 +192,16 @@ export async function refreshBoard(): Promise<boolean> {
   const src = source()
   const key = sessionCurrent()
   if (!src?.board || !key) { showBoard(null, {}); return true }
-  const epoch = updateEpoch
+  const updatingAtRequest = updateEpoch
+  const boardAtRequest = boardEpoch
   const generation = resetGeneration
   let got: TasksBoardResult
   try {
     got = await src.board(key)
   } catch {
-    if (key === sessionCurrent()) { boardFailed = true; seqUnknown = true }
+    if (generation === resetGeneration && key === sessionCurrent() && boardAtRequest === boardEpoch) {
+      boardFailed = true
+    }
     return false
   }
   /* A reset moved on while the read was out: it was asked for the state being
@@ -215,15 +211,22 @@ export async function refreshBoard(): Promise<boolean> {
      still the leaving conversation's answer. */
   if (leavingBoard(key)) return false
   if (key !== sessionCurrent()) return true
-  /* A write landed while the read was out: the answer describes the board before
-     it, and the write's own state stands. Not after a failure, though: then what
-     was seen before it says nothing about where the counter stands now. */
-  if (!seqUnknown && got.change_seq < maxSeenSeq) return false
-  seqUnknown = false
-  showBoard(got.board, got.lineage)
+  const previous = seenSeq.get(got.board_epoch)
+  if (previous === null || got.change_seq < (previous ?? 0)) return false
+  if (got.board_epoch !== boardEpoch) {
+    if (boardAtRequest !== boardEpoch) {
+      // Another read installed a replacement first. Check the current database again.
+      void refreshBoard()
+      return false
+    }
+    if (boardEpoch === undefined) seenSeq.delete(boardEpoch)
+    else seenSeq.set(boardEpoch, null)
+    boardEpoch = got.board_epoch
+  }
+  seenSeq.set(boardEpoch, got.change_seq)
   appliedSeq = got.change_seq
-  maxSeenSeq = got.change_seq
-  if (epoch === updateEpoch) patch({ boardUpdating: got.updating ?? false })
+  showBoard(got.board, got.lineage)
+  if (updatingAtRequest === updateEpoch) patch({ boardUpdating: got.updating ?? false })
   return true
 }
 
@@ -242,7 +245,10 @@ function isEmptyDelta(p: TasksBoardUpdatedPayload): boolean {
    one that lands second is ignored. */
 export function applyDelta(p: TasksBoardUpdatedPayload): void {
   if (p.session_key !== sessionCurrent() || leavingBoard(p.session_key)) return
-  if (p.change_seq > maxSeenSeq) maxSeenSeq = p.change_seq
+  const previous = seenSeq.get(p.board_epoch)
+  if (previous === null) return
+  if (p.change_seq > (previous ?? 0)) seenSeq.set(p.board_epoch, p.change_seq)
+  if (p.board_epoch !== boardEpoch) { void refreshBoard(); return }
   if (p.change_seq <= appliedSeq) return
   if (isEmptyDelta(p)) { void refreshBoard(); return }
   const board = store.get().board

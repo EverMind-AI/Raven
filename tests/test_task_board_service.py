@@ -6,7 +6,7 @@ import sqlite3
 
 from raven.agent.task_board.board import Board, TaskGroup
 from raven.agent.task_board.service import TaskBoardService
-from raven.agent.task_board.store import BOARD_DB_FILENAME, load_board, read_change_seq
+from raven.agent.task_board.store import BOARD_DB_FILENAME, load_board_snapshot, read_change_seq
 from raven.session.manager import SessionManager
 
 KEY = "web:alpha"
@@ -76,7 +76,7 @@ async def test_no_sink_is_not_a_failure(tmp_path):
 async def test_reset_recovers_from_a_corrupt_database(tmp_path):
     service = _service(tmp_path)
     session_dir = service.session_dir(KEY)
-    session_dir.mkdir(parents=True, exist_ok=True)
+    written = await service.write(KEY, Board([TaskGroup("g_1", "t", "s", "idle", 1, 2)], []))
     (session_dir / BOARD_DB_FILENAME).write_bytes(b"corrupt")
     heard: list[dict] = []
 
@@ -86,24 +86,23 @@ async def test_reset_recovers_from_a_corrupt_database(tmp_path):
     service.set_sink(sink)
     await service.reset(KEY)
 
-    assert load_board(session_dir) == Board([], [])
+    board, change_seq, epoch = load_board_snapshot(session_dir)
+    assert board == Board([], [])
+    assert change_seq == 1
+    assert epoch and epoch != written["board_epoch"]
     assert len(heard) == 1
     assert heard[0]["type"] == "tasks.board_updated"
     assert heard[0]["payload"]["upserted_groups"] == []
+    assert heard[0]["payload"]["board_epoch"] == epoch
 
 
 async def test_reset_keeps_the_change_seq_moving_when_it_recreates_the_database(tmp_path):
-    """A recreated database starts where the damaged one stood, not at 0.
-
-    A client that saw the board at seq N drops every read and every delta below
-    N as stale, so a recreation that restarted the counter would leave its panel
-    frozen on the board it held before the damage.
-    """
     service = _service(tmp_path)
     session_dir = service.session_dir(KEY)
     for _ in range(3):
         await service.write(KEY, Board([TaskGroup("g_1", "t", "s", "idle", 1, 2)], []))
-    assert read_change_seq(session_dir) == 3
+    _, seq_before, old_epoch = load_board_snapshot(session_dir)
+    assert seq_before == 3
 
     # Damage the rows while the file stays a readable database, so the seq the
     # board stood at is still there to be carried over.
@@ -113,5 +112,7 @@ async def test_reset_keeps_the_change_seq_moving_when_it_recreates_the_database(
 
     await service.reset(KEY)
 
-    assert read_change_seq(session_dir) == 4
-    assert load_board(session_dir) == Board([], [])
+    board, seq_after, new_epoch = load_board_snapshot(session_dir)
+    assert board == Board([], [])
+    assert seq_after == 4
+    assert new_epoch and new_epoch != old_epoch

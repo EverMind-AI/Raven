@@ -45,9 +45,11 @@ making every *write* and every *event* pay for the whole board:
 - **Whole board**: what `tasks.board` answers today -- every group with every step.
 - **Delta**: the groups one write changed, as full `TaskGroup`s, plus the ids it removed,
   and the small fields that may have changed.
-- **change_seq**: one `INTEGER` in the board database, incremented by every write
+- **change_seq**: the sequence in the board database, incremented by every write
   transaction. It orders deltas, collapses an event and the matching RPC response into one
-  client update, and is the cache stamp for the Task Board page's scan.
+  client update, and contributes to the Task Board page's cache stamp.
+- **board_epoch**: the identity stored when a SQLite board is initialized. A replacement
+  database gets a new identity, and a whole read establishes its starting sequence.
 
 ## 3. Goals
 
@@ -115,7 +117,7 @@ JSON path does not fsync either), `busy_timeout=5000`. Readers open read-only
 
 ```sql
 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
--- schema_version, board_version, change_seq
+-- schema_version, board_version, change_seq, board_epoch
 
 CREATE TABLE grp (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL,
@@ -200,7 +202,8 @@ rows; the store does.
 - A JSON file that does not parse is set aside under `.unreadable-<ms>` and the import
   starts from an empty board, as today. A JSON file that cannot be opened at all is left
   where it is and the first write is refused: importing an empty board over it would
-  shadow it for every later read, so the next write retries instead.
+  shadow it for every later read. The write rolls back the schema and leaves the
+  uninitialized database file in place for the next writer to retry safely.
 - `load_board` prefers SQLite when both exist.
 
 ### 7.4 Concurrency and durability
@@ -210,7 +213,8 @@ rows; the store does.
   `busy_timeout`. Schema creation and the legacy import share one transaction, so two
   first writers serialize instead of colliding on a table or on `grp.id`; the WAL switch
   itself is retried briefly, since it can report SQLITE_BUSY before the busy timeout
-  applies.
+  applies. After the import, delta writes decide whether a board has been initialized
+  inside the write transaction. An already committed change to a different group survives.
 - WAL readers (the page's scan, a reload with no agent loop) see a consistent snapshot
   without blocking the writer.
 - Host board writes run on worker threads so SQLite lock contention leaves the event loop
@@ -224,8 +228,9 @@ rows; the store does.
 re-read. Two changes:
 
 - Globbing matches both `task_board.sqlite` and the legacy `task_board.json`.
-- For SQLite the stamp reads `meta.change_seq`; for JSON it keeps the file mtime. With WAL,
-  the main database file's mtime does **not** move on commit (measured: unchanged after a
+- For SQLite the stamp reads the database identity and `meta.change_seq`. JSON keeps
+  the file mtime. With WAL, the main database file's mtime stays the same on commit
+  (measured: unchanged after a
   committed write; the `-wal` file moves instead), so the mtime must not be used.
 
 The stamp stays `(board stamp, registry mtime, transcript mtime)`. `tasks.boards` answers
@@ -239,7 +244,8 @@ from a header query (group fields, step count, link set, lineage) rather than fr
 - Session delete calls `reset_board`, which removes the database and its sidecars.
   `session.clear` with a live board service empties the board in place through
   `service.reset`: the database and its `change_seq` stay, so the counter remains
-  monotonic. A clear with no service falls back to `reset_board`.
+  monotonic. If the database needs replacement, the new identity makes clients reload it
+  even when the sequence restarts. A clear with no service falls back to `reset_board`.
 - `session.undo` without a live loop (today's fallback at `raven/rpc/methods/session.py`)
   keeps `load_board` + `drop_turns` + `save_board(previous=current)`; with `previous` the
   write stays per-group.
@@ -255,11 +261,12 @@ must still be regenerated.
 
 ### 8.1 Whole reads
 
-`tasks.board(session_key)` keeps its params and its whole-board result, plus one field:
+`tasks.board(session_key)` keeps its params and returns the whole board with its version:
 
 ```
 { board: TaskBoard,          // every group, every step -- unchanged
   change_seq: int,           // new: the state this answer describes
+  board_epoch?: str,         // the SQLite database identity, when present
   lineage: {<run_id>: <run_id>},
   updating: bool }
 ```
@@ -276,6 +283,7 @@ must still be regenerated.
 ```
 { session_key: str,
   change_seq: int,
+  board_epoch?: str,
   upserted_groups: TaskGroup[],       // full groups the write touched
   removed_groups: str[],              // ids the write removed (undo, reset)
   unassigned?: PendingDispatch[],     // present only when the pending list changed
@@ -291,17 +299,19 @@ changes a step's dag links (undo, reset), include it.
 
 ### 8.3 Client application and ordering
 
-The client holds `appliedSeq` (the `change_seq` its board reflects) and `maxSeenSeq` (the
-highest delta or read it has seen).
+The client tracks the sequence it has applied and the highest sequence it has seen within
+each database identity. A delta for a different identity triggers a whole read. Once that
+read confirms the replacement, late snapshots and deltas from the replaced database are
+discarded. A read failure leaves the sequence floor in place.
 
 - Delta with `change_seq <= appliedSeq`: ignore. This collapses the event and the RPC
   response of one click into one render.
 - Delta with `change_seq == appliedSeq + 1` and a board loaded: apply. `appliedSeq` moves.
 - Delta with a larger gap (`> appliedSeq + 1`) or no board loaded: do not apply; make sure a
   whole read is in flight. The read answers a state at or after the delta.
-- A whole read applies only when `change_seq >= maxSeenSeq`; otherwise a later write landed
-  while it was in flight, so it is discarded and asked again. This replaces the existing
-  `boardAsked`/`boardShown` numbering for the board; the `boardUpdating` epoch stays.
+- A whole read applies only when its sequence is at least the highest seen for that
+  identity. If another read adopted a different identity while the request was in flight,
+  the client checks the current database again before adopting another replacement.
 - A missed frame (reconnect, a rejected subscription) is healed by the next whole read;
   `system.hello`/reconnect already reloads the session.
 

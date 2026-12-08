@@ -76,12 +76,15 @@ async def _finish_write[T](operation: Coroutine[Any, Any, T]) -> T:
 
 
 def _reader_delta(session_key: str, result: WriteResult, group: TaskGroup | None) -> dict[str, Any]:
-    return {
+    payload = {
         "session_key": session_key,
         "change_seq": result.change_seq,
         "upserted_groups": board_to_dict(Board([group], []))["groups"] if group is not None else [],
         "removed_groups": list(result.removed),
     }
+    if result.board_epoch is not None:
+        payload["board_epoch"] = result.board_epoch
+    return payload
 
 
 class TaskBoardService:
@@ -148,6 +151,8 @@ class TaskBoardService:
         }
         if result.unassigned_changed:
             payload["unassigned"] = board_to_dict(Board([], board.unassigned))["unassigned"]
+        if result.board_epoch is not None:
+            payload["board_epoch"] = result.board_epoch
         payload["lineage"] = self.lineage(session_key, board)
         await self._announce_board(payload)
         return payload
@@ -213,11 +218,8 @@ class TaskBoardService:
                 logger.warning(
                     "Task board database for {} could not be reset in place; recreating: {}", session_key, exc
                 )
-                # Where the damaged database stood, read before it goes: a client
-                # that saw the board at that seq drops every later read and delta
-                # below it, so the recreated one starts there and its first write
-                # lands one past it. A database that is not readable at all
-                # answers 0 here and starts over.
+                # Preserve the sequence if it can still be read. The new
+                # database identity tells clients to discard their old snapshot.
                 start_seq = read_change_seq(session_dir)
                 reset_board(session_dir)
                 await self.write(session_key, Board([], []), previous=None, start_seq=start_seq)

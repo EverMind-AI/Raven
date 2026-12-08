@@ -146,6 +146,39 @@ describe('applying deltas', () => {
     expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_1', 'g_new'])
   })
 
+  it.each([1, 4])('replaces the old board on a rebuild at sequence %s', async (seq) => {
+    answers.s1 = { ...answer([group('g_old', 1)], 3), board_epoch: 'old' }
+    await store.refreshBoard()
+    const gate = held()
+    const oldRead = store.refreshBoard()
+
+    const rebuilt = { ...answer([], seq), board_epoch: 'rebuilt' }
+    source.board = async () => rebuilt
+    store.onBoardUpdated(delta(seq, [], [], { board_epoch: 'rebuilt', unassigned: [], lineage: {} }))
+    await settle()
+    expect(store.get().board?.groups).toEqual([])
+
+    store.onBoardUpdated(delta(seq + 1, [group('g_new', 2)], [], { board_epoch: 'rebuilt' }))
+    store.onBoardUpdated(delta(99, [group('g_old', 1)], [], { board_epoch: 'old' }))
+    gate.release({ ...answer([group('g_old', 1)], 3), board_epoch: 'old' })
+    await expect(oldRead).resolves.toBe(false)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new'])
+  })
+
+  it('drops a delayed snapshot after another read fails and a newer delta arrives', async () => {
+    answers.s1 = answer([group('g_base', 1)], 4)
+    await store.refreshBoard()
+    const gate = held()
+    const delayed = store.refreshBoard()
+    source.board = async () => { throw new Error('board temporarily unavailable') }
+    await expect(store.refreshBoard()).resolves.toBe(false)
+
+    store.onBoardUpdated(delta(5, [group('g_next', 2)], ['g_base']))
+    gate.release(answers.s1)
+    await expect(delayed).resolves.toBe(false)
+    expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_next'])
+  })
+
   it('drops removed groups and replaces unassigned and lineage only when carried', async () => {
     const pending = { handle: 'h1', summary: 'Review', turn_at: '2026-12-03T10:00:00', turn_id: null }
     answers.s1 = answer([group('g_1', 1), group('g_2', 2)], 1)
@@ -542,12 +575,8 @@ describe('a read that fails', () => {
     expect(asked).toEqual(['s1'])
   })
 
-  /* A failed read says nothing about where the conversation's change_seq stands:
-     the server may have recreated the board while it could not be read, and the
-     counter with it. Holding the seq seen before the failure as the floor would
-     drop every later read and delta as stale, for good. */
-  it('takes the first read after a failure as the board, whatever its change_seq', async () => {
-    answers.s1 = answer([group('g_old', 1)], 57)
+  it('takes a lower sequence from a replacement database after a failed read', async () => {
+    answers.s1 = { ...answer([group('g_old', 1)], 57), board_epoch: 'old' }
     await expect(store.refreshBoard()).resolves.toBe(true)
     expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_old'])
 
@@ -555,13 +584,13 @@ describe('a read that fails', () => {
     await expect(store.refreshBoard()).resolves.toBe(false)
 
     /* The server's board was recreated while it could not be read. */
-    answers.s1 = answer([group('g_new', 1)], 1)
+    answers.s1 = { ...answer([group('g_new', 1)], 1), board_epoch: 'rebuilt' }
     source.board = async (key) => { asked.push(key); return answers[key]! }
     await expect(store.refreshBoard()).resolves.toBe(true)
     expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new'])
 
     /* And a delta for the new state lands. */
-    store.onBoardUpdated(delta(2, [group('g_newer', 1)]))
+    store.onBoardUpdated(delta(2, [group('g_newer', 1)], [], { board_epoch: 'rebuilt' }))
     expect(store.get().board?.groups.map((g) => g.id)).toEqual(['g_new', 'g_newer'])
   })
 
