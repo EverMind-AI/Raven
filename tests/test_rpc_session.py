@@ -4938,6 +4938,21 @@ def _search_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sessio
     return mgr
 
 
+async def test_session_search_lists_sessions_off_the_event_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from threading import get_ident
+
+    mgr = _search_workspace(tmp_path, monkeypatch)
+    loop_thread = get_ident()
+    list_sessions = mgr.list_sessions
+
+    def list_on_worker(*args, **kwargs):
+        assert get_ident() != loop_thread
+        return list_sessions(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "list_sessions", list_on_worker)
+    assert await session_search({"query": "needle"}) == {"hits": [], "scanned": 0, "truncated": False}
+
+
 async def test_session_search_finds_a_message_that_is_not_the_last(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

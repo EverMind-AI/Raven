@@ -3085,6 +3085,34 @@ def test_save_invalidates_the_scan_cache_when_the_stamp_would_not_change(tmp_pat
     assert listed[0]["message_count"] == 1
 
 
+def test_a_listing_does_not_recache_rows_invalidated_during_a_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("cli:one")
+    session.add_message("user", "hello")
+    manager.save(session)
+    session.undo_last_turn()
+    session.add_message("user", "world")
+    manager.save(session)
+    path = manager.session_path(session.key)
+    before = path.stat()
+    scan_file = manager._scan_file
+
+    def scan_then_rewrite(listed_path):
+        result = scan_file(listed_path)
+        monkeypatch.setattr(manager, "_scan_file", scan_file)
+        session.undo_last_turn()
+        session.add_message("user", "again")
+        manager.save(session)
+        after = path.stat()
+        assert after.st_size == before.st_size
+        os.utime(path, ns=(after.st_atime_ns, before.st_mtime_ns))
+        return result
+
+    monkeypatch.setattr(manager, "_scan_file", scan_then_rewrite)
+    assert manager.list_sessions()[0]["last_message_preview"] == "world"
+    assert manager.list_sessions()[0]["last_message_preview"] == "again"
+
+
 def test_append_metadata_patch_invalidates_the_scan_cache(tmp_path: Path):
     """A patch is visible to the very next listing, even on a colliding stamp.
 

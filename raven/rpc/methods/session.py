@@ -1166,11 +1166,8 @@ async def session_search(
     agent_loop = _safe_invoke_factory(agent_loop_factory)
     config = load_config()
     mgr = manager_for(agent_loop, config)
-    entries = [
-        entry
-        for entry in mgr.list_sessions(channels=["tui", "cron"])
-        if not bool((entry.get("metadata") or {}).get("archived"))
-    ]
+    sessions = await asyncio.to_thread(mgr.list_sessions, channels=["tui", "cron"])
+    entries = [entry for entry in sessions if not bool((entry.get("metadata") or {}).get("archived"))]
     entries += [
         {
             "key": item.key,
