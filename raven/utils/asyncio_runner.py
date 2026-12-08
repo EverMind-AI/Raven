@@ -89,9 +89,17 @@ def is_benign_proactor_reset(context: dict[str, Any]) -> bool:
     return _callback_qualname(context) == _PROACTOR_CONN_LOST_QUALNAME
 
 
-def _runtime_exception_handler(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+def _runtime_exception_handler(
+    loop: asyncio.AbstractEventLoop,
+    context: dict[str, Any],
+    *,
+    previous: Any = None,
+) -> None:
     if is_benign_proactor_reset(context):
         logger.debug("asyncio: ignoring benign Proactor connection reset: {}", context.get("message", ""))
+        return
+    if previous is not None:
+        previous(loop, context)
         return
     loop.default_exception_handler(context)
 
@@ -112,12 +120,8 @@ def run(
     runner = asyncio.Runner()
     try:
         loop = runner.get_loop()
-        # Under the default policy the runner's loop is created with no
-        # exception handler of its own, so there is nothing to chain to:
-        # whatever this filter does not claim goes to the stdlib default
-        # handler. A third-party policy that returns a loop carrying a handler
-        # would have that handler silently replaced here.
-        loop.set_exception_handler(_runtime_exception_handler)
+        previous = loop.get_exception_handler()
+        loop.set_exception_handler(functools.partial(_runtime_exception_handler, previous=previous))
         return runner.run(coro)
     finally:
         _close_bounded(runner, sweep_timeout, executor_timeout)
@@ -179,15 +183,24 @@ def _sweep(loop: asyncio.AbstractEventLoop, *, timeout: float) -> None:
             "shutdown: {} task(s) ignored their cancellation and are abandoned to the process exit",
             len(stuck),
         )
-        loop.set_exception_handler(_drop_destroyed_pending)
+        previous = loop.get_exception_handler()
+        loop.set_exception_handler(functools.partial(_drop_destroyed_pending, previous=previous))
 
 
-def _drop_destroyed_pending(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+def _drop_destroyed_pending(
+    loop: asyncio.AbstractEventLoop,
+    context: dict[str, Any],
+    *,
+    previous: Any = None,
+) -> None:
     """Swallow the garbage collector's complaint about a task we already reported."""
     if context.get("message") == _DESTROYED_PENDING:
         return
     if is_benign_proactor_reset(context):
         logger.debug("asyncio: ignoring benign Proactor connection reset: {}", context.get("message", ""))
+        return
+    if previous is not None:
+        previous(loop, context)
         return
     loop.default_exception_handler(context)
 
