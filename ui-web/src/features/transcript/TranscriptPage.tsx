@@ -1092,6 +1092,8 @@ const StepView = memo(function StepView({ lane, seg }: { lane: Lane; seg: StepDa
 function AskShot({ path, live, size, square }: MediaImage & { live: boolean; square: boolean }): ReactElement {
   const [state, setState] = useState((): 'unavailable' | 'loading' | 'ready' | 'error' =>
     readingImported() ? 'unavailable' : 'loading')
+  const [natural, setNatural] = useState<ImageSize>()
+  const frameSize = size ?? natural
   const name = String(path).split('/').pop() || String(path)
   const src = attachmentCache.get(String(path)) || fileURL(String(path))
   const fallback = live ? (
@@ -1104,16 +1106,19 @@ function AskShot({ path, live, size, square }: MediaImage & { live: boolean; squ
   const photo = state === 'error' ? fallback : (
     <img
       className="shot" src={src} alt={name}
-      width={size?.width}
-      height={size?.height}
+      width={frameSize?.width}
+      height={frameSize?.height}
       onError={() => setState('error')}
-      onLoad={() => setState('ready')}
+      onLoad={({ currentTarget }) => {
+        if (!size && !square) setNatural(imageSize(currentTarget.naturalWidth, currentTarget.naturalHeight))
+        setState('ready')
+      }}
       onDragStart={(e) => e.dataTransfer.setData('text/uri-list', new URL(fileURL(String(path)), location.href).href)}
       {...(live ? { title: t('gui.img.open', { name }), onClick: () => lightbox.open(src, name) } : {})}
     />
   )
   return (
-    <span className={'transcript-ask-shot' + (pending ? ' skel' : '')} style={square ? undefined : shotStyle(size, 200, 280)}>
+    <span className={'transcript-ask-shot' + (pending ? ' skel' : '')} style={square ? undefined : shotStyle(frameSize, 200, 280)}>
       {photo}
       {pending ? <span className="sk" aria-hidden="true" /> : null}
     </span>

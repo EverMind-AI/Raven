@@ -183,6 +183,20 @@ describe('transcript island, history', () => {
     expect($('.turn.me .achip')).toBeNull()
   })
 
+  it('uses the natural dimensions of a single portrait attachment without metadata', () => {
+    act(() => {
+      mount.history([{ role: 'user', text: `look\n\n${ATT_NOTE}\n- uploads/portrait.png` }])
+    })
+    const frame = $<HTMLElement>('.transcript-ask-shot')!
+    const photo = frame.querySelector('img')!
+    expect(frame.style.aspectRatio).toBe('1.3333333333333333 / 1')
+    Object.defineProperty(photo, 'naturalWidth', { value: 100 })
+    Object.defineProperty(photo, 'naturalHeight', { value: 300 })
+    act(() => { photo.dispatchEvent(new Event('load')) })
+    expect(frame.style.aspectRatio).toBe('0.3333333333333333 / 1')
+    expect(parseFloat(frame.style.width)).toBeCloseTo(200 / 3)
+  })
+
   it('reserves the stored image dimensions through an attachment fetch failure', () => {
     act(() => {
       mount.history([{
