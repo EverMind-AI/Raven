@@ -269,16 +269,23 @@ def _range_bound(hit: re.Match[str]) -> tuple[int, int] | None:
 
 
 # A length can govern one part of the report: a part named straight after it ("500 words per
-# section"), or one whose name or verb leads into the number. Naming a part is not enough.
+# section"), or one whose name leads into the number. Naming a part is not enough, and "on"
+# after the number introduces a subject ("800 words on sections 3 and 4 of the manual").
 _PART = r"(?:(?:sub)?sections?|paragraphs?|intro(?:duction)?|conclusion|appendix)\b"
 _PART_BEFORE_RE = re.compile(
     r"(?:\b" + _PART + r"(?:\s+(?:(?:should|must)\s+be|of|to|at|under|within|is)\b|\s*[:\uff1a])+"
-    r"|\b(?:each|every|per)\s+" + _PART + r"[^,]*"
-    r"|\b(?:include|cover|devote|dedicate|spend|allocate)\b(?:(?!\b" + _PART + r")[^,])*)"
+    r"|\b(?:each|every|per)\s+" + _PART + r"[^,]*)"
     r"(?:\s*\b(?:about|around|roughly|approximately|between)\b)?\s*\Z",
     re.I,
 )
-_PART_AFTER_RE = re.compile(r"[ \t]*(?:(?:for|in|on|per|of)[ \t]+)?(?:(?:the|a|an|each|every)[ \t]+)?" + _PART, re.I)
+_PART_AFTER_RE = re.compile(r"[ \t]*(?:(?:for|in|per|of)[ \t]+)?(?:(?:the|a|an|each|every)[ \t]+)?" + _PART, re.I)
+# "Cover costs in 100 words" may size one topic or the whole report ("Cover the tradeoffs in
+# 800-1000 words"): such a number counts only when the task states no other length.
+_TOPIC_BEFORE_RE = re.compile(
+    r"\b(?:include|cover|devote|dedicate|spend|allocate)\b[^,]*"
+    r"(?:\s*\b(?:about|around|roughly|approximately|between)\b)?\s*\Z",
+    re.I,
+)
 
 
 def _is_search_window(hit: re.Match[str]) -> bool:
@@ -292,11 +299,18 @@ def _is_search_window(hit: re.Match[str]) -> bool:
     return _PROXIMITY_RE.match(hit.string, hit.end()) is not None
 
 
+def _clause_before(hit: re.Match[str]) -> str:
+    return _CLAUSE_BREAK_RE.split(hit.string[: hit.start()])[-1]
+
+
 def _is_local_scope(hit: re.Match[str]) -> bool:
     if _PART_AFTER_RE.match(hit.string, hit.end()):
         return True
-    clause = _CLAUSE_BREAK_RE.split(hit.string[: hit.start()])[-1]
-    return _PART_BEFORE_RE.search(clause) is not None
+    return _PART_BEFORE_RE.search(_clause_before(hit)) is not None
+
+
+def _is_topic_scope(hit: re.Match[str]) -> bool:
+    return _TOPIC_BEFORE_RE.search(_clause_before(hit)) is not None
 
 
 def length_bound(task: str) -> tuple[int | None, int | None] | None:
@@ -305,14 +319,21 @@ def length_bound(task: str) -> tuple[int | None, int | None] | None:
     None when it sets none: a limit on one part of the report is not a limit on its body.
     """
     text = task or ""
+    return _stated_bound(text, topics=False) or _stated_bound(text, topics=True)
+
+
+def _stated_bound(text: str, *, topics: bool) -> tuple[int | None, int | None] | None:
+    def counts(hit: re.Match[str]) -> bool:
+        return not _is_local_scope(hit) and (topics or not _is_topic_scope(hit))
+
     for hit in _RANGE_RE.finditer(text):
-        if _is_search_window(hit) or _is_local_scope(hit):
+        if _is_search_window(hit) or not counts(hit):
             continue
         if bound := _range_bound(hit):
             return bound
 
     def first(regex: re.Pattern[str]) -> int | None:
-        return next((_amount(h.group(1), h.group(2)) for h in regex.finditer(text) if not _is_local_scope(h)), None)
+        return next((_amount(h.group(1), h.group(2)) for h in regex.finditer(text) if counts(h)), None)
 
     low = first(_AT_LEAST_RE)
     high = first(_AT_MOST_RE)

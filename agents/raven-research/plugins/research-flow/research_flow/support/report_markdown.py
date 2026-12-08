@@ -221,7 +221,12 @@ def _unclosed_tick_width_for_cell(text: str) -> int | None:
     runs = list(_TICK_RUN_RE.finditer(text))
     index = 0
     while index < len(runs):
-        width = len(runs[index].group())
+        start = runs[index].start()
+        # Out here a backslash escapes the first tick of the run; inside a code span it is literal.
+        width = len(runs[index].group()) - (start - len(text[:start].rstrip("\\"))) % 2
+        if not width:
+            index += 1
+            continue
         match = next((j for j in range(index + 1, len(runs)) if len(runs[j].group()) == width), None)
         if match is None:
             return None if _closes_a_word(text, runs[index]) else width

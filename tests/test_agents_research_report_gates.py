@@ -599,6 +599,9 @@ def test_highlight_rejects_partial_match_within_grouped_number(space):
         ("Write 800-1000 words, with a conclusion.", (800, 1000)),
         ("Write a report with three sections in 1500-2000 words.", (1500, 2000)),
         ("Include 3 sections, 1000-1200 words.", (1000, 1200)),
+        ("Cover the tradeoffs in 800-1000 words.", (800, 1000)),
+        ("Write a report of 800-1000 words on sections 3 and 4 of the manual.", (800, 1000)),
+        ("Cover costs in 100-150 words. Write within 1,000-1,200 words.", (1000, 1200)),
     ],
 )
 def test_length_bound_leaves_out_limits_on_one_part(task, bound):
@@ -612,3 +615,12 @@ def test_two_code_spans_with_pipes_stay_in_their_cell():
     page = render_page(source)
     assert "<td><code>a | b</code> and <code>c | d</code></td>" in page
     assert "<td>keep</td>" in page
+
+
+def test_escaped_backtick_does_not_merge_table_cells():
+    source = "| A | B |\n| --- | --- |\n| \\`draft | State` | extra |"
+    (table,) = parse_blocks(source)
+    assert table.rows[1] == ("\\`draft", "State`")
+    page = render_page(source)
+    assert "<td>`draft</td>" in page
+    assert "<td>State`</td>" in page
