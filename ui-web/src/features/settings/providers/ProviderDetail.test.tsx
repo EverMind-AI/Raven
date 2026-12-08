@@ -774,6 +774,30 @@ describe('an endpoint provider (custom, Azure) saved without a new key', () => {
     expect(baseField().value).toBe(newBase)
   })
 
+  it('keeps the saved address when an older refresh completes afterwards', async () => {
+    const data = withCustom(true)
+    const address = 'https://relay2.example/v1'
+    const saved = { ...data, raw: { ...data.raw, providers: { custom: { apiBase: address } } } }
+    let finish!: (value: typeof data) => void
+    const stale = new Promise<typeof data>((resolve) => { finish = resolve })
+    install(data, {
+      load: vi.fn<SettingsSource['load']>().mockResolvedValueOnce(data).mockReturnValueOnce(stale).mockResolvedValue(saved),
+      setFields: async () => saved,
+    })
+    await open('custom')
+    const refresh = store.refresh()
+
+    fireEvent.change(baseField(), { target: { value: address } })
+    await act(async () => { fireEvent.click(baseUpdate()) })
+    expect(baseField().value).toBe(address)
+
+    await act(async () => {
+      finish(data)
+      await refresh
+    })
+    expect(baseField().value).toBe(address)
+  })
+
   it('keeps a rejected address available to edit and retry', async () => {
     const data = withCustom(true)
     const address = 'https://relay2.example/v1'

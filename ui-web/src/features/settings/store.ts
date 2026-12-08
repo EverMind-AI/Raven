@@ -216,6 +216,7 @@ settingsDialog.onRefresh(refreshSoon)
    and the deferred first draw can both ask, and `model.options` is seconds of
    work on a home with many providers. */
 let loading: Promise<void> | null = null
+let writeRevision = 0
 
 /* Whether a reload brought anything new. The epoch remounts the whole page,
    and a reopen draws the values it already has and reloads behind them: a
@@ -236,9 +237,11 @@ const sameSnap = (a: SettingsSnapshot, b: SettingsSnapshot): boolean => {
 
 export async function refresh(): Promise<void> {
   if (loading) return loading
+  const revision = writeRevision
   loading = (async () => {
     try {
       const snap = await source().load()
+      if (revision !== writeRevision) return
       /* The cloud probe lands after the snapshot; patch it in so the card leaves
          its checking state without a second open of the dialog. */
       void source().everosCloud?.().then((everosCloud) => {
@@ -333,7 +336,10 @@ export async function run(key: string, work: () => Promise<SettingsSnapshot | vo
   set({ busy: [...get().busy, key], err: '' })
   try {
     const snap = await work()
-    if (snap) set({ snap, epoch: opts?.remount === false ? get().epoch : get().epoch + 1 })
+    if (snap) {
+      writeRevision += 1
+      set({ snap, epoch: opts?.remount === false ? get().epoch : get().epoch + 1 })
+    }
     return true
   } catch (e) {
     if (!(e as { handled?: boolean }).handled) {
