@@ -37,7 +37,7 @@ from raven.agent.subagent.direct_chat import (
 from raven.agent.subagent.history import SpawnRecord, session_history_root, spawn_live_key
 from raven.agent.subagent.instance_state import InstanceState, instance_state_path
 from raven.agent.subagent.instances import get_registry, hold_handle, mint_handle
-from raven.agent.subagent.live_control import LiveDelegation, controlling
+from raven.agent.subagent.live_control import LiveDelegation, cancel_execution, controlling
 from raven.agent.subagent.mode_tiers import resolve_tier, turn_tier_in_force
 from raven.agent.subagent.prompt_backend import LocalFileBackend
 from raven.agent.subagent.registry import AgentRegistry, AgentRow
@@ -2016,8 +2016,8 @@ class SubagentManager:
                     )
 
                     def interrupt() -> None:
-                        self._cancel_reasons[task_id] = "the host interrupted this instance"
-                        run_task.cancel()
+                        self._cancel_reasons.setdefault(task_id, "the host interrupted this instance")
+                        cancel_execution(run_task, stop=True)
 
                     run_task = asyncio.current_task()
                     assert run_task is not None
@@ -2890,16 +2890,21 @@ Read it against the plan this instance serves. If it reports finished work, resu
 
     async def _cancel(self, live: dict[str, asyncio.Task], reason: str) -> list[asyncio.Task]:
         """Cancel ``live`` with ``reason`` on record for each run, and wait them out."""
-        for tid, task in live.items():
-            self._cancel_reasons[tid] = reason
-            task.cancel()
-        if live:
+
+        async def finish() -> None:
             await asyncio.gather(*live.values(), return_exceptions=True)
+            for tid, task in live.items():
+                if task.cancelled():
+                    await self._finish_unstarted(tid, reason)
+                # A run that finished before its cancellation landed never read this.
+                self._cancel_reasons.pop(tid, None)
+
         for tid, task in live.items():
-            if task.cancelled():
-                await self._finish_unstarted(tid, reason)
-            # A run that finished before its cancellation landed never read this.
-            self._cancel_reasons.pop(tid, None)
+            self._cancel_reasons.setdefault(tid, reason)
+            cancel_execution(task, stop=True)
+        if live:
+            # A stop request that loses its caller must not cancel teardown again.
+            await asyncio.shield(finish())
         return list(live.values())
 
     async def cancel_by_session(self, session_key: str, *, reason: str = "its session was stopped") -> int:
