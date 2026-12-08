@@ -88,7 +88,8 @@ export function ModelChip(): JSX.Element {
         model.open(null)
       }}
     >
-      {at ? <ProviderIcon id={at.provider.id} name={at.provider.name} /> : null}
+      {at ? <ProviderIcon id={at.provider.id} name={at.provider.name} />
+        : <span className="chrome-model-logo-slot" aria-hidden="true" />}
       <span id="modelName">{label}</span>
       <span className="chrome-model-caret"><Icon icon={ArrowDown01Icon} size={12} /></span>
     </button>

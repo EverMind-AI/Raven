@@ -72,9 +72,8 @@ function SegmentedTabs({ active, attention }: {
       {TABS.map((id, idx) => {
         const selected = id === active
         const label = t(TAB_LABEL[id])
-        const dot = (id === 'tools' && attention.tools)
-          || (id === 'mcp' && attention.mcp)
-          || (id === 'plugins' && attention.plugins)
+        const hasSlot = id !== 'skills'
+        const dot = hasSlot && attention[id]
         const attentionLabel = dot ? t('gui.skillsTools.tabs.attention') : ''
         return (
           <button
@@ -94,7 +93,7 @@ function SegmentedTabs({ active, attention }: {
           >
             {TAB_ICON[id]}
             <span>{label}</span>
-            {dot ? <span className="skillsTools-tab-dot" aria-hidden="true" /> : null}
+            {hasSlot ? <span className="skillsTools-tab-dot" data-attention={dot} aria-hidden="true" /> : null}
           </button>
         )
       })}

@@ -184,6 +184,7 @@ div.app
                     span#permName
                   div#permPop.pop[data-open=false]
                 button#modelChip.chip.model
+                  span.chrome-model-logo-slot
                   span#modelName
                   span.chrome-model-caret
                     svg

@@ -33,12 +33,14 @@ describe('the More group popover', () => {
     expect(body.get('left')).toBe('calc(100% + 15px)')
   })
 
-  it('opens in place under the fold', () => {
+  it('overlays the session list below its row under the fold', () => {
     /* Only the at-rule's opening brace and whitespace between the query and
        its first rule, so this is the 639px block that carries the popover
        rather than one of the page's other three. */
     const at = css.search(/@media \(max-width: 639px\) \{\s*\.chrome-navfly \{/)
     expect(at).toBeGreaterThan(-1)
-    expect(decls(NAVFLY, css.slice(at))?.get('position')).toBe('static')
+    const narrow = decls(NAVFLY, css.slice(at))
+    expect(narrow?.get('position') ?? decls(NAVFLY)?.get('position')).toBe('absolute')
+    expect(narrow?.get('inset')).toBe('calc(100% + 4px) 0 auto')
   })
 })

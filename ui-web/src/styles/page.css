@@ -1202,12 +1202,13 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* The row that opened the popover stays lit while it stands, the way a tab
    does over the sheet it opened. */
 .rail-nav .navi.chrome-more[aria-expanded="true"] { background: var(--rail-hover); color: var(--rail-ink-on); }
-/* Under the fold the rail lies over the page and there is no room outside it
-   for a popover to open into, so the group opens in place instead: the popover
-   becomes a card under its own row, in the column's own width. */
+/* A narrow rail has no room for the flyout beside it. Anchor it below the row
+   as an overlay so opening the menu leaves the session list in place. */
 @media (max-width: 639px) {
   .chrome-navfly {
-    position: static; width: auto; margin-top: 4px;
+    inset: calc(100% + 4px) 0 auto; width: auto;
+  }
+  .chrome-navfly[data-open="true"] {
     animation: up .16s ease both;
   }
 }
@@ -1816,6 +1817,20 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
    this one means something the reader relies on has stopped. */
 .banner.bad { border-left-color: var(--clay); }
 .banner.bad b { color: var(--clay); }
+.chrome-memory-banner {
+  position: absolute; z-index: 4; margin: 0 auto;
+  inset-inline: clamp(16px, 4%, 36px);
+  inset-inline-end: calc(clamp(16px, 4%, 36px) + var(--desk-reserve, 0px));
+  bottom: calc(var(--lift, 96px) + 8px);
+  max-block-size: min(9rem, 34%); overflow: auto; overflow-wrap: anywhere;
+  border-radius: 8px; box-shadow: var(--elev-up);
+}
+.chat:has(> #backpill:not([hidden])) > .chrome-memory-banner {
+  bottom: calc(var(--lift, 96px) + 52px);
+}
+@media (max-width: 639px) {
+  .chrome-memory-banner { align-items: flex-start; flex-direction: column; gap: 3px; }
+}
 
 .flash { max-width: calc(var(--col) + 72px); margin: 0 auto; padding: 10px 36px 0;
   font-family: var(--mono); font-size: 11.5px; color: var(--gold); }
@@ -2519,13 +2534,29 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   gap: 6px; max-width: 100%;
 }
 .abox + .b { margin-top: 7px; }
-.abox .shot {
-  display: block; max-width: min(280px, 100%); max-height: 200px; width: auto; height: auto;
-  border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in;
+.transcript-ask-shot, .transcript-generated-shot {
+  position: relative; display: grid; place-items: center;
+  min-width: 0; max-width: 100%; overflow: clip;
+  background: var(--raised); border-radius: 10px;
+}
+.transcript-ask-shot .shot, .transcript-generated-shot img {
+  position: absolute; inset: 0; display: block; width: 100%; height: 100%;
+  border-radius: inherit; object-fit: contain; cursor: zoom-in;
+  transition: opacity .18s ease;
+}
+.transcript-ask-shot.skel .shot, .transcript-generated-shot.skel img { opacity: 0; }
+.transcript-ask-shot .sk, .transcript-generated-shot .sk { position: absolute; inset: 0; border-radius: inherit; }
+.transcript-ask-shot > .achip, .transcript-generated-shot > .pic.doc {
+  position: absolute; max-width: 100%; max-height: 100%; overflow: clip;
+}
+.transcript-ask-shot .shot { border: 1px solid var(--line); }
+@media (prefers-reduced-motion: reduce) {
+  .transcript-ask-shot .shot, .transcript-generated-shot img { transition: none; }
 }
 /* several images are squared off to one size: the row reads as one set, and a
    portrait next to a landscape stops dictating the height of the whole row */
-.abox.set .shot { width: 84px; height: 84px; object-fit: cover; border-radius: 12px; }
+.abox.set .transcript-ask-shot { width: 84px; aspect-ratio: 1; border-radius: 12px; }
+.abox.set .shot { object-fit: cover; }
 .abox .shot:hover { border-color: var(--faint); }
 
 /* the collapsed pile: the top image, two card edges peeking out behind it, and
@@ -3449,7 +3480,7 @@ textarea:focus, textarea:focus-visible,
 .under .chip .pico { width: 12px; height: 12px; }
 .under .chip.model { color: var(--composer-ink); font-weight: 400; }
 .under .chip.model:hover, .under .chip.model[aria-expanded="true"] { color: var(--composer-ink); }
-.under .chip.model .provider-icon { width: 16px; height: 16px; }
+.under .chip.model :is(.provider-icon, .chrome-model-logo-slot) { width: 16px; height: 16px; flex: none; }
 .under .chip.model .chrome-model-caret { display: grid; flex: none; color: var(--rail-quiet); }
 .tries { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .try {
@@ -4647,15 +4678,7 @@ details[open] summary { margin-bottom: 8px; }
 /* The pictures a generate call produced, in the card the call opens. The shelf's
    own `.pic` chrome, so a generated image and a delivered one are the same
    object to look at -- they are the same file, one of them handed over. */
-.gshots { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
-/* Capped by height so a batch reads as a row, but a wide picture scaled to
-   260px tall is still wider than the card -- a 1600x400 banner comes out at
-   1040px and hands the card a horizontal scrollbar. So the column caps the
-   width too; `min-width: 0` on the flex item is what lets the cap apply, since
-   a flex item otherwise refuses to shrink below its content. */
-.gshots .pic.shot { min-width: 0; max-width: 100%; }
-.gshots .pic.shot img { cursor: zoom-in; max-height: 260px; max-width: 100%; width: auto; height: auto; }
-.gshots.set .pic.shot img { max-height: 160px; }
+.gshots { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 2px; }
 .pmtool {
   font-family: var(--mono); font-size: 11px; color: var(--muted);
   background: var(--surface); border-radius: 7px; padding: 5px 10px; margin-bottom: 4px;
@@ -6716,9 +6739,12 @@ body:has(#onb:not([hidden])) .mpick { z-index: calc(var(--z-onboarding) + 1); }
    palette's edge ran over it; the hand is the motion there. */
 :root[data-desk-resize] .chat:not([data-fresh]) .scroll > *, :root[data-desk-resize] .chat:not([data-fresh]) .dock {
   transition: none; }
+:root[data-desk-settling] .chat:not([data-fresh]) .scroll > *, :root[data-desk-settling] .chat:not([data-fresh]) .dock {
+  transition: none; }
 /* The pill takes half the reserve too; as under reduced motion, it keeps only
    its rise. */
 :root[data-desk-resize] .backpill { transition: bottom .18s ease; }
+:root[data-desk-settling] .backpill { transition: bottom .18s ease; }
 /* The two centred columns: capped and slid. `.col` holds the scroller's own
    22px of side air, so neither carries a right padding to add this to.
 

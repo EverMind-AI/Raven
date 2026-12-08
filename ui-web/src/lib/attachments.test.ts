@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { I18N } from '../i18n/t'
-import { readMessage, splitAttachments, stripRuntimeNotes } from './attachments'
+import { readMessage, runtimeImageSizes, splitAttachments, stripRuntimeNotes } from './attachments'
 
 /* Both spellings the catalogue carries, since a message sent under one
    language is read back under whichever is in force. */
@@ -40,6 +40,14 @@ describe('reading a sent message back', () => {
       body: 'hello, what is wrong with this picture',
       atts: ['/home/me/.raven/workspace/uploads/shot.png'],
     })
+    expect(runtimeImageSizes(stored)?.get('/home/me/.raven/workspace/uploads/shot.png'))
+      .toEqual({ width: 5312, height: 2964 })
+  })
+
+  it('ignores invalid image dimensions in stored notes', () => {
+    const stored = '[Image: tiny.png (path: /w/tiny.png) | 0x2px]\n'
+      + '[Image: chart.png (path: /w/chart.png) | 1200x601px]'
+    expect([...runtimeImageSizes(stored) ?? []]).toEqual([['/w/chart.png', { width: 1200, height: 601 }]])
   })
 
   it('keeps the note path when the engine named no file', () => {

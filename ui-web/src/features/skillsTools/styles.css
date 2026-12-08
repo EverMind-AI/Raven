@@ -146,12 +146,13 @@
 .skillsTools-segtab svg { width: 14px; height: 14px; flex: none; opacity: .78; }
 .skillsTools-segtab:hover { color: var(--text); }
 .skillsTools-segtab[aria-selected="true"] {
-  background: var(--seg-on); color: var(--text); font-weight: 600;
+  background: var(--seg-on); color: var(--text);
   box-shadow: 0 1px 3px rgba(30, 24, 16, .10), 0 0 0 1px var(--ring);
 }
 .skillsTools-segtab[aria-selected="true"] svg { opacity: 1; color: var(--amber); }
 .skillsTools-segtab:focus-visible { outline: 2px solid var(--focus-warm); outline-offset: -2px; }
 .skillsTools-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--clay); flex: none; }
+.skillsTools-tab-dot[data-attention="false"] { visibility: hidden; }
 
 /* ── Shared primitives ──────────────────────────────────────────── */
 

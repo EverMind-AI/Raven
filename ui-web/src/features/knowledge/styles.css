@@ -254,6 +254,8 @@
   display: grid;
   gap: 12px;
   width: min(440px, calc(100vw - 48px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
   padding: 18px;
   border-radius: 14px;
   background: var(--ink);
@@ -305,6 +307,29 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.knowledge-sheet-error {
+  margin: 0;
+  block-size: 3lh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.knowledge-submit-spinner {
+  display: inline-block;
+  vertical-align: middle;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: kbspin .8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .knowledge-submit-spinner { animation: none; }
 }
 
 /* -- inside a base ------------------------------------------------- */

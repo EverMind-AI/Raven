@@ -153,7 +153,7 @@ describe('SkillsToolsApp', () => {
     await waitFor(() => { expect(agentPlugins).toHaveBeenCalledTimes(1) })
 
     const plugins = document.getElementById('skillsTools-tab-plugins')!
-    expect(plugins.querySelector('.skillsTools-tab-dot')).toBeTruthy()
+    expect(plugins.querySelector('.skillsTools-tab-dot')?.getAttribute('data-attention')).toBe('true')
     expect(plugins.getAttribute('aria-label')).toContain('gui.skillsTools.tabs.attention')
 
     await act(async () => { fireEvent.click(plugins) })

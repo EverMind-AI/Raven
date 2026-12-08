@@ -1,6 +1,6 @@
 import { t } from '../../i18n/t'
 import { actName, argPath, firstErrLine, phraseOf, shortArg, splitMcp, verbIngOf, verbOf } from '../../lib/actVerbs'
-import { readMessage } from '../../lib/attachments'
+import { readMessage, runtimeImageSizes } from '../../lib/attachments'
 import { formatDuration } from '../../lib/duration'
 import * as hunks from '../../lib/hunks'
 import { readingImported } from '../../lib/imported'
@@ -407,12 +407,13 @@ function push(lane: Lane, seg: Seg): void {
 
 function ask(
   lane: Lane, body: string, atts: string[], when?: string | null,
-  opts?: { auto?: { origin: string; note: string }; midTurn?: boolean; at?: number; md?: boolean } | null,
+  opts?: { auto?: { origin: string; note: string }; midTurn?: boolean; at?: number; md?: boolean; imageSizes?: AskData['imageSizes'] } | null,
 ): AskData {
   const o = opts || {}
   const seg: AskData = {
     v: 0, id: nextId(), kind: 'ask', ...(o.auto ? { auto: o.auto } : {}),
     ...(o.midTurn ? { midTurn: true } : {}), ...(o.md ? { md: true } : {}), body, atts,
+    ...(o.imageSizes ? { imageSizes: o.imageSizes } : {}),
     when: when != null ? when : stamp(Date.now()),
     at: o.at != null ? o.at : when != null ? 0 : Date.now(), expanded: false,
     clipped: body.length > 640 || body.split('\n').length > 12,
@@ -2108,8 +2109,9 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
 export function askText(
   lane: Lane, text: string, when?: string | null, opts?: { midTurn?: boolean; at?: number } | null,
 ): AskData {
-  const { body, atts } = readMessage(String(text))
-  return ask(lane, body, atts, when, opts)
+  const raw = String(text)
+  const { body, atts } = readMessage(raw)
+  return ask(lane, body, atts, when, { ...opts, imageSizes: atts.length ? runtimeImageSizes(raw) : undefined })
 }
 
 /* ── the agent stage: a delegated run drawn with this same renderer ─────
