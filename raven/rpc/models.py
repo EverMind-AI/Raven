@@ -1798,8 +1798,11 @@ class TasksBoardSnapshot(_Strict):
     lineage: dict[str, str]
 
 
-class TasksSetGroupStatusResult(RootModel[TasksBoardDelta | TasksBoardSnapshot]):
+class TasksSetGroupStatusResult(RootModel):
     """A delta for an opted-in client, or the full board for an older client."""
+
+    model_config = ConfigDict(defer_build=True)
+    root: TasksBoardDelta | TasksBoardSnapshot
 
 
 class TasksIgnoreQuestionParams(_Strict):
