@@ -3587,6 +3587,12 @@ export interface ModelOptionsResult {
   model: string;
   provider: string;
   providers: ModelOptionProvider[];
+  /**
+   * Latest successful device sign-in attempt by provider slug.
+   */
+  oauth_completed_attempts?: {
+    [k: string]: string;
+  };
 }
 export interface ModelSetProtocolParams {
   slug: string;
@@ -3718,6 +3724,10 @@ export interface ModelOauthLoginResult {
    * Seconds the code stays valid; the gateway polls until then.
    */
   expires_in: number;
+  /**
+   * Appears in oauth_completed_attempts once sign-in succeeds.
+   */
+  attempt_id?: string;
 }
 export interface ModelRemoveModelParams {
   slug: string;

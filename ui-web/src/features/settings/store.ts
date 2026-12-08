@@ -80,6 +80,8 @@ export interface Oauth {
   code: string
   until: number
   expired: boolean
+  attemptId?: string
+  alreadyAuthorized: boolean
 }
 
 export interface SettingsState {
@@ -517,10 +519,10 @@ export function sheetPatch(patch: Partial<Sheet>): void {
   if (sheet) set({ sheet: { ...sheet, ...patch } })
 }
 
-/* Start a device flow and watch for it to land: the provider turns connected
-   on a later `model.options`, so the page polls that read until it does or the
-   code expires. */
+/* Poll model.options for the flow that issued this code. An existing
+   credential also reads as authorized during re-authorization. */
 export async function oauthStart(slug: string): Promise<void> {
+  const alreadyAuthorized = get().snap.providers.some((p) => p.id === slug && p.on)
   let r
   try {
     r = await source().oauthLogin(slug)
@@ -533,7 +535,7 @@ export async function oauthStart(slug: string): Promise<void> {
   /* `expires_in` is the time the code has left, and a second start can be
      answered with seconds: watching any longer draws a dead code as live. */
   const until = Date.now() + r.expires_in * 1000
-  set({ oauth: { slug, uri: r.verification_uri, code: r.user_code, until, expired: false } })
+  set({ oauth: { slug, uri: r.verification_uri, code: r.user_code, until, expired: false, attemptId: r.attempt_id, alreadyAuthorized } })
   oauthTimer = setInterval(() => { void oauthPoll() }, OAUTH_POLL_MS)
 }
 
@@ -543,8 +545,10 @@ async function oauthPoll(): Promise<void> {
   const o = get().oauth
   if (!o) { oauthStop(); return }
   await refresh()
+  if (get().oauth !== o) return
   const p = get().snap.providers.find((x) => x.id === o.slug)
-  if (p && p.on) {
+  const landed = o.attemptId ? o.attemptId === p?.oauthCompletedAttempt : !o.alreadyAuthorized
+  if (p?.on && landed) {
     oauthStop()
     /* The add form that started this flow is done with it: left pointing at a
        slug that is now connected, it silently redrew itself for the next

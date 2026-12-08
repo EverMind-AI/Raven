@@ -2712,6 +2712,7 @@ async def test_oauth_login_hands_the_pair_from_the_starter(fake_home: Path, monk
             "verification_uri": "https://platform.minimax.io/oauth-authorize",
             "user_code": "ABCD",
             "expires_in": 42,
+            "attempt_id": "attempt-1",
         }
 
     monkeypatch.setattr(oauth_login, "start", fake_start)
@@ -2719,7 +2720,16 @@ async def test_oauth_login_hands_the_pair_from_the_starter(fake_home: Path, monk
         "verification_uri": "https://platform.minimax.io/oauth-authorize",
         "user_code": "ABCD",
         "expires_in": 42,
+        "attempt_id": "attempt-1",
     }
+
+
+async def test_options_reports_the_completed_oauth_attempt_for_its_provider(fake_home: Path, monkeypatch) -> None:
+    from raven.providers import oauth_login
+
+    monkeypatch.setattr(oauth_login, "_COMPLETED", {"openai_codex": "attempt-1"})
+    assert (await model_options({}))["oauth_completed_attempts"] == {"openai_codex": "attempt-1"}
+    assert "oauth_completed_attempts" not in await model_options({"include_providers": False})
 
 
 async def test_oauth_login_refuses_a_key_provider_and_a_failed_start(fake_home: Path, monkeypatch) -> None:

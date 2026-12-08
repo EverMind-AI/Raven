@@ -1164,6 +1164,13 @@
               "items": {
                 "$ref": "#/components/schemas/ModelOptionProvider"
               }
+            },
+            "oauth_completed_attempts": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Latest successful device sign-in attempt by provider slug."
             }
           }
         }
@@ -1714,6 +1721,10 @@
             "expires_in": {
               "type": "integer",
               "description": "Seconds the code stays valid; the gateway polls until then."
+            },
+            "attempt_id": {
+              "type": "string",
+              "description": "Appears in oauth_completed_attempts once sign-in succeeds."
             }
           }
         }
