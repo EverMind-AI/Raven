@@ -1907,6 +1907,13 @@ class TurnPathMixin:
         # never walks back onto a model the loop has already given up.
         active_model = effective_model
         fallbacks_left = list(fallback_models or [])
+        # Whether the window in force is the one the prompt in hand was fitted
+        # to. True at entry: the assembly above resolved this turn's window
+        # before it trimmed. A visible fallback switch moves the window without
+        # rebuilding the prompt, and from then on no figure this turn holds is
+        # the budget these messages were cut to -- the report withholds it
+        # instead of presenting a denominator the turn never divided.
+        window_describes_prompt = True
         # The watch-work judgement's state, owned by this turn: the loop is a
         # singleton and turns from other sessions run concurrently, so anything
         # on `self` here would let one session's dispatch silence another's
@@ -2087,15 +2094,25 @@ class TurnPathMixin:
             the same holds.
 
             The turn's window moves with the model it will now send to, through the same
-            resolution the first call used. Reporting the model it left while a fallback
-            answers would size the next request, and the turn's gauge, against an identity
-            the request no longer has.
+            resolution the first call used, so the request's own decisions -- the output
+            room a hook may clamp, an overflow shrink -- read the figure of the model that
+            will answer. The prompt itself is not rebuilt here: it was assembled and
+            trimmed against the window of the model being left. That is why the turn's
+            gauge stops publishing the figure once it moves (``window_describes_prompt``),
+            and why a real re-trim is a separate change rather than something this switch
+            can claim.
             """
-            nonlocal active_model
+            nonlocal active_model, window_describes_prompt
             previous, active_model = active_model, fallbacks_left.pop(0)
             recovery.fallbacks_used += 1
             _drop_trailing_prefills(messages)
+            held = self.context_window_tokens
             await self._prepare_turn_window(active_model)
+            if self.context_window_tokens != held:
+                # The messages in hand were cut for the window on the left, so
+                # the one now in force describes neither them nor a budget they
+                # were fitted to. A switch to the same figure changes nothing.
+                window_describes_prompt = False
             return previous
 
         async def _end_on_the_partial(last: LLMResponse) -> str:
@@ -2546,26 +2563,31 @@ class TurnPathMixin:
                 # ``contextWindowTokens`` rides on the same binding, so it still
                 # wins outright.
                 #
-                # A figure is only reported for the model it belongs to. Two
-                # cases leave no confirmed denominator, and the sink keeps its
-                # existing "unknown" value (zero) rather than bill the reading
-                # against a model the call did not ask:
+                # A figure is only reported when it is provably the budget the
+                # messages just sent were fitted to. The sink keeps its existing
+                # "unknown" value (zero) otherwise, rather than put a number on a
+                # window this turn did not divide:
                 #
-                # - a runtime fallback that moved ``call_model`` without moving
-                #   the held window;
-                # - a non-streaming call handed a non-empty fallback chain. The
-                #   provider walks that chain itself (``chat_with_retry``), and
-                #   nothing at this seam can name the hop that answered -- a
-                #   success on the first hop and a success after one are the
-                #   same response here. That is an unattributable reading, not a
+                # - a visible fallback switch moved the window but the loop kept
+                #   the prompt it had already assembled and trimmed for the model
+                #   it left (``window_describes_prompt``). Handing the new
+                #   model's figure would describe a trim that never happened;
+                # - the held window belongs to a model other than the one called;
+                # - a non-streaming call was handed a non-empty fallback chain.
+                #   The provider walks that chain itself (``chat_with_retry``),
+                #   and nothing at this seam can name the hop that answered -- a
+                #   success on the first hop and a success after one are the same
+                #   response here. That is an unattributable reading, not a
                 #   confirmed hop, and re-trimming per hop is another change.
                 #
-                # An explicit ``contextWindowTokens`` is neither: it sizes the
-                # prompt whatever model serves it, so the budget it names is
+                # An explicit ``contextWindowTokens`` is none of these: it sizes
+                # the prompt whatever model serves it, so the budget it names is
                 # still the one the turn divided.
                 window_model = self.context_window_model
                 pinned = self.context_window_pinned
-                attributable = pinned or window_model is None or window_model == call_model
+                attributable = pinned or (
+                    window_describes_prompt and (window_model is None or window_model == call_model)
+                )
                 if attributable and not pinned and call_fallbacks and not streamed_call:
                     attributable = False
                 context_max = self.context_window_tokens if attributable else 0
