@@ -723,6 +723,7 @@ function Detail({
   conversation,
   gw,
   id,
+  live,
   node,
   rpc,
   t
@@ -731,6 +732,7 @@ function Detail({
   conversation: InstanceConversationRef | null
   gw: GatewayClient
   id?: string
+  live: boolean
   node: SubagentNode
   rpc: Rpc
   t: Theme
@@ -780,7 +782,7 @@ function Detail({
       {conversation ? (
         <InstanceConversation
           cols={cols}
-          live={conversation.working}
+          live={live}
           rpc={rpc}
           scope={item.id}
           t={t}
@@ -1151,16 +1153,27 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   const [draftPin, setDraftPin] = useState<InstanceConversationRef | null>(null)
   // A running dag node can be handed to another instance while this draft is
   // being written; keep the addressed conversation pinned until the draft is
-  // sent. The pin carries the resumable answer and working state it was typed
-  // under: the moved node's old handle can leave the instance list, and
+  // sent. The pin carries the resumable answer and the working state it was
+  // typed under: the moved node's old handle can leave the instance list, and
   // re-deriving either there would unmount the composer or route the draft
   // down the wrong lane.
   const conversation = draft.length > 0 && draftPin ? draftPin : currentConversation
   const composerOn = mode === 'detail' && conversation?.resumable === true
-  // Whether the instance is mid-turn, from either signal (see `isTargetWorking`)
-  // plus the run's own status, which the strip knows before the registry does.
+  // The pin routes the draft; it must not freeze what the transcript sees.
+  // While the row on screen still names the pinned target, that row's status
+  // is the live one. Once the row names another instance, the pinned working
+  // is the last evidence for a handle that may have left the registry.
+  const targetIsCurrent =
+    conversation !== null &&
+    currentConversation !== null &&
+    conversation.target.agent === currentConversation.target.agent &&
+    conversation.target.handle === currentConversation.target.handle
+  // Whether the addressed instance is mid-turn now, from the row's live status
+  // plus the registry signal (see `isTargetWorking`).
   const conversationWorking =
-    conversation !== null && (conversation.working || isTargetWorking(direct, conversation.target))
+    conversation !== null &&
+    ((targetIsCurrent ? currentConversation?.working === true : conversation.working) ||
+      isTargetWorking(direct, conversation.target))
 
   const cols = stdout?.columns ?? 80
   const rowsH = Math.max(8, (stdout?.rows ?? 24) - 10)
@@ -1350,6 +1363,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
         } else {
           // The run ended between the keystroke and the call: nothing to
           // merge into, so the words go as the next turn.
+          setFlash(`no turn to steer — sent to ${name}`)
           deliver(content)
         }
       })
@@ -1602,6 +1616,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
                   conversation={conversation}
                   gw={gw}
                   id={formatRowId(cursor).trim()}
+                  live={conversationWorking}
                   node={selected}
                   rpc={rpc}
                   t={t}

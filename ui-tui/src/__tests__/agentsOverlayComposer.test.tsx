@@ -49,7 +49,7 @@ const updateNode = (
   node: string,
   instance: string,
   subagent: string,
-  status: 'failed' | 'running',
+  status: 'completed' | 'failed' | 'running',
   attemptAgents?: string[]
 ) => {
   applyDagEvent({
@@ -79,12 +79,18 @@ const moveWrite = () => {
   patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
 }
 
-const mount = (steerStatus: 'injected' | 'no_turn' | 'unsupported' = 'injected', focusId: null | string = 't1') => {
+const mount = (
+  steerStatus: 'injected' | 'no_turn' | 'reject' | 'unsupported' = 'injected',
+  focusId: null | string = 't1'
+) => {
   const calls: { method: string; params: Record<string, unknown> }[] = []
   const gw = {
     request: async (method: string, params: Record<string, unknown> = {}) => {
       calls.push({ method, params })
       if (method === 'subagents.instance.steer') {
+        if (steerStatus === 'reject') {
+          throw new Error('boom')
+        }
         return { status: steerStatus }
       }
       return method === 'subagents.instance.history' ? { turns: [] } : {}
@@ -347,6 +353,93 @@ describe('the detail pane composer', () => {
     app.unmount()
   })
 
+  it('settles the addressed run under a draft and falls back to sending to it', async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({ instances: [row('alpha', 'old')] })
+    applyDagEvent({
+      payload: { nodes: [{ depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' }], run_id: 'run-1' },
+      type: 'dag.run_started'
+    })
+    updateNode('write', 'old', 'alpha', 'running')
+    const sent: [unknown, string][] = []
+    bindDirectSender(async (target, text) => {
+      sent.push([target, text])
+    })
+    const app = mount('no_turn', 'run-1/write')
+    await delay(150)
+
+    await app.type('use the old findings')
+    await delay(100)
+
+    // The addressed turn lands while the draft is still open. The transcript
+    // must settle instead of following a run that is gone.
+    updateNode('write', 'old', 'alpha', 'completed')
+    patchDirectChat({ instances: [row('alpha', 'old', 'completed')] })
+    await delay(150)
+
+    const reads = app.calls.filter(c => c.method === 'subagents.instance.history').length
+    await delay(900)
+    expect(app.calls.filter(c => c.method === 'subagents.instance.history').length).toBe(reads)
+    expect(app.calls.filter(c => c.method === 'subagents.instance.history').at(-1)?.params).toEqual({
+      agent: 'alpha',
+      handle: 'old',
+      session_key: 's1'
+    })
+
+    await app.type('\r')
+    await delay(100)
+
+    // The pin still routes the words to the instance they were typed on; the
+    // no-turn answer hands them to a new send and says so.
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers.map(c => c.params)).toEqual([
+      { agent: 'alpha', handle: 'old', session_key: 's1', text: 'use the old findings' }
+    ])
+    expect(sent).toEqual([[{ agent: 'alpha', handle: 'old' }, 'use the old findings']])
+    expect(app.screen()).toContain('no turn to steer — sent to alpha/old')
+    app.unmount()
+  })
+
+  it('sends a draft to the idle instance it was addressed to after that node moves', async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({ instances: [row('alpha', 'old', 'completed'), row('beta', 'new')] })
+    applyDagEvent({
+      payload: { nodes: [{ depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' }], run_id: 'run-1' },
+      type: 'dag.run_started'
+    })
+    updateNode('write', 'old', 'alpha', 'completed')
+    const sent: [unknown, string][] = []
+    bindDirectSender(async (target, text) => {
+      sent.push([target, text])
+    })
+    const app = mount('injected', 'run-1/write')
+    await delay(150)
+
+    await app.type('use the old findings')
+    await delay(100)
+
+    // The node is handed to another instance while the draft is open; the
+    // fixed target must not move with the row.
+    updateNode('write', 'other', 'gamma', 'running', ['alpha', 'gamma'])
+    patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
+    await delay(150)
+
+    await app.type('\r')
+    await delay(100)
+
+    expect(sent).toEqual([[{ agent: 'alpha', handle: 'old' }, 'use the old findings']])
+    expect(app.calls.filter(c => c.method === 'subagents.instance.steer')).toEqual([])
+    app.unmount()
+  })
+
   it('drops the pin when Esc clears the draft', async () => {
     seedMoved()
     const app = mount('injected', 'run-1/write')
@@ -445,6 +538,9 @@ describe('the detail pane composer', () => {
     await delay(100)
 
     expect(sent).toEqual([[{ agent: 'Coder', handle: 'h1' }, 'carry on']])
+    // The fallback must say what happened: the words went as the next turn,
+    // not as a steer into a run that no longer exists.
+    expect(app.screen()).toContain('no turn to steer — sent to Coder/h1')
     app.unmount()
   })
 
@@ -462,6 +558,33 @@ describe('the detail pane composer', () => {
 
     // The handed-back draft keeps the live answer, so Enter offers it again
     // to the same instance instead of finding no composer.
+    await app.type('\r')
+    await delay(100)
+
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers).toHaveLength(2)
+    expect(steers[1]?.params).toEqual({ agent: 'Coder', handle: 'h1', session_key: 's1', text: 'carry on' })
+    app.unmount()
+  })
+
+  it('restores the draft and its instance when the steer call fails', async () => {
+    seed('running')
+    const sent: unknown[] = []
+    bindDirectSender(async (...args) => {
+      sent.push(args)
+    })
+    const app = mount('reject')
+    await delay(150)
+
+    await app.type('carry on')
+    await app.type('\r')
+    await delay(100)
+
+    expect(app.screen()).toContain('steer failed: boom')
+    expect(sent).toEqual([])
+
+    // The handed-back draft keeps its address: Enter tries the same instance
+    // again instead of finding an empty composer.
     await app.type('\r')
     await delay(100)
 
