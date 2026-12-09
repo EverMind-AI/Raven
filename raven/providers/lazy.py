@@ -11,11 +11,26 @@ from __future__ import annotations
 
 import threading
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
 from raven.providers.base import ChatDelta, GenerationSettings, LLMProvider, LLMResponse
+
+
+@dataclass(frozen=True)
+class RequestRoute:
+    """What the factory can say about a model's request route before a build.
+
+    ``gateway`` is the gateway or local section LiteLLM routes through
+    (``registry.find_gateway``'s answer), or ``None`` for a section that sends
+    to the vendor directly. A ``LazyProvider`` built without one has not been
+    told its route: its stored id is a placeholder, not a fact, and a window
+    resolved from it must not be retained.
+    """
+
+    gateway: Any | None
 
 
 class LazyProvider(LLMProvider):
@@ -28,12 +43,14 @@ class LazyProvider(LLMProvider):
         generation: GenerationSettings,
         *,
         initial_endpoint_label: str | None = None,
+        route: "RequestRoute | None" = None,
     ):
         super().__init__()
         self._factory = factory
         self._default_model = default_model
         self.generation = generation
         self._initial_endpoint_label = initial_endpoint_label
+        self._route = route
         self._provider: LLMProvider | None = None
         self._disable_auto_cache_control = False
         self._lock = threading.Lock()
@@ -148,6 +165,31 @@ class LazyProvider(LLMProvider):
         call is what builds the inner. Before that, no request has been sized.
         """
         return model if self._provider is None else self._provider.wire_model_id(model)
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
+        """See ``LLMProvider.wire_route``.
+
+        Pre-build, the declared route is the only fact there is. A direct
+        section keeps the stored id: its documented window and the catalogue are
+        keyed by the metadata spelling, not by a synthetic wire id. A gateway
+        section is prefixed through ``providers.wire``, the rule the built
+        provider applies. Without a declared route the answer is ``None``: only
+        the build can say, so a caller must not persist what it resolves from
+        the stored id.
+        """
+        if self._provider is not None:
+            route = getattr(self._provider, "wire_route", None)
+            if callable(route):
+                return route(model)
+            resolve = getattr(self._provider, "wire_model_id", None)
+            return (resolve(model) if callable(resolve) else model), None
+        if self._route is None:
+            return None
+        if self._route.gateway is None:
+            return model, None
+        from raven.providers.wire import wire_model
+
+        return wire_model(model, gateway=self._route.gateway), self._route.gateway
 
     def request_generation(self, **asked: Any) -> dict[str, Any]:
         """Forwarded post-materialization, like ``wire_model_id``: only the inner

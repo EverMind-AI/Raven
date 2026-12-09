@@ -114,12 +114,13 @@ class ResolvingProvider(LLMProvider):
         return built
 
     def _build(self, model: str) -> LLMProvider:
-        from raven.providers.factory import make_provider
+        from raven.providers.factory import make_provider, request_route
 
         sub = LazyProvider(
             factory=lambda: make_provider(self._config, model),
             default_model=model,
             generation=self.generation,
+            route=request_route(self._config, model),
         )
         return sub
 
@@ -187,3 +188,11 @@ class ResolvingProvider(LLMProvider):
         catalogue files with different numbers.
         """
         return self._pick(model).wire_model_id(model)
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
+        """Forwarded for ``wire_model_id``'s reason: the picked adapter knows
+        the gateway its request goes through -- or ``None`` while it is still
+        an unbuilt lazy provider, which the caller must not read as settled."""
+        picked = self._pick(model)
+        route = getattr(picked, "wire_route", None)
+        return route(model) if callable(route) else (picked.wire_model_id(model), None)

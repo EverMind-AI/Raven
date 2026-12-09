@@ -9,9 +9,14 @@ raven.core.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from loguru import logger
 
 from raven.config.schema import Config
+
+if TYPE_CHECKING:
+    from raven.providers.lazy import RequestRoute
 
 
 def check_provider_credentials(config: Config, model: str | None = None) -> None:
@@ -249,6 +254,36 @@ def make_provider(config: Config, model: str | None = None):
     return provider
 
 
+def request_route(config: Config, model: str) -> "RequestRoute | None":
+    """What the factory can say about a model's request route before a build.
+
+    The same inputs ``make_provider`` hands a LiteLLM client decide it: the
+    section the model routes to (``agents.defaults.provider`` outranks the
+    model's own prefix), that section's key, and the address the request will
+    carry. Reusing ``find_gateway`` keeps one gateway rule instead of a second
+    copy of it.
+
+    ``None`` means only the build can tell: a section whose keys and addresses
+    are declared per endpoint decides its gateway from the endpoint a request
+    lands on, which is not visible before construction.
+    """
+    from raven.providers.lazy import RequestRoute
+    from raven.providers.registry import find_gateway
+
+    p = config.get_provider(model)
+    provider_name = config.get_provider_name(model)
+    if p is not None and p.endpoints:
+        gateway = find_gateway(provider_name)
+        return RequestRoute(gateway=gateway) if gateway is not None else None
+    return RequestRoute(
+        gateway=find_gateway(
+            provider_name,
+            p.effective_api_key if p else None,
+            config.get_api_base(model),
+        )
+    )
+
+
 def make_lazy_provider(config: Config):
     """Provider that defers the real (litellm-importing) build to the first model
     call, so AgentLoop construction stays fast. Credentials are checked now
@@ -275,6 +310,7 @@ def make_lazy_provider(config: Config):
             first_byte_timeout=defaults.llm_first_byte_timeout,
         ),
         initial_endpoint_label=initial_endpoint_label,
+        route=request_route(config, defaults.model),
     )
     provider.prewarm()
     return provider
@@ -294,4 +330,10 @@ def make_resolving_provider(config: Config, config_supplier=None, *, allow_uncon
     return ResolvingProvider(config, config_supplier=config_supplier)
 
 
-__all__ = ["check_provider_credentials", "make_lazy_provider", "make_provider", "make_resolving_provider"]
+__all__ = [
+    "check_provider_credentials",
+    "make_lazy_provider",
+    "make_provider",
+    "make_resolving_provider",
+    "request_route",
+]

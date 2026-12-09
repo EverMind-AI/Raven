@@ -104,6 +104,17 @@ class PerModelProvider(LLMProvider):
         one whose wire decides the id -- the same routing that ``chat`` uses."""
         return self._pick(model).wire_model_id(model)
 
+    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
+        """See ``LLMProvider.wire_route``: the picked endpoint is the one that knows.
+
+        The fallback may be a lazy provider, whose own answer is ``None`` until
+        it is built; forwarding keeps that state visible instead of letting the
+        base method call it settled.
+        """
+        picked = self._pick(model)
+        route = getattr(picked, "wire_route", None)
+        return route(model) if callable(route) else (picked.wire_model_id(model), None)
+
     def supports_prompt_caching(self, model: str) -> bool:
         """Asked of the endpoint that would serve this model, for the same reason
         as ``wire_model_id``: the field rides on that endpoint's wire, and the

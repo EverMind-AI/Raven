@@ -163,6 +163,10 @@ class LiteLLMShape(LLMProvider):
         """See ``LLMProvider.wire_model_id``."""
         return self._resolve_model(model)
 
+    def wire_route(self, model: str) -> "tuple[str, Any | None]":
+        """See ``LLMProvider.wire_route``: this shape knows its gateway."""
+        return self.wire_model_id(model), self._gateway
+
     def can_serve(self, model: str) -> bool:
         """See ``LLMProvider.can_serve``.
 

@@ -65,7 +65,9 @@ class ModelBinding:
         on the route the provider will take, and that question is answered by
         :meth:`ensure_context_window` (in its worker) once the provider can name
         it. Caching this guess here would let a pre-turn read outrank the
-        resolved answer.
+        resolved answer. It also does not ask the provider, whose route lookup
+        may refresh credentials from disk -- this property is read on the event
+        loop.
         """
         from raven.providers.rates import DEFAULT_CONTEXT_WINDOW_TOKENS, documented_context_window
 
@@ -105,10 +107,11 @@ class ModelBinding:
 
         An explicit window answers directly. Everything else -- the documented
         lookup, the wait for LiteLLM and any relay or disk I/O -- is resolved in
-        a worker under the id this binding's provider will actually send
-        (``wire_model_id``), so a gateway route cannot be sized by the vendor
-        figure its stored prefix names. A missing or provisional answer can be
-        retried on the next turn.
+        a worker under the route this binding's provider declares
+        (``wire_route``), so an explicit gateway section cannot be sized by the
+        vendor figure its stored model prefix names. A route the provider cannot
+        name before its build, and any other provisional answer, is not retained
+        and can be retried on the next turn.
         """
         from raven.providers import rates
 

@@ -1156,7 +1156,17 @@ def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | Non
     documented = _documented_window(model)
     if documented:
         return documented
+    return _window_tiers(model, allow_fetch=allow_fetch)
 
+
+def _window_tiers(model: str, *, allow_fetch: bool) -> int | None:
+    """LiteLLM's table, then the catalogue -- no vendor documented figure.
+
+    The documented table answers only for a route that reaches the vendor
+    itself. A gateway's stored row and a route whose provider is not built yet
+    both ask here: neither may read the vendor's documented figure for the
+    stored name.
+    """
     window = _try_litellm_context_window(model, allow_import=allow_fetch, allow_fetch=allow_fetch)
     if window:
         return window
@@ -1175,29 +1185,41 @@ def _catalogue_context_window(model: str, *, allow_fetch: bool) -> int | None:
     return None
 
 
-def _request_model(provider: Any, model: str) -> str:
-    """The id this binding's provider sends, through the provider's own rule."""
-    resolve = getattr(provider, "wire_model_id", None)
-    return resolve(model) if callable(resolve) else model
+def _request_route(provider: Any, model: str) -> "tuple[str, Any] | None":
+    """The id and gateway this binding's provider sends, or None.
+
+    None means the provider cannot name its route before it is built (see
+    ``LLMProvider.wire_route``); the stored id is then a placeholder, so the
+    answer resolved from it must not be retained.
+    """
+    route = getattr(provider, "wire_route", None)
+    if not callable(route):
+        return model, None
+    return route(model)
 
 
 def resolve_binding_context_window(model: str, provider: Any = None) -> tuple[int | None, bool]:
     """Read the window and whether it can be retained. Run in a worker.
 
-    ``provider`` is the binding's provider, asked for the id the request is
-    actually sent under (``wire_model_id``): a gateway route and the vendor's
-    own row file different numbers for the same stored name. The wait and every
-    disk read stay in this worker.
+    ``provider`` is the binding's provider, asked for the id *and* the gateway
+    its request goes out under (``wire_route``). An explicit section can route
+    a direct-looking model through a gateway, and the two file different
+    numbers for the same stored name. The wait and every disk read stay here.
 
-    A relay fault (the host refused this one call), or a local initialisation
-    that fails or has not finished, still reads the offline catalogue for this
-    operation. The answer is not retained, so the next operation asks a
-    now-ready LiteLLM before falling back again.
+    A route that is not known before the build resolves from the stored id for
+    this operation only: it is not the vendor's confirmed figure, so the answer
+    is not retained. The same is true of a relay fault (the host refused this
+    one call) and of a local initialisation that fails or has not finished --
+    both still read the offline catalogue instead of dropping the window
+    already on hand, and the next operation asks again.
     """
-    routed = _request_model(provider, model)
-    documented = documented_context_window(model, wire_model=routed)
-    if documented:
-        return documented, True
+    route = _request_route(provider, model)
+    settled = route is not None
+    routed, gateway = route if settled else (model, None)
+    if settled and gateway is None:
+        documented = documented_context_window(model, wire_model=routed)
+        if documented:
+            return documented, True
 
     if relay_active():
         try:
@@ -1207,7 +1229,7 @@ def resolve_binding_context_window(model: str, provider: Any = None) -> tuple[in
             # answer. The offline row still answers this operation.
             window = None
         if window:
-            return window, True
+            return window, settled
         # The existing relay reply uses None for both a lookup miss and an
         # import failure. Keep any catalogue fallback eligible for a retry.
         return _catalogue_context_window(routed, allow_fetch=False), False
@@ -1221,8 +1243,16 @@ def resolve_binding_context_window(model: str, provider: Any = None) -> tuple[in
             # can still use.
             pass
         ready = _litellm_ready()
-    window = resolve_context_window(routed, allow_fetch=False)
-    return window, bool(window) and ready
+    if settled and gateway is None:
+        # The direct ladder, as every caller of ``resolve_context_window``
+        # knows it: the documented tier is already settled above, and the
+        # table and catalogue follow.
+        window = resolve_context_window(routed, allow_fetch=False)
+    else:
+        # A gateway's id is not the vendor's, and an unsettled route has none:
+        # neither may read the documented table for the stored name.
+        window = _window_tiers(routed, allow_fetch=False)
+    return window, bool(window) and ready and settled
 
 
 _DEFAULT_WINDOW_WARNED: set[str] = set()

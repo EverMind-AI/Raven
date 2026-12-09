@@ -356,6 +356,11 @@ class EndpointRotorProvider(LLMProvider):
         endpoint under one rotor shares it."""
         return self._inners[0].wire_model_id(model)
 
+    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
+        """Delegates to the first endpoint's inner like ``wire_model_id``: the
+        gateway an endpoint's request goes through is part of the same wire."""
+        return self._inners[0].wire_route(model)
+
     def supports_prompt_caching(self, model: str) -> bool:
         """Delegates to the first endpoint's inner, same reasoning as ``can_serve``:
         whether the wire can carry the field is a property of the section every

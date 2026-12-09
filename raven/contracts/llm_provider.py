@@ -396,6 +396,19 @@ class LLMProvider(ABC):
         """
         return model
 
+    def wire_route(self, model: str) -> tuple[str, Any | None] | None:
+        """The id and the gateway this provider's request goes out under.
+
+        ``wire_model_id`` answers the first half; this adds the gateway fact a
+        window lookup needs, because a gateway's own row must not fall through
+        to the vendor's documented table. A ``None`` gateway means the section
+        sends to the vendor directly. ``None`` for the whole answer means the
+        route is not known before the provider is built (a lazy wrapper whose
+        section was not resolved at construction); a caller must then treat the
+        stored id as a placeholder and not retain what it resolves from it.
+        """
+        return self.wire_model_id(model), None
+
     def emits_unparsed_reasoning(self) -> bool:
         """Whether this provider's backend may leak bare think tags into content.
 
