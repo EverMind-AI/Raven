@@ -1597,6 +1597,13 @@ async def session_compress(
                 "session.compress: cannot resolve the window for {}; using the fallback", session_key
             )
             binding = None
+        # The wait above yields to the loop. A turn may have started on this
+        # session in the meantime, and a compression must not run under one.
+        if turn_module.is_session_busy(session_key):
+            raise TurnInProgressError(
+                f"session {session_key!r} has an active turn; interrupt it before compressing",
+                data={"session_key": session_key},
+            )
     with use_binding(binding) if binding is not None else nullcontext():
         stats = await consolidator.maybe_consolidate_by_tokens(session, force=True)
     before_tokens = int(stats.get("before_tokens", 0))

@@ -3241,6 +3241,62 @@ async def test_session_compress_resolves_the_default_window_before_it_compacts(
     assert result["removed"] == 0
 
 
+async def test_session_compress_refuses_a_turn_that_starts_during_the_window_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The window wait yields to the loop, so the busy check runs again after
+    it: a compression must not start under a turn that arrived in between."""
+    from raven.providers import rates
+    from raven.providers.binding import ModelBinding
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:compress_busy_after_wait"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}])
+
+    checks = {"n": 0}
+
+    def busy_after_the_first_check(_key: str) -> bool:
+        checks["n"] += 1
+        return checks["n"] > 1
+
+    monkeypatch.setattr(turn_module, "is_session_busy", busy_after_the_first_check)
+
+    state = {"ready": False}
+
+    def ensure() -> None:
+        state["ready"] = True
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", ensure)
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: 1_000_000)
+    binding = ModelBinding(SimpleNamespace(), "vendor/compress-model")
+
+    class _Consolidator:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            self.calls += 1
+            return {"before_tokens": 0, "after_tokens": 0, "compacted": 0}
+
+    consolidator = _Consolidator()
+    loop = SimpleNamespace(
+        sessions=SessionManager(tmp_path),
+        memory_consolidator=consolidator,
+        context_engine=SimpleNamespace(owns_compaction=False),
+        default_binding=binding,
+    )
+
+    with pytest.raises(TurnInProgressError):
+        await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert checks["n"] == 2, "the handler checks before and after the wait"
+    assert consolidator.calls == 0, "no compression may run under the turn that arrived"
+
+
 async def test_session_compress_does_not_wait_for_a_window_on_an_empty_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
