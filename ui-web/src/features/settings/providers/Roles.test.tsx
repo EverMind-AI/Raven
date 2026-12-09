@@ -59,6 +59,14 @@ const withMiniMax = (data = snap()): ReturnType<typeof snap> => {
   }]
   return data
 }
+/* A row whose model the catalogue states a window for: the Auto-to-fixed
+   switch then writes that figure without asking. */
+const withKnownWindow = (data: ReturnType<typeof snap>, window = 128000): ReturnType<typeof snap> => {
+  data.providers = data.providers.map((p) => (p.id === data.curProvider
+    ? { ...p, labels: { ...p.labels, [data.model]: { label: data.model, context_window: window, kind: 'text' } } }
+    : p))
+  return data
+}
 
 describe('model roles', () => {
   it('the role groups partition ROLES without overlap or omission', () => {
@@ -807,6 +815,109 @@ describe('model roles', () => {
     await act(async () => { fireEvent.keyDown(retry, { key: 'Enter' }) })
     expect(attempts).toHaveLength(2)
     expect(attempts[1]).toEqual({ key: 'agents.defaults.contextWindowTokens', value: 50000 })
+  })
+
+  it('blocks the mode switch while a number save is in flight', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
+    const attempts: Array<{ key: string; value: unknown }> = []
+    let release: (value: typeof data) => void = () => {}
+    const pending = new Promise<typeof data>((resolve) => { release = resolve })
+    install(data, {
+      set: async (key, value) => {
+        attempts.push({ key, value })
+        return pending
+      },
+    })
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(box, { target: { value: '400000' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+    await settle()
+    expect(attempts).toHaveLength(1)
+    expect((screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement).disabled).toBe(true)
+    const auto = screen.getByRole('button', { name: 'gui.settings.roles.ctx_auto' }) as HTMLButtonElement
+    expect(auto.disabled).toBe(true)
+    await act(async () => { fireEvent.click(auto) })
+    expect(attempts).toHaveLength(1)
+    const next = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    ;(next.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 400000
+    await act(async () => { release(next) })
+    await settle()
+    expect(attempts).toHaveLength(1)
+    expect((screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement).value).toBe('400000')
+  })
+
+  it('blocks a number and the reverse switch while the mode save is in flight', async () => {
+    const data = withKnownWindow(snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' }))
+    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
+    const attempts: Array<{ key: string; value: unknown }> = []
+    let release: (value: typeof data) => void = () => {}
+    const pending = new Promise<typeof data>((resolve) => { release = resolve })
+    install(data, {
+      set: async (key, value) => {
+        attempts.push({ key, value })
+        return pending
+      },
+    })
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    const auto = screen.getByRole('button', { name: 'gui.settings.roles.ctx_auto' }) as HTMLButtonElement
+    await act(async () => { fireEvent.click(auto) })
+    await settle()
+    expect(attempts).toEqual([{ key: 'agents.defaults.contextWindowTokens', value: null }])
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    expect(box.disabled).toBe(true)
+    await act(async () => {
+      fireEvent.change(box, { target: { value: '50000' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+    expect(attempts).toHaveLength(1)
+    const pin = screen.getByRole('button', { name: 'gui.settings.roles.ctx_pin' }) as HTMLButtonElement
+    expect(pin.disabled).toBe(true)
+    await act(async () => { fireEvent.click(pin) })
+    expect(attempts).toHaveLength(1)
+    const next = withKnownWindow(snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' }))
+    await act(async () => { release(next) })
+    await settle()
+    expect(attempts).toHaveLength(1)
+    expect(screen.queryByLabelText('gui.settings.roles.ctx_fixed')).toBeNull()
+    const autoAfter = screen.getByRole('button', { name: 'gui.settings.roles.ctx_auto' }) as HTMLButtonElement
+    expect(autoAfter.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('blocks the reverse switch while a known-window mode save is in flight', async () => {
+    const data = withKnownWindow(snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' }))
+    const attempts: Array<{ key: string; value: unknown }> = []
+    let release: (value: typeof data) => void = () => {}
+    const pending = new Promise<typeof data>((resolve) => { release = resolve })
+    install(data, {
+      set: async (key, value) => {
+        attempts.push({ key, value })
+        return pending
+      },
+    })
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    const pin = screen.getByRole('button', { name: 'gui.settings.roles.ctx_pin' }) as HTMLButtonElement
+    await act(async () => { fireEvent.click(pin) })
+    await settle()
+    expect(attempts).toEqual([{ key: 'agents.defaults.contextWindowTokens', value: 128000 }])
+    expect(pin.disabled).toBe(true)
+    const auto = screen.getByRole('button', { name: 'gui.settings.roles.ctx_auto' }) as HTMLButtonElement
+    expect(auto.disabled).toBe(true)
+    await act(async () => { fireEvent.click(auto) })
+    await act(async () => { fireEvent.click(pin) })
+    expect(attempts).toHaveLength(1)
+    const next = withKnownWindow(snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' }))
+    ;(next.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 128000
+    await act(async () => { release(next) })
+    await settle()
+    expect(attempts).toHaveLength(1)
+    expect((screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement).value).toBe('128000')
   })
 })
 

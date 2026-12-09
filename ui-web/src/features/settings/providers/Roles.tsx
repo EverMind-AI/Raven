@@ -298,6 +298,8 @@ function ParamsDisc(): JSX.Element {
   )
 }
 
+const CTX_KEY = 'agents.defaults.contextWindowTokens'
+
 /* The chat model's parameters: effort, the tool-iteration cap, the context
    window. Refusals are the page's: outside 1-200, below 1024 tokens. */
 function ChatParams(): JSX.Element {
@@ -305,6 +307,9 @@ function ChatParams(): JSX.Element {
   const raw = s.snap.raw
   const { effort, iters, pin } = chatParams(raw)
   const win = modelWindow(s.snap)
+  const writeKey = `set:${CTX_KEY}`
+  const writeBusy = store.isBusy(writeKey)
+  const writeAllowed = (): boolean => !store.isBusy(writeKey)
   /* A window nothing can stand behind -- a model the routing sends elsewhere, a
      section whose wires disagree, an override that may rename the request --
      is drawn as unknown, and the mode switch must not turn that absence into a
@@ -328,19 +333,20 @@ function ChatParams(): JSX.Element {
        correct it instead of asking for a fixed window again. */
     if (!v || v < CTX_MIN) { store.refuse(t('gui.settings.roles.ctx_min', { n: CTX_MIN })); return }
     if (v === pin || v === sent.current) return
-    /* The setting key has one write in flight: a second value must wait, not
-       interleave, and the store's busy record survives the success remount. */
-    if (store.isBusy('set:agents.defaults.contextWindowTokens')) return
-    const ok = await store.write('agents.defaults.contextWindowTokens', v)
+    /* One synchronous gate, read from the store's key state, so a click that
+       lands before the disabled render is still rejected. */
+    if (!writeAllowed()) return
+    const ok = await store.write(CTX_KEY, v)
     if (!ok) return
     sent.current = v
     setAsked(false)
   }
   const pinPick = (v: string): void => {
+    if (!writeAllowed()) return
     if (v === 'auto') {
       setAsked(false)
       sent.current = null
-      if (pin !== null) void store.write('agents.defaults.contextWindowTokens', null)
+      if (pin !== null) void store.write(CTX_KEY, null)
       return
     }
     /* Already fixed: the number in force is the person's, and re-picking the
@@ -348,7 +354,7 @@ function ChatParams(): JSX.Element {
     if (pin !== null) return
     if (win) {
       setAsked(false)
-      void store.write('agents.defaults.contextWindowTokens', win)
+      void store.write(CTX_KEY, win)
       return
     }
     /* No confirmed number to offer: ask for one instead of inventing it. */
@@ -377,7 +383,7 @@ function ChatParams(): JSX.Element {
           {pin !== null ? (
             <>
               <input className="settings-tbox settings-ctxbox" defaultValue={pin} inputMode="numeric"
-                aria-label={t('gui.settings.roles.ctx_fixed')}
+                aria-label={t('gui.settings.roles.ctx_fixed')} disabled={writeBusy}
                 onBlur={(e) => { if (Number(e.currentTarget.value) !== pin) void pinChange(e.currentTarget.value) }}
                 onKeyDown={(e) => { if (e.key === 'Enter') void pinChange(e.currentTarget.value) }} />
               <span className="settings-fl2">tok</span>
@@ -388,7 +394,7 @@ function ChatParams(): JSX.Element {
           {pending && (
             <>
               <input className="settings-tbox settings-ctxbox" defaultValue="" inputMode="numeric" autoFocus
-                aria-label={t('gui.settings.roles.ctx_fixed')}
+                aria-label={t('gui.settings.roles.ctx_fixed')} disabled={writeBusy}
                 onBlur={(e) => {
                   const text = e.currentTarget.value.trim()
                   if (text === '') setAsked(false)
@@ -402,6 +408,7 @@ function ChatParams(): JSX.Element {
             opts={[['auto', t('gui.settings.roles.ctx_auto')], ['pin', t('gui.settings.roles.ctx_pin')]]}
             value={pin !== null ? 'pin' : 'auto'}
             onPick={pinPick}
+            disabled={writeBusy}
           />
         </span>
       </Row>
