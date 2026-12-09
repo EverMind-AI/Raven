@@ -1834,13 +1834,14 @@ def test_a_probe_answer_belongs_to_the_daemon_that_answered(monkeypatch):
     different port serves the same model name, and its window is not that
     answer. With no table row of its own, using the memo would show 8192 while
     the fallback shows the truth: the id alone cannot adopt another instance's
-    figure.
+    figure. The section is the same kind of local route as the one that does
+    adopt -- so what this turn turns on is the address, not the route.
     """
     import asyncio
 
     from raven.config.schema import Config
     from raven.providers.binding import ModelBinding
-    from raven.providers.factory import make_provider
+    from raven.providers.factory import make_provider, request_route
 
     _serve_ollama(monkeypatch, 8192)
     assert rates.resolve_context_window("ollama_chat/other-instance-model", allow_fetch=True) == 8192
@@ -1856,6 +1857,10 @@ def test_a_probe_answer_belongs_to_the_daemon_that_answered(monkeypatch):
     assert provider.api_base == "http://127.0.0.1:11435"
     binding = ModelBinding(provider=provider, model=model)
 
+    assert rates._endpoint_memo(model) == (8192, None), "the probe's answer exists"
+    declared = request_route(config, model)
+    assert declared is not None and declared.api_base != os.environ["OLLAMA_API_BASE"], "a different daemon"
+
     assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
@@ -1866,12 +1871,17 @@ def test_a_binding_adopts_the_window_of_the_address_its_request_reaches(monkeypa
     that same address, so the report is a fact about the request this turn
     makes. The binding's read names the address its provider carries and adopts
     the figure without asking anything again.
+
+    The section's spec is the premise: ``find_gateway`` answers one for a local
+    deployment too, and only ``is_gateway`` says whether the id is re-filed
+    under another vendor's row. If Ollama were ever classified as a gateway,
+    this test would be asking for a number the request does not travel to.
     """
     import asyncio
 
     from raven.config.schema import Config
     from raven.providers.binding import ModelBinding
-    from raven.providers.factory import make_provider
+    from raven.providers.factory import make_provider, request_route
 
     hits = _serve_ollama(monkeypatch, 8192)
     base = os.environ["OLLAMA_API_BASE"]
@@ -1885,6 +1895,11 @@ def test_a_binding_adopts_the_window_of_the_address_its_request_reaches(monkeypa
             "providers": {"ollama_chat": {"apiBase": base, "models": [model]}},
         }
     )
+    declared = request_route(config, model)
+    assert declared is not None and declared.gateway is not None, "a local section states a spec"
+    assert declared.gateway.is_local and not declared.gateway.is_gateway, "served locally, not re-filed"
+    assert declared.api_base == base, "and it names the address the request carries"
+
     provider = make_provider(config)
     binding = ModelBinding(provider=provider, model=model)
 
@@ -1892,6 +1907,47 @@ def test_a_binding_adopts_the_window_of_the_address_its_request_reaches(monkeypa
     assert binding.__dict__.get("_context_window") == 8192, "the same daemon's figure sizes the turn"
     assert rates.resolve_context_window("ollama_chat/same-instance-model", allow_fetch=False) == 8192
     assert hits == ["/api/show"], "the binding asked nothing; the probe's answer was reused"
+
+
+def test_a_gateway_at_the_probed_address_still_keeps_the_id_keyed_answer(monkeypatch):
+    """A gateway re-files the id, so the daemon's figure is not its window.
+
+    The section's address is exactly the one the probe dialled, so a rule that
+    compared addresses alone would adopt 8192 here. A gateway is not a local
+    section: it routes the id under its own vendor spelling, and that row -- not
+    the endpoint daemon that answered -- is what sizes a request through it. The
+    turn therefore keeps the id-keyed answer and the fallback.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import request_route
+    from raven.providers.resolving_provider import ResolvingProvider
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-gateway-same-address-model"
+    assert rates.resolve_context_window("ollama_chat/raven-gateway-same-address-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "custom"}},
+            "providers": {"custom": {"apiBase": base, "apiKey": "sk-custom-test", "models": [model]}},
+        }
+    )
+    declared = request_route(config, model)
+    assert declared is not None and declared.gateway is not None and declared.gateway.is_gateway
+    assert declared.api_base == base, "the address alone cannot tell the two kinds apart"
+
+    provider = ResolvingProvider(config)
+    binding = ModelBinding(provider=provider, model=model)
+
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "a gateway's turn is not sized by the endpoint daemon"
+    assert rates._endpoint_memo(model) == (8192, None), "the daemon's answer exists and was not read"
+    assert hits == ["/api/show"], "the binding asked nothing"
 
 
 def test_a_resolving_provider_adopts_the_window_its_picked_adapter_reaches(monkeypatch):
