@@ -487,7 +487,6 @@ async def test_a_binding_waits_for_the_relay_hosts_window_off_loop(monkeypatch) 
             "allow_import": True,
             "allow_fetch": False,
             "allow_endpoint_memo": False,
-            "endpoint_api_base": None,
         }
         token = on_host.set(True)
         try:
@@ -554,7 +553,6 @@ async def test_a_binding_retries_a_catalogue_window_after_the_relay_misses(monke
                 "allow_import": True,
                 "allow_fetch": False,
                 "allow_endpoint_memo": False,
-                "endpoint_api_base": None,
             },
         )
     ] * 2

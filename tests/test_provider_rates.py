@@ -759,9 +759,9 @@ def test_resolve_context_window_allow_fetch_false_also_forwards_allow_import_fal
     """One flag, one layer of semantics: allow_fetch=False must reach the
     LiteLLM tier as allow_import=False, not just the OpenRouter tier.
 
-    The endpoint pair travels with them: the tier is where a daemon's memo
-    would answer, so a caller that named no daemon must show up there as a
-    read that may not ask the memo.
+    The memo flag travels beside it: the tier is where a daemon's earlier
+    answer lives, so a caller that cannot name the instance its request reaches
+    must show up there as a read that may not ask it.
     """
     seen = {}
 
@@ -771,12 +771,10 @@ def test_resolve_context_window_allow_fetch_false_also_forwards_allow_import_fal
         allow_import=True,
         allow_fetch=True,
         allow_endpoint_memo=True,
-        endpoint_api_base=None,
     ):
         seen["allow_import"] = allow_import
         seen["allow_fetch"] = allow_fetch
         seen["allow_endpoint_memo"] = allow_endpoint_memo
-        seen["endpoint_api_base"] = endpoint_api_base
         return None
 
     monkeypatch.setattr(rates, "_try_litellm_context_window", _fake_litellm_tier)
@@ -787,7 +785,11 @@ def test_resolve_context_window_allow_fetch_false_also_forwards_allow_import_fal
     assert seen["allow_import"] is False
     assert seen["allow_fetch"] is False
     assert seen["allow_endpoint_memo"] is True
-    assert seen["endpoint_api_base"] is None
+
+    rates.resolve_context_window(
+        "openrouter/deepseek/deepseek-v4-pro", allow_fetch=False, allow_endpoint_memo=False
+    )
+    assert seen["allow_endpoint_memo"] is False
 
 
 # --- Disk persistence of the OpenRouter catalog ---
@@ -1720,7 +1722,13 @@ def test_a_window_the_endpoint_reported_answers_a_later_cache_only_read(monkeypa
 
 
 def test_a_configured_ollama_model_learns_its_window_and_reuses_it_without_fetching(monkeypatch):
-    """Follow the stored id through the daemon, cache-only reads and a binding."""
+    """Follow the stored id through the daemon and a later cache-only read.
+
+    A binding is deliberately not one of those readers: what a daemon reported
+    belongs to that running instance, and the binding cannot name the instance
+    its request will reach, so its own reads do not use the answer even after
+    the probe learned it.
+    """
     from unittest.mock import Mock
 
     from raven.providers.base import LLMProvider
@@ -1742,9 +1750,9 @@ def test_a_configured_ollama_model_learns_its_window_and_reuses_it_without_fetch
 
     assert rates.resolve_context_window(model, allow_fetch=False) == 8192
     assert rates.declared_max_output_tokens(model, allow_fetch=False) is None
-    assert binding.context_window == 8192
     assert send_max_tokens(model, pinned=None, allow_fetch=False) is None
-    assert hits == ["/api/show"], "the binding and cache-only lookups must reuse the first answer"
+    assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS, "the instance's answer is not pre-filled"
+    assert hits == ["/api/show"], "the cache-only lookups reused the first answer and asked nothing again"
 
 
 def test_a_local_ollama_binding_keeps_the_stored_key_for_its_window(monkeypatch):
@@ -1849,11 +1857,15 @@ def test_a_probe_answer_belongs_to_the_daemon_that_answered(monkeypatch):
     assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
-def test_a_binding_that_names_the_probed_daemon_keeps_its_window(monkeypatch):
-    """The same probe answers when the request really reaches that daemon.
+def test_a_binding_does_not_adopt_the_probed_daemons_window(monkeypatch):
+    """Learning a daemon's window does not put that instance's number on a turn.
 
-    This is the compatibility the memo exists for: a section whose address is
-    the probed one is sized by the daemon's own figure, without a second ask.
+    A probe answered 8192 for the default instance. The binding's own read
+    cannot name the instance its request will reach -- a section may rotate
+    over several daemons, and the request path adopts provider edits after the
+    read -- so an instance-specific figure must not size the turn. The
+    id-keyed tiers answer instead, and a caller that does not size a request
+    can still read the learned answer.
     """
     import asyncio
 
@@ -1861,9 +1873,10 @@ def test_a_binding_that_names_the_probed_daemon_keeps_its_window(monkeypatch):
     from raven.providers.binding import ModelBinding
     from raven.providers.factory import make_provider
 
-    _serve_ollama(monkeypatch, 8192)
+    hits = _serve_ollama(monkeypatch, 8192)
     base = os.environ["OLLAMA_API_BASE"]
     assert rates.resolve_context_window("ollama_chat/same-instance-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
 
     model = "ollama/same-instance-model"
     config = Config.model_validate(
@@ -1875,18 +1888,19 @@ def test_a_binding_that_names_the_probed_daemon_keeps_its_window(monkeypatch):
     provider = make_provider(config)
     binding = ModelBinding(provider=provider, model=model)
 
-    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "an instance's figure is not this turn's window"
+    assert rates.resolve_context_window("ollama_chat/same-instance-model", allow_fetch=False) == 8192
+    assert hits == ["/api/show"], "the binding asked nothing; the cache-only read reused the probe"
 
 
-def test_a_resolving_provider_confirms_the_daemon_its_adapter_reaches(monkeypatch):
-    """The gateway wrapper carries no address; the adapter it picks does.
+def test_a_resolving_provider_does_not_adopt_a_probed_daemons_window(monkeypatch):
+    """The production gateway wrapper is sized the same way: by the id alone.
 
-    A channel turn on the gateway's default binding runs through
-    ``ResolvingProvider``. The wrapper's own ``api_base`` is empty and the
-    address lives on the per-vendor adapter it would hand the model, so a
-    window read that only looks at the wrapper would call a known daemon answer
-    unconfirmed. Asking for the picked adapter is the evidence that keeps the
-    same-instance answer available on the production path.
+    ``ResolvingProvider`` carries no address of its own and picks an adapter per
+    call. That is precisely a route whose daemon cannot be named before the
+    request, so the window read must not reach for a probe's answer -- the
+    id-keyed tiers answer, and nothing is retained as an instance fact.
     """
     import asyncio
 
@@ -1898,34 +1912,34 @@ def test_a_resolving_provider_confirms_the_daemon_its_adapter_reaches(monkeypatc
     base = os.environ["OLLAMA_API_BASE"]
     model = "ollama/raven-gateway-window-model"
 
-    def config_for(address: str):
-        return Config.model_validate(
-            {
-                "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
-                "providers": {"ollama_chat": {"apiBase": address, "models": [model]}},
-            }
-        )
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {"ollama_chat": {"apiBase": base, "models": [model]}},
+        }
+    )
 
     assert rates.resolve_context_window("ollama_chat/raven-gateway-window-model", allow_fetch=True) == 8192
     assert hits == ["/api/show"]
 
-    provider = ResolvingProvider(config_for(base))
+    provider = ResolvingProvider(config)
     assert provider.api_base is None, "the wrapper is the point: its own field names no daemon"
     binding = ModelBinding(provider=provider, model=model)
 
-    assert asyncio.run(binding.ensure_context_window()) == 8192
-    assert binding.__dict__.get("_context_window") == 8192
-    assert hits == ["/api/show"], "the binding read the learned answer; it did not ask the daemon again"
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__
+    assert hits == ["/api/show"], "the binding asked nothing"
 
 
-def test_a_resolving_provider_re_resolves_when_the_section_address_moves(monkeypatch):
-    """A retained daemon window does not survive the section naming another instance.
+def test_a_resolving_provider_keeps_one_window_when_the_section_address_moves(monkeypatch):
+    """The window is filed by id and gateway, so moving the address changes nothing.
 
-    The first resolution is retained under a key that includes the confirmed
-    address. When the vendor adapters are rebuilt onto another address -- what
-    a credentials refresh does -- the same row and gateway on a different
-    instance is a different fact, so the retained number is not returned and
-    the new route resolves on its own.
+    The section's address moves to another daemon -- what a credentials refresh
+    adopts -- and the same model is served there. Both are direct local routes
+    for one id, and the figure this binding retains is the table's row for that
+    id, not either daemon's report. The retained route key therefore still
+    matches and the turn is sized by the same number; no instance is re-probed
+    and none is consumed.
     """
     import asyncio
 
@@ -1936,6 +1950,8 @@ def test_a_resolving_provider_re_resolves_when_the_section_address_moves(monkeyp
     hits = _serve_ollama(monkeypatch, 8192)
     base = os.environ["OLLAMA_API_BASE"]
     model = "ollama/raven-gateway-moved-model"
+    _patch_table(monkeypatch, {"ollama/raven-gateway-moved-model": {"max_input_tokens": 16_384}})
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
 
     def config_for(address: str):
         return Config.model_validate(
@@ -1945,37 +1961,33 @@ def test_a_resolving_provider_re_resolves_when_the_section_address_moves(monkeyp
             }
         )
 
-    assert rates.resolve_context_window("ollama_chat/raven-gateway-moved-model", allow_fetch=True) == 8192
-
     provider = ResolvingProvider(config_for(base))
     binding = ModelBinding(provider=provider, model=model)
-    assert asyncio.run(binding.ensure_context_window()) == 8192
-    assert binding.__dict__.get("_context_window") == 8192
-    assert hits == ["/api/show"]
+    assert asyncio.run(binding.ensure_context_window()) == 16_384
+    key = binding.__dict__.get("_context_window_route")
+    assert key is not None and key[0] == "ollama/raven-gateway-moved-model", "the id the table is filed under"
 
     # The swap ``ResolvingProvider._refresh_credentials`` makes when the live
     # config moved: adopt the new config and drop the adapters built from the
-    # old one, so the next pick rebuilds them on the new address.
+    # old one.
     provider._config = config_for("http://127.0.0.1:11435")
     provider._by_vendor.clear()
     monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
-    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
 
-    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-    assert "_context_window" not in binding.__dict__, "the other instance's window must not be kept"
-    assert rates.endpoint_window(model, base) == 8192, "the answer from the old daemon still exists, and was not used"
-    assert hits == ["/api/show"], "the moved section must not be probed to find out its window"
+    assert asyncio.run(binding.ensure_context_window()) == 16_384
+    assert binding.__dict__.get("_context_window") == 16_384
+    assert binding.__dict__.get("_context_window_route") == key, "the route did not move"
+    assert hits == [], "neither read asks a daemon: the table answered both"
 
 
-def test_an_endpoint_that_overrides_the_flat_address_is_not_sized_by_that_daemon(monkeypatch):
-    """The address a request carries is the endpoint's, not the section's flat one.
+def test_an_endpoint_that_overrides_the_flat_address_is_sized_by_the_id(monkeypatch):
+    """An endpoint's own address does not make its daemon's report a turn window.
 
-    ``Config.get_api_base`` reads the flat field (or the registry default) and
-    knows nothing about an ``endpoints`` entry's own address. A section whose
-    one endpoint points at another daemon therefore sends there while a window
-    read that asked the flat address would answer from the first daemon's
-    probe -- the wrong instance's figure, sizing trimming for a request that
-    never reaches it.
+    ``Config.get_api_base`` reads the flat field (or the registry default), so a
+    section whose one endpoint names another ``apiBase`` sends somewhere the
+    flat field does not name. Neither address decides this turn's window: a
+    probe of the flat daemon is not consumed, and the id-keyed answer sizes the
+    request without knowing which of the two the build will reach.
     """
     import asyncio
 
@@ -2009,19 +2021,18 @@ def test_an_endpoint_that_overrides_the_flat_address_is_not_sized_by_that_daemon
     monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
 
     assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-    assert "_context_window" not in binding.__dict__, "another instance's probe must not be retained"
-    assert rates.endpoint_window(model, probed) == 8192
+    assert "_context_window" not in binding.__dict__, "no instance's figure may be retained"
+    assert rates.resolve_context_window(model, allow_fetch=False) == 8192
     assert hits == ["/api/show"], "the other daemon was neither probed nor the one whose answer was read"
 
 
-def test_a_rotor_sending_to_two_daemons_is_sized_by_neither_probe(monkeypatch):
-    """Rotation across two Ollama addresses has no one instance to name.
+def test_a_rotor_over_two_daemons_is_sized_by_the_id_not_either_probe(monkeypatch):
+    """Rotation across two Ollama addresses is one route and one window.
 
-    Both endpoints shape as the same direct local route, so the gateway
-    question answers one route; their addresses do not agree, and whichever
-    endpoint the rotor picks next is the one whose window applies. Keeping
-    either probe's figure -- or the default instance's -- would size turns
-    after a rotation with a number from a daemon that did not serve them.
+    Both endpoints are direct local routes for the same id, so the section
+    states a route. The window it is sized with is the id-keyed one, which is
+    the same whichever endpoint answers -- an address is not part of the key,
+    and a daemon's report is never read for it.
     """
     import asyncio
 
@@ -2029,12 +2040,16 @@ def test_a_rotor_sending_to_two_daemons_is_sized_by_neither_probe(monkeypatch):
     from raven.providers.binding import ModelBinding
     from raven.providers.factory import make_provider
 
-    _serve_ollama(monkeypatch, 8192)
-    probed = os.environ["OLLAMA_API_BASE"]
+    hits = _serve_ollama(monkeypatch, 8192)
     model = "ollama/raven-rotor-window-model"
-    # The build exports a gateway section's key; pin the name so the run does
-    # not inherit this test's synthetic one.
+    # The build exports a local section's key; pin the name so the run does not
+    # inherit this test's synthetic one.
     monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    # The default daemon answers first, so a value exists that could be
+    # mistaken for this section's.
+    assert rates.resolve_context_window("ollama_chat/raven-rotor-window-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
 
     config = Config.model_validate(
         {
@@ -2051,23 +2066,25 @@ def test_a_rotor_sending_to_two_daemons_is_sized_by_neither_probe(monkeypatch):
         }
     )
     provider = make_provider(config)
-    assert provider.wire_route(model) is None, "differing addresses are no one route"
+    assert provider.wire_route(model) is not None, "two instances of one route"
 
     binding = ModelBinding(provider=provider, model=model)
     monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
 
     assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-    assert "_context_window" not in binding.__dict__
-    assert rates.endpoint_window(model, probed) == 8192
+    assert "_context_window" not in binding.__dict__, "neither instance's figure is a turn window"
+    assert rates.resolve_context_window("ollama_chat/raven-rotor-window-model", allow_fetch=False) == 8192
+    assert hits == ["/api/show"], "the section neither probed an endpoint nor read the learned answer"
 
 
-def test_a_window_read_picks_one_adapter_and_leaves_the_router_alone(monkeypatch):
-    """One read, one adapter: the route and the address describe one request.
+def test_a_window_read_leaves_the_router_alone(monkeypatch):
+    """The window worker reads a route without adopting anything.
 
-    A router asked twice could answer from two adapters when a credentials
-    refresh lands between the calls -- one adapter's gateway with another's
-    address -- and the retained key pairs them. It must also not refresh the
-    router's shared state from a worker: that belongs to the request path.
+    The request path owns the router's adapters: it is what refreshes them from
+    a moved ``providers`` section. A window resolution runs in a worker, so it
+    must not refresh that state, must not cache the throwaway adapter it reads
+    through, and must not reach for a daemon's reported window -- it is sized by
+    the id-keyed tiers for the route it can declare.
     """
     from raven.config.schema import Config
     from raven.providers.resolving_provider import ResolvingProvider
@@ -2096,13 +2113,65 @@ def test_a_window_read_picks_one_adapter_and_leaves_the_router_alone(monkeypatch
     monkeypatch.setattr(provider, "_pick", counting_pick)
     monkeypatch.setattr(rates, "relay_active", lambda: False)
     monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
-    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    seen: dict[str, object] = {}
+
+    def metadata_tier(name, *, allow_import=True, allow_fetch=True, allow_endpoint_memo=True):
+        seen["allow_endpoint_memo"] = allow_endpoint_memo
+        return None
+
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata_tier)
     monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
 
     window, retain, key = rates.resolve_binding_context_window(model, provider)
 
     assert window is None and retain is False
     assert key is not None, "the declared route was settled, so a retry keeps its identity"
-    assert picks == [model], "the route and the address must come from one adapter"
+    assert picks == [model], "one declaration read, not one per question"
     assert refreshes == [], "a worker read must not refresh the request path's state"
     assert provider._by_vendor == {}, "a worker read must not fill the adapter cache"
+    assert seen["allow_endpoint_memo"] is False, "the read cannot name the instance it reaches"
+
+
+def test_a_per_model_wrapper_reads_the_route_without_adopting_a_config(monkeypatch):
+    """The routing wrapper's fallback is the gateway resolver, and stays untouched.
+
+    ``build_model_routing`` wraps the gateway's ``ResolvingProvider`` in a
+    ``PerModelProvider`` for the models its routing table does not name. A
+    window read for such a model reaches the resolver through the wrapper, so
+    the wrapper must forward the route and no more: the read neither refreshes
+    the resolver's adapters nor caches the throwaway adapter it reads through,
+    and it does not adopt the fallback's own (empty) address as an instance.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.per_model_provider import PerModelProvider
+    from raven.providers.resolving_provider import ResolvingProvider
+
+    model = "ollama/raven-routing-fallback-model"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {"ollama_chat": {"apiBase": "http://127.0.0.1:11435", "models": [model]}},
+        }
+    )
+    refreshes: list[str] = []
+
+    def supplier():
+        refreshes.append("refresh")
+        return config
+
+    resolver = ResolvingProvider(config, config_supplier=supplier)
+    wrapper = PerModelProvider([], fallback=resolver)
+    binding = ModelBinding(wrapper, model)
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
+
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert refreshes == [], "the wrapper's read must not adopt a config through the resolver"
+    assert resolver._by_vendor == {}, "the wrapper's read must not cache an adapter"
+    assert binding.__dict__.get("_context_window_route") is None, "an unusable answer is not retained"

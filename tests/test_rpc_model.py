@@ -3214,18 +3214,49 @@ def test_the_picker_does_not_offer_a_learned_daemon_window(fake_home: Path, monk
     monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
     model = "ollama/raven-picker-model"
     rates.reset_openrouter_cache()
-    rates._remember_endpoint("ollama_chat/raven-picker-model", window=8192, ceiling=None)
-    assert rates.endpoint_window(model) == 8192, "the daemon answer exists, so the check below is not vacuous"
+    rates._remember_endpoint(model, window=8192, ceiling=None)
+    assert rates._ENDPOINT_WINDOWS.get(rates._endpoint_key(model)) == (8192, None), (
+        "the daemon answer exists, so the check below is not vacuous"
+    )
 
     seen: list[dict] = []
 
-    def shown(model_id, *, allow_fetch=True, allow_endpoint_memo=True, endpoint_api_base=None):
+    def shown(model_id, *, allow_fetch=True, allow_endpoint_memo=True):
         seen.append({"allow_fetch": allow_fetch, "allow_endpoint_memo": allow_endpoint_memo})
-        if allow_endpoint_memo and rates.endpoint_window(model_id, endpoint_api_base) is not None:
-            return 8192
-        return None
+        return 8192 if allow_endpoint_memo else None
 
     monkeypatch.setattr(rates, "resolve_context_window", shown)
 
     assert model_methods._shown_window("ollama_chat", model, None) is None
     assert seen == [{"allow_fetch": False, "allow_endpoint_memo": False}]
+
+
+def test_the_picker_offers_no_window_for_a_section_whose_endpoints_disagree(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mixed section states no route, so its row prefills nothing.
+
+    One endpoint sends through OpenRouter, the other straight to the vendor;
+    the window differs by which one answers. A settings surface would write
+    whichever number the row carried as a fixed window, so the row must carry
+    none until the section itself says which route it takes.
+    """
+    from raven.config.schema import ProviderConfig
+    from raven.providers import rates
+    from raven.rpc.methods import model as model_methods
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    section = ProviderConfig(
+        endpoints=[
+            {"label": "gateway", "api_key": "sk-or-test"},
+            {"label": "direct", "api_key": "sk-minimax-test"},
+        ],
+        models=[model],
+    )
+
+    asked: list[str] = []
+    monkeypatch.setattr(rates, "resolve_context_window", lambda name, **_: asked.append(name) or 1_000_000)
+    monkeypatch.setattr(rates, "gateway_context_window", lambda name, gateway: 1_048_576)
+
+    assert model_methods._shown_window("minimax", model, section) is None
+    assert asked == [], "an unconfirmable route must not fall back to an id-keyed estimate"

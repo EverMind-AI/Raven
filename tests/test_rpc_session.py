@@ -3208,7 +3208,6 @@ async def test_session_compress_resolves_the_default_window_before_it_compacts(
         allow_import=True,
         allow_fetch=True,
         allow_endpoint_memo=True,
-        endpoint_api_base=None,
     ):
         reads.append((allow_import, allow_fetch))
         return 1_000_000 if state["ready"] else None
