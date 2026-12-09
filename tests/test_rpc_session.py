@@ -3196,19 +3196,29 @@ async def test_session_compress_resolves_the_default_window_before_it_compacts(
 
     state = {"ready": False}
     ensured: list[None] = []
-    fetches: list[bool] = []
+    reads: list[tuple[bool, bool]] = []
 
     def ensure() -> None:
         ensured.append(None)
         state["ready"] = True
 
-    def resolve(model, *, allow_fetch=True):
-        fetches.append(allow_fetch)
+    def metadata(
+        model,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
+        reads.append((allow_import, allow_fetch))
         return 1_000_000 if state["ready"] else None
 
     monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
     monkeypatch.setattr(rates, "ensure_litellm_ready", ensure)
-    monkeypatch.setattr(rates, "resolve_context_window", resolve)
+    # The binding resolves through `resolve_binding_context_window` and its
+    # metadata tier, not through `resolve_context_window`; the stand-in goes
+    # where the call is actually made.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata)
 
     binding = ModelBinding(SimpleNamespace(), "vendor/compress-model")
     sessions = SessionManager(tmp_path)
@@ -3241,7 +3251,9 @@ async def test_session_compress_resolves_the_default_window_before_it_compacts(
     result = await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
 
     assert ensured == [None], "the pass must wait for LiteLLM before sizing"
-    assert fetches == [False], "the resolved window must come from local data only"
+    assert reads == [(False, False)], (
+        "the resolved window must come from local data only, and only after the wait"
+    )
     assert windows == [1_000_000]
     assert forces == [True]
     assert binding.context_window == 1_000_000
@@ -3353,7 +3365,9 @@ async def test_session_compress_re_resolves_after_the_override_is_cleared(
     ensured: list[None] = []
     monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
     monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: ensured.append(None))
-    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: 1_000_000)
+    # The pass resolves at the metadata tier; a stand-in on
+    # ``resolve_context_window`` would never be reached.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: 1_000_000)
 
     loop = AgentLoop(
         provider=_Stub(api_key="test"),
@@ -3411,7 +3425,9 @@ async def test_session_compress_refuses_a_turn_that_starts_during_the_window_wai
 
     monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
     monkeypatch.setattr(rates, "ensure_litellm_ready", ensure)
-    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: 1_000_000)
+    # The refusal is decided after this resolution, so the tier the pass
+    # actually calls is where the stand-in belongs.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: 1_000_000)
     binding = ModelBinding(SimpleNamespace(), "vendor/compress-model")
 
     class _Consolidator:

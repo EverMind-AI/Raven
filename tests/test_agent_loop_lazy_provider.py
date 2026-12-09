@@ -295,7 +295,10 @@ def test_ready_without_model_data_falls_back_to_the_default(monkeypatch) -> None
     called: list[None] = []
     monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
     monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: called.append(None))
-    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: None)
+    # The binding resolves at the metadata tier; the catalogue stand-in keeps
+    # an offline row from standing in for model data this test says is absent.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
 
     assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
     assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
@@ -308,19 +311,17 @@ def test_a_ready_miss_is_per_turn_and_the_binding_corrects(monkeypatch) -> None:
     from raven.providers import rates
 
     calls: list[bool] = []
-    real_resolve = rates.resolve_context_window
 
-    def counting_resolve(model, *, allow_fetch=True):
+    def counting_metadata(model, *, allow_fetch=True, **kwargs):
         calls.append(allow_fetch)
-        return real_resolve(model, allow_fetch=allow_fetch)
+        return None
 
     catalog: dict = {}
     monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
-    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", counting_metadata)
     monkeypatch.setattr(rates, "_OPENROUTER_CACHE", catalog, raising=False)
     monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
     monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: catalog)
-    monkeypatch.setattr(rates, "resolve_context_window", counting_resolve)
 
     binding = ModelBinding(_StubProvider(), "openrouter/vendor/new-model")
 
@@ -354,7 +355,7 @@ def test_an_import_failure_does_not_cache_a_window(monkeypatch) -> None:
     assert "_context_window" not in binding.__dict__
 
     monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
-    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: 1_000_000)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: 1_000_000)
     assert asyncio.run(binding.ensure_context_window()) == 1_000_000
 
 
@@ -469,7 +470,7 @@ def test_the_metadata_wait_leaves_the_event_loop_running(monkeypatch) -> None:
 
     monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
     monkeypatch.setattr(rates, "ensure_litellm_ready", wait_for_loop)
-    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: 1_000_000)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: 1_000_000)
 
     binding = ModelBinding(_StubProvider(), "vendor/new-model")
 
@@ -516,7 +517,7 @@ def test_a_module_import_still_waits_for_the_initialisation_pass(monkeypatch) ->
     monkeypatch.setattr(rates, "ensure_litellm_ready", wait_for_loop)
     monkeypatch.setattr(
         rates,
-        "resolve_context_window",
+        "_try_litellm_context_window",
         lambda *args, **kwargs: 1_000_000 if litellm_setup._READY is not None else None,
     )
 
@@ -554,10 +555,12 @@ def test_a_module_import_does_not_resolve_the_sync_window(monkeypatch) -> None:
     monkeypatch.setattr(rates, "relay_active", lambda: False)
     monkeypatch.setattr(litellm_setup, "_READY", None)
 
-    def resolve(*args, **kwargs):
+    def metadata(*args, **kwargs):
         raise AssertionError("the sync window read imported litellm before the pass finished")
 
-    monkeypatch.setattr(rates, "resolve_context_window", resolve)
+    # The metadata tier is what would import; the sync property must not reach
+    # it (or anything that imports) while the pass holds the lock.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata)
     binding = ModelBinding(_StubProvider(), "vendor/new-model")
 
     assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
@@ -1423,11 +1426,20 @@ def test_default_binding_adopts_the_resolved_window_after_construction(tmp_path:
     state = {"ready": False}
     monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
     monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: state.__setitem__("ready", True))
-    monkeypatch.setattr(
-        rates,
-        "resolve_context_window",
-        lambda model, *, allow_fetch=True: 1_000_000 if state["ready"] else None,
-    )
+
+    def metadata(
+        model,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
+        return 1_000_000 if state["ready"] else None
+
+    # The binding resolves at the metadata tier; a stand-in on
+    # ``resolve_context_window`` would never be reached.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata)
 
     agent = _make_loop(tmp_path, _make_lazy(factory=lambda: _StubProvider()), model="minimax-cn-api/MiniMax-M2.5")
     assert "_context_window" not in agent._default_binding.__dict__
@@ -1455,11 +1467,20 @@ def test_the_first_real_turn_resolves_before_calling_the_model(tmp_path: Path, m
     state = {"ready": False}
     monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
     monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: state.__setitem__("ready", True))
-    monkeypatch.setattr(
-        rates,
-        "resolve_context_window",
-        lambda model, *, allow_fetch=True: 1_000_000 if state["ready"] else None,
-    )
+
+    def metadata(
+        model,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
+        return 1_000_000 if state["ready"] else None
+
+    # A stand-in one level up would not be called: the binding resolves at the
+    # metadata tier.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata)
 
     answer = _AnswerProvider()
     lazy = _make_lazy(factory=lambda: answer, default_model="minimax-cn-api/MiniMax-M2.5")
@@ -1499,11 +1520,20 @@ def test_first_turn_trimming_uses_the_resolved_window_not_the_old_catalog(tmp_pa
     monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: state.__setitem__("ready", True))
     seen_allows: list[bool] = []
 
-    def resolve(model, *, allow_fetch=True):
+    def metadata(
+        model,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
         seen_allows.append(allow_fetch)
         return 1_000_000 if state["ready"] else None
 
-    monkeypatch.setattr(rates, "resolve_context_window", resolve)
+    # The binding resolves at the metadata tier, so the stand-in and the
+    # assertion about fetches belong there.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata)
 
     answer = _AnswerProvider()
     lazy = _make_lazy(factory=lambda: answer, default_model="minimax-cn-api/MiniMax-M2.5")
@@ -1550,7 +1580,21 @@ def test_a_provisional_miss_is_reasked_at_the_next_prompt_turn(tmp_path: Path, m
 
     state = {"window": None}
     monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
-    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: state["window"])
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
+
+    def metadata(
+        model,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
+        return state["window"]
+
+    # The binding resolves at the metadata tier; the catalogue stand-in keeps
+    # the miss deterministic instead of letting a real row answer it.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata)
 
     answer = _AnswerProvider()
     lazy = _make_lazy(factory=lambda: answer, default_model="vendor/model")
@@ -1588,7 +1632,21 @@ def test_overlapping_turns_keep_the_windows_they_prepared(tmp_path: Path, monkey
     state = {"window": None}
     monkeypatch.setattr(rates, "relay_active", lambda: False)
     monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
-    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: state["window"])
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
+
+    def metadata(
+        model,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
+        return state["window"]
+
+    # The binding resolves at the metadata tier; the catalogue stand-in keeps
+    # a real offline row from answering the miss.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata)
     agent = _make_loop(tmp_path, _AnswerProvider(), model="vendor/model")
     agent._start_executor = _noop_async
     agent._connect_mcp = _noop_async
@@ -1865,11 +1923,19 @@ def test_a_non_owning_engine_prepares_when_consolidation_reads_the_window(tmp_pa
 
     monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
     monkeypatch.setattr(rates, "ensure_litellm_ready", ensure)
-    monkeypatch.setattr(
-        rates,
-        "resolve_context_window",
-        lambda *args, **kwargs: 1_000_000 if state["ready"] else None,
-    )
+
+    def metadata(
+        model,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
+        return 1_000_000 if state["ready"] else None
+
+    # The binding resolves at the metadata tier, so the stand-in belongs here.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata)
     _personalizer_asks(monkeypatch)
 
     agent = _make_loop(
@@ -1909,11 +1975,21 @@ def test_a_switched_session_resolves_its_own_binding(tmp_path: Path, monkeypatch
     state = {"ready": False}
     monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
     monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: state.__setitem__("ready", True))
-    monkeypatch.setattr(
-        rates,
-        "resolve_context_window",
-        lambda model, *, allow_fetch=True: 1_000_000 if model.endswith("MiniMax-M3.1-Flash") else 200_000,
-    )
+
+    def metadata(
+        model,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
+        return 1_000_000 if model.endswith("MiniMax-M3.1-Flash") else 200_000
+
+    # The switched binding sizes through the metadata tier; the documented
+    # MiniMax row answers before it and agrees, so either tier keeps the test's
+    # distinction between the two models.
+    monkeypatch.setattr(rates, "_try_litellm_context_window", metadata)
 
     agent = _make_loop(tmp_path, _make_lazy(factory=lambda: _StubProvider()))
     switched = ModelBinding(_StubProvider(), "minimax/MiniMax-M3.1-Flash")
@@ -1947,12 +2023,14 @@ def test_a_window_missed_while_cold_is_not_remembered(tmp_path: Path, monkeypatc
     lazy = _make_lazy(factory=lambda: _StubProvider())
     agent = _make_loop(tmp_path, lazy)
 
-    monkeypatch.setattr(rates, "resolve_context_window", lambda *a, **k: None)
+    state = {"window": None}
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *a, **k: state["window"])
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
     assert agent.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
     lazy._built()  # simulates prewarm's background build completing
     monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
-    monkeypatch.setattr(rates, "resolve_context_window", lambda *a, **k: 4096)
+    state["window"] = 4096
     assert asyncio.run(agent._prepare_turn_window()) == 4096
     assert agent.context_window_tokens == 4096
 
