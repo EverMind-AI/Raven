@@ -5,7 +5,9 @@
  * also a window in which the overlay is still visible, so the components write
  * `inert` at logical close (the vitest cases beside each one pin that). This
  * gate owns the stylesheet side: the delay exists for the visual exit, and both
- * motion-off modes zero it so the window is gone there.
+ * motion-off modes zero it so the window is gone there. The animation delay is
+ * zeroed too: a staggered entrance holds its first frame while it waits, which
+ * is motion the setting has switched off.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -14,8 +16,8 @@ import { css, decls } from './css.mjs'
 
 const FAMILIES = ['.chrome-navfly', '.pop', '.veil', '.menu']
 
-const REDUCED = /@media \(prefers-reduced-motion: reduce\) \{\s*\* \{[^}]*transition-delay: 0s !important/
-const OFF = /:root\[data-motion="off"\] \* \{[^}]*transition-delay: 0s !important/
+const REDUCED = /@media \(prefers-reduced-motion: reduce\) \{\s*\* \{[^}]*animation-delay: 0s !important[^}]*transition-delay: 0s !important/
+const OFF = /:root\[data-motion="off"\] \* \{[^}]*animation-delay: 0s !important[^}]*transition-delay: 0s !important/
 
 describe('the overlay exits', () => {
   it('keeps the visual exit: visibility flips at the end of --exit', () => {

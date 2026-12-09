@@ -3142,11 +3142,11 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: .001ms !important; transition-duration: .001ms !important;
-      transition-delay: 0s !important; }
+      animation-delay: 0s !important; transition-delay: 0s !important; }
   .scroll { scroll-behavior: auto; }
 }
 :root[data-motion="off"] * { animation-duration: .001ms !important; transition-duration: .001ms !important;
-  transition-delay: 0s !important; }
+  animation-delay: 0s !important; transition-delay: 0s !important; }
 :root[data-motion="off"] .scroll { scroll-behavior: auto; }
 /* The code-font picker offers what a developer machine tends to have; a face
    that is not installed falls through the stack, same as any font menu. */
