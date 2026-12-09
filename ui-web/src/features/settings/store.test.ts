@@ -204,6 +204,33 @@ describe('settings store', () => {
     vi.useRealTimers()
   })
 
+  it('a reauthorization an older gateway cannot report keeps its code until expiry', async () => {
+    /* No attempt id and the provider was already on when the flow started: a
+       later `on` read cannot say whether this sign-in landed, so closing on it
+       would hide the code the reader still has to type. */
+    vi.useFakeTimers()
+    const data = (): SettingsSnapshot => ({
+      ...snapOf('m'),
+      providers: [{ id: 'openai_codex', name: 'OpenAI Codex', models: [], configured: [], on: true, kind: 'oauth', acceptsKey: false }],
+    })
+    store.set({ snap: data() })
+    setSources({ settings: {
+      load: async () => data(),
+      reloadProviders: async () => data(),
+      oauthLogin: async () => ({ verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 5 }),
+    } as unknown as SettingsSource })
+    await store.oauthStart('openai_codex')
+    expect(store.get().oauth?.code).toBe('ABCD')
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
+    expect(store.get().oauth?.code).toBe('ABCD')
+    expect(store.get().oauth?.expired).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
+    expect(store.get().oauth?.expired).toBe(true)
+    vi.useRealTimers()
+  })
+
   it('lastDays spans today and the days before it, inclusive', () => {
     const r = store.lastDays(7)
     const from = new Date(`${r.from}T00:00:00`)

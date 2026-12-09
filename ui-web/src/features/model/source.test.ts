@@ -668,6 +668,31 @@ describe('the two provider scopes', () => {
   })
 })
 
+describe('the completed device sign-in attempt', () => {
+  it('rides from model.options onto the provider row the settings page reads', async () => {
+    /* A reauthorization closes when the attempt it was issued matches the one
+       the gateway reports; a row that drops the field leaves the code on
+       screen until it expires. A provider the gateway never names keeps no
+       attempt, which is the older-gateway answer. */
+    const h = await live()
+    const read = h.settings.loadDefaultProviders()
+    await h.settle(0, {
+      model: 'gpt-5', provider: 'openai_codex',
+      providers: [
+        { slug: 'openai_codex', name: 'OpenAI Codex', authenticated: true, models: [] },
+        { slug: 'minimax_global', name: 'MiniMax Global', authenticated: true, models: [] },
+      ],
+      oauth_completed_attempts: { openai_codex: 'attempt-1' },
+    })
+    await read
+
+    expect(h.settings.defaultProvidersLive.map((p) => [p.id, p.oauthCompletedAttempt])).toEqual([
+      ['openai_codex', 'attempt-1'],
+      ['minimax_global', undefined],
+    ])
+  })
+})
+
 describe('the default-scoped provider read', () => {
   const row = (slug: string, current = false) => ({ slug, name: slug, authenticated: true, current, models: [] })
   it('asks once when the page and the picker both refresh with no conversation open', async () => {
