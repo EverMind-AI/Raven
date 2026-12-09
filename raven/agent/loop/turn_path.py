@@ -2546,15 +2546,29 @@ class TurnPathMixin:
                 # ``contextWindowTokens`` rides on the same binding, so it still
                 # wins outright.
                 #
-                # A figure is only reported for the model it was resolved for.
-                # A runtime fallback that moved ``call_model`` without moving
-                # the held window leaves no confirmed denominator: the sink
-                # keeps the existing "unknown" value (zero) rather than bill the
-                # call against the model it no longer asks.
+                # A figure is only reported for the model it belongs to. Two
+                # cases leave no confirmed denominator, and the sink keeps its
+                # existing "unknown" value (zero) rather than bill the reading
+                # against a model the call did not ask:
+                #
+                # - a runtime fallback that moved ``call_model`` without moving
+                #   the held window;
+                # - a non-streaming call handed a non-empty fallback chain. The
+                #   provider walks that chain itself (``chat_with_retry``), and
+                #   nothing at this seam can name the hop that answered -- a
+                #   success on the first hop and a success after one are the
+                #   same response here. That is an unattributable reading, not a
+                #   confirmed hop, and re-trimming per hop is another change.
+                #
+                # An explicit ``contextWindowTokens`` is neither: it sizes the
+                # prompt whatever model serves it, so the budget it names is
+                # still the one the turn divided.
                 window_model = self.context_window_model
-                context_max = (
-                    self.context_window_tokens if window_model is None or window_model == call_model else 0
-                )
+                pinned = self.context_window_pinned
+                attributable = pinned or window_model is None or window_model == call_model
+                if attributable and not pinned and call_fallbacks and not streamed_call:
+                    attributable = False
+                context_max = self.context_window_tokens if attributable else 0
                 usage_sink.clear()
                 usage_sink["prompt_tokens"] = prompt_tokens
                 usage_sink["completion_tokens"] = completion_tokens

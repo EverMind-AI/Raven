@@ -690,6 +690,19 @@ class WiringMixin:
         binding = active_binding() or self._default_binding
         return binding.held_window_model
 
+    @property
+    def context_window_pinned(self) -> bool:
+        """Whether the running turn's window is the user's explicit number.
+
+        ``agents.defaults.contextWindowTokens`` sizes the prompt whatever model
+        serves the request, so a figure derived from it describes the budget the
+        turn divided even when the answering model cannot be named. Every other
+        figure was resolved for one model and is withheld from that report
+        instead (see the usage branch in the turn loop).
+        """
+        binding = active_binding() or self._default_binding
+        return bool(binding.configured_window)
+
     async def _prepare_turn_window(self, model: str | None = None) -> int:
         """Resolve this turn's window at its first real consumer.
 
