@@ -193,16 +193,10 @@ def build_subagent_prompt(
     exists, the operator blocklist included; without it the menu builds its
     own.
     """
-    from raven.agent.context import ContextBuilder
     from raven.memory_engine import LocalSkillCatalog
 
-    # Transient ContextBuilder just for the runtime-context builder; the
-    # subagent has no ContextBuilder of its own (and must not start a watcher).
-    time_ctx = ContextBuilder(agent_home, start_watcher=False)._build_runtime_context(None, None)
     parts = [
         f"""# Subagent
-
-{time_ctx}
 
 You are a subagent spawned by the main agent to complete a specific task.
 Stay focused on the assigned task. Your final response will be reported back to the main agent.
