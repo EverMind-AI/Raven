@@ -103,7 +103,18 @@ _DEEPSEEK_FLASH_ROW = {
     "supports_reasoning": True,
     "source": "https://api-docs.deepseek.com/quick_start/pricing (peak-hour rates)",
 }
-
+#: MiniMax documents five effort words for Flash and defaults to ``max``. The
+#: pinned LiteLLM has no row for the model, so without this the picker offers it
+#: and hides every effort choice. The row states no price or window: the
+#: generated registry already carries those, and a second copy here would answer
+#: the CN route with the global price.
+_MINIMAX_FLASH_ROW = {
+    "litellm_provider": "minimax",
+    "mode": "chat",
+    "supports_reasoning": True,
+    "supports_minimal_reasoning_effort": False,
+    "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"],
+}
 RAVEN_MODEL_ROWS: dict[str, dict] = {
     "deepseek/deepseek-flash": _DEEPSEEK_FLASH_ROW,
     "deepseek-flash": _DEEPSEEK_FLASH_ROW,
@@ -126,6 +137,7 @@ RAVEN_MODEL_ROWS: dict[str, dict] = {
         "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"],
         "source": "https://platform.minimax.io/docs/pricing/overview",
     },
+    "minimax/MiniMax-M3.1-Flash": _MINIMAX_FLASH_ROW,
 }
 
 

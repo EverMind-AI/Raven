@@ -156,9 +156,7 @@ def test_minimax_flash_declares_five_reasoning_effort_levels(provider: str, pick
 
     The picker id is the stored one, so the global and CN routes are asked the
     way the turn and the model picker ask: MiniMax's own spelling, not a
-    pre-mapped metadata id. The levels come from LiteLLM's own table; Raven
-    registers no row for this model, so the assertion covers what the picker
-    resolves under the installed table rather than a Raven-owned declaration.
+    pre-mapped metadata id.
     """
     from raven.providers import effort_levels
 
@@ -166,6 +164,17 @@ def test_minimax_flash_declares_five_reasoning_effort_levels(provider: str, pick
 
     assert effort_levels.levels_for(picker_id) == expected
     assert effort_levels.levels_for(picker_id, provider=provider) == expected
+
+
+def test_minimax_flash_does_not_declare_minimal_through_per_level_flags() -> None:
+    """The declared ladder wins today, but a reader of the per-level flags must
+    not infer minimal from the absence of a flag either."""
+    from raven.providers import effort_levels
+    from raven.providers.litellm_setup import RAVEN_MODEL_ROWS
+
+    row = RAVEN_MODEL_ROWS["minimax/MiniMax-M3.1-Flash"]
+    assert row["supports_minimal_reasoning_effort"] is False
+    assert "minimal" not in effort_levels._derive(row)
 
 
 @pytest.mark.parametrize("provider", ["minimax", "minimax_cn_api"])
