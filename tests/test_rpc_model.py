@@ -2380,6 +2380,42 @@ async def test_options_read_cached_windows_without_asking_the_ollama_daemon(fake
     assert asked == []
 
 
+async def test_options_show_the_gateway_row_an_explicit_section_routes_through(
+    fake_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row asked ``resolve_context_window`` by stored id only.
+
+    An explicit OpenRouter section sends ``minimax/MiniMax-M3.1-Flash`` through
+    the gateway, whose catalogue row is 1,048,576; the stored id's vendor figure
+    is 1,000,000. The picker now asks the section's own route, the answer the
+    first turn is sized with.
+    """
+    from raven.providers import rates
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    _write_config(
+        fake_home,
+        {
+            "agents": {"defaults": {"model": model, "provider": "openrouter"}},
+            "providers": {"openrouter": {"apiKey": "sk-or-test", "models": [model]}},
+        },
+    )
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    result = await model_options({})
+    entry = _entry(result, "openrouter")
+    assert entry["model_labels"][model]["context_window"] == 1_048_576
+
+
 async def test_options_config_reads_do_not_scale_with_the_row_count(
     fake_home: Path,
     monkeypatch: pytest.MonkeyPatch,

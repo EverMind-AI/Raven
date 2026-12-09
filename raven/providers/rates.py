@@ -1159,6 +1159,17 @@ def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | Non
     return _window_tiers(model, allow_fetch=allow_fetch)
 
 
+def gateway_context_window(model: str, gateway: Any) -> int | None:
+    """The window for a request that reaches ``gateway`` with ``model``.
+
+    The gateway's own row, filed under the id it routes with; a local section
+    keeps the stored id (see ``_metadata_model``). The vendor's documented tier
+    is not read: it answers only for a request that reaches the vendor itself.
+    Reads what is on hand, like every window lookup a display path makes.
+    """
+    return _window_tiers(_metadata_model(model, gateway), allow_fetch=False)
+
+
 def endpoint_window(model: str | None) -> int | None:
     """What the model's own server last reported, if it was ever asked.
 

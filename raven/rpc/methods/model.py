@@ -238,6 +238,55 @@ def _runtime_models(slug: str, *, configured: bool, section: Any = _UNLOADED) ->
     return models
 
 
+def _provider_section(slug: str, section: Any) -> Any:
+    """This provider's configured section, read when the caller did not pass it.
+
+    ``_UNLOADED`` means the caller had no config in hand; ``None`` means the
+    config has no section for this provider. A single-row refresh and the
+    all-rows list must answer from the same section, or the row changes shape
+    with the handler that returned it.
+    """
+    if section is not _UNLOADED:
+        return section
+    from raven.config.loader import load_config
+
+    try:
+        return load_config().providers.get(slug)
+    except Exception:
+        return None
+
+
+def _shown_window(slug: str, model: str, section: Any) -> int | None:
+    """The window a request from this section is sized with.
+
+    The section's route is judged the way the build judges it
+    (``factory.section_route``) without building or waiting for anything. An
+    explicit gateway section then shows the row its requests use, rather than
+    the vendor figure its stored id names. A section whose endpoints disagree
+    keeps the stored-id answer -- the display estimate the picker has always
+    shown, not a claim about the route.
+
+    The window is read from what is on hand, like every other window this
+    picker shows; a cold catalogue leaves the badge off.
+    """
+    from raven.providers.factory import section_route
+    from raven.providers.rates import gateway_context_window, resolve_context_window
+
+    if section is not None:
+        spec = find_by_name(slug)
+        base = getattr(section, "api_base", None) or (spec.usable_default_api_base if spec else None)
+        try:
+            settled, gateway = section_route(section, slug, model, fallback_base=base)
+        except Exception:
+            # A display row must render even when the section's credential
+            # cannot be resolved here (an unset apiKeyEnv, say); the row's own
+            # credential state reports that gap, and the badge falls back.
+            return resolve_context_window(model, allow_fetch=False)
+        if settled and gateway is not None and gateway.is_gateway:
+            return gateway_context_window(model, gateway)
+    return resolve_context_window(model, allow_fetch=False)
+
+
 def _model_labels(slug: str, models: "list[str]", *, section: Any = _UNLOADED) -> dict[str, dict[str, Any]]:
     """Display facts for each offered id, skipping the ones nothing knows about.
 
@@ -252,22 +301,23 @@ def _model_labels(slug: str, models: "list[str]", *, section: Any = _UNLOADED) -
     The context window comes from ``rates`` rather than from the registry the
     rest of this row reads, and never fetches: a window sizes trimming, so the
     figure a picker shows must be the one a request is sized with, and a UI call
-    is no place to reach the network. A cold cache answers None, which the
-    surfaces render as no badge rather than as a zero.
+    is no place to reach the network. When the section's route is known, that
+    route's row answers (see ``_shown_window``); a cold cache answers None,
+    which the surfaces render as no badge rather than as a zero.
     """
     from raven.providers.catalog import describe
-    from raven.providers.rates import resolve_context_window
     from raven.providers.registry_data import kind_of
     from raven.providers.served_models import recall
     from raven.providers.wire import merge_key
 
-    overlays = _configured_overlays(slug, section=section)
+    loaded = _provider_section(slug, section)
+    overlays = _configured_overlays(slug, section=loaded)
     served = {merge_key(slug, model): facts for model, facts in recall(slug).items()}
     out: dict[str, dict[str, Any]] = {}
     for model in models:
         facts = served.get(merge_key(slug, model))
         row = describe(slug, model, overlay=_overlay_for(overlays, slug, model), vendor=_vendor_facts(facts))
-        window = resolve_context_window(model, allow_fetch=False)
+        window = _shown_window(slug, model, loaded)
         if not (row.described or row.tagged or window or row.reasoning_efforts):
             # A model only the vendor's own list names still has the kind that
             # list proved, which is what keeps an embedding model out of the
@@ -307,13 +357,7 @@ def _configured_overlays(slug: str, *, section: Any = _UNLOADED) -> dict[str, An
     """
     from raven.providers.wire import merge_key
 
-    if section is _UNLOADED:
-        from raven.config.loader import load_config
-
-        try:
-            section = load_config().providers.get(slug)
-        except Exception:
-            return {}
+    section = _provider_section(slug, section)
     overlay = getattr(section, "model_overlay", None) or {}
     return {merge_key(slug, model): value for model, value in overlay.items()}
 
@@ -920,7 +964,6 @@ def _served_rows(slug: str, probe: dict[str, Any]) -> tuple[dict[str, dict[str, 
     """
     from raven.config.loader import load_config
     from raven.providers.catalog import describe
-    from raven.providers.rates import resolve_context_window
     from raven.providers.registry import find_by_name
     from raven.providers.registry_data import catalogue_for, kind_of
     from raven.providers.wire import merge_key
@@ -988,7 +1031,7 @@ def _served_rows(slug: str, probe: dict[str, Any]) -> tuple[dict[str, dict[str, 
             entry["input_modalities"] = list(row.input_modalities)
         if row.output_modalities:
             entry["output_modalities"] = list(row.output_modalities)
-        if window := resolve_context_window(stored, allow_fetch=False):
+        if window := _shown_window(slug, stored, section):
             entry["context_window"] = window
         rows[key] = entry
         if key in live_keys:

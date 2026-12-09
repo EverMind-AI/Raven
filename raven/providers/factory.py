@@ -9,7 +9,7 @@ raven.core.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -17,6 +17,7 @@ from raven.config.schema import Config
 
 if TYPE_CHECKING:
     from raven.providers.lazy import RequestRoute
+    from raven.providers.registry import ProviderSpec
 
 
 def check_provider_credentials(config: Config, model: str | None = None) -> None:
@@ -254,14 +255,19 @@ def make_provider(config: Config, model: str | None = None):
     return provider
 
 
-def request_route(config: Config, model: str) -> "RequestRoute | None":
-    """What the factory can say about a model's request route before a build.
+def section_route(
+    section: Any,
+    provider_name: str | None,
+    model: str,
+    *,
+    fallback_base: str | None = None,
+) -> "tuple[bool, ProviderSpec | None]":
+    """The one gateway a request from this section goes through, with whether
+    the section states one route at all.
 
-    The same inputs ``make_provider`` hands each client decide it: the section
-    the model routes to (``agents.defaults.provider`` outranks the model's own
-    prefix), that endpoint's key, and the address the request will carry.
-    Reusing ``find_gateway`` keeps one gateway rule instead of a second copy of
-    it.
+    The same inputs ``make_provider`` hands each client decide it: the
+    section's key, and the address the request will carry. Reusing
+    ``find_gateway`` keeps one gateway rule instead of a second copy of it.
 
     Every endpoint the section declares is judged, not only its flat key. A
     section offering several endpoints (``endpoints`` or ``apiKeyList``) builds
@@ -269,50 +275,71 @@ def request_route(config: Config, model: str) -> "RequestRoute | None":
     the first key would call a mixed list one route before the build and let a
     window resolved from it be retained for requests another endpoint serves.
 
-    ``None`` means the section has no one route to state: its endpoints
-    disagree, or the section is one only a build can resolve. A caller then
-    treats the answer as provisional for the operation and asks again later,
-    the same way an unsettled route is treated; no endpoint is contacted here.
+    ``(True, None)`` is a direct route -- no gateway is in the way.
+    ``(False, None)`` means the section has no one route to state: its
+    endpoints disagree, or the section is one only a build can resolve. A
+    caller then keeps the answer provisional rather than guessing; no endpoint
+    is contacted here.
+
+    ``section`` is the provider's config section, or ``None`` when the config
+    matched none: the name and ``fallback_base`` then answer alone, which is
+    what ``Config.get_api_base`` offers a model whose section is absent.
     """
     from raven.providers.endpoints import provider_endpoints
-    from raven.providers.lazy import RequestRoute
     from raven.providers.protocol import effective_protocol, native_api_base
     from raven.providers.registry import find_gateway
 
-    p = config.get_provider(model)
-    provider_name = config.get_provider_name(model)
-    if p is None:
-        return RequestRoute(gateway=find_gateway(provider_name, None, config.get_api_base(model)))
+    if section is None:
+        return True, find_gateway(provider_name, None, fallback_base)
 
-    endpoints = provider_endpoints(p)
+    endpoints = provider_endpoints(section)
     # A section listing endpoints (or keys) states each key at its own entry;
     # the flat pair is then not a key source at all. A section with neither
     # keeps one endpoint whose key is possibly resolved from ``apiKeyEnv``.
-    declares_its_own = bool(getattr(p, "endpoints", None) or getattr(p, "api_key_list", None))
+    declares_its_own = bool(getattr(section, "endpoints", None) or getattr(section, "api_key_list", None))
     # The address differs by the branch the build will take: a native client
     # resolves the protocol's own base, a LiteLLM client the configured one.
     # Asking the same two helpers the factory asks keeps the route from being
     # decided on an address the request will not carry.
-    protocol = effective_protocol(p, model, provider_name)
+    protocol = effective_protocol(section, model, provider_name)
     native = protocol in ("responses", "anthropic")
+    flat_base = getattr(section, "api_base", None)
 
     def address_for(endpoint) -> str | None:
         if native:
-            return native_api_base(provider_name, protocol, endpoint.api_base or p.api_base)
-        return endpoint.api_base or config.get_api_base(model)
+            return native_api_base(provider_name, protocol, endpoint.api_base or flat_base)
+        return endpoint.api_base or fallback_base
 
     routes = [
         find_gateway(
             provider_name,
-            endpoint.api_key if declares_its_own else p.effective_api_key,
+            endpoint.api_key if declares_its_own else section.effective_api_key,
             address_for(endpoint),
         )
         for endpoint in endpoints
     ]
     first = routes[0]
     if any(route != first for route in routes[1:]):
-        return None
-    return RequestRoute(gateway=first)
+        return False, None
+    return True, first
+
+
+def request_route(config: Config, model: str) -> "RequestRoute | None":
+    """What the factory can say about a model's request route before a build.
+
+    The section is the one ``agents.defaults.provider`` names, outranking the
+    model's own prefix; ``section_route`` makes the same judgement the build
+    will. ``None`` means no single route can be stated before the build.
+    """
+    from raven.providers.lazy import RequestRoute
+
+    settled, gateway = section_route(
+        config.get_provider(model),
+        config.get_provider_name(model),
+        model,
+        fallback_base=config.get_api_base(model),
+    )
+    return RequestRoute(gateway=gateway) if settled else None
 
 
 def make_lazy_provider(config: Config):
