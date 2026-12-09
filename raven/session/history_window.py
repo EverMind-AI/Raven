@@ -43,6 +43,15 @@ def load(directory: Path, session_key: str, revision: SessionRevision, message_c
         if row is not None:
             payload = json.loads(row[0])
             return payload if isinstance(payload, dict) else None
+    except sqlite3.DatabaseError as error:
+        if type(error) is sqlite3.DatabaseError:
+            # Not a database SQLite can read at all -- a torn or foreign file --
+            # so every load and every save would fail on it. Clearing it lets
+            # the next save start a new one; the window is a cache, never the
+            # only copy of anything.
+            with suppress(OSError):
+                path.unlink()
+        logger.warning("Could not load the history window for {}", session_key)
     except (OSError, sqlite3.Error, ValueError, RecursionError):
         logger.warning("Could not load the history window for {}", session_key)
     return None

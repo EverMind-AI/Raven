@@ -13,6 +13,7 @@ import pytest
 
 import raven.session.manager as manager_mod
 from raven.context_engine.history_trimmer import HistoryTrimmer
+from raven.session import history_window
 from raven.session.manager import (
     SYNTHETIC_INTERRUPTED_KEY,
     Session,
@@ -78,6 +79,24 @@ def test_history_window_follows_the_durable_session_revision(tmp_path: Path, rew
     assert manager.load_history_window(session.key, current.revision, 1) == {"turn": "new"}
     assert other.delete(session.key)
     assert other.load_history_window(session.key, current.revision, 1) is None
+
+
+def test_an_unreadable_history_window_file_is_replaced_on_the_next_save(tmp_path: Path):
+    """A file SQLite cannot open must not disable the window for good."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "original"}
+
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    path.write_bytes(b"not a sqlite database")
+
+    assert manager.load_history_window(session.key, session.revision, 1) is None
+    assert not path.exists()
+    manager.save_history_window(session, {"turn": "rebuilt"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
 
 
 def _last_metadata(path: Path) -> dict:
