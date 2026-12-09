@@ -357,9 +357,24 @@ class EndpointRotorProvider(LLMProvider):
         return self._inners[0].wire_model_id(model)
 
     def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
-        """Delegates to the first endpoint's inner like ``wire_model_id``: the
-        gateway an endpoint's request goes through is part of the same wire."""
-        return self._inners[0].wire_route(model)
+        """The route every endpoint agrees on, or ``None`` when they differ.
+
+        Unlike ``wire_model_id``, this answer is retained across operations as a
+        window, so naming the first inner's gateway would pin its row even after
+        rotation sent the request through an endpoint with another key or
+        address -- the window the first endpoint files need not be the one the
+        answering endpoint uses. Endpoints that resolve to one route answer for
+        the section; a section whose endpoints split between gateways (or
+        between a gateway and a direct route) has no window it can state before
+        the request picks one, so the caller sizes that operation provisionally
+        and asks again next time.
+        """
+        first = self._inners[0].wire_route(model)
+        if first is None:
+            return None
+        if any(inner.wire_route(model) != first for inner in self._inners[1:]):
+            return None
+        return first
 
     def supports_prompt_caching(self, model: str) -> bool:
         """Delegates to the first endpoint's inner, same reasoning as ``can_serve``:

@@ -1198,13 +1198,46 @@ def _request_route(provider: Any, model: str) -> "tuple[str, Any] | None":
     return route(model)
 
 
-def resolve_binding_context_window(model: str, provider: Any = None) -> tuple[int | None, bool]:
-    """Read the window and whether it can be retained. Run in a worker.
+def _metadata_model(model: str, gateway: Any) -> str:
+    """The id a window lookup is filed under, given the gateway in the way.
+
+    The id a request carries and the id its window is filed under are two
+    questions. A native transport strips the section's own prefix before
+    posting the body (``minimax/...``), while the gateway that carries it files
+    its row under the prefix it routes with (``openrouter/minimax/...``).
+    ``providers.wire`` is the one rule for that spelling, so the metadata id is
+    rebuilt through it rather than by prefixing here.
+    """
+    from raven.providers.wire import wire_model
+
+    return wire_model(model, gateway=gateway)
+
+
+def _route_key(metadata_model: str, gateway: Any) -> "tuple[str, str]":
+    """What a retained window belongs to: the row asked and the gateway that filed it."""
+    return metadata_model, (getattr(gateway, "name", "") or "")
+
+
+def resolve_binding_context_window(
+    model: str,
+    provider: Any = None,
+    *,
+    remembered: "tuple[tuple[str, str], int] | None" = None,
+) -> "tuple[int | None, bool, tuple[str, str] | None]":
+    """Read the window, whether it can be retained, and the route it belongs to.
 
     ``provider`` is the binding's provider, asked for the id *and* the gateway
     its request goes out under (``wire_route``). An explicit section can route
     a direct-looking model through a gateway, and the two file different
     numbers for the same stored name. The wait and every disk read stay here.
+
+    ``remembered`` is the binding's retained answer, as ``(route key, window)``.
+    When the provider still names that key, the answer is returned as is: one
+    route keeps its window without asking the catalogue again, while a route
+    that moved (a rebuilt adapter under a hot-edited section, an endpoint whose
+    gateway changed) no longer matches and is resolved afresh. The key is
+    ``None`` for a route not known before the build, so such an answer is never
+    remembered.
 
     A route that is not known before the build resolves from the stored id for
     this operation only: it is not the vendor's confirmed figure, so the answer
@@ -1215,24 +1248,35 @@ def resolve_binding_context_window(model: str, provider: Any = None) -> tuple[in
     """
     route = _request_route(provider, model)
     settled = route is not None
-    routed, gateway = route if settled else (model, None)
+    if settled:
+        routed, gateway = route
+        metadata = _metadata_model(model, gateway) if gateway is not None else routed
+        key = _route_key(metadata, gateway)
+    else:
+        routed = metadata = model
+        gateway = None
+        key = None
+
+    if remembered is not None and key is not None and remembered[0] == key:
+        return int(remembered[1]), True, key
+
     if settled and gateway is None:
         documented = documented_context_window(model, wire_model=routed)
         if documented:
-            return documented, True
+            return documented, True, key
 
     if relay_active():
         try:
-            window = _try_litellm_context_window(routed, allow_import=True, allow_fetch=False)
+            window = _try_litellm_context_window(metadata, allow_import=True, allow_fetch=False)
         except RelayFaultError:
             # A fault reply is the host refusing the question, not a provider
             # answer. The offline row still answers this operation.
             window = None
         if window:
-            return window, settled
+            return window, settled, key
         # The existing relay reply uses None for both a lookup miss and an
         # import failure. Keep any catalogue fallback eligible for a retry.
-        return _catalogue_context_window(routed, allow_fetch=False), False
+        return _catalogue_context_window(metadata, allow_fetch=False), False, key
 
     ready = _litellm_ready()
     if not ready:
@@ -1251,8 +1295,8 @@ def resolve_binding_context_window(model: str, provider: Any = None) -> tuple[in
     else:
         # A gateway's id is not the vendor's, and an unsettled route has none:
         # neither may read the documented table for the stored name.
-        window = _window_tiers(routed, allow_fetch=False)
-    return window, bool(window) and ready and settled
+        window = _window_tiers(metadata, allow_fetch=False)
+    return window, bool(window) and ready and settled, key
 
 
 _DEFAULT_WINDOW_WARNED: set[str] = set()

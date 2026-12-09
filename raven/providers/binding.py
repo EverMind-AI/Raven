@@ -112,29 +112,53 @@ class ModelBinding:
         vendor figure its stored model prefix names. A route the provider cannot
         name before its build, and any other provisional answer, is not retained
         and can be retried on the next turn.
+
+        A retained window carries the route it was resolved under. The worker
+        asks the provider for that route again and returns the number unchanged
+        only while it still matches, so a hot-edited section that rebuilds its
+        adapter onto another gateway is re-resolved instead of keeping the old
+        row. One route stays cached; the check itself is on the worker.
         """
         from raven.providers import rates
 
         if self.configured_window:
             return self.configured_window
         remembered = self.__dict__.get("_context_window")
-        if remembered:
-            return int(remembered)
+        remembered_key = self.__dict__.get("_context_window_route")
+        prior = (remembered_key, int(remembered)) if remembered and remembered_key is not None else None
 
         try:
-            answer = await asyncio.to_thread(rates.resolve_binding_context_window, self.model, self.provider)
+            answer = await asyncio.to_thread(
+                rates.resolve_binding_context_window,
+                self.model,
+                self.provider,
+                remembered=prior,
+            )
         except Exception:
             answer = None
 
         # A concurrent consumer can resolve this binding while the worker runs.
         remembered = self.__dict__.get("_context_window")
-        if remembered:
-            return int(remembered)
+        remembered_key = self.__dict__.get("_context_window_route")
+        if remembered and answer is not None and remembered_key is not None:
+            if remembered_key == answer[2]:
+                return int(remembered)
         if answer is None:
             return rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-        window, retain = answer
-        if retain:
+        window, retain, key = answer
+        if retain and key is not None:
             object.__setattr__(self, "_context_window", window)
+            object.__setattr__(self, "_context_window_route", key)
+        elif key is not None and remembered_key is not None and key != remembered_key:
+            # The route moved and this operation could not replace the window
+            # (a fault, an unready initialisation). The old row describes the
+            # route the request no longer takes, so it must not keep answering
+            # the sync reads; the next operation asks again. A concurrent
+            # resumer may have cleared these already.
+            if "_context_window" in self.__dict__:
+                object.__delattr__(self, "_context_window")
+            if "_context_window_route" in self.__dict__:
+                object.__delattr__(self, "_context_window_route")
         return window or rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
 

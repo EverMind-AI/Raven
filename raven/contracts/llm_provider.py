@@ -406,6 +406,15 @@ class LLMProvider(ABC):
         route is not known before the provider is built (a lazy wrapper whose
         section was not resolved at construction); a caller must then treat the
         stored id as a placeholder and not retain what it resolves from it.
+
+        The id and the metadata id are not always the same string. A native
+        transport strips the section's own prefix before posting it in its
+        body, while the gateway files the window under the spelling it routes
+        with; a provider built that way still reports the gateway here, and
+        ``rates`` rebuilds the metadata id from it through ``providers.wire``.
+        A client that did not declare its gateway would therefore be read as a
+        direct route and sized by the vendor's figure for a request that never
+        reached the vendor.
         """
         return self.wire_model_id(model), None
 

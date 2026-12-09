@@ -77,6 +77,12 @@ class OpenAIResponsesProvider(LLMProvider):
         # client built with verification off.
         self.tls_verify = tls_verify
         self._provider_name = provider_name or "openai"
+        # The gateway rule the LiteLLM shape applies, on the same inputs: a
+        # native client under an explicit gateway section still sends its
+        # request through that gateway, and its window is the gateway's row.
+        from raven.providers.registry import find_gateway
+
+        self._gateway = find_gateway(provider_name, api_key, api_base)
 
     @property
     def provider_name(self) -> str:
@@ -89,6 +95,16 @@ class OpenAIResponsesProvider(LLMProvider):
         from raven.providers.wire import wire_model
 
         return wire_model(model, client_provider=self._provider_name)
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None]":
+        """See ``LLMProvider.wire_route``: this client sends under its own id.
+
+        ``wire_model_id`` drops the section's prefix because this transport
+        posts that id in its body. The gateway that carries the request is a
+        separate fact; ``rates`` prefixes the metadata lookup from it instead
+        of reading the vendor table for the stored name.
+        """
+        return self.wire_model_id(model), self._gateway
 
     def supports_native_tool_result_images(self, model: str | None = None) -> bool:
         del model
