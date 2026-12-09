@@ -8533,12 +8533,16 @@ html[data-traj] .desk-follow-toggle { display: none }
    it sits above everything, the splash included, because a slider has to stay
    reachable while the thing it moves is on screen. Its step is the ladder's
    top one plus one, so a later layer added to the ladder still lands under it. */
-.mtune-fab { position: fixed; right: 14px; bottom: 14px; z-index: calc(var(--z-noscript) + 1);
+.mtune-fab, .mtune {
+  position: fixed; top: calc(var(--topbar-h) + 14px); right: 14px;
+  z-index: calc(var(--z-noscript) + 1);
+}
+.mtune-fab {
   font: 600 11px/1 var(--mono); letter-spacing: .04em; padding: 7px 10px; border-radius: 99px;
   background: var(--text); color: var(--ink); border: 0; cursor: pointer; opacity: .55;
   transition: opacity .14s ease; }
 .mtune-fab:hover { opacity: 1; }
-.mtune { position: fixed; right: 14px; bottom: 14px; z-index: calc(var(--z-noscript) + 1); width: 292px; max-height: min(78vh, 620px);
+.mtune { width: min(292px, calc(100% - 28px)); max-height: min(45dvh, 620px);
   display: flex; flex-direction: column; border-radius: 12px; overflow: hidden;
   background: var(--ink); color: var(--text); border: 1px solid var(--line);
   box-shadow: 0 18px 48px -18px rgba(0, 0, 0, .5); font: 400 12px/1.4 var(--sans); }

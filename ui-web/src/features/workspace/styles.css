@@ -214,22 +214,18 @@
   border: 1px solid var(--line); border-radius: 12px;
   background: var(--paper);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--text) 13%, transparent);
-  /* Anchored to the header's inline end, so it opens downward from its own top
-     right corner: the squash runs along the vertical axis and the offset points
-     back up at the button. A native <details> shows its content by toggling
-     display, which has no frame to interpolate -- so the entrance rides on
-     ::details-content and @starting-style, and an engine without either just
-     shows the menu. */
   transform-origin: 100% 0;
-  transition: opacity var(--enter-fade) ease, transform var(--enter-slow) var(--ease-bounce);
 }
-@supports selector(::details-content) {
-  .workspace-md-menu::details-content { opacity: 0; transform: translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash)); }
-  .workspace-md-menu[open]::details-content { opacity: 1; transform: none; }
-  @starting-style { .workspace-md-menu[open]::details-content { opacity: 0; transform: translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash)); } }
+.workspace-md-menu[open] > .workspace-md-pop {
+  /* Transform the menu itself so it stays positioned against the header. */
+  animation: fadein var(--enter-fade) ease,
+             workspace-md-pop-in var(--enter-slow) var(--ease-bounce);
+}
+@keyframes workspace-md-pop-in {
+  from { transform: translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace-md-pop, .workspace-md-menu::details-content { transition: none; }
+  .workspace-md-menu[open] > .workspace-md-pop { animation: none; }
 }
 
 /* The outline column. */
