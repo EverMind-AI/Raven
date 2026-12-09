@@ -99,8 +99,20 @@ class ResolvingProvider(LLMProvider):
         self._config = current.model_copy(update={"agents": self._boot_agents})
         self._by_vendor.clear()
 
-    def _pick(self, model: str | None) -> LLMProvider:
-        self._refresh_credentials()
+    def _pick(self, model: str | None, *, refresh: bool = True, store: bool = True) -> LLMProvider:
+        """The vendor adapter this model routes to.
+
+        ``refresh`` is the request path's: it adopts a moved ``providers``
+        section and drops the adapters built from the old one. A window read
+        passes ``refresh=False`` -- that shared state belongs to the request
+        path, and a metadata read in a worker has no business moving it.
+
+        ``store=False`` answers from an adapter built on the current config
+        without caching it, which is what a window read wants: the facts it
+        needs, without writing anything this thread does not own.
+        """
+        if refresh:
+            self._refresh_credentials()
         effective = model or self._default_model
         vendor = self._config.get_provider_name(effective)
         if vendor is None:
@@ -110,11 +122,12 @@ class ResolvingProvider(LLMProvider):
         if cached is not None:
             return cached
         built = self._build(effective)
-        self._by_vendor[vendor] = built
+        if store:
+            self._by_vendor[vendor] = built
         return built
 
     def _build(self, model: str) -> LLMProvider:
-        from raven.providers.factory import make_provider, request_route
+        from raven.providers.factory import make_provider, model_address, request_route
 
         sub = LazyProvider(
             factory=lambda: make_provider(self._config, model),
@@ -123,20 +136,32 @@ class ResolvingProvider(LLMProvider):
             route=request_route(self._config, model),
             # The address this vendor's client will carry, declared here for
             # the same reason as the route: a window read must be able to name
-            # the daemon its request reaches without building the client.
-            api_base=self._config.get_api_base(model),
+            # the daemon its request reaches without building the client. It
+            # follows an explicit endpoint the build picks, and is ``None``
+            # when the section's endpoints disagree.
+            api_base=model_address(self._config, model),
         )
         return sub
 
-    def serving_provider(self, model: str) -> LLMProvider:
-        """The adapter this router would hand ``model``, without building it.
+    def window_snapshot(self, model: str) -> "tuple[tuple[str, Any | None] | None, str | None]":
+        """The route and address one window read is about, from one adapter.
 
-        The router itself carries no address; a caller that must name the
-        instance a request reaches -- a window read tying a daemon's answer to
-        this route -- asks here, the same evidence ``wire_route`` reports the
-        gateway from.
+        A per-call router carries no address of its own; both facts come from
+        the adapter it would hand this model, asked once. Answering from two
+        picks would pair one adapter's gateway with another adapter's address
+        when a credentials refresh lands between them, and the retained key is
+        only meaningful when both describe the same request.
+
+        The read does not refresh this router's adapters or cache what it
+        builds: a window resolution in a worker reads the last adopted config
+        and leaves the request path's state alone.
         """
-        return self._pick(model)
+        from raven.providers.base import named_api_base
+
+        picked = self._pick(model, refresh=False, store=False)
+        route = getattr(picked, "wire_route", None)
+        routed = route(model) if callable(route) else (picked.wire_model_id(model), None)
+        return routed, named_api_base(picked)
 
     def get_default_model(self) -> str:
         return self._default_model

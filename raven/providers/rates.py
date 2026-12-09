@@ -1301,17 +1301,29 @@ def _catalogue_context_window(model: str, *, allow_fetch: bool) -> int | None:
     return None
 
 
-def _request_route(provider: Any, model: str) -> "tuple[str, Any] | None":
-    """The id and gateway this binding's provider sends, or None.
+def _request_snapshot(provider: Any, model: str) -> "tuple[tuple[str, Any] | None, str | None]":
+    """The route and the address this binding's request will take, read once.
 
-    None means the provider cannot name its route before it is built (see
-    ``LLMProvider.wire_route``); the stored id is then a placeholder, so the
-    answer resolved from it must not be retained.
+    Both facts have to describe the same request: the retained key pairs them,
+    and a router that answered each from its own pick could hand one adapter's
+    gateway to another adapter's address when its live config moved in between.
+    A per-call router carries no address itself, so it answers both from the
+    one adapter it would hand this model (``window_snapshot``); a plain
+    provider answers from its own two fields, which no other thread replaces.
+
+    ``None`` for the route means the provider cannot name one before its build
+    (see ``LLMProvider.wire_route``); the address beside it is then not a fact
+    either, and the stored id is a placeholder whose answer must not be
+    retained.
     """
+    from raven.providers.base import named_api_base
+
+    snapshot = getattr(provider, "window_snapshot", None)
+    if callable(snapshot):
+        return snapshot(model)
     route = getattr(provider, "wire_route", None)
-    if not callable(route):
-        return model, None
-    return route(model)
+    routed = route(model) if callable(route) else (model, None)
+    return routed, named_api_base(provider)
 
 
 def _metadata_model(model: str, gateway: Any) -> str:
@@ -1355,58 +1367,37 @@ def _route_key(metadata_model: str, gateway: Any, endpoint_base: str | None = No
     return key
 
 
-def _provider_api_base(provider: Any, model: str) -> str | None:
-    """The address this binding's request will reach, as far as its provider says.
-
-    The provider that sends the request carries the address. A per-call router
-    carries none of its own -- it keeps the address on the adapter it picks for
-    the model, so the router is asked which adapter that would be (the same
-    evidence ``wire_route`` reports the gateway from). Unknown is ``None``, and
-    a caller must not read that as the default instance.
-    """
-    seen: set[int] = set()
-    while provider is not None and id(provider) not in seen:
-        seen.add(id(provider))
-        base = getattr(provider, "api_base", None)
-        if isinstance(base, str) and base.strip():
-            return base
-        picker = getattr(provider, "serving_provider", None)
-        provider = picker(model) if callable(picker) else None
-    return None
-
-
-def _endpoint_lookup_route(provider: Any, gateway: Any, model: str, settled: bool) -> "tuple[bool, str | None]":
+def _endpoint_lookup_route(
+    api_base: str | None, gateway: Any, model: str, settled: bool
+) -> "tuple[bool, str | None]":
     """Whether a probe's memo may answer for this route, and at which address.
 
     A static table row is a fact about the id and answers any route; the memo
     is a fact about the daemon a probe reached. So it may answer only when the
     route this binding will take names that daemon:
 
-    * a direct route whose id names an endpoint vendor reaches the address its
-      provider reports -- its own, or the adapter a per-call router would hand
-      this model (``_provider_api_base``) -- or the default instance when it
-      reports none, the same one the probe asks;
-    * a local section confirms the address its provider will send to, and only
+    * a direct route whose id names an endpoint vendor reaches the address the
+      same snapshot named -- the request's own, or the one adapter a per-call
+      router would hand this model (``_request_snapshot``) -- or the default
+      instance when the request carries none, the same one the probe asks;
+    * a local section confirms the address its request will send to, and only
       that address;
-    * a local section whose provider cannot name its address before the build,
-      an unsettled route, and a gateway that re-files the id under another
-      vendor are all unconfirmed. The memo is then not read: an answer about
-      some other daemon is not this request's window.
+    * an unsettled route, and a gateway that re-files the id under another
+      vendor, are unconfirmed. The memo is then not read: an answer about some
+      other daemon is not this request's window.
     """
     if not settled:
         return False, None
-    # Asked only for an endpoint vendor's id: walking a per-call router for
-    # every other model would touch its credential refresh for a memo this
-    # read can never use.
+    # Asked only for an endpoint vendor's id: a router read for every other
+    # model would be work for a memo this read can never use.
     if not _names_endpoint_vendor(model):
         return False, None
-    base = _provider_api_base(provider, model)
     if gateway is None:
-        return True, base
+        return True, api_base
     if not getattr(gateway, "is_local", False):
         return False, None
-    if isinstance(base, str) and base.strip():
-        return True, base
+    if isinstance(api_base, str) and api_base.strip():
+        return True, api_base
     return False, None
 
 
@@ -1418,19 +1409,23 @@ def resolve_binding_context_window(
 ) -> "tuple[int | None, bool, tuple[str, ...] | None]":
     """Read the window, whether it can be retained, and the route it belongs to.
 
-    ``provider`` is the binding's provider, asked for the id *and* the gateway
-    its request goes out under (``wire_route``). An explicit section can route
-    a direct-looking model through a gateway, and the two file different
-    numbers for the same stored name. The wait and every disk read stay here.
+    ``provider`` is the binding's provider, asked once for the id, the gateway
+    its request goes out under, and the address it carries
+    (``_request_snapshot``). An explicit section can route a direct-looking
+    model through a gateway, and the two file different numbers for the same
+    stored name; it can also send to an endpoint's own address rather than the
+    section's flat one. Asking for both facts once is what keeps them about one
+    request -- a router asked twice can answer with two adapters. The wait and
+    every disk read stay here.
 
     ``remembered`` is the binding's retained answer, as ``(route key, window)``.
     When the provider still names that key, the answer is returned as is: one
     route keeps its window without asking the catalogue again, while a route
     that moved (a rebuilt adapter under a hot-edited section, an endpoint whose
-    gateway changed) no longer matches and is resolved afresh. The key is
-    ``None`` for a route not known before the build, so such an answer is never
-    remembered. For an endpoint vendor's route the key also carries the
-    confirmed address, so the same row and gateway on another instance is a
+    gateway or address changed) no longer matches and is resolved afresh. The
+    key is ``None`` for a route not known before the build, so such an answer
+    is never remembered. For an endpoint vendor's route the key also carries
+    the confirmed address, so the same row and gateway on another instance is a
     different key and cannot reuse the old daemon's number.
 
     The catalog key is not the request body id. A native transport posts the id
@@ -1448,14 +1443,14 @@ def resolve_binding_context_window(
     already on hand, and the next operation asks again.
 
     A window a local daemon reported is read only when ``_endpoint_lookup_route``
-    can tie the memo to the address this route reaches. A local section whose
-    provider cannot name its address yet is sized by the id-keyed tiers (a
-    static table row or the catalogue), never by another daemon's probe. A
-    retained number carries that address in its route key when the memo may
-    answer, so a section whose address moved re-resolves instead of keeping the
-    other instance's figure.
+    can tie the memo to the address the same snapshot named. A route that
+    states no one address -- a section whose endpoints send to different ones --
+    is unsettled and is sized by the id-keyed tiers (a static table row or the
+    catalogue), never by one endpoint's probe. A retained number carries that
+    address in its route key when the memo may answer, so a section whose
+    address moved re-resolves instead of keeping the other instance's figure.
     """
-    route = _request_route(provider, model)
+    route, request_base = _request_snapshot(provider, model)
     settled = route is not None
     if settled:
         routed, gateway = route
@@ -1463,7 +1458,7 @@ def resolve_binding_context_window(
     else:
         routed = metadata = model
         gateway = None
-    memo_ok, memo_base = _endpoint_lookup_route(provider, gateway, metadata, settled)
+    memo_ok, memo_base = _endpoint_lookup_route(request_base, gateway, metadata, settled)
     identity = _endpoint_base(memo_base) if memo_ok else None
     key = _route_key(metadata, gateway, identity) if settled else None
 

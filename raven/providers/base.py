@@ -233,6 +233,18 @@ def parse_llm_error(content: str | None) -> tuple[str, str | None, str] | None:
     return m.group("category"), m.group("provider"), m.group("detail").strip()
 
 
+def named_api_base(provider: Any) -> str | None:
+    """The address ``provider`` itself carries, or ``None`` when it names none.
+
+    ``None`` is not "unknown" for a single adapter: a client built without an
+    address reaches the one LiteLLM supplies. A wrapper that carries several
+    adapters is the unknown case, and it answers through
+    ``window_snapshot``/its own field rather than through this.
+    """
+    base = getattr(provider, "api_base", None)
+    return base if isinstance(base, str) and base.strip() else None
+
+
 def send_max_tokens(model: str | None, *, pinned: int | None, allow_fetch: bool = True) -> int | None:
     """Bound an explicit request by any known model limit."""
     if pinned is None:

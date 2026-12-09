@@ -72,14 +72,19 @@ class PerModelProvider(LLMProvider):
     def _pick(self, model: str | None) -> LLMProvider:
         return self._by_model.get(model or "", self._fallback)
 
-    def serving_provider(self, model: str) -> LLMProvider:
-        """The endpoint or fallback that would send ``model``, without a build.
+    def window_snapshot(self, model: str) -> "tuple[tuple[str, Any | None] | None, str | None]":
+        """The route and address one window read is about, from one endpoint.
 
-        The same evidence ``wire_route`` reports the gateway from: this
-        wrapper carries no address of its own, and a window read that must name
-        the instance a request reaches asks the adapter that will serve it.
+        This wrapper carries no address of its own; both facts come from the
+        endpoint (or fallback) it would hand this model, asked once, so a key
+        built from them always describes one request.
         """
-        return self._pick(model)
+        from raven.providers.base import named_api_base
+
+        picked = self._pick(model)
+        route = getattr(picked, "wire_route", None)
+        routed = route(model) if callable(route) else (picked.wire_model_id(model), None)
+        return routed, named_api_base(picked)
 
     @property
     def provider_name(self) -> str:

@@ -77,10 +77,10 @@ class ModelBinding:
         part of that fact: a binding whose provider names another daemon is not
         shown the default instance's answer. A provider that names no address
         reaches LiteLLM's default one, which is the instance the probe asks. A
-        per-call router names none of its own while its picked adapter may name
-        another, and asking it here would walk that router (and its credential
-        refresh) on the event loop -- so this read shows no memo for it, and
-        the turn's worker resolution supplies the confirmed value.
+        per-call router keeps the address on the adapter it would pick, and
+        asking it here would walk that router (and its credential refresh) on
+        the event loop -- so this read shows no memo for it, and the turn's
+        worker resolution supplies the confirmed value.
         """
         from raven.providers.rates import (
             DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -95,7 +95,7 @@ class ModelBinding:
         remembered = self.__dict__.get("_context_window")
         if remembered:
             return int(remembered)
-        if not callable(getattr(self.provider, "serving_provider", None)):
+        if not callable(getattr(self.provider, "window_snapshot", None)):
             base = getattr(self.provider, "api_base", None)
             if not (isinstance(base, str) and base.strip()):
                 base = None
