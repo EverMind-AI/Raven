@@ -388,7 +388,7 @@ const LEGACY_CHROME = {
      tally. */
   /* Down three with the search row: `.find`, `.ic` and `.clr` left with it,
      and the dialog that replaced it writes `chrome-find-*`. */
-  chrome: 89,
+  chrome: 88,
   components: 36,
 }
 

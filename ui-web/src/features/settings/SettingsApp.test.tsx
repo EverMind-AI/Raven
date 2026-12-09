@@ -91,6 +91,7 @@ describe('settings root', () => {
     ])
     expect(nav[0]!.getAttribute('aria-current')).toBe('true')
     expect(document.getElementById('setTitle')!.textContent).toBe('gui.settings.nav.general')
+    expect(document.getElementById('setSub')!.textContent).toBe('gui.settings.nav.general_desc')
     expect(document.querySelector('.settings-panel')!.getAttribute('data-section')).toBe('general')
   })
 
@@ -108,6 +109,20 @@ describe('settings root', () => {
     expect(document.getElementById('setTitle')!.textContent).toBe('gui.settings.nav.model')
     expect(document.querySelector('.settings-panel')!.getAttribute('data-section')).toBe('model')
     expect(document.querySelectorAll('#snavList [aria-current="true"]')[0]!.textContent).toBe('gui.settings.nav.model')
+  })
+
+  it('filters the grouped navigation and restores the list after a pick', async () => {
+    install()
+    await mount('general')
+    const input = screen.getByRole('searchbox', { name: 'gui.settings.nav.search' })
+    fireEvent.change(input, { target: { value: 'provider' } })
+    expect(screen.getAllByRole('group').map(group => group.getAttribute('aria-label')))
+      .toEqual(['gui.settings.nav.capabilities'])
+    const match = screen.getByRole('button', { name: 'gui.settings.nav.provider' })
+    await act(async () => { fireEvent.click(match) })
+    expect((input as HTMLInputElement).value).toBe('')
+    expect(document.getElementById('setTitle')!.textContent).toBe('gui.settings.nav.provider')
+    expect(document.querySelectorAll('#snavList .settings-nitem')).toHaveLength(7)
   })
 
   it('every section renders from the fixture snapshot without a load of its own failing', async () => {
@@ -128,6 +143,6 @@ describe('settings root', () => {
     install()
     await mount('model')
     expect(document.getElementById('setTitle')!.textContent).toBe('gui.settings.nav.model')
-    expect(screen.getByText('gui.settings.roles.title_card')).toBeTruthy()
+    expect(screen.getByText('gui.settings.roles.conversation_card')).toBeTruthy()
   })
 })

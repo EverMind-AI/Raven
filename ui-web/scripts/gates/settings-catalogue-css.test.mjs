@@ -20,7 +20,8 @@ describe('the provider catalogue grid', () => {
   it('bounds its row track with a definite height, which is what lets its columns scroll', () => {
     const tp = decls('.settings-tp', settingsCss)
     expect(tp).toBeTruthy()
-    expect(tp.get('height')).toMatch(/calc\(100vh/)
+    expect(tp.get('height')).toBe('100%')
+    expect(decls('.settings-panel[data-section="provider"]', settingsCss).get('height')).toBe('100%')
     expect(tp.get('grid-template-rows')).toMatch(/minmax\(0,\s*1fr\)/)
     expect(tp.get('max-height')).toBeUndefined()
   })

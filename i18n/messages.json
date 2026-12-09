@@ -8669,6 +8669,26 @@
       "en": "Settings sections",
       "zh": "设置分类"
     },
+    "gui.settings.nav.search": {
+      "en": "Find a setting",
+      "zh": "筛选设置"
+    },
+    "gui.settings.nav.no_matches": {
+      "en": "No matching sections",
+      "zh": "没有匹配的设置分类"
+    },
+    "gui.settings.nav.preferences": {
+      "en": "Preferences and usage",
+      "zh": "偏好与观测"
+    },
+    "gui.settings.nav.capabilities": {
+      "en": "Models and capabilities",
+      "zh": "模型与能力"
+    },
+    "gui.settings.nav.maintenance": {
+      "en": "Maintenance and info",
+      "zh": "维护与信息"
+    },
     "gui.settings.nav.usage": {
       "en": "Usage",
       "zh": "用量"
@@ -8696,6 +8716,34 @@
     "gui.settings.nav.about": {
       "en": "About",
       "zh": "关于"
+    },
+    "gui.settings.nav.general_desc": {
+      "en": "Choose the interface language and appearance.",
+      "zh": "设置界面语言与主题外观。"
+    },
+    "gui.settings.nav.usage_desc": {
+      "en": "Review model requests, token usage, and estimated costs.",
+      "zh": "查看模型调用、Token 用量与估算费用。"
+    },
+    "gui.settings.nav.provider_desc": {
+      "en": "Connect providers and manage their endpoints and models.",
+      "zh": "连接模型服务商，管理服务地址与可用模型。"
+    },
+    "gui.settings.nav.model_desc": {
+      "en": "Assign models to conversations, memory, and media tools.",
+      "zh": "为对话、记忆检索与多模态工具分配模型。"
+    },
+    "gui.settings.nav.cron_desc": {
+      "en": "Create and manage scheduled tasks.",
+      "zh": "创建和管理定时任务。"
+    },
+    "gui.settings.nav.archive_desc": {
+      "en": "Review archived conversations and manage automatic archiving.",
+      "zh": "查看已归档的会话，管理自动归档。"
+    },
+    "gui.settings.nav.about_desc": {
+      "en": "View the Raven version, updates, and project information.",
+      "zh": "查看 Raven 版本、更新与项目信息。"
     },
     "gui.settings.general.language": {
       "en": "Language",
@@ -9328,6 +9376,18 @@
     "gui.settings.roles.title_card": {
       "en": "Model roles",
       "zh": "模型分配"
+    },
+    "gui.settings.roles.conversation_card": {
+      "en": "Conversation and naming",
+      "zh": "核心对话与命名"
+    },
+    "gui.settings.roles.memory_card": {
+      "en": "Long-term memory",
+      "zh": "长期记忆"
+    },
+    "gui.settings.roles.media_card": {
+      "en": "Multimodal and media tools",
+      "zh": "多模态与媒体工具"
     },
     "gui.settings.roles.optional": {
       "en": "Optional",

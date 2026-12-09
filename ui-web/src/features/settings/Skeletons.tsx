@@ -22,6 +22,8 @@
  * screen reader, and the bars inside it carry no text of their own.
  */
 import { t } from '../../i18n/t'
+import { ROLES } from '../../lib/modelRoles'
+import { ROLE_GROUPS } from './providers/Roles'
 
 import type { SectionId } from './store'
 import type { JSX, ReactNode } from 'react'
@@ -198,10 +200,6 @@ function ProviderWait(): JSX.Element {
   )
 }
 
-/* Ten roles in one card -- providers/Roles.tsx's ROLES, whose length is the
-   number here. */
-const ROLE_ROWS = 10
-
 const SHAPE: Partial<Record<SectionId, () => JSX.Element>> = {
   about: () => <Wait><WCard ctl={160} n={4} /></Wait>,
   archive: () => (
@@ -233,7 +231,11 @@ const SHAPE: Partial<Record<SectionId, () => JSX.Element>> = {
       </div>
     </Wait>
   ),
-  model: () => <Wait><WCard ctl={210} n={ROLE_ROWS} titled /></Wait>,
+  model: () => (
+    <Wait>
+      {ROLE_GROUPS.map(({ title, roles }) => <WCard key={title} ctl={210} n={roles.length} titled />)}
+    </Wait>
+  ),
   provider: ProviderWait,
   /* The range picker is the reader's own state rather than the gateway's, so
      its card is a shape here and a live control the moment the page draws. */
@@ -245,7 +247,7 @@ const SHAPE: Partial<Record<SectionId, () => JSX.Element>> = {
    and neither is a section the nav can reach. */
 export function SetupWait({ step }: { step: 'model' | 'web' }): JSX.Element {
   return step === 'model'
-    ? <Wait><WCard ctl={150} n={2} titled /><WCard ctl={210} from={3} n={ROLE_ROWS} titled /></Wait>
+    ? <Wait><WCard ctl={150} n={2} titled /><WCard ctl={210} from={3} n={ROLES.length} titled /></Wait>
     : <Wait><WCard ctl={190} n={2} titled /><WCard ctl={190} from={2} n={2} titled /></Wait>
 }
 

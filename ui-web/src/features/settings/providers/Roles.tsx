@@ -377,6 +377,12 @@ export function RoleRows({ ids, setup, needed }: { ids: RoleId[]; setup?: boolea
   )
 }
 
+export const ROLE_GROUPS = [
+  { title: 'gui.settings.roles.conversation_card', roles: ROLES.filter(role => !role.everos && !role.media) },
+  { title: 'gui.settings.roles.memory_card', roles: ROLES.filter(role => role.everos && role.id !== 'multimodal') },
+  { title: 'gui.settings.roles.media_card', roles: ROLES.filter(role => role.media || role.id === 'multimodal') },
+]
+
 export function Roles({ setup }: { setup?: boolean }): JSX.Element {
   const s = store.get()
   /* Another memory backend reads none of EverOS's extraction models, so an
@@ -387,18 +393,26 @@ export function Roles({ setup }: { setup?: boolean }): JSX.Element {
      the server alone says which rows survive. */
   const everos = s.snap.everos
   const other = everos?.reason === 'other_backend'
+  const groups = setup ? [{ title: 'gui.settings.roles.title_card', roles: ROLES }] : ROLE_GROUPS
   return (
-    <Card title={t('gui.settings.roles.title_card')}>
-      {ROLES.filter((r) => !(other && r.everos && !(r.everos in (everos?.sections ?? {})))).map((r) => (
-        <div key={r.id}>
-          <Row open={r.id === 'chat' && s.chatCfg} k={(
-            <RoleLabel role={r} extra={r.id === 'chat' ? <ParamsDisc /> : undefined} />
-          )}>
-            <RolePill role={r} setup={setup} />
-          </Row>
-          {r.id === 'chat' && s.chatCfg && <ChatParams />}
-        </div>
-      ))}
-    </Card>
+    <>
+      {groups.map(({ title, roles }) => {
+        const visible = roles.filter(r => !(other && r.everos && !(r.everos in (everos?.sections ?? {}))))
+        return visible.length > 0 && (
+          <Card key={title} title={t(title)}>
+            {visible.map(r => (
+              <div key={r.id}>
+                <Row open={r.id === 'chat' && s.chatCfg} k={(
+                  <RoleLabel role={r} extra={r.id === 'chat' ? <ParamsDisc /> : undefined} />
+                )}>
+                  <RolePill role={r} setup={setup} />
+                </Row>
+                {r.id === 'chat' && s.chatCfg && <ChatParams />}
+              </div>
+            ))}
+          </Card>
+        )
+      })}
+    </>
   )
 }
