@@ -606,6 +606,60 @@ describe('model roles', () => {
     expect([...row.querySelectorAll('.settings-seg button')].map((b) => b.textContent))
       .toEqual(['gui.settings.roles.ctx_auto', 'gui.settings.roles.ctx_pin'])
   })
+
+  /* A row the backend will not confirm offers no number (a routed model, a
+     section whose wires disagree, an override that may rename the request).
+     Switching it to a fixed window used to write the generic 128000, which the
+     runtime then trusted above every later resolution though the person had
+     confirmed nothing. The switch opens the number box instead, and the setting
+     is written from what is typed. */
+  it('an unknown window is not turned into a fixed one by the mode switch alone', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    const { calls } = install(data)
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    expect(screen.getByText('gui.settings.roles.ctx_unknown')).toBeTruthy()
+
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.ctx_pin')) })
+    expect(sets(calls)).toEqual([])
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    expect(box.value).toBe('')
+
+    await act(async () => {
+      fireEvent.change(box, { target: { value: '50000' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+    expect(sets(calls)).toEqual([{ key: 'agents.defaults.contextWindowTokens', value: 50000 }])
+  })
+
+  it('an unknown window refuses a typed value below the floor and writes nothing', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    const { calls } = install(data)
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.ctx_pin')) })
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(box, { target: { value: '512' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+    expect(sets(calls)).toEqual([])
+    expect(screen.getByRole('alert').textContent).toBe('gui.settings.roles.ctx_min {"n":1024}')
+  })
+
+  it('an existing fixed window is kept when its mode is clicked again', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
+    const { calls } = install(data)
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    expect(box.value).toBe('300000')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.ctx_pin')) })
+    await act(async () => { fireEvent.blur(box) })
+    expect(sets(calls)).toEqual([])
+    expect(box.value).toBe('300000')
+  })
 })
 
 describe('another memory backend', () => {
