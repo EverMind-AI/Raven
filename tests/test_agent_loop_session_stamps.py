@@ -621,6 +621,36 @@ async def _run_with_tool_events(workspace: Path, script: list[LLMResponse], *ext
 
 
 @pytest.mark.asyncio
+async def test_an_ask_user_timeout_is_filed_on_its_tool_result(workspace):
+    from raven.agent.tools.ask_user import AskUserTool
+    from raven.rpc.question_broker import QuestionBroker
+
+    async def send_frame(_frame):
+        pass
+
+    question = "Which base branch?"
+    completes = await _run_with_tool_events(
+        workspace,
+        [
+            _tool_call("ask1", "ask_user", {"questions": [{"question": question}]}),
+            LLMResponse(content="Still waiting for a decision.", finish_reason="stop"),
+        ],
+        AskUserTool(broker=QuestionBroker(send_frame, timeout_s=0.02)),
+    )
+
+    timeout_text = "Timed out waiting for an answer."
+    assert len(completes) == 1
+    assert completes[0]["ok"] is True
+    assert completes[0]["result_preview"] == timeout_text
+    assert completes[0]["metadata"] == {"ask_user_outcome": "timed_out", "ask_user_preview": timeout_text}
+    msgs = _persisted_messages(workspace)
+    result = next(m for m in msgs if m.get("tool_call_id") == "ask1")
+    assert result["metadata"] == completes[0]["metadata"]
+    assert "user did not answer" in result["content"]
+    assert not any(m.get("notice") for m in msgs)
+
+
+@pytest.mark.asyncio
 async def test_a_removed_file_reaches_the_tool_event_and_the_stored_entry(workspace):
     """A deletion has no other carrier. The command's arguments are a string,
     and the file it names is gone by the time anyone looks, so what the live

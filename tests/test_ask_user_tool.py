@@ -89,7 +89,9 @@ async def test_unanswered_question_is_explicit_in_both_texts():
 
     assert isinstance(result, ToolResult)
     assert "did not answer" in result.model_text
-    assert result.display_text == "answered: (no answer)"
+    assert result.display_text == "No answer received."
+    assert tool.take_metadata() == {"ask_user_outcome": "unanswered"}
+    assert tool.take_metadata() is None
 
 
 @pytest.mark.asyncio

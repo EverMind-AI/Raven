@@ -15,7 +15,7 @@ import { mountedTurns, opens, revealWin, TAIL_TURNS, tailFrom, TRIM_SLACK, WIDEN
 import type { SubagentRow } from '../../rpc/generated'
 import type { DeliveryRow } from '../workspace/types'
 import type {
-  AnswerData, ArtsData, AskData, CallData, CallHandle,
+  AnswerData, ArtsData, AskData, AskUserOutcome, CallData, CallHandle,
   DeliveredData, FoldData, HistoryMessage, Hunk, Lane, NoteData, NoteHandle, QaData, Seg,
   SpawnListRow, StageCtx, StageOpts, StatusData, StepData, StepHandle, SubagentStatusLike, TranscriptSource,
 } from './types'
@@ -109,7 +109,13 @@ function actId(name: string, rawArgs: unknown): { name: string; args: Record<str
   if (name === 'tool_call' && typeof a.name === 'string') {
     via = true
     name = a.name
-    a = (a.arguments && typeof a.arguments === 'object') ? a.arguments as Record<string, unknown> : {}
+    let forwarded = a.arguments
+    if (typeof forwarded === 'string') {
+      try { forwarded = JSON.parse(forwarded) } catch { forwarded = null }
+    }
+    a = forwarded && typeof forwarded === 'object' && !Array.isArray(forwarded)
+      ? forwarded as Record<string, unknown>
+      : {}
   }
   const { srv } = splitMcp(name)
   return { name, args: a, via, srv }
@@ -1243,11 +1249,18 @@ function paintWork(lane: Lane, seg: StepData, grewPast1: boolean): void {
   bump(lane, seg)
 }
 
+function readAskUserOutcome(metadata: Record<string, unknown> | null | undefined): AskUserOutcome | undefined {
+  const outcome = metadata?.ask_user_outcome
+  return outcome === 'timed_out' || outcome === 'unanswered' ? outcome : undefined
+}
+
 function callDone(lane: Lane, seg: StepData, c: CallData,
-  ok: boolean, res: unknown, ms: number, diff?: string | string[] | null, truncated?: boolean): void {
+  ok: boolean, res: unknown, ms: number, diff?: string | string[] | null, truncated?: boolean,
+  metadata?: Record<string, unknown> | null): void {
   c.done = true
   c.ok = ok
   c.res = String(res == null ? '' : res)
+  if (c.name === 'ask_user') c.askUserOutcome = readAskUserOutcome(metadata)
   c.ms = ms || 0
   c.truncated = !!truncated
   if (diff) c.hunk = hunks.fromUnified(diff)
@@ -1374,7 +1387,7 @@ export function newStep(lane: Lane): StepHandle {
       paintWork(lane, seg, grew)
       bumpList(lane)
       return {
-        done: (ok, res, ms, diff, truncated) => callDone(lane, seg, c, ok, res, ms, diff, truncated),
+        done: (ok, res, ms, diff, truncated, metadata) => callDone(lane, seg, c, ok, res, ms, diff, truncated, metadata),
         spawnTask: (taskId) => { c.spawnTaskId = String(taskId || '') },
       }
     },
@@ -1766,6 +1779,18 @@ export const failedTurnLabel = (): string => t('gui.turn_died', { e: '' }).repla
    the reply inside the message call's row. */
 const SILENT_KIND = 'silent_turn'
 
+function legacyAskNotices(messages: HistoryMessage[]): Map<HistoryMessage, string> {
+  const notices = new Map<HistoryMessage, string>()
+  let detail = ''
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const row = messages[i]!
+    if (row.role === 'user' && !row.mid_turn) detail = ''
+    else if (row.notice?.kind === 'question_unanswered') detail = '\n' + (row.notice.detail || '') + '\n'
+    else if (detail && row.role === 'tool' && row.name === 'ask_user') notices.set(row, detail)
+  }
+  return notices
+}
+
 export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMessage[] = []): void {
   /* Every read replaces the map: the indices address one resume payload, and a
      reopened conversation hands over a fresh list. */
@@ -1836,6 +1861,7 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
      instead of narration folded under the work it introduced. `after` is the
      rest of the conversation; nothing in it is drawn here. */
   const ahead = after.length ? messages.concat(after) : messages
+  const legacyNotices = legacyAskNotices(ahead)
   /* Work the model did after saying something. Its own calls count: the text was
      written before them, and their results arrive as later rows. */
   const worked = (m: HistoryMessage | undefined): boolean =>
@@ -1914,7 +1940,9 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
      which is the order softStop appends them in live -- the note, then the
      products. */
   const closeProducts = (): void => { artifacts(lane, turnNo) }
+  const legacyUnanswered = new Set<string>()
   messages.forEach((m, i) => {
+    if (m.role === 'user' && !m.mid_turn) legacyUnanswered.clear()
     if (m.role === 'user' && (m.origin || m.delegated)) {
       /* A user entry the RUNTIME wrote, not a person typing. Two shapes:
          - `delegated` (a sub-agent / dag result re-entering): the full
@@ -1998,8 +2026,15 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
     if (m.role === 'assistant' && m.notice) {
       sealTools()
       closeTurn(msOf(m.timestamp))
+      let detail = m.notice.detail || ''
+      if (m.notice.kind === 'question_unanswered' && detail && legacyUnanswered.size) {
+        detail = '\n' + detail + '\n'
+        for (const question of legacyUnanswered) detail = detail.replace('\n' + question + '\n', '\n')
+        detail = detail.trim()
+        if (!detail) return
+      }
       note(lane, t('gui.notice.' + (m.notice.kind || ''), undefined, m.notice.kind || ''),
-        m.notice.detail || '', { quiet: true })
+        detail, { quiet: true })
       return
     }
     if (m.role === 'assistant' && m.silent) {
@@ -2083,8 +2118,22 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
          whatever note this system added for the model (a dispatch receipt's
          reply rules). The live preview is the raw result, so this one is the
          fence's content alone. */
-      const preview = src.clean(defence(String(m.text || ''))).split('\n').slice(0, 8).map((l) => l.slice(0, 160)).join('\n')
-      h.done(src.okOf(m.name || '', preview), preview, m.duration_ms != null ? m.duration_ms : 0, m.diff)
+      const result = src.clean(defence(String(m.text || '')))
+      const isAskUser = actId(parts.name, hit.args).name === 'ask_user'
+      let outcome = isAskUser ? readAskUserOutcome(m.metadata) : undefined
+      const legacyDetail = isAskUser && !outcome ? legacyNotices.get(m) : undefined
+      if (legacyDetail) {
+        for (const match of result.matchAll(/(?:^|\. )For "(.*?)": \(user did not answer;/gs)) {
+          const question = match[1]!
+          if (!legacyDetail.includes('\n' + question + '\n')) continue
+          legacyUnanswered.add(question)
+          outcome = 'unanswered'
+        }
+      }
+      const display = isAskUser && typeof m.metadata?.ask_user_preview === 'string' ? m.metadata.ask_user_preview : result
+      const preview = display.split('\n').slice(0, 8).map((l) => l.slice(0, 160)).join('\n')
+      const metadata = outcome ? { ask_user_outcome: outcome } : m.metadata
+      h.done(!!outcome || src.okOf(m.name || '', preview), preview, m.duration_ms ?? 0, m.diff, undefined, metadata)
     }
   })
   sealTools()

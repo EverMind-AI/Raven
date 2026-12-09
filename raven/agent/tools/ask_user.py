@@ -34,7 +34,7 @@ from typing import Any
 from raven.acp_client.asker import held_question
 from raven.contracts.asking import QuestionResponder
 from raven.contracts.tool import Tool, ToolResult
-from raven.permissions.turn import note_unanswered
+from raven.permissions.turn import current_tool_call_id, note_unanswered
 
 # Last-resort wait for one whole call when the responder exposes no
 # ``default_timeout_s`` of its own. The broker machinery ships the same value;
@@ -314,6 +314,12 @@ class AskUserTool(Tool):
         # the TUI transport, and re-reading config there would put a schema
         # failure in the path of the RPC server coming up.
         self._timeout_s = timeout_s
+        self._outcome: ContextVar[str | None] = ContextVar("ask_user_outcome", default=None)
+
+    def take_metadata(self) -> dict[str, Any] | None:
+        outcome = self._outcome.get()
+        self._outcome.set(None)
+        return {"ask_user_outcome": outcome} if outcome else None
 
     def set_broker(self, broker: QuestionResponder | None) -> None:
         """Set the question responder. ``None`` disables the round-trip."""
@@ -502,6 +508,7 @@ class AskUserTool(Tool):
         return " | ".join(questions)
 
     async def execute(self, questions: Any, **kwargs: Any) -> "str | ToolResult":
+        self._outcome.set(None)
         cid = self._cid.get()
         # A one-shot turn never wires a broker, so this returns before any
         # round trip. The questions are still what the run asked; record the
@@ -546,6 +553,7 @@ class AskUserTool(Tool):
         # batch shows which answer belongs to which question. The UI renders each
         # line as its own row.
         picks: list[str] = []
+        outcome = None
         # Held for the whole batch, not per question, so a multi-question call
         # is never interleaved with an ACP-relayed sub-agent's own question on
         # the same conversation_id -- see the module docstring. The wait for it
@@ -581,13 +589,17 @@ class AskUserTool(Tool):
                     # the way it intended; without it the only signal is "no answer".
                     hint = f' recommended option was "{item.recommended}";' if item.recommended else ""
                     told.append(f'For "{item.question}": (user did not answer;{hint} proceed with best judgment).')
-                    picks.append(f"{item.question} -> (no answer)" if len(prepared) > 1 else "(no answer)")
-                    # The sentence above is what the model reads. The turn's
-                    # audit is what a reopened session and a one-shot report
-                    # have: the tool result is not that event.
-                    note_unanswered(item.question)
+                    timed_out = loop.time() >= deadline
+                    missing = "Timed out waiting for an answer." if timed_out else "No answer received."
+                    picks.append(f"{item.question} -> {missing}" if len(prepared) > 1 else missing)
+                    if timed_out:
+                        outcome = "timed_out"
+                    elif outcome is None:
+                        outcome = "unanswered"
+                    note_unanswered(item.question, tool_call_id=current_tool_call_id())
 
+        self._outcome.set(outcome)
         return ToolResult(
             model_text=" ".join(told) + " Continue.",
-            display_text="\n".join(picks) if len(picks) > 1 else f"answered: {picks[0]}",
+            display_text=f"answered: {picks[0]}" if len(picks) == 1 and outcome is None else "\n".join(picks),
         )
