@@ -281,9 +281,7 @@ async def test_a_names_only_list_does_not_read_the_blocklist(params: dict) -> No
     dispatcher = Dispatcher()
     register_skills_methods(dispatcher, agent_loop_factory=lambda: loop)
 
-    response = await dispatcher.dispatch(
-        {"jsonrpc": "2.0", "id": 1, "method": "skills.manage", "params": params}
-    )
+    response = await dispatcher.dispatch({"jsonrpc": "2.0", "id": 1, "method": "skills.manage", "params": params})
 
     assert response["result"] == {"skills": {"builtin": ["archive", "triage"], "workspace": ["deploy"]}}
     assert skills.reads == 0
