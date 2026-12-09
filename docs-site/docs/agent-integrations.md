@@ -227,6 +227,18 @@ launcher deadline also returns a nonzero code. Use a fresh result path for
 each invocation. Argument-parser exits such as `--help` or an unknown option,
 output write failures, and abrupt termination can leave the result unwritten.
 
+When an external runner supplies a time budget, pass the remaining seconds as
+`--timeout` to Raven-Code. The launcher reserves part of that budget for the
+agent to finish and verify the deliverables with tools, then leaves time to
+write the final result. An interrupted run returns `124` and still prints a
+committed reply. If the runner has its own hard deadline, leave it time to
+collect the result. Keep `--timeout 0` when the runner provides no budget.
+
+Pass `--usage-dir PATH` to stream token counters to `usage-YYYY-MM-DD.jsonl`
+and, on timed runs, phase timings to `one-shot-timing.jsonl`. Give each run
+its own directory. These files preserve records that reached disk before an
+abrupt exit, including when the final result has yet to be written.
+
 ## Connect external agents { #connect-external-agents }
 
 The following presets are declared in the current source. This is a list of

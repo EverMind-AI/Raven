@@ -139,6 +139,7 @@ class AgentResult(BaseModel):
         usage: AgentUsage | None,
         elapsed_ms: int,
         turn_failures: Sequence[TurnOutcome | TurnFailed] = (),
+        deadline_enabled: bool = False,
     ) -> "AgentResult":
         outcome = _select_result_outcome(outcome, turn_failures)
         stopped_by = outcome.stopped_by if isinstance(outcome, TurnOutcome) else None
@@ -148,6 +149,8 @@ class AgentResult(BaseModel):
         elif isinstance(outcome, TurnFailed) or outcome.status == "error":
             category = _failure_category(outcome)
             status, code = "error", failure_exit_code(category)
+        elif deadline_enabled and stopped_by == "wall_clock":
+            status, category, code = outcome.status, outcome.failure, AgentExitCode.TIMEOUT
         elif refused:
             status, category, code = outcome.status, "actions_refused", AgentExitCode.ACTIONS_REFUSED
         else:

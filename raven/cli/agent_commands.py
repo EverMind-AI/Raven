@@ -12,10 +12,14 @@ and exits non-zero.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn, TypeVar
+from uuid import uuid4
 
 import typer
 from rich.console import Console
@@ -23,6 +27,7 @@ from rich.markdown import Markdown
 from rich.text import Text
 
 from raven import __logo__
+from raven.agent import turn_clock
 from raven.cli._agent_result import AgentExitCode, AgentResult, AgentUsage, failure_exit_code
 from raven.cli._helpers import (
     load_runtime_config,
@@ -32,8 +37,11 @@ from raven.cli._helpers import (
     print_deprecated_memory_window_notice,
     report_memory_write_outcome,
 )
+from raven.contracts.permissions import DecisionSource
 from raven.core.provider_stack import build_model_routing
 from raven.providers.factory import make_provider
+from raven.spine import TurnFailed, TurnOutcome
+from raven.spine.turn import TurnReport
 from raven.utils.workspace import sync_workspace_templates
 
 console = Console()
@@ -104,7 +112,9 @@ def _report_unanswered(questions: list) -> None:
     )
 
 
-async def _wait_for_background_work(agent_loop, scheduler, conversation: str) -> None:
+async def _wait_for_background_work(
+    agent_loop, scheduler, conversation: str, *, execution_id: str | None = None
+) -> None:
     """Wait for running sub-agents, this session's background commands, and the turns they start.
 
     A sub-agent completion submits a ``SUBAGENT`` turn after its running count
@@ -119,12 +129,14 @@ async def _wait_for_background_work(agent_loop, scheduler, conversation: str) ->
 
     subagents = getattr(agent_loop, "subagents", None)
     lanes = {conversation, "cli:direct"}
+    selection = {"execution_id": execution_id} if execution_id is not None else {}
 
     async def background_running() -> bool:
         return bool(
             await asyncio.to_thread(
                 background_exec.running,
                 session_key=conversation,
+                **selection,
             )
         )
 
@@ -146,6 +158,83 @@ async def _wait_for_background_work(agent_loop, scheduler, conversation: str) ->
             if not await busy():
                 return
         await asyncio.sleep(_BACKGROUND_POLL_S)
+
+
+async def _finish_background_work(
+    agent_loop, scheduler, conversation: str, *, budget: turn_clock.OneShotBudget, execution_id: str
+) -> bool:
+    from raven.agent.tools import background_exec
+
+    wait = asyncio.timeout(max(0.0, budget.work_until - time.monotonic()))
+    try:
+        async with wait:
+            await _wait_for_background_work(agent_loop, scheduler, conversation, execution_id=execution_id)
+        return False
+    except TimeoutError:
+        if not wait.expired():
+            raise
+    running = await background_exec.live_records(conversation, execution_id=execution_id)
+    for task in running:
+        background_exec.reap(task["task_id"], force=True, data=task)
+    subagents = getattr(agent_loop, "subagents", None)
+    if subagents is not None and subagents.get_running_count():
+        cancel = asyncio.timeout(max(0.0, budget.report_until - time.monotonic()))
+        try:
+            async with cancel:
+                return bool(
+                    await subagents.cancel_by_session(conversation, reason="the one-shot deadline was reached")
+                    or running
+                )
+        except TimeoutError:
+            if not cancel.expired():
+                raise
+            return True
+    return bool(running)
+
+
+async def _settle_one_shot_outcome(
+    agent_loop,
+    scheduler,
+    conversation: str,
+    outcome: TurnOutcome | TurnFailed | None,
+    budget: turn_clock.OneShotBudget | None,
+    report: TurnReport | None,
+    checkpoint: Callable[[TurnOutcome | TurnFailed | None], None],
+) -> TurnOutcome | TurnFailed | None:
+    if budget is None or report is None:
+        await _wait_for_background_work(agent_loop, scheduler, conversation)
+        return outcome
+    stopped = await _finish_background_work(
+        agent_loop, scheduler, conversation, budget=budget, execution_id=report.execution_id
+    )
+    if stopped and isinstance(outcome, TurnOutcome) and outcome.status == "completed":
+        outcome = replace(outcome, status="interrupted", stopped_by="wall_clock")
+    checkpoint(outcome)
+    return outcome
+
+
+def _read_one_shot_settings(
+    configuration_failure: Callable[[Exception], NoReturn],
+) -> tuple[turn_clock.OneShotBudget | None, str | None]:
+    budget_raw = os.environ.pop(turn_clock.ONE_SHOT_BUDGET_ENV, None)
+    telemetry_dir = os.environ.pop(turn_clock.ONE_SHOT_USAGE_DIR_ENV, None)
+    try:
+        budget = turn_clock.OneShotBudget.decode(budget_raw) if budget_raw is not None else None
+    except (ValueError, OverflowError):
+        configuration_failure(ValueError("Invalid one-shot deadline"))
+    return budget, telemetry_dir
+
+
+def _checkpoint_one_shot_result(
+    outcome: TurnOutcome | TurnFailed | None,
+    *,
+    refusals: list,
+    build_result: Callable[[TurnOutcome | TurnFailed | None, bool], AgentResult],
+    write_result: Callable[[AgentResult], int],
+) -> None:
+    """File the timed result before the launcher can kill the process during shutdown."""
+    refused = any(item.source == DecisionSource.UNATTENDED.value for item in refusals)
+    write_result(build_result(outcome, refused))
 
 
 def _print_turn_failure(text: str) -> None:
@@ -554,13 +643,31 @@ def register(app: typer.Typer) -> None:
         # renders via the CliOutlet, gated by the same two config flags the
         # gateway honors (send_progress / send_tool_hints).
         from raven.cli._one_shot_spine import build_one_shot_spine
-        from raven.spine import ChatType, Origin, Source, TurnFailed, TurnOutcome, TurnRequest
+        from raven.spine import ChatType, Origin, Source, TurnRequest
+        from raven.token_wise.usage_context import bind_telemetry_dir
+
+        budget, telemetry_dir = _read_one_shot_settings(configuration_failure)
 
         refusals: list = []
         unanswered: list = []
         turn_failures: list[TurnOutcome | TurnFailed] = []
         strategies = getattr(agent_loop, "strategies", None)
         tracker = strategies.get("usage_tracker") if result_json is not None and strategies is not None else None
+
+        def result_from_outcome(outcome: TurnOutcome | TurnFailed | None, refused: bool) -> AgentResult:
+            return AgentResult.from_outcome(
+                outcome,
+                refused=refused,
+                model=config.agents.defaults.model,
+                usage=AgentUsage.from_snapshot(tracker.snapshot()) if tracker is not None else None,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+                turn_failures=turn_failures,
+                deadline_enabled=budget is not None,
+            )
+
+        checkpoint = partial(
+            _checkpoint_one_shot_result, refusals=refusals, build_result=result_from_outcome, write_result=write_result
+        )
 
         async def run_once() -> TurnOutcome | TurnFailed | None:
             # Bring the memory-backend plugin online before any turn
@@ -594,6 +701,7 @@ def register(app: typer.Typer) -> None:
                 # work and the turns already submitted, and only then does
                 # teardown run.
                 agent_loop.subagents.set_submit(scheduler.submit)
+                report = TurnReport(uuid4().hex) if budget is not None else None
                 with _thinking_ctx():
                     handle = scheduler.submit(
                         TurnRequest(
@@ -606,10 +714,12 @@ def register(app: typer.Typer) -> None:
                             ),
                             text=message,
                             conversation=session_id,
+                            report=report,
                         )
                     )
-                    outcome = await handle.result()
-                    await _wait_for_background_work(agent_loop, scheduler, session_id)
+                    outcome = await _settle_one_shot_outcome(
+                        agent_loop, scheduler, session_id, await handle.result(), budget, report, checkpoint
+                    )
                 await hub.wait_idle("cli")  # render barrier: CliOutlet caught up
                 await teardown()
                 await agent_loop.close_mcp()
@@ -633,21 +743,13 @@ def register(app: typer.Typer) -> None:
                         )
 
         try:
-            outcome = asyncio.run(run_once())
+            with turn_clock.one_shot_budget_scope(budget), bind_telemetry_dir(telemetry_dir):
+                outcome = asyncio.run(run_once())
         except KeyboardInterrupt:
             outcome = None
         refused = _report_refusals(refusals)
         _report_unanswered(unanswered)
-        code = write_result(
-            AgentResult.from_outcome(
-                outcome,
-                refused=refused,
-                model=config.agents.defaults.model,
-                usage=AgentUsage.from_snapshot(tracker.snapshot()) if tracker is not None else None,
-                elapsed_ms=int((time.monotonic() - started) * 1000),
-                turn_failures=turn_failures,
-            )
-        )
+        code = write_result(result_from_outcome(outcome, refused=refused))
         if code:
             raise typer.Exit(code)
 

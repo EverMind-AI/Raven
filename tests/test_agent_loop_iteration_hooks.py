@@ -12,6 +12,7 @@ and that the terminal seam sees an answerless exit.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from dataclasses import replace
 
@@ -793,6 +794,99 @@ def _fake_model_declares_every_level(monkeypatch):
             "max",
         ),
     )
+
+
+@pytest.mark.asyncio
+async def test_one_shot_wrap_up_can_write_after_a_stalled_model_call(tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+    from raven.token_wise.usage_context import bind_telemetry_dir
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 0.02, now + 100, now + 101)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+    report = tmp_path / "report.txt"
+    telemetry = tmp_path / "usage"
+    clock_readings = []
+
+    class Provider(_ScriptedProvider):
+        async def chat_with_retry(self, **kwargs):
+            nonlocal now
+            response = await super().chat_with_retry(**kwargs)
+            if len(self.calls) == 1:
+                try:
+                    await asyncio.Future()
+                finally:
+                    now = budget.wrap_up_at
+            clock_readings.append(turn_clock.remaining())
+            return response
+
+    provider = Provider(
+        [_text("discarded"), _tool_call("write_file", {"path": str(report), "content": "Ready\n"}), _text("Ready.")]
+    )
+    loop = _loop(tmp_path, provider, [])
+    with turn_clock.one_shot_budget_scope(budget), bind_telemetry_dir(str(telemetry)):
+        result = await loop._process_message(_req("Write report.txt."))
+
+    assert result is not None and "Ready." in str(result)
+    assert report.read_text() == "Ready\n"
+    assert all(left is not None and left > 0 for left in clock_readings)
+    second_call, final_call = provider.calls[-2:]
+    assert second_call["tools"]
+    assert "nearing its deadline" in str(second_call["messages"])
+    assert str(final_call["messages"]).count("nearing its deadline") == 1
+    timing = (telemetry / "one-shot-timing.jsonl").read_text().splitlines()
+    assert [json.loads(line)["phase"] for line in timing] == ["work", "wrap_up", "finish"]
+
+
+@pytest.mark.asyncio
+async def test_one_shot_deadline_keeps_tool_pairs_and_bounds_the_report(tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 1, now + 0.02, now + 0.04)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+
+    class Provider(_ScriptedProvider):
+        async def chat_with_retry(self, **kwargs):
+            response = await super().chat_with_retry(**kwargs)
+            if len(self.calls) == 2:
+                await asyncio.Future()
+            return response
+
+    provider = Provider([_tool_call("list_dir", {"path": "."}), _text("Should not be delivered")])
+    loop = _loop(tmp_path, provider, [])
+
+    async def block_tool(*args, **kwargs):
+        nonlocal now
+        try:
+            await asyncio.Future()
+        finally:
+            now = budget.work_until
+
+    monkeypatch.setattr(loop.tools, "execute", block_tool)
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await loop._process_message(_req("List the files."))
+
+    assert result is not None and "reached the time limit" in str(result).lower()
+    assert len(provider.calls) == 2
+    assert not provider.calls[1]["tools"]
+    tool_result = next(row for row in provider.calls[1]["messages"] if row["role"] == "tool")
+    assert tool_result["tool_call_id"] == "c1"
+    assert "deadline for this phase" in str(tool_result["content"])
+
+
+@pytest.mark.asyncio
+async def test_expired_one_shot_budget_does_not_make_another_model_request(tmp_path):
+    from raven.agent import turn_clock
+
+    now = time.monotonic()
+    provider = _ScriptedProvider([_text("Should not be delivered")])
+    loop = _loop(tmp_path, provider, [])
+    with turn_clock.one_shot_budget_scope(turn_clock.OneShotBudget(now - 3, now - 2, now - 1)):
+        result = await loop._process_message(_req("Write report.txt."))
+
+    assert result is not None and "reached the time limit" in str(result).lower()
+    assert provider.calls == []
 
 
 @pytest.mark.asyncio

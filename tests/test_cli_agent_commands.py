@@ -1068,6 +1068,95 @@ def test_result_json_identifies_wall_clock_wrap_up(tmp_config, tmp_path, monkeyp
     assert record["elapsed_ms"] >= 0
 
 
+def test_one_shot_hard_budget_reports_a_gradeable_timeout(tmp_config, tmp_path, monkeypatch):
+    import time
+
+    from raven.agent import turn_clock
+    from raven.token_wise import usage_context
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 30, now + 60, now + 65)
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, budget.encode())
+    monkeypatch.setenv(turn_clock.ONE_SHOT_USAGE_DIR_ENV, str(tmp_path / "usage"))
+    seen = []
+    path = tmp_path / "result.json"
+
+    def observe():
+        seen.append((turn_clock.one_shot_budget(), usage_context.telemetry_dir()))
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=observe,
+        turn_fields={"status": "interrupted", "stopped_by": "wall_clock"},
+    )
+    assert result.exit_code == 124, result.output
+    assert seen == [(budget, str(tmp_path / "usage"))]
+    assert "stub-response" in result.output
+    assert json.loads(path.read_text(encoding="utf-8"))["exit_code"] == 124
+    assert turn_clock.one_shot_budget() is None
+
+
+def test_malformed_one_shot_budget_fails_before_starting_the_agent(tmp_config, tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, "[100,99,101]")
+    path = tmp_path / "result.json"
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=lambda: pytest.fail("The agent started without a usable deadline"),
+    )
+    assert result.exit_code == 15, result.output
+    assert json.loads(path.read_text())["error_category"] == "configuration"
+
+
+@pytest.mark.asyncio
+async def test_deadline_reaps_only_background_commands_owned_by_the_current_execution(monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+    seen = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(session_key, *, execution_id):
+        assert (session_key, execution_id) == ("cli:session", "this-run")
+        return [{"task_id": "current-command"}]
+
+    def reap(task_id, *, force, data):
+        seen.append((task_id, force))
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+    monkeypatch.setattr(background_exec, "reap", reap)
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=None),
+        None,
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+    assert seen == [("current-command", True)]
+    assert saved == [outcome]
+    assert (outcome.status, outcome.stopped_by) == ("interrupted", "wall_clock")
+
+
 def test_result_json_keeps_failure_class_after_a_salvaged_reply(tmp_config, tmp_path, monkeypatch):
     path = tmp_path / "result.json"
     result, _ = _invoke_agent_capturing_session(

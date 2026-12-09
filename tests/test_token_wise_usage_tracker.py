@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -50,6 +52,33 @@ def test_usage_rows_tolerate_an_unreadable_file(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "open", refuse_open)
     assert list(read_usage_rows(tmp_path / "usage.jsonl")) == []
+
+
+@pytest.mark.slow
+def test_usage_export_survives_exit_before_the_result_is_written(tmp_path):
+    code = """
+import asyncio
+import os
+import sys
+from pathlib import Path
+from raven.contracts.token_strategy import UsageSnapshot
+from raven.token_wise import usage_context
+from raven.token_wise.usage_tracker import UsageTracker
+
+async def run():
+    tracker = UsageTracker(telemetry_dir=Path(sys.argv[1]) / "default")
+    with usage_context.bind_telemetry_dir(sys.argv[1]), usage_context.bind("cli:test", {}):
+        await tracker.after_llm_call({}, UsageSnapshot(model="test", input_tokens=42, output_tokens=12))
+    os._exit(17)
+
+asyncio.run(run())
+"""
+    process = subprocess.run([sys.executable, "-c", code, str(tmp_path)], timeout=15, check=False)
+    assert process.returncode == 17
+    [path] = list(tmp_path.glob("usage-*.jsonl"))
+    [row] = list(read_usage_rows(path))
+    assert (row["input_tokens"], row["output_tokens"]) == (42, 12)
+    assert not (tmp_path / "default").exists()
 
 
 def _snap(model="anthropic/claude-sonnet-4-5", session_key="sess1", **kwargs) -> UsageSnapshot:

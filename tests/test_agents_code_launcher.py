@@ -699,6 +699,7 @@ def cli_run(grounded, tmp_path, monkeypatch):
         calls["argv"] = list(argv)
         calls["cwd"] = cwd
         calls["timeout"] = timeout
+        calls["env"] = kwargs.get("env")
         calls["rendered"] = json.loads(Path(argv[argv.index("--config") + 1]).read_text())
         session = argv[argv.index("--session") + 1]
         workspace = Path(argv[argv.index("--workspace") + 1])
@@ -709,11 +710,11 @@ def cli_run(grounded, tmp_path, monkeypatch):
             transcript.parent.mkdir(parents=True, exist_ok=True)
             with transcript.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"role": "assistant", "content": calls["answer"]}) + "\n")
-        if calls["raise_timeout"]:
-            raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout or 0)
         if calls["result"] is not None:
             path = Path(argv[argv.index("--result-json") + 1])
             path.write_text(json.dumps(calls["result"]), encoding="utf-8")
+        if calls["raise_timeout"]:
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout or 0)
         return SimpleNamespace(returncode=calls["rc"], stderr="")
 
     monkeypatch.setattr(grounded.subprocess, "run", fake_run)
@@ -2043,3 +2044,74 @@ def test_run_task_renders_its_timeout_into_the_turn_clock(grounded, tmp_path, mo
     grounded.run_task(args)
 
     assert seen["config"]["plugins"]["config"]["code-flow"]["wallClockSeconds"] == 780
+
+
+@pytest.mark.parametrize("seconds", [30, 900, 1800])
+def test_one_shot_deadline_keeps_time_for_work_report_and_persistence(cli_run, tmp_path, seconds):
+    from raven.agent import turn_clock
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "Completed"
+    path = tmp_path / "usage"
+    assert invoke(_cli_args(workspace, timeout=seconds, usage_dir=str(path))) == 0
+    env = calls["env"]
+    budget = turn_clock.OneShotBudget.decode(env[turn_clock.ONE_SHOT_BUDGET_ENV])
+    assert 0 < calls["timeout"] <= seconds
+    assert env[turn_clock.ONE_SHOT_USAGE_DIR_ENV] == str(path)
+    assert budget.work_until - budget.wrap_up_at == pytest.approx(90 if seconds >= 900 else 6)
+    assert budget.report_until > budget.work_until
+
+
+def test_soft_deadline_preserves_the_result_and_exit_code(cli_run, tmp_path, capsys):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls.update(
+        answer="Partial evidence.",
+        rc=124,
+        result={
+            "schema_version": 1,
+            "status": "interrupted",
+            "stopped_by": "wall_clock",
+            "exit_code": 124,
+            "elapsed_ms": 12,
+        },
+    )
+    path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, timeout=900, keep_going=True, result_json=path)) == 124
+    record = json.loads(path.read_text())
+    assert record["stopped_by"] == "wall_clock"
+    assert record["answer_committed"] is True
+    assert "Partial evidence." in capsys.readouterr().out
+
+
+def test_hard_deadline_keeps_usage_written_before_shutdown(cli_run, tmp_path):
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls.update(
+        answer="Partial evidence.",
+        raise_timeout=True,
+        result={
+            "schema_version": 1,
+            "status": "completed",
+            "exit_code": 0,
+            "elapsed_ms": 12,
+            "usage": {
+                "calls": 1,
+                "input_tokens": 42,
+                "output_tokens": 12,
+                "cache_read_tokens": None,
+                "cache_write_tokens": None,
+                "reasoning_tokens": None,
+                "cost_usd": None,
+            },
+        },
+    )
+    path = tmp_path / "result.json"
+    assert invoke(_cli_args(workspace, timeout=900, result_json=path)) == 124
+    record = json.loads(path.read_text())
+    assert (record["status"], record["stopped_by"]) == ("interrupted", "timeout")
+    assert record["usage"]["input_tokens"] == 42
