@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from raven.rpc.errors import InternalError
-from raven.rpc.methods.skills import skills_manage
+from raven.rpc.dispatcher import Dispatcher
+from raven.rpc.errors import ConfigValidationError, InternalError
+from raven.rpc.methods.skills import register_skills_methods, skills_manage
 from raven.rpc.models import SkillsManageResult
 
 
@@ -247,6 +248,82 @@ async def test_list_reads_the_blocklist_once() -> None:
 
     assert reads["n"] == 1
     assert result["rows"]["builtin"][-1] == {"blocked": True, "name": "triage", "source": "builtin"}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"action": "list"}, id="omitted"),
+        pytest.param({"action": "list", "include_rows": False}, id="false"),
+    ],
+)
+async def test_a_names_only_list_does_not_read_the_blocklist(params: dict) -> None:
+    """A names-only request keeps the reader the old handler never needed out of its path.
+
+    The unqualified answer is the pre-existing wire shape, and a client that
+    predates the block marker sends it. Reading live policy there would turn a
+    broken reader into an internal error for a request whose answer needs only
+    the registry.
+    """
+
+    class _Skills:
+        def __init__(self) -> None:
+            self.registry = _Registry(_METAS)
+            self.reads = 0
+
+        @property
+        def blocklist(self) -> frozenset[str]:
+            self.reads += 1
+            raise RuntimeError("the names-only list must not read the blocklist")
+
+    skills = _Skills()
+    loop = type("_Loop", (), {"context": type("_C", (), {"skills": skills})(), "_skill_hub_client": None})()
+    dispatcher = Dispatcher()
+    register_skills_methods(dispatcher, agent_loop_factory=lambda: loop)
+
+    response = await dispatcher.dispatch(
+        {"jsonrpc": "2.0", "id": 1, "method": "skills.manage", "params": params}
+    )
+
+    assert response["result"] == {"skills": {"builtin": ["archive", "triage"], "workspace": ["deploy"]}}
+    assert skills.reads == 0
+
+
+@pytest.mark.parametrize(
+    ("extra", "has_rows"),
+    [
+        pytest.param({}, False, id="omitted"),
+        pytest.param({"include_rows": False}, False, id="false"),
+        pytest.param({"include_rows": True}, True, id="true"),
+    ],
+)
+async def test_dispatched_list_reads_include_rows_as_a_strict_boolean(extra: dict, has_rows: bool) -> None:
+    dispatcher = Dispatcher()
+    register_skills_methods(dispatcher, agent_loop_factory=_factory(_Registry(_METAS)))
+
+    response = await dispatcher.dispatch(
+        {"jsonrpc": "2.0", "id": 1, "method": "skills.manage", "params": {"action": "list", **extra}}
+    )
+
+    assert "error" not in response, response
+    assert ("rows" in response["result"]) is has_rows
+
+
+async def test_dispatched_list_rejects_a_non_boolean_include_rows() -> None:
+    dispatcher = Dispatcher()
+    register_skills_methods(dispatcher, agent_loop_factory=_factory(_Registry(_METAS)))
+
+    response = await dispatcher.dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "skills.manage",
+            "params": {"action": "list", "include_rows": "false"},
+        }
+    )
+
+    assert response["error"]["code"] == ConfigValidationError.CODE
+    assert response["error"]["data"]["detail"] == "include_rows must be a boolean"
 
 
 async def test_inspect_returns_the_fields_the_panel_renders() -> None:

@@ -255,7 +255,7 @@ async def _action_list(
     """
     from raven.skill_hub.policy import is_blocked
 
-    blocklist = _blocklist(factory)
+    blocklist = _blocklist(factory) if include_rows else frozenset()
     names: dict[str, list[str]] = {}
     rows: dict[str, list[dict[str, object]]] = {}
     for meta in _all_local(factory):
@@ -538,11 +538,14 @@ async def skills_manage(
     if action == "project_list":
         return await _action_project_list(project_dir, agent_loop_factory)
     if action == "list":
+        include_rows = params.get("include_rows", False)
+        if not isinstance(include_rows, bool):
+            raise ConfigValidationError("include_rows must be a boolean")
         return await _action_list(
             str(params.get("query") or "").strip(),
             _page(params),
             agent_loop_factory,
-            include_rows=bool(params.get("include_rows")),
+            include_rows=include_rows,
         )
     if action == "inspect":
         return await _action_inspect(
