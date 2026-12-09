@@ -1799,3 +1799,64 @@ def test_the_endpoint_memo_goes_with_the_catalogue_cache(monkeypatch):
 
     rates.reset_openrouter_cache()
     assert rates._ENDPOINT_WINDOWS == {}
+
+
+def test_a_probe_answer_belongs_to_the_daemon_that_answered(monkeypatch):
+    """The memo is about one instance, not about the id alone.
+
+    A wake-up probe of the default daemon reports 8192. A section pointing at a
+    different port serves the same model name, and its window is not that
+    answer. With no table row of its own, using the memo would show 8192 while
+    the fallback shows the truth: the id alone cannot adopt another instance's
+    figure.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider
+
+    _serve_ollama(monkeypatch, 8192)
+    assert rates.resolve_context_window("ollama_chat/other-instance-model", allow_fetch=True) == 8192
+
+    model = "ollama/other-instance-model"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {"ollama_chat": {"apiBase": "http://127.0.0.1:11435", "models": [model]}},
+        }
+    )
+    provider = make_provider(config)
+    assert provider.api_base == "http://127.0.0.1:11435"
+    binding = ModelBinding(provider=provider, model=model)
+
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+
+
+def test_a_binding_that_names_the_probed_daemon_keeps_its_window(monkeypatch):
+    """The same probe answers when the request really reaches that daemon.
+
+    This is the compatibility the memo exists for: a section whose address is
+    the probed one is sized by the daemon's own figure, without a second ask.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider
+
+    _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    assert rates.resolve_context_window("ollama_chat/same-instance-model", allow_fetch=True) == 8192
+
+    model = "ollama/same-instance-model"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {"ollama_chat": {"apiBase": base, "models": [model]}},
+        }
+    )
+    provider = make_provider(config)
+    binding = ModelBinding(provider=provider, model=model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 8192

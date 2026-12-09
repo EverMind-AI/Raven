@@ -255,6 +255,20 @@ def make_provider(config: Config, model: str | None = None):
     return provider
 
 
+#: Spec clients ``make_provider`` builds as themselves, before any gateway
+#: question. Their requests never consult a gateway, so their window route is
+#: direct whatever the section's key or address happens to look like.
+_FIXED_CLIENTS = frozenset({"codex", "minimax_oauth", "azure"})
+
+
+def _built_as_fixed_client(provider_name: str | None) -> bool:
+    """Whether the build takes one of the clients that never consult a gateway."""
+    from raven.providers.registry import find_by_name
+
+    spec = find_by_name(provider_name) if provider_name else None
+    return bool(spec and spec.client in _FIXED_CLIENTS)
+
+
 def section_route(
     section: Any,
     provider_name: str | None,
@@ -281,6 +295,13 @@ def section_route(
     caller then keeps the answer provisional rather than guessing; no endpoint
     is contacted here.
 
+    The fixed clients -- codex, minimax_oauth, azure -- are direct whatever
+    their key or address looks like. ``make_provider`` branches on the spec's
+    client before any gateway question, and those clients never consult one; a
+    key that happens to carry another gateway's prefix, or a local-looking
+    address, must not make the window read as a route the request will not
+    take.
+
     ``section`` is the provider's config section, or ``None`` when the config
     matched none: the name and ``fallback_base`` then answer alone, which is
     what ``Config.get_api_base`` offers a model whose section is absent.
@@ -288,6 +309,9 @@ def section_route(
     from raven.providers.endpoints import provider_endpoints
     from raven.providers.protocol import effective_protocol, native_api_base
     from raven.providers.registry import find_gateway
+
+    if _built_as_fixed_client(provider_name):
+        return True, None
 
     if section is None:
         return True, find_gateway(provider_name, None, fallback_base)
@@ -369,6 +393,11 @@ def make_lazy_provider(config: Config):
         ),
         initial_endpoint_label=initial_endpoint_label,
         route=request_route(config, defaults.model),
+        # The address the build will hand each client, declared here so a
+        # window read can tell this binding's local daemon from another one
+        # before the provider exists. ``None`` for a vendor whose calls carry
+        # no address.
+        api_base=config.get_api_base(defaults.model),
     )
     provider.prewarm()
     return provider

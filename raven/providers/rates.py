@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import os
 import pathlib
 import re
 import threading
@@ -76,15 +77,42 @@ _OPENROUTER_CACHE_TTL = 3600
 _OPENROUTER_CACHE: dict[str, dict] = {}
 _OPENROUTER_CACHE_TIME: float = 0.0
 
-# What a model's own server said its window is, keyed by the id the request
-# goes out under. The server is asked once and its answer is a fact about the
-# model, so the later readers that are not allowed to ask -- ``ModelBinding``
-# resolves inside a running turn, on the event loop -- read it instead of
-# falling back to a default that is wrong by an order of magnitude for a local
-# model. Only a real figure is kept: a server that is down answers a row of
-# nulls, and remembering that would answer the fallback for the life of the
-# process, which is the one state a server that comes up later cannot correct.
-_ENDPOINT_WINDOWS: dict[str, tuple[int, int | None]] = {}
+# What a model's own server said its window is, keyed by the address that server
+# answers at and by the id the request goes out under. The server is asked once
+# and its answer is a fact about one running instance -- the same model name on
+# two daemons can hold two windows -- so a reader may use it only when it names
+# that address (or asks what the default one answered), never for a route that
+# points somewhere else. Only a real figure is kept: a server that is down
+# answers a row of nulls, and remembering that would answer the fallback for the
+# life of the process, which is the one state a server that comes up later
+# cannot correct.
+_ENDPOINT_WINDOWS: dict[tuple[str, str], tuple[int, int | None]] = {}
+
+#: The address LiteLLM's own metadata lookup dials when the caller passes none:
+#: its Ollama driver reads ``OLLAMA_API_BASE`` and falls back to this.
+_ENDPOINT_DEFAULT_BASE = "http://localhost:11434"
+
+_ENDPOINT_SUFFIXES = ("/api/generate", "/api/chat", "/api/embed", "/api/embeddings", "/api/show", "/api/tags")
+
+
+def _endpoint_base(api_base: str | None = None) -> str:
+    """The address a lookup is about, spelled the way the probe recorded it.
+
+    ``None`` is the default instance -- the one ``get_model_info`` asks when it
+    is handed no address -- not "unknown". A caller that cannot name an address
+    for a local section is a different question, and its callers skip the memo
+    instead of asking with this default.
+
+    Both spellings of one address answer as one: the trailing slash and the
+    ``/api/...`` path suffix are dropped, the way LiteLLM's own
+    ``get_server_api_base`` drops them.
+    """
+    base = (api_base or os.environ.get("OLLAMA_API_BASE") or _ENDPOINT_DEFAULT_BASE).strip()
+    base = base.rstrip("/")
+    for suffix in _ENDPOINT_SUFFIXES:
+        if base.endswith(suffix):
+            return base[: -len(suffix)]
+    return base
 
 
 def _endpoint_key(name: str) -> str:
@@ -97,19 +125,29 @@ def _endpoint_key(name: str) -> str:
         return name
 
 
-def _endpoint_memo(model: str) -> tuple[int, int | None] | None:
-    """What the model's own server reported, if it was ever asked."""
+def _endpoint_memo(model: str, api_base: str | None = None) -> tuple[int, int | None] | None:
+    """What the model's own server reported at ``api_base``, if it was asked.
+
+    A static table row is a fact about the id and answers any route; this memo
+    is a fact about the daemon that answered it. Only a caller that names that
+    daemon -- or leaves the address unset, which means the default one the probe
+    itself dialed -- may read it.
+    """
     if not _names_endpoint_vendor(model):
         return None
+    base = _endpoint_base(api_base)
     for candidate in _candidates(model):
-        found = _ENDPOINT_WINDOWS.get(_endpoint_key(candidate))
+        found = _ENDPOINT_WINDOWS.get((base, _endpoint_key(candidate)))
         if found is not None:
             return found
     return None
 
 
 def _remember_endpoint(name: str, *, window: int, ceiling: int | None) -> None:
-    """Keep what the server reported, under the id the request goes out under.
+    """Keep what the server reported, under its address and the id it answered for.
+
+    The lookup that produced ``window`` passes no address to LiteLLM, so the
+    daemon it reached is the default one; that is the address filed here.
 
     ``window`` is required rather than optional, and that is the guard: the one
     caller has a window in hand before it calls, so a signature that accepts
@@ -117,7 +155,10 @@ def _remember_endpoint(name: str, *, window: int, ceiling: int | None) -> None:
     server answers with -- which reads back as a real figure and pins the
     fallback for the life of the process.
     """
-    _ENDPOINT_WINDOWS[_endpoint_key(name)] = (int(window), int(ceiling) if ceiling else None)
+    _ENDPOINT_WINDOWS[(_endpoint_base(None), _endpoint_key(name))] = (
+        int(window),
+        int(ceiling) if ceiling else None,
+    )
 
 
 # An offline context (a trajectory replay feeding recorded responses, say) must
@@ -1012,7 +1053,14 @@ def resolve_max_output_tokens(
 
 
 @relayed()
-def _try_litellm_context_window(model: str, *, allow_import: bool = True, allow_fetch: bool = True) -> int | None:
+def _try_litellm_context_window(
+    model: str,
+    *,
+    allow_import: bool = True,
+    allow_fetch: bool = True,
+    allow_endpoint_memo: bool = True,
+    endpoint_api_base: str | None = None,
+) -> int | None:
     """LiteLLM's model metadata, covering most mapped providers.
 
     Falls back to ``max_tokens`` (the output ceiling) for the handful of rows
@@ -1031,6 +1079,13 @@ def _try_litellm_context_window(model: str, *, allow_import: bool = True, allow_
 
     ``allow_fetch=False`` skips ``get_model_info`` for a model LiteLLM would
     answer by asking the model's own server (see ``_may_query_endpoint``).
+
+    ``allow_endpoint_memo`` and ``endpoint_api_base`` say which endpoint the
+    caller's route reaches. ``True`` with no address is the default instance --
+    the one the probe asks -- and keeps a cache-only read answering from the
+    memo as it always has. A local section whose address the caller cannot name
+    passes ``False``: a probe of another daemon must not be mistaken for this
+    one's window.
     """
     if not allow_import and not _litellm_ready():
         return None
@@ -1052,8 +1107,9 @@ def _try_litellm_context_window(model: str, *, allow_import: bool = True, allow_
         # ships is this module's first source for this id, and the memo holds
         # what a previous ask answered -- which is authoritative for the daemon
         # but ranks below a table the caller could have read offline.
-        if not allow_fetch and (memo := _endpoint_memo(model)) is not None:
-            return memo[0]
+        if not allow_fetch and allow_endpoint_memo:
+            if (memo := _endpoint_memo(model, endpoint_api_base)) is not None:
+                return memo[0]
         if may_prompt(candidate) or may_fetch(candidate) or (not allow_fetch and _may_query_endpoint(model)):
             continue
         try:
@@ -1166,33 +1222,51 @@ def gateway_context_window(model: str, gateway: Any) -> int | None:
     keeps the stored id (see ``_metadata_model``). The vendor's documented tier
     is not read: it answers only for a request that reaches the vendor itself.
     Reads what is on hand, like every window lookup a display path makes.
+
+    A gateway spec names the section, not the address of any one daemon behind
+    it, so a probe's memo is not read here: this is a display answer about a
+    route, and another instance's figure is not this route's window.
     """
-    return _window_tiers(_metadata_model(model, gateway), allow_fetch=False)
+    return _window_tiers(_metadata_model(model, gateway), allow_fetch=False, allow_endpoint_memo=False)
 
 
-def endpoint_window(model: str | None) -> int | None:
-    """What the model's own server last reported, if it was ever asked.
+def endpoint_window(model: str | None, api_base: str | None = None) -> int | None:
+    """What the model's own server at ``api_base`` reported, if it was asked.
 
     The one window fact that needs no route question: only a request that
-    reached that server wrote the memo, under the id the request goes out
-    under (see ``_endpoint_memo``). No import, no request, no wait, and nothing
-    is written -- a synchronous read on the event loop may use it.
+    reached that server wrote the memo, under the address and id it answered
+    for (see ``_endpoint_memo``). No import, no request, no wait, and nothing
+    is written -- a synchronous read on the event loop may use it. ``api_base``
+    unset asks what the default instance answered.
     """
     if not model:
         return None
-    memo = _endpoint_memo(model)
+    memo = _endpoint_memo(model, api_base)
     return memo[0] if memo else None
 
 
-def _window_tiers(model: str, *, allow_fetch: bool) -> int | None:
+def _window_tiers(
+    model: str,
+    *,
+    allow_fetch: bool,
+    allow_endpoint_memo: bool = True,
+    endpoint_api_base: str | None = None,
+) -> int | None:
     """LiteLLM's table, then the catalogue -- no vendor documented figure.
 
     The documented table answers only for a route that reaches the vendor
     itself. A gateway's stored row and a route whose provider is not built yet
     both ask here: neither may read the vendor's documented figure for the
-    stored name.
+    stored name. The endpoint memo follows the same rule about routes: it is
+    read only when the caller can name the daemon its request reaches.
     """
-    window = _try_litellm_context_window(model, allow_import=allow_fetch, allow_fetch=allow_fetch)
+    window = _try_litellm_context_window(
+        model,
+        allow_import=allow_fetch,
+        allow_fetch=allow_fetch,
+        allow_endpoint_memo=allow_endpoint_memo,
+        endpoint_api_base=endpoint_api_base,
+    )
     if window:
         return window
     return _catalogue_context_window(model, allow_fetch=allow_fetch)
@@ -1252,6 +1326,38 @@ def _route_key(metadata_model: str, gateway: Any) -> "tuple[str, str]":
     return metadata_model, (getattr(gateway, "name", "") or "")
 
 
+def _endpoint_lookup_route(provider: Any, gateway: Any, model: str, settled: bool) -> "tuple[bool, str | None]":
+    """Whether a probe's memo may answer for this route, and at which address.
+
+    A static table row is a fact about the id and answers any route; the memo
+    is a fact about the daemon a probe reached. So it may answer only when the
+    route this binding will take names that daemon:
+
+    * a direct route whose id names an endpoint vendor reaches the address its
+      provider declares, or the default instance when it declares none -- the
+      same one the probe asks;
+    * a local section confirms the address its provider will send to, and only
+      that address;
+    * a local section whose provider cannot name its address before the build,
+      an unsettled route, and a gateway that re-files the id under another
+      vendor are all unconfirmed. The memo is then not read: an answer about
+      some other daemon is not this request's window.
+    """
+    if not settled:
+        return False, None
+    if gateway is None:
+        if not _names_endpoint_vendor(model):
+            return False, None
+        base = getattr(provider, "api_base", None)
+        return True, base if isinstance(base, str) and base.strip() else None
+    if not (getattr(gateway, "is_local", False) and _names_endpoint_vendor(model)):
+        return False, None
+    base = getattr(provider, "api_base", None)
+    if isinstance(base, str) and base.strip():
+        return True, base
+    return False, None
+
+
 def resolve_binding_context_window(
     model: str,
     provider: Any = None,
@@ -1286,6 +1392,11 @@ def resolve_binding_context_window(
     one call) and of a local initialisation that fails or has not finished --
     both still read the offline catalogue instead of dropping the window
     already on hand, and the next operation asks again.
+
+    A window a local daemon reported is read only when ``_endpoint_lookup_route``
+    can tie the memo to the address this route reaches. A local section whose
+    provider cannot name its address yet is sized by the id-keyed tiers (a
+    static table row or the catalogue), never by another daemon's probe.
     """
     route = _request_route(provider, model)
     settled = route is not None
@@ -1297,6 +1408,7 @@ def resolve_binding_context_window(
         routed = metadata = model
         gateway = None
         key = None
+    memo_ok, memo_base = _endpoint_lookup_route(provider, gateway, metadata, settled)
 
     if remembered is not None and key is not None and remembered[0] == key:
         return int(remembered[1]), True, key
@@ -1308,7 +1420,13 @@ def resolve_binding_context_window(
 
     if relay_active():
         try:
-            window = _try_litellm_context_window(metadata, allow_import=True, allow_fetch=False)
+            window = _try_litellm_context_window(
+                metadata,
+                allow_import=True,
+                allow_fetch=False,
+                allow_endpoint_memo=memo_ok,
+                endpoint_api_base=memo_base,
+            )
         except RelayFaultError:
             # A fault reply is the host refusing the question, not a provider
             # answer. The offline row still answers this operation.
@@ -1328,18 +1446,19 @@ def resolve_binding_context_window(
             # can still use.
             pass
         ready = _litellm_ready()
-    if settled and gateway is None:
-        # The direct ladder, as every caller of ``resolve_context_window``
-        # knows it: the documented tier is already settled above, and the
-        # table and catalogue follow. Asked under the stored id -- the id the
-        # cold declaration reports -- because the catalogue and the table file
-        # a vendor-qualified id, while ``routed`` may be the prefix-stripped
-        # body id a native transport posts.
-        window = resolve_context_window(metadata, allow_fetch=False)
-    else:
-        # A gateway's id is not the vendor's, and an unsettled route has none:
-        # neither may read the documented table for the stored name.
-        window = _window_tiers(metadata, allow_fetch=False)
+    # A direct route's documented tier is already settled above. What follows
+    # is the table and the catalogue -- asked under the stored id, the id the
+    # cold declaration reports, because the catalogue and the table file a
+    # vendor-qualified id while ``routed`` may be the prefix-stripped body id a
+    # native transport posts. A gateway's id is not the vendor's, and an
+    # unsettled route has none: neither may read the documented table for the
+    # stored name, which this ladder already leaves out.
+    window = _window_tiers(
+        metadata,
+        allow_fetch=False,
+        allow_endpoint_memo=memo_ok,
+        endpoint_api_base=memo_base,
+    )
     return window, bool(window) and ready and settled, key
 
 

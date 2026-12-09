@@ -44,8 +44,9 @@ class LazyProvider(LLMProvider):
         *,
         initial_endpoint_label: str | None = None,
         route: "RequestRoute | None" = None,
+        api_base: str | None = None,
     ):
-        super().__init__()
+        super().__init__(api_base=api_base)
         self._factory = factory
         self._default_model = default_model
         self.generation = generation

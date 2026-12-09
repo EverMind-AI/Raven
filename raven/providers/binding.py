@@ -73,7 +73,10 @@ class ModelBinding:
         need the route: that endpoint answered about that model, and the answer
         is shared through the existing memo. It is shown, never retained, so a
         gateway section serving an endpoint-vendor name is corrected by the
-        turn's own route resolution before anything is sized.
+        turn's own route resolution before anything is sized. The address is
+        part of that fact: a binding whose provider names another daemon is not
+        shown the default instance's answer. A provider that names no address
+        reaches LiteLLM's default one, which is the instance the probe asks.
         """
         from raven.providers.rates import (
             DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -88,7 +91,10 @@ class ModelBinding:
         remembered = self.__dict__.get("_context_window")
         if remembered:
             return int(remembered)
-        if (learned := endpoint_window(self.model)) is not None:
+        base = getattr(self.provider, "api_base", None)
+        if not (isinstance(base, str) and base.strip()):
+            base = None
+        if (learned := endpoint_window(self.model, base)) is not None:
             return learned
         return documented_context_window(self.model) or DEFAULT_CONTEXT_WINDOW_TOKENS
 

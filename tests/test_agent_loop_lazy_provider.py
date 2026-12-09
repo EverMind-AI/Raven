@@ -2076,3 +2076,38 @@ os._exit(0 if ok else 2)
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert "LITELLM_NOT_IMPORTED" in result.stdout, result.stdout + result.stderr
+
+
+def test_an_azure_section_is_a_direct_window_route_whatever_its_key_looks_like(monkeypatch) -> None:
+    """Fixed clients never consult a gateway, so their window route must not either.
+
+    ``make_provider`` branches on the spec's client before any gateway
+    question. A key that happens to carry OpenRouter's prefix is still an
+    Azure key, and the window read must follow the client the build takes
+    rather than the generic key/base detection.
+    """
+    from raven.config.schema import Config
+    from raven.providers.azure_openai_provider import AzureOpenAIProvider
+    from raven.providers.factory import make_provider, request_route
+
+    model = "azure_openai/gpt-5.6-luna"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "azure_openai"}},
+            "providers": {
+                "azure_openai": {
+                    "apiKey": "sk-or-this-is-still-an-azure-key",
+                    "apiBase": "https://example.openai.azure.com",
+                }
+            },
+        }
+    )
+    monkeypatch.setattr("raven.providers.factory.check_provider_credentials", lambda _config, _model=None: None)
+
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is None, "the key prefix must not invent a gateway"
+
+    built = make_provider(config, model)
+    assert isinstance(built, AzureOpenAIProvider)
+    route = built.wire_route(model)
+    assert route is not None and route[1] is None, "the built client and the cold answer must agree"

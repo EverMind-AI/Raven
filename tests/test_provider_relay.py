@@ -483,7 +483,12 @@ async def test_a_binding_waits_for_the_relay_hosts_window_off_loop(monkeypatch) 
     def ask(op, *, fn, args, kwargs):
         assert op == "call"
         assert fn == "raven.providers.rates:_try_litellm_context_window"
-        assert relay_wire.decode(kwargs) == {"allow_import": True, "allow_fetch": False}
+        assert relay_wire.decode(kwargs) == {
+            "allow_import": True,
+            "allow_fetch": False,
+            "allow_endpoint_memo": False,
+            "endpoint_api_base": None,
+        }
         token = on_host.set(True)
         try:
             return relay.run_relayed(fn, relay_wire.decode(args), relay_wire.decode(kwargs))
@@ -542,7 +547,16 @@ async def test_a_binding_retries_a_catalogue_window_after_the_relay_misses(monke
     assert await binding.ensure_context_window() == 128_000
     assert await binding.ensure_context_window() == 128_000
     assert queries == [
-        ("call", "raven.providers.rates:_try_litellm_context_window", {"allow_import": True, "allow_fetch": False})
+        (
+            "call",
+            "raven.providers.rates:_try_litellm_context_window",
+            {
+                "allow_import": True,
+                "allow_fetch": False,
+                "allow_endpoint_memo": False,
+                "endpoint_api_base": None,
+            },
+        )
     ] * 2
     assert cache_reads == [model]
 
