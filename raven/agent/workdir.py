@@ -187,7 +187,12 @@ class WorkdirResolver:
     def _persisted(self, session_key: str) -> Path | None:
         if self._sessions is None or not session_key:
             return None
-        stored = self._sessions.get_or_create(session_key).metadata.get("workdir")
+        peek_meta = getattr(self._sessions, "peek_metadata", None)
+        if callable(peek_meta):
+            metadata = peek_meta(session_key)
+            stored = metadata.get("workdir") if isinstance(metadata, dict) else None
+        else:
+            stored = self._sessions.get_or_create(session_key).metadata.get("workdir")
         if not stored:
             return None
         return validate_override(stored, self._agent_home)

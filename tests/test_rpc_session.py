@@ -177,7 +177,7 @@ def _write_session(tmp_path: Path, session_key: str, messages: list[dict]) -> No
     mgr = SessionManager(tmp_path)
     session = mgr.get_or_create(session_key)
     for msg in messages:
-        session.add_message(msg["role"], msg["content"])
+        session.add_message(msg["role"], msg["content"], **{k: v for k, v in msg.items() if k == "context_used"})
     mgr.save(session)
 
 
@@ -209,6 +209,150 @@ async def test_session_resume_loads_n_stored_messages(tmp_path: Path, monkeypatc
     assert msgs[1]["text"] == "hi there"
     assert msgs[2]["role"] == "user"
     assert msgs[2]["text"] == "how are you"
+
+
+async def test_session_resume_defaults_full_and_pages_on_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Omitting ``limit`` returns full history; passing ``limit`` and ``before`` pages cleanly."""
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    from raven.config.raven import RavenConfig
+
+    rc = RavenConfig()
+    rc.sessions.resume_tail = 4
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: rc)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    key = "tui:20260610_143052_ddeeff"
+    _write_session(tmp_path, key, [{"role": "user", "content": f"m{i}", "context_used": 5} for i in range(10)])
+
+    full = await session_resume({"session_id": key})
+    assert [m["text"] for m in full["messages"]] == [f"m{i}" for i in range(10)]
+    assert "has_more" not in full and "total_messages" not in full and "oldest_index" not in full
+
+    first = await session_resume({"session_id": key, "limit": 4})
+    assert [m["text"] for m in first["messages"]] == ["m6", "m7", "m8", "m9"]
+    assert (first["total_messages"], first["oldest_index"], first["has_more"]) == (10, 6, True)
+
+    older = await session_resume({"session_id": key, "before": 6, "limit": 4})
+    assert [m["text"] for m in older["messages"]] == ["m2", "m3", "m4", "m5"]
+    assert (older["total_messages"], older["oldest_index"], older["has_more"]) == (10, 2, True)
+
+    earliest = await session_resume({"session_id": key, "before": 2, "limit": 4})
+    assert [m["text"] for m in earliest["messages"]] == ["m0", "m1"]
+    assert (earliest["total_messages"], earliest["oldest_index"], earliest["has_more"]) == (10, 0, False)
+
+    # A tail with no window reading still returns the requested tail and accurate paging fields.
+    key_plain = "tui:20260610_143052_plain1"
+    _write_session(tmp_path, key_plain, [{"role": "user", "content": f"n{i}"} for i in range(10)])
+    plain = await session_resume({"session_id": key_plain, "limit": 4})
+    assert [m["text"] for m in plain["messages"]] == ["n6", "n7", "n8", "n9"]
+    assert (plain["total_messages"], plain["oldest_index"], plain["has_more"]) == (10, 6, True)
+
+
+async def test_session_resume_warm_tail_avoids_full_transcript_parse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opt-in tail resume reads session metadata without parsing the full transcript via peek()."""
+    from raven.config.raven import RavenConfig
+    from raven.session.manager import read_session_file
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    rc = RavenConfig()
+    rc.sessions.resume_tail = 4
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: rc)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    key = "tui:20260610_143052_warm01"
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create(key)
+    for i in range(12):
+        session.add_message("user", f"m{i}", context_used=500 + i)
+    session.metadata["title"] = "Warm Title"
+    session.metadata["knowledge_bases"] = ["kb-1"]
+    session.metadata["reasoning_effort"] = "high"
+    mgr.save(session)
+
+    # Fresh manager (nothing in live _cache); warm the tail first, then verify RPC resume never calls read_session_file.
+    fresh_mgr = SessionManager(tmp_path)
+    fresh_mgr.configure_resume_cache(10, 4)
+    assert fresh_mgr.warm_recent_tails() == 1
+
+    full_reads = 0
+
+    def _counting_read(path: Path, session_key: str):
+        nonlocal full_reads
+        full_reads += 1
+        return read_session_file(path, session_key)
+
+    import raven.session.manager as mgr_mod
+
+    monkeypatch.setattr(mgr_mod, "read_session_file", _counting_read)
+    monkeypatch.setattr(session_module, "manager_for", lambda _loop, _cfg: fresh_mgr)
+
+    res = await session_resume({"session_id": key, "limit": 4})
+    assert full_reads == 0
+    assert [m["text"] for m in res["messages"]] == ["m8", "m9", "m10", "m11"]
+    assert (res["total_messages"], res["oldest_index"], res["has_more"]) == (12, 8, True)
+    assert res["info"]["title"] == "Warm Title"
+    assert res["info"]["knowledge_bases"] == ["kb-1"]
+    assert res["info"]["reasoning_effort"] == "high"
+
+
+async def test_session_resume_paging_consistent_with_malformed_and_repaired_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Paging across tail + before neither duplicates nor skips messages with corrupt lines or repaired tool calls."""
+    import json
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    key = "tui:20260610_143052_coords"
+    path = tmp_path / "sessions" / "tui" / "20260610_143052_coords.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "_type": "metadata",
+        "key": key,
+        "created_at": "2026-01-01T00:00:00",
+        "updated_at": "2026-01-01T00:00:00",
+        "metadata": {"channel": "tui", "chat_id": "20260610_143052_coords", "title": "Coords"},
+        "last_consolidated": 0,
+    }
+    raw_lines = [
+        json.dumps(meta),
+        json.dumps({"role": "user", "content": "u0", "context_used": 10}),
+        '{"role": "user", "content": "corrupt truncated line',
+        json.dumps(
+            {
+                "role": "assistant",
+                "content": "calling tool",
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}}],
+                "context_used": 20,
+            }
+        ),
+        json.dumps({"role": "user", "content": "u1", "context_used": 30}),
+        json.dumps({"role": "assistant", "content": "a1", "context_used": 40}),
+        json.dumps({"role": "user", "content": "u2", "context_used": 50}),
+        json.dumps({"role": "assistant", "content": "a2", "context_used": 60}),
+    ]
+    path.write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+
+    full = await session_resume({"session_id": key})
+    expected = [(m["role"], m.get("text")) for m in full["messages"]]
+    # 6 valid rows + 1 synthetic interrupted tool result = 7 total decoded messages.
+    assert len(expected) == 7
+
+    collected: list[tuple[str, str | None]] = []
+    page = await session_resume({"session_id": key, "limit": 3})
+    assert page["total_messages"] == 7
+    collected = [(m["role"], m.get("text")) for m in page["messages"]] + collected
+    while page.get("has_more"):
+        page = await session_resume({"session_id": key, "before": page["oldest_index"], "limit": 3})
+        collected = [(m["role"], m.get("text")) for m in page["messages"]] + collected
+    assert collected == expected
 
 
 def _loop_with_resolver(tmp_path: Path, *, explicit: Path | None = None) -> SimpleNamespace:
@@ -4766,6 +4910,19 @@ async def test_resume_serves_an_imported_conversation_read_only(tmp_path: Path) 
     ]
 
 
+async def test_resume_pages_an_imported_conversation(tmp_path: Path) -> None:
+    key = _import_export(tmp_path)
+    full = await session_resume({"session_id": key})
+    tail = await session_resume({"session_id": key, "limit": 2})
+    assert [m["text"] for m in tail["messages"]] == [m["text"] for m in full["messages"]][-2:]
+    assert tail["total_messages"] == len(full["messages"]) and tail["oldest_index"] == len(full["messages"]) - 2
+    assert tail["has_more"] is True
+    older = await session_resume({"session_id": key, "before": tail["oldest_index"], "limit": 2})
+    assert [m["text"] for m in older["messages"]] == [m["text"] for m in full["messages"]][:2]
+    assert older["has_more"] is False
+    assert older["info"]["usage"] == full["info"]["usage"]
+
+
 @pytest.mark.parametrize("key", ["imported:" + "0" * 32, "imported:../../etc", "imported:"])
 async def test_resume_of_an_unknown_imported_key_creates_nothing(key: str) -> None:
     from raven.rpc.errors import SessionNotFoundError
@@ -5154,3 +5311,125 @@ async def test_session_search_reads_imported_sessions_too(tmp_path: Path, monkey
     result = await session_search({"query": "imported needle"})
     assert [(hit["session_id"], hit["message_index"]) for hit in result["hits"]] == [(item.key, 0)]
     assert result["scanned"] == 1
+
+
+async def test_earlier_page_uses_one_snapshot_when_live_rows_append_during_warmup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from raven.config.raven import RavenConfig
+
+    live = SimpleNamespace(messages=[{"role": "user", "content": f"m{i}"} for i in range(10)], metadata={})
+    mgr = SimpleNamespace(
+        is_running=None,
+        resume_tail=4,
+        _warmed=True,
+        configure_resume_cache=lambda *a: None,
+        peek=lambda key: live,
+    )
+    monkeypatch.setattr(session_module, "manager_for", lambda *a, **k: mgr)
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: RavenConfig())
+
+    async def warm(*a, **k):
+        live.messages.append({"role": "assistant", "content": "late"})
+
+    monkeypatch.setattr(session_module, "_warm_workdir", warm)
+    result = await session_resume({"session_id": "tui:snap", "before": 8, "limit": 4})
+    assert [m["text"] for m in result["messages"]] == ["m4", "m5", "m6", "m7"]
+    assert (result["total_messages"], result["oldest_index"], result["has_more"]) == (10, 4, True)
+
+
+async def test_earlier_page_estimates_context_from_its_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from raven.config.raven import RavenConfig
+
+    live = SimpleNamespace(
+        key="tui:est", messages=[{"role": "user", "content": "word " * 50} for _ in range(6)], metadata={}
+    )
+    mgr = SimpleNamespace(
+        is_running=None, resume_tail=2, _warmed=True, configure_resume_cache=lambda *a: None, peek=lambda key: live
+    )
+    monkeypatch.setattr(session_module, "manager_for", lambda *a, **k: mgr)
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: RavenConfig())
+
+    async def warm(*a, **k):
+        return None
+
+    monkeypatch.setattr(session_module, "_warm_workdir", warm)
+    result = await session_resume({"session_id": "tui:est", "before": 4, "limit": 2})
+    assert result["info"]["usage"]["context_used"] > 0
+    assert result["info"]["usage"]["context_estimated"] is True
+
+
+async def test_running_timer_comes_from_the_returned_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    from raven.config.raven import RavenConfig
+    from raven.session.manager import TailView
+
+    old = (datetime.now() - timedelta(seconds=600)).isoformat()
+    rows = [{"role": "user", "content": f"m{i}", "timestamp": old} for i in range(6)]
+    live = SimpleNamespace(key="tui:run", messages=rows, metadata={})
+    mgr = SimpleNamespace(
+        is_running=None,
+        resume_tail=2,
+        _warmed=True,
+        configure_resume_cache=lambda *a: None,
+        peek=lambda key: live,
+        peek_tail=lambda key, n: TailView(rows[-n:], {}, len(rows), (0, 0), oldest=len(rows) - n),
+    )
+    monkeypatch.setattr(session_module, "manager_for", lambda *a, **k: mgr)
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: RavenConfig())
+    monkeypatch.setattr(session_module.turn_module, "is_session_answering", lambda key: True)
+
+    async def warm(*a, **k):
+        live.messages.append({"role": "user", "content": "late", "timestamp": datetime.now().isoformat()})
+
+    monkeypatch.setattr(session_module, "_warm_workdir", warm)
+    result = await session_resume({"session_id": "tui:run", "limit": 2})
+    assert [m["text"] for m in result["messages"]] == ["m4", "m5"]
+    assert result["total_messages"] == 6
+    assert result["info"]["running_ms"] >= 590_000
+
+
+async def test_running_timer_is_consistent_when_a_row_lands_between_tail_and_full_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    from raven.config.raven import RavenConfig
+    from raven.session.manager import TailView
+
+    old = (datetime.now() - timedelta(seconds=600)).isoformat()
+    rows = [{"role": "user", "content": f"m{i}", "timestamp": old} for i in range(6)]
+    live = SimpleNamespace(key="tui:race", messages=rows, metadata={})
+
+    def peek_tail(key, n):
+        view = TailView(rows[-n:], {}, len(rows), (0, 0), oldest=len(rows) - n)
+        rows.append({"role": "user", "content": "late", "timestamp": datetime.now().isoformat()})
+        return view  # a row lands right after the tail read, before the full read
+
+    mgr = SimpleNamespace(
+        is_running=None,
+        resume_tail=2,
+        _warmed=True,
+        configure_resume_cache=lambda *a: None,
+        peek=lambda key: live,
+        peek_tail=peek_tail,
+    )
+    monkeypatch.setattr(session_module, "manager_for", lambda *a, **k: mgr)
+    monkeypatch.setattr(session_module, "load_raven_config", lambda: RavenConfig())
+    monkeypatch.setattr(session_module.turn_module, "is_session_answering", lambda key: True)
+
+    async def warm(*a, **k):
+        return None
+
+    monkeypatch.setattr(session_module, "_warm_workdir", warm)
+    result = await session_resume({"session_id": "tui:race", "limit": 2})
+    texts = [m["text"] for m in result["messages"]]
+    assert result["total_messages"] == 7 and texts[-1] == "late"
+    assert result["info"]["running_ms"] < 60_000  # the timer's row is in the returned page

@@ -1288,6 +1288,8 @@ _SETTINGS_SIMPLE_KEYS: dict[str, Any] = {
     "tools.media.speech": _chk_media_selection,
     "tools.media.video": _chk_routed_selection("video"),
     "sessions.autoArchiveAfterDays": _chk_int_or_null("sessions.autoArchiveAfterDays", 1, 3650),
+    "sessions.warmRecent": _chk_int("sessions.warmRecent", 0, 200),
+    "sessions.resumeTail": _chk_int("sessions.resumeTail", 0, 5000),
 }
 
 
