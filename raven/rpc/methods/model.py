@@ -260,11 +260,11 @@ def _shown_window(slug: str, model: str, section: Any) -> int | None:
     """The window a request from this section is sized with, or None.
 
     The section's route is judged the way the build judges it
-    (``factory.section_route``) without building or waiting for anything. An
-    explicit gateway section then shows the row its requests use, rather than
-    the vendor figure its stored id names. A section whose endpoints disagree
-    keeps the stored-id answer -- the display estimate the picker has always
-    shown, not a claim about the route.
+    (``factory.section_route``) without building a provider or waiting for its
+    metadata. An explicit gateway section then shows the row its requests use,
+    rather than the vendor figure its stored id names. A section whose
+    endpoints disagree keeps the stored-id answer -- the display estimate the
+    picker has always shown, not a claim about the route.
 
     The window is read from what is on hand, like every other window this
     picker shows; a cold catalogue leaves the badge off. These reads disable
