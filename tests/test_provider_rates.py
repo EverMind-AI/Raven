@@ -1950,6 +1950,42 @@ def test_a_gateway_at_the_probed_address_still_keeps_the_id_keyed_answer(monkeyp
     assert hits == ["/api/show"], "the binding asked nothing"
 
 
+def test_a_local_section_reads_the_documented_figure_for_a_model_it_serves():
+    """A local deployment is a direct route for this table too.
+
+    A local section keeps the stored id (``_metadata_model``), and the model it
+    serves is that vendor's model. The documented tier therefore answers here as
+    it did before this branch, and it answers before the static table: the read
+    contacts no daemon, builds nothing, and does not depend on which row a pinned
+    LiteLLM happens to ship. Classifying the section as a gateway would instead
+    drop the route to the id-keyed fallback, which is the 200,000 this change is
+    about.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import request_route
+    from raven.providers.resolving_provider import ResolvingProvider
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "hosted_vllm"}},
+            "providers": {"hosted_vllm": {"apiBase": "http://127.0.0.1:8000/v1", "models": [model]}},
+        }
+    )
+    declared = request_route(config, model)
+    assert declared is not None and declared.gateway is not None
+    assert declared.gateway.is_local and not declared.gateway.is_gateway, "served locally, not re-filed"
+
+    provider = ResolvingProvider(config)
+    binding = ModelBinding(provider=provider, model=model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_000_000
+    assert binding.__dict__.get("_context_window") == 1_000_000, "the documented row is retained"
+
+
 def test_a_resolving_provider_adopts_the_window_its_picked_adapter_reaches(monkeypatch):
     """The production gateway wrapper names the address through its own pick.
 
