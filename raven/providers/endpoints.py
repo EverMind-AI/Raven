@@ -73,7 +73,7 @@ def address_identity(api_base: str | None) -> str:
     ``rates._endpoint_base``), which is why a comparison made here and a lookup
     made there cannot disagree.
 
-    It is, in full, the Ollama chat driver's rule: the memo's probe travels that
+    It is the Ollama chat driver's rule, and the memo's probe travels that
     driver. A wire that keeps the path it was configured with asks
     ``wire_address_identity`` instead, which answers for that wire alone.
 
