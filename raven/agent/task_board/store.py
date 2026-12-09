@@ -736,7 +736,7 @@ def _dirty(group: TaskGroup, previous: TaskGroup) -> bool:
     """Whether the group differs from what the board holds, field for field.
 
     The dataclasses compare by value, so the two lists cover their elements'
-    every field; a field these compare is a field whose change stays off disk.
+    every field; a field these do not compare is a field whose change stays off disk.
     """
     return not (
         group.id == previous.id
