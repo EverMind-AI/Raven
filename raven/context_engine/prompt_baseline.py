@@ -10,7 +10,9 @@ PROMPT_BASELINE_FIELD = "_prompt_baseline"
 AGENT_ROSTER_SOURCE = "agent_roster"
 
 
-def _records(messages: Sequence[dict[str, Any]], log_id: str | None) -> Iterator[tuple[str | None, Mapping[str, Any]]]:
+def _records(
+    messages: Sequence[dict[str, Any]], log_id: str | None
+) -> Iterator[tuple[int, str | None, Mapping[str, Any], int | None]]:
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if message.get("role") != "user":
@@ -19,29 +21,49 @@ def _records(messages: Sequence[dict[str, Any]], log_id: str | None) -> Iterator
         if isinstance(record, dict) and record.get("log_id") == log_id:
             refresh = record.get("refresh")
             snapshots = record.get("snapshots")
-            yield refresh if isinstance(refresh, str) else None, snapshots if isinstance(snapshots, dict) else {}
+            generation = record.get("generation")
+            yield (
+                index,
+                refresh if isinstance(refresh, str) else None,
+                snapshots if isinstance(snapshots, dict) else {},
+                generation if isinstance(generation, int) and not isinstance(generation, bool) else None,
+            )
             continue
         legacy = message.get("_agent_roster")
         if isinstance(legacy, dict) and legacy.get("log_id") == log_id:
             refresh = f"legacy:{message.get('_row_id', index)}" if legacy.get("refresh") is True else None
             snapshots = {AGENT_ROSTER_SOURCE: legacy["agents"]} if "agents" in legacy else {}
-            yield refresh, snapshots
+            yield index, refresh, snapshots, None
 
 
 def latest_prompt_refresh(messages: Sequence[dict[str, Any]], log_id: str | None) -> str | None:
     """Identity of the last recorded compaction in this log."""
-    return next((refresh for refresh, _ in _records(messages, log_id) if refresh is not None), None)
+    return next((refresh for _, refresh, _, _ in _records(messages, log_id) if refresh is not None), None)
+
+
+def latest_prompt_generation(messages: Sequence[dict[str, Any]], log_id: str | None) -> int | None:
+    """The durable compaction generation the last refresh record was filed
+    against, or ``None`` when no record carries one."""
+    return next((gen for _, _, _, gen in _records(messages, log_id) if gen is not None), None)
 
 
 def saved_prompt_snapshot(messages: Sequence[dict[str, Any]], log_id: str | None, source: str) -> tuple[Any, bool]:
     """The source's last snapshot and whether it is due for recapture."""
+    snapshot, refresh_pending, _index = saved_prompt_snapshot_with_index(messages, log_id, source)
+    return snapshot, refresh_pending
+
+
+def saved_prompt_snapshot_with_index(
+    messages: Sequence[dict[str, Any]], log_id: str | None, source: str
+) -> tuple[Any, bool, int | None]:
+    """The source's last snapshot, its recapture flag, and the row that filed it."""
     refresh_pending = False
-    for refresh, snapshots in _records(messages, log_id):
+    for index, refresh, snapshots, _gen in _records(messages, log_id):
         # A snapshot on the compaction turn itself describes the old prompt.
         refresh_pending = refresh_pending or refresh is not None
         if source in snapshots:
-            return snapshots[source], refresh_pending
-    return None, refresh_pending
+            return snapshots[source], refresh_pending, index
+    return None, refresh_pending, None
 
 
 def record_prompt_baseline(
@@ -50,6 +72,7 @@ def record_prompt_baseline(
     *,
     snapshots: Mapping[str, Any] | None = None,
     compacted: bool = False,
+    generation: int | None = None,
 ) -> bool:
     """File captures and mark compaction for the next assembly, keeping the current turn intact."""
     if message.get("role") != "user" or (not snapshots and not compacted):
@@ -63,4 +86,6 @@ def record_prompt_baseline(
         record["snapshots"] = {**(stored if isinstance(stored, dict) else {}), **snapshots}
     if compacted and "refresh" not in record:
         record["refresh"] = uuid4().hex
+    if generation is not None:
+        record["generation"] = generation
     return True

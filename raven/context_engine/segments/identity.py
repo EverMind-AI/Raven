@@ -9,14 +9,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from raven.config.agent_names import GENERIC_AGENT
-from raven.context_engine.prompt_baseline import AGENT_ROSTER_SOURCE, saved_prompt_snapshot
+from raven.context_engine.prompt_baseline import AGENT_ROSTER_SOURCE, saved_prompt_snapshot_with_index
 from raven.context_engine.runtime_context import (
     AGENT_ROSTER_NOTICE_KEY,
     agent_roster_notice,
     told_notices,
 )
 from raven.context_engine.segments import render
-from raven.contracts.context import AssemblyContext, Segment
+from raven.contracts.context import AssemblyContext, Segment, SessionRevision
 
 if TYPE_CHECKING:
     from raven.agent.subagent.backends import AgentMeta
@@ -25,9 +25,13 @@ if TYPE_CHECKING:
 _Roster = dict[str, tuple[str, str]]
 
 
-def _saved_roster(ctx: AssemblyContext) -> tuple[_Roster | None, bool]:
-    log_id = ctx.session_revision.log_id if ctx.session_revision is not None else None
-    agents, refresh = saved_prompt_snapshot(ctx.session_messages, log_id, AGENT_ROSTER_SOURCE)
+def _parse_saved_roster(agents: Any) -> tuple[_Roster | None, int | None]:
+    """The filed roster and the durable compaction generation it was captured
+    against. The legacy shape is the bare roster dict, which carries none."""
+    generation = None
+    if isinstance(agents, dict) and isinstance(agents.get("agents"), dict):
+        generation = agents.get("generation")
+        agents = agents["agents"]
     if isinstance(agents, dict) and all(
         isinstance(name, str)
         and isinstance(row, (list, tuple))
@@ -35,8 +39,22 @@ def _saved_roster(ctx: AssemblyContext) -> tuple[_Roster | None, bool]:
         and all(isinstance(value, str) for value in row)
         for name, row in agents.items()
     ):
-        return {name: (row[0], row[1]) for name, row in agents.items()}, refresh
-    return None, refresh
+        return (
+            {name: (row[0], row[1]) for name, row in agents.items()},
+            generation if isinstance(generation, int) and not isinstance(generation, bool) else None,
+        )
+    return None, None
+
+
+def _saved_roster(
+    ctx: AssemblyContext,
+) -> tuple[_Roster | None, bool, int | None, int | None]:
+    log_id = ctx.session_revision.log_id if ctx.session_revision is not None else None
+    agents, refresh, index = saved_prompt_snapshot_with_index(
+        ctx.session_messages, log_id, AGENT_ROSTER_SOURCE
+    )
+    roster, generation = _parse_saved_roster(agents)
+    return roster, refresh, generation, index
 
 
 def _roster_notice(baseline: _Roster, live: _Roster) -> str | None:
@@ -92,12 +110,33 @@ class IdentitySegmentBuilder:
         *,
         has_memory_backend: bool = False,
         task_board: bool = False,
+        prompt_generation: Callable[[str, SessionRevision, int], int | None] | None = None,
     ) -> None:
         self._workspace = workspace
         self._list_subagents = list_subagents
         self._get_tool_definitions = get_tool_definitions
         self._has_memory_backend = has_memory_backend
         self._task_board = task_board
+        self._prompt_generation = prompt_generation
+
+    def _durable_generation(self, ctx: AssemblyContext) -> int | None:
+        """The compaction generation committed to the checkpoint store, if known.
+
+        A compaction turn rows its refresh flag onto the outgoing user row,
+        which is filed only after assembly. A stop between the two leaves the
+        log with no record of a compaction the store already stands behind;
+        comparing the durable generation against the one the saved baseline
+        was captured at recovers that refresh on the next assembly.
+        """
+        if self._prompt_generation is None or ctx.session_revision is None:
+            return None
+        try:
+            value = self._prompt_generation(
+                ctx.session_key, ctx.session_revision, len(ctx.session_messages)
+            )
+        except Exception:
+            return None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     def _live_roster(self) -> _Roster | None:
         if self._list_subagents is None:
@@ -123,19 +162,28 @@ class IdentitySegmentBuilder:
         # where it can be narrowed per turn, and where the model is standing
         # when it has to choose. A second listing here would drift against it.
         dispatch = render.live_dispatch_tools(self._get_tool_definitions)
-        baseline, refresh = _saved_roster(ctx)
+        baseline, refresh, recorded_generation, snapshot_index = _saved_roster(ctx)
+        durable = self._durable_generation(ctx)
+        if durable is not None and durable > (recorded_generation or 0):
+            refresh = refresh or baseline is not None
         live = self._live_roster() if dispatch else None
         snapshots = {}
         notice = None
         if live is not None and (baseline is None or refresh):
             baseline = live
-            snapshots[AGENT_ROSTER_SOURCE] = baseline
-        if dispatch and baseline is not None:
-            notice = (
-                _roster_notice(baseline, live)
-                if live is not None
-                else told_notices(ctx.session_messages).get(AGENT_ROSTER_NOTICE_KEY)
+            snapshots[AGENT_ROSTER_SOURCE] = (
+                {"agents": baseline, "generation": durable} if durable is not None else baseline
             )
+        if dispatch and baseline is not None:
+            if live is not None:
+                notice = _roster_notice(baseline, live)
+            else:
+                # Only notices filed against the current baseline still apply;
+                # an older delta was superseded when this baseline was captured.
+                window = (
+                    ctx.session_messages[snapshot_index + 1 :] if snapshot_index is not None else ctx.session_messages
+                )
+                notice = told_notices(window).get(AGENT_ROSTER_NOTICE_KEY)
         text = render.identity_text(
             self._workspace,
             specialists=[(name, owns) for name, (owns, _) in (baseline or {}).items() if owns],

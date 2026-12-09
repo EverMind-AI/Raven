@@ -114,12 +114,18 @@ async def _turn(engine: ContextAssembler, session: Any, text: str) -> list[dict[
     return assembled.messages
 
 
-def _roster_engine(workspace: Path, roster: list[AgentMeta]) -> ContextAssembler:
+def _roster_engine(
+    workspace: Path, roster: list[AgentMeta], list_subagents: Any = None
+) -> ContextAssembler:
     config = ContextConfig(
         history=ContextHistoryConfig(compacting=ContextCompactionConfig(summary=ContextSummaryConfig(mode="off")))
     )
     history = CompactingHistoryBuilder(workspace, config, _StubProvider(), "stub", WINDOW, lambda: [])
-    identity = IdentitySegmentBuilder(workspace, list_subagents=lambda: roster)
+    identity = IdentitySegmentBuilder(
+        workspace,
+        list_subagents=list_subagents if list_subagents is not None else (lambda: roster),
+        prompt_generation=getattr(history, "prompt_generation", None),
+    )
     return ContextAssembler([identity, history], lambda: [], now_fn=_Clock())
 
 
@@ -241,6 +247,91 @@ class TestAgentRosterNotices:
         assert latest_prompt_refresh(session.messages, session.log_id) is not None
         after = await _turn(engine, session, "after compaction")
         assert "`Scribe` owns decks." in after[0]["content"]
+
+    async def test_a_roster_read_failure_after_compaction_does_not_resurrect_the_old_delta(
+        self, tmp_path: Path
+    ) -> None:
+        scribe = AgentMeta("Scribe", "", False, False, owns="owns decks.")
+        analyst = AgentMeta("Analyst", "", False, False, owns="owns analysis.")
+        roster = [scribe]
+        boom = {"on": False}
+
+        def list_subagents() -> list[AgentMeta]:
+            if boom["on"]:
+                raise RuntimeError("roster read failed")
+            return list(roster)
+
+        manager = SessionManager(tmp_path / "sessions")
+        session = manager.get_or_create("cli:x")
+        engine = lambda: _roster_engine(tmp_path, roster, list_subagents=list_subagents)  # noqa: E731
+        first = await _turn(engine(), session, "first")
+        _save(session, [first[-1], {"role": "assistant", "content": "first answer"}])
+
+        roster[:] = [analyst]
+        changed = await _turn(engine(), session, "changed")
+        assert '"added": ["Analyst"]' in changed[-1]["content"]
+        _save(session, [changed[-1], {"role": "assistant", "content": "second answer"}])
+
+        for i in range(80):
+            for role in ("user", "assistant"):
+                content = f"{i} " + "A separate discussion of the delivery schedule. " * 40
+                session.record({"role": role, "content": content})
+        roster[:] = [scribe]
+        compacted = await _turn(engine(), session, "compact the larger history")
+        _save(session, [compacted[-1], {"role": "assistant", "content": "after compaction"}])
+
+        roster[:] = [analyst]
+        refreshed = await _turn(engine(), session, "next after compaction")
+        assert "`Analyst` owns analysis." in refreshed[0]["content"]
+        assert "Agent roster changes:" not in refreshed[-1]["content"]
+        _save(session, [refreshed[-1], {"role": "assistant", "content": "refreshed"}])
+
+        boom["on"] = True
+        failed = await _turn(engine(), session, "roster read fails")
+        assert "`Analyst` owns analysis." in failed[0]["content"]
+        block = failed[-1]["content"].split("\n\n", 1)[0]
+        assert '"added": ["Analyst"]' not in block, "the pre-refresh delta must not come back"
+        boom["on"] = False
+
+        roster[:] = [scribe]
+        removed = await _turn(engine(), session, "changed again")
+        assert '"added": ["Scribe"]' in removed[-1]["content"]
+        _save(session, [removed[-1], {"role": "assistant", "content": "changed again answer"}])
+
+        boom["on"] = True
+        failed_again = await _turn(engine(), session, "roster read fails again")
+        assert "`Analyst` owns analysis." in failed_again[0]["content"]
+        assert any(
+            '"added": ["Scribe"]' in str(message.get("content")) for message in failed_again[1:-1]
+        ), "the current baseline's notice still reaches the model through history"
+
+    async def test_a_compaction_whose_turn_row_is_not_saved_still_refreshes_delegation(
+        self, tmp_path: Path
+    ) -> None:
+        scribe = AgentMeta("Scribe", "", False, False, owns="owns decks.")
+        analyst = AgentMeta("Analyst", "", False, False, owns="owns analysis.")
+        roster = [scribe]
+        manager = SessionManager(tmp_path / "sessions")
+        session = manager.get_or_create("cli:x")
+        first = await _turn(_roster_engine(tmp_path, roster), session, "first")
+        _save(session, [first[-1], {"role": "assistant", "content": "first answer"}])
+        manager.save(session)
+
+        roster[:] = [analyst]
+        for i in range(80):
+            for role in ("user", "assistant"):
+                content = f"{i} " + "A separate discussion of the delivery schedule. " * 40
+                session.record({"role": role, "content": content})
+        manager.save(session)
+
+        # The compaction is committed to the checkpoint store; its outgoing
+        # user row (which carries the refresh flag) is never saved.
+        await _turn(_roster_engine(tmp_path, roster), session, "compact the larger history")
+
+        reopened = SessionManager(tmp_path / "sessions").get_or_create("cli:x")
+        refreshed = await _turn(_roster_engine(tmp_path, roster), reopened, "next after compaction")
+        assert "`Analyst` owns analysis." in refreshed[0]["content"]
+        assert "`Scribe` owns decks." not in refreshed[0]["content"]
 
 
 def _user_contents(messages: list[dict[str, Any]]) -> list[Any]:

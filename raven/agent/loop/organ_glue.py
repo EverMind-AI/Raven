@@ -147,7 +147,28 @@ class OrganGlueMixin:
         """The candidate message view, asked of the Memory role that owns it."""
         return self.harness.memory.candidate_messages(session)
 
-    def _bind_session_log(self, session_key: str, log_id: str | None, messages: list[dict[str, Any]]) -> None:
+    def _durable_prompt_generation(
+        self, session_key: str, revision: Any, message_count: int
+    ) -> int | None:
+        """The compaction generation the history strategy has committed, if it answers."""
+        for builder in getattr(self.context_engine, "_builders", ()):
+            fn = getattr(builder, "prompt_generation", None)
+            if not callable(fn):
+                continue
+            try:
+                value = fn(session_key, revision, message_count)
+            except Exception:
+                return None
+            return value if isinstance(value, int) and not isinstance(value, bool) else None
+        return None
+
+    def _bind_session_log(
+        self,
+        session_key: str,
+        log_id: str | None,
+        messages: list[dict[str, Any]],
+        revision: Any = None,
+    ) -> None:
         """Bind the registry to the log this turn replays and to what it was told.
 
         The notes the model holds are the ones in these messages' runtime-context
@@ -156,15 +177,31 @@ class OrganGlueMixin:
         assembly, rather than letting it keep its own record, is what keeps the
         two from disagreeing after a release, a restart, a ``/clear`` or a log id
         that moved while the log kept its turns.
+
+        A compaction whose turn row was never filed leaves no refresh in the
+        log, but the checkpoint store already stands behind it. When the
+        durable generation is ahead of the generation the last refresh record
+        was filed against, the bind therefore speaks for the durable
+        generation, so the array recaptures here just as the roster baseline
+        does in the identity segment.
         """
-        from raven.context_engine.prompt_baseline import latest_prompt_refresh  # deferred -- see module note
+        from raven.context_engine.prompt_baseline import (  # deferred -- see module note
+            latest_prompt_generation,
+            latest_prompt_refresh,
+        )
         from raven.context_engine.runtime_context import told_notices
 
         told = told_notices(messages)
+        prompt_refresh = latest_prompt_refresh(messages, log_id)
+        if revision is not None:
+            durable = self._durable_prompt_generation(session_key, revision, len(messages))
+            recorded = latest_prompt_generation(messages, log_id)
+            if durable is not None and durable > (recorded or 0):
+                prompt_refresh = f"durable:{durable}"
         self.tools.bind_session_revision(
             session_key,
             log_id,
-            prompt_refresh=latest_prompt_refresh(messages, log_id),
+            prompt_refresh=prompt_refresh,
             told_tools=[name for kind, name in told if kind == "tool"],
             told_servers=[name for kind, name in told if kind == "mcp"],
         )
@@ -230,7 +267,7 @@ class OrganGlueMixin:
         session_messages = self._context_messages_for_session(session)
         revision = session.revision if isinstance(session, Session) else None
         log_id = revision.log_id if revision is not None else None
-        self._bind_session_log(session_key, log_id, session_messages)
+        self._bind_session_log(session_key, log_id, session_messages, revision)
 
         # Reset the metadata stash BEFORE calling the engine. If
         # ``engine.assemble`` raises partway, the next caller falls back to
@@ -361,6 +398,7 @@ class OrganGlueMixin:
         rebuilt rather than edited in place, because the list can share its
         dicts with the session record.
         """
+        from raven.context_engine.prompt_baseline import PROMPT_BASELINE_FIELD
         from raven.utils.wire import (
             RECALLED_ITEMS_FIELD,
             TURN_SCRATCH_FIELD,
@@ -379,6 +417,7 @@ class OrganGlueMixin:
             TURN_SCRATCH_TAIL_FIELD,
             TURN_SCRATCH_PARTS_FIELD,
             RECALLED_ITEMS_FIELD,
+            PROMPT_BASELINE_FIELD,
         )
         rows: list[dict] = []
         for message in messages_slice:

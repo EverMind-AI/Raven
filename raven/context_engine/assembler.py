@@ -296,11 +296,13 @@ class ContextAssembler(ContextEngine):
                 deduped.append(kept)
         slot = deduped
         user_msg = _mark_slot(self._envelope(ctx, parts, changes), slot)
+        generation = meta.get("compaction_generation")
         record_prompt_baseline(
             user_msg,
             ctx.session_revision.log_id if ctx.session_revision is not None else None,
             snapshots=prompt_snapshots,
             compacted=bool(meta.get(HISTORY_COMPACTED_META)),
+            generation=generation if isinstance(generation, int) and not isinstance(generation, bool) else None,
         )
         for part in slot:
             if part.source == "scent" and menu:

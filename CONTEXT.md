@@ -1818,7 +1818,10 @@ turn that filed it can recapture the tool array. Until a refresh,
 sources describe live changes through Runtime Context. Context segments may
 file a baseline by source name, while the tool registry keeps its captured
 array in memory. Dispatch continues to check live availability and turn-level
-restrictions.
+restrictions. A baseline records the durable compaction generation it was
+captured at, so a compaction committed before its turn row was filed is
+recovered on the next assembly instead of leaving the prefix on the old
+baseline.
 
 **Wire Content** (`context_engine/runtime_context.py`, fields `wire_content` / `wire_after`):
 The form a row was sent in, filed beside the display form when the two differ. `content`
