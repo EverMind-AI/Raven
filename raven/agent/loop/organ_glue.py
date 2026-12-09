@@ -271,8 +271,10 @@ class OrganGlueMixin:
         # The first consumer of the turn's window is this call: the budget
         # below reserves output against it, and the engine's trimmer and
         # compaction size themselves with it. Resolving here is what keeps the
-        # wait out of turns that never reach an assembly.
-        await self._prepare_turn_window()
+        # wait out of turns that never reach an assembly. ``model`` is the id
+        # this request will actually reach, so an auto-routed turn is sized by
+        # that model's window rather than the session binding's.
+        await self._prepare_turn_window(model)
         # The wait above yields to the loop. A channel or cron turn is not in
         # the RPC busy map ``session.clear`` consults, so a clear can land in
         # it: ``clear`` empties the messages and mints a new log id in place.

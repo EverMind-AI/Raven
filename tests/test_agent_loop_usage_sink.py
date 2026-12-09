@@ -46,6 +46,13 @@ from raven.token_wise.usage_tracker import UsageTracker
 # The real fetch, captured before conftest's autouse guard stubs it to {}.
 _REAL_FETCH = rates._fetch_openrouter_models
 
+# The real Ollama driver call, captured for the same reason: the suite's autouse
+# guard replaces it with an offline stub, and ``litellm.utils`` reads the class
+# at call time, so a test that wants the request path has to put it back.
+from litellm.llms.ollama.common_utils import OllamaModelInfo as _OllamaModelInfo
+
+_REAL_OLLAMA_INFO = _OllamaModelInfo.get_model_info
+
 
 def _hide_litellm_entry(monkeypatch, *models: str) -> None:
     """Make LiteLLM's table miss these ids.
@@ -1543,3 +1550,414 @@ def _fake_model_declares_every_level(monkeypatch):
             "max",
         ),
     )
+
+# --------------------------------------------------------------------------- #
+# an auto-routed turn is sized, trimmed and reported for the model it sends to #
+# --------------------------------------------------------------------------- #
+
+#: The model the session starts on: a direct vendor route whose window this
+#: module's static table documents, so the default answer needs no daemon.
+_ROUTE_DEFAULT_MODEL = "minimax/MiniMax-M3.1-Flash"
+#: The model the router picks: a synthetic local id the stand-in daemon reports
+#: a small window for, so the two answers are distinguishable by magnitude.
+_ROUTE_PICKED_MODEL = "ollama-chat/raven-routed"
+_ROUTE_PICKED_WINDOW = 8192
+#: A second picked model at the same daemon, with its own figure: the pair is
+#: what proves alternating routes leave nothing behind.
+_ROUTE_OTHER_MODEL = "ollama-chat/raven-other"
+_ROUTE_OTHER_WINDOW = 4096
+
+
+class _ChainRouter:
+    """A stable router: the test decides which model (if any) each turn picks."""
+
+    def __init__(self) -> None:
+        self.answer: str | None = None
+        self.prompts: list[str] = []
+
+    async def select_model_chain(self, prompt: str) -> tuple[str | None, list[str]]:
+        self.prompts.append(prompt)
+        return self.answer, []
+
+
+def _stub_turn_edges(loop: AgentLoop) -> None:
+    """No-op the sandbox/MCP bring-up so a text-only turn runs without a VM."""
+
+    async def _noop(**_kw) -> None:
+        return None
+
+    loop._start_executor = _noop
+    loop._connect_mcp = _noop
+
+
+def _serve_ollama_window(monkeypatch, window: "int | dict[str, int]") -> list[str]:
+    """Point LiteLLM's Ollama driver at a loopback stand-in and count the asks.
+
+    ``window`` is one figure for every model, or a mapping from the name the
+    driver posts to the figure that model's daemon reported -- the latter lets
+    two routed models be told apart by magnitude at one address.
+
+    Lifted out of the suite's offline guard the same way ``test_provider_rates``
+    does: ``litellm.utils`` reads ``OllamaModelInfo`` at call time, so a socket
+    alone would still be answered by the stub. The answer is what the probe
+    files in the endpoint memo, which is the figure the turn must adopt for a
+    fixed single-endpoint section.
+    """
+    import http.server
+
+    hits: list[str] = []
+
+    class _Daemon(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 -- the name http.server dispatches on
+            length = int(self.headers.get("content-length") or 0)
+            raw = self.rfile.read(length)
+            hits.append(self.path)
+            value = window
+            if isinstance(window, dict):
+                try:
+                    name = str(json.loads(raw or b"{}").get("name") or "")
+                except Exception:
+                    name = ""
+                value = window.get(name, window.get(name.split("/")[-1], None))
+                if value is None:
+                    value = next(iter(window.values()))
+            body = json.dumps({"model_info": {"llama.context_length": value}}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):  # keep the suite's output clean
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Daemon)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("OLLAMA_API_BASE", f"http://127.0.0.1:{server.server_address[1]}")
+
+    import litellm
+
+    litellm.get_model_info.cache_clear()
+    rates.reset_openrouter_cache()
+    from litellm.llms.ollama.common_utils import OllamaModelInfo
+
+    monkeypatch.setattr(OllamaModelInfo, "get_model_info", _REAL_OLLAMA_INFO)
+    return hits
+
+
+def _capture_acompletion(monkeypatch) -> list[dict]:
+    """Record what the production resolver hands LiteLLM, with a billable usage.
+
+    The turn's report is only filled for a call that reports usage, so the fake
+    reply carries a reading; every field the adapter reads is given an explicit
+    value so a mock attribute cannot be mistaken for one (a truthy
+    ``reasoning_content`` would be filed as thinking).
+    """
+    from unittest.mock import MagicMock
+
+    seen: list[dict] = []
+
+    async def fake_acompletion(**kwargs):
+        seen.append(kwargs)
+        # A real dict, not a mock: the adapter and the loop both call ``.get``
+        # on the protocol usage, and a mock method would answer with a mock.
+        usage = {
+            "prompt_tokens": 1200,
+            "completion_tokens": 40,
+            "total_tokens": 1240,
+            "prompt_tokens_include_cache": True,
+        }
+        message = MagicMock(
+            content="ok",
+            tool_calls=None,
+            reasoning_content=None,
+            thinking_blocks=None,
+            refusal=None,
+            provider_specific_fields=None,
+        )
+        return MagicMock(
+            choices=[MagicMock(message=message, finish_reason="stop", index=0)],
+            usage=usage,
+            model=None,
+            provider=None,
+            id="turn-reply",
+            _hidden_params={},
+        )
+
+    monkeypatch.setattr("raven.providers.litellm_provider.acompletion", fake_acompletion)
+    return seen
+
+
+def _routed_gateway_loop(workspace: Path, monkeypatch, base: str) -> tuple[AgentLoop, _ChainRouter]:
+    """A gateway-shaped loop: the production resolver, plus this test's router.
+
+    ``make_resolving_provider`` is what ``raven gateway`` builds, and the router
+    is the auto-routing decision under test. The session's binding starts on the
+    default model while the router can pick another, which is the production
+    shape the budget used to size by the binding alone.
+    """
+    from raven.config.schema import Config
+    from raven.providers.factory import make_resolving_provider
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": _ROUTE_DEFAULT_MODEL}},
+            "providers": {
+                # ``chat`` keeps the default route on the LiteLLM path the test
+                # fakes, exactly as a configured section without a protocol in
+                # another family could otherwise infer a native client.
+                "minimax": {"apiKey": "test", "protocol": "chat"},
+                "ollama_chat": {"apiBase": base, "models": [_ROUTE_PICKED_MODEL, _ROUTE_OTHER_MODEL]},
+            },
+        }
+    )
+    provider = make_resolving_provider(config, allow_unconfigured=True)
+    router = _ChainRouter()
+    loop = AgentLoop(provider=provider, workspace=workspace, model=_ROUTE_DEFAULT_MODEL, router=router)
+    _stub_turn_edges(loop)
+    monkeypatch.setattr(loop, "_supports_vision", lambda model=None: False)
+    return loop, router
+
+
+async def _spine_turn(loop: AgentLoop, sink: dict):
+    """One turn through the real ``run_turn`` entry, not ``_process_message``."""
+
+    async def emit(_event) -> None:
+        return None
+
+    def drain() -> list:
+        return []
+
+    return await loop.run_turn(
+        TurnRequest(
+            origin=Origin.USER,
+            source=Source(channel="test", chat_id="c1", sender_id="user", chat_type=ChatType.DM),
+            text="hi",
+            conversation="test:auto-route",
+        ),
+        emit,
+        drain,
+        stream=False,
+        usage_sink=sink,
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_auto_routed_turn_is_sized_and_reported_for_the_picked_model(workspace, monkeypatch):
+    """The budget, trimmer and gauge follow the model the router actually sends to.
+
+    The session binding names the documented 1,000,000-token model; the router
+    picks a local id whose stand-in daemon reports 8,192. Before this, assembly
+    resolved the binding's window (the number passed to ``_prepare_turn_window``
+    was used only for the vision verdict), so the prompt was trimmed against
+    1,000,000 while the request went to an 8k model, and the turn's
+    ``context_max`` reported the window it never divided. This runs the real
+    ``run_turn`` entry: the production gateway resolver, the real assembler and
+    budget, the real send path, with LiteLLM's client faked at its boundary.
+    """
+    import os
+
+    hits = _serve_ollama_window(monkeypatch, _ROUTE_PICKED_WINDOW)
+    base = os.environ["OLLAMA_API_BASE"]
+
+    # Both facts are on hand before the turn, so the assertions below are not
+    # vacuous: the pick's daemon answer exists, and the default's documented row
+    # is a different magnitude.
+    assert rates.resolve_context_window(_ROUTE_PICKED_MODEL, allow_fetch=True) == _ROUTE_PICKED_WINDOW
+    assert rates._endpoint_memo(_ROUTE_PICKED_MODEL) == (_ROUTE_PICKED_WINDOW, None)
+    assert rates.documented_context_window(_ROUTE_DEFAULT_MODEL) == 1_000_000
+    assert hits == ["/api/show"]
+
+    loop, router = _routed_gateway_loop(workspace, monkeypatch, base)
+    router.answer = _ROUTE_PICKED_MODEL
+    seen = _capture_acompletion(monkeypatch)
+    budgets: list = []
+    real_budget = loop.harness.memory.token_budget
+
+    def capture_budget(selected_skills=None):
+        budget = real_budget(selected_skills)
+        budgets.append(budget)
+        return budget
+
+    monkeypatch.setattr(loop.harness.memory, "token_budget", capture_budget)
+
+    # The engine's own sizing read is the trimmer's neighbour: it divides by
+    # the running turn's window, so it must see the routed figure too.
+    import raven.context_engine.history.compacting.runtime as compacting_runtime
+
+    real_window = compacting_runtime.active_window
+    assembled_windows: list[int] = []
+
+    def capture_window(fallback):
+        window = real_window(fallback)
+        assembled_windows.append(window)
+        return window
+
+    monkeypatch.setattr(compacting_runtime, "active_window", capture_window)
+    sink: dict = {}
+
+    outcome = await _spine_turn(loop, sink)
+
+    assert router.prompts == ["hi"], "the router saw this turn's question"
+    assert budgets and budgets[-1].context_length == _ROUTE_PICKED_WINDOW, "the prompt budget is the picked model's"
+    assert assembled_windows and _ROUTE_PICKED_WINDOW in assembled_windows, "the engine sized assembly by it too"
+    assert seen[-1]["model"] == "ollama_chat/raven-routed", "the request went to the picked model"
+    assert outcome.model == _ROUTE_PICKED_MODEL, "the turn reports the model it called"
+    assert sink["context_max"] == _ROUTE_PICKED_WINDOW, "the gauge divides by the window it was sized with"
+    assert sink["context_used"] == 1240
+    assert sink["context_percent"] == round(100 * 1240 / _ROUTE_PICKED_WINDOW)
+    # The routed answer was never written to the session's retained route.
+    assert loop.default_binding.__dict__.get("_context_window") is None
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_returns_to_the_default_does_not_reuse_the_routed_window(workspace, monkeypatch):
+    """Alternating routes leave no residue: the next turn resolves its own binding.
+
+    The routed window was held on the previous turn's context, not on the
+    binding, so a turn the router leaves on the default must assemble, trim and
+    report against the default's documented figure. A second picked model in
+    between proves the hold is model-keyed rather than "whatever ran last".
+    """
+    import os
+
+    _serve_ollama_window(
+        monkeypatch,
+        {"raven-routed": _ROUTE_PICKED_WINDOW, "raven-other": _ROUTE_OTHER_WINDOW},
+    )
+    base = os.environ["OLLAMA_API_BASE"]
+    assert rates.resolve_context_window(_ROUTE_PICKED_MODEL, allow_fetch=True) == _ROUTE_PICKED_WINDOW
+    assert rates.resolve_context_window(_ROUTE_OTHER_MODEL, allow_fetch=True) == _ROUTE_OTHER_WINDOW
+    assert rates._endpoint_memo(_ROUTE_PICKED_MODEL) == (_ROUTE_PICKED_WINDOW, None)
+    assert rates._endpoint_memo(_ROUTE_OTHER_MODEL) == (_ROUTE_OTHER_WINDOW, None)
+
+    loop, router = _routed_gateway_loop(workspace, monkeypatch, base)
+    seen = _capture_acompletion(monkeypatch)
+    budgets: list = []
+    real_budget = loop.harness.memory.token_budget
+
+    def capture_budget(selected_skills=None):
+        budget = real_budget(selected_skills)
+        budgets.append(budget)
+        return budget
+
+    monkeypatch.setattr(loop.harness.memory, "token_budget", capture_budget)
+
+    router.answer = _ROUTE_PICKED_MODEL
+    routed_sink: dict = {}
+    await _spine_turn(loop, routed_sink)
+    assert routed_sink["context_max"] == _ROUTE_PICKED_WINDOW
+
+    router.answer = _ROUTE_OTHER_MODEL
+    other_sink: dict = {}
+    await _spine_turn(loop, other_sink)
+    assert budgets[-1].context_length == _ROUTE_OTHER_WINDOW, "the second pick is sized by its own figure"
+    assert other_sink["context_max"] == _ROUTE_OTHER_WINDOW
+    assert loop.default_binding.__dict__.get("_context_window") is None, "neither pick reached the binding"
+
+    router.answer = None
+    default_sink: dict = {}
+    outcome = await _spine_turn(loop, default_sink)
+
+    assert budgets[-1].context_length == 1_000_000, "the default turn is sized by the default's window"
+    assert seen[-1]["model"] == "minimax/MiniMax-M3.1-Flash"
+    assert outcome.model == _ROUTE_DEFAULT_MODEL
+    assert default_sink["context_max"] == 1_000_000, "no routed figure survived into the next turn"
+    assert loop.default_binding.__dict__.get("_context_window") == 1_000_000, "the default resolved its own row"
+    assert "test:auto-route" not in loop._session_bindings, "routing wrote no session binding"
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_window_outranks_the_picked_models_route(workspace, monkeypatch):
+    """A user-pinned ``contextWindowTokens`` is still the turn's window.
+
+    The pin rides on the binding and is copied to the routed binding the turn
+    sizes with, so a smaller auto-routed model does not overwrite a number the
+    user meant for whatever runs.
+    """
+    import os
+
+    from raven.config.loader import get_config_path
+
+    _serve_ollama_window(monkeypatch, _ROUTE_PICKED_WINDOW)
+    base = os.environ["OLLAMA_API_BASE"]
+    assert rates.resolve_context_window(_ROUTE_PICKED_MODEL, allow_fetch=True) == _ROUTE_PICKED_WINDOW
+
+    path = get_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the suite's own baseline switches beside the pin: without the hub
+    # off, a turn's assembly would call out to the shared marketplace.
+    path.write_text(
+        json.dumps(
+            {
+                "permissions": {"mode": "full"},
+                "skillForge": {"router": {"hub": {"enabled": False}}},
+                "agents": {"defaults": {"contextWindowTokens": 50_000}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loop, router = _routed_gateway_loop(workspace, monkeypatch, base)
+    router.answer = _ROUTE_PICKED_MODEL
+    seen = _capture_acompletion(monkeypatch)
+    sink: dict = {}
+
+    await _spine_turn(loop, sink)
+
+    assert seen[-1]["model"] == "ollama_chat/raven-routed"
+    assert sink["context_max"] == 50_000, "the explicit pin wins over the picked model's 8,192"
+    assert sink["context_percent"] == round(100 * 1240 / 50_000)
+
+
+@pytest.mark.asyncio
+async def test_a_renaming_override_keeps_the_picked_models_row_provisional(workspace, monkeypatch):
+    """An override that may rename the request leaves no confirmed window.
+
+    The stored id's daemon memo exists (8,192), but the request the turn sends
+    is renamed by its own ``modelOverrides`` entry, so the memo is not that
+    request's window, nothing is retained, and the turn is sized by the
+    id-keyed provisional answer. The actual request still carries the renamed
+    id -- the routing and send parameters are not changed by the sizing fix.
+    """
+    import os
+
+    from raven.config.schema import Config
+    from raven.providers.factory import make_resolving_provider
+
+    _serve_ollama_window(monkeypatch, _ROUTE_PICKED_WINDOW)
+    base = os.environ["OLLAMA_API_BASE"]
+    assert rates.resolve_context_window(_ROUTE_PICKED_MODEL, allow_fetch=True) == _ROUTE_PICKED_WINDOW
+
+    renamed = "raven-routed-renamed"
+    config = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "model": _ROUTE_DEFAULT_MODEL,
+                    "modelOverrides": {"raven-routed": {"model": renamed}},
+                }
+            },
+            "providers": {
+                "minimax": {"apiKey": "test", "protocol": "chat"},
+                "ollama_chat": {"apiBase": base, "models": [_ROUTE_PICKED_MODEL, _ROUTE_OTHER_MODEL]},
+            },
+        }
+    )
+    provider = make_resolving_provider(config, allow_unconfigured=True)
+    router = _ChainRouter()
+    router.answer = _ROUTE_PICKED_MODEL
+    loop = AgentLoop(provider=provider, workspace=workspace, model=_ROUTE_DEFAULT_MODEL, router=router)
+    _stub_turn_edges(loop)
+    monkeypatch.setattr(loop, "_supports_vision", lambda model=None: False)
+    seen = _capture_acompletion(monkeypatch)
+    sink: dict = {}
+
+    await _spine_turn(loop, sink)
+
+    assert seen[-1]["model"] == renamed, "the request path still sends what the override names"
+    assert sink["context_max"] == rates.DEFAULT_CONTEXT_WINDOW_TOKENS, (
+        "the stored id's memo is not this request's window"
+    )
+    assert sink["context_max"] != _ROUTE_PICKED_WINDOW
+    assert loop.default_binding.__dict__.get("_context_window") is None, "the provisional answer was not retained"

@@ -2076,7 +2076,7 @@ class TurnPathMixin:
             )
             return True
 
-        def _switch_to_next_model() -> str | None:
+        async def _switch_to_next_model() -> str | None:
             """Put the rest of the turn on its next fallback model, and return the model it leaves.
 
             The prefill rows at the end of ``messages`` come off: they are the thought of the model
@@ -2085,11 +2085,17 @@ class TurnPathMixin:
             for the model being left still reaches the new one, ending the request on a user row.
             Whatever the reason for the switch -- an empty reply's FALLBACK or a streamed error --
             the same holds.
+
+            The turn's window moves with the model it will now send to, through the same
+            resolution the first call used. Reporting the model it left while a fallback
+            answers would size the next request, and the turn's gauge, against an identity
+            the request no longer has.
             """
             nonlocal active_model
             previous, active_model = active_model, fallbacks_left.pop(0)
             recovery.fallbacks_used += 1
             _drop_trailing_prefills(messages)
+            await self._prepare_turn_window(active_model)
             return previous
 
         async def _end_on_the_partial(last: LLMResponse) -> str:
@@ -2539,7 +2545,16 @@ class TurnPathMixin:
                 # report a window this turn never divided. An explicit
                 # ``contextWindowTokens`` rides on the same binding, so it still
                 # wins outright.
-                context_max = self.context_window_tokens
+                #
+                # A figure is only reported for the model it was resolved for.
+                # A runtime fallback that moved ``call_model`` without moving
+                # the held window leaves no confirmed denominator: the sink
+                # keeps the existing "unknown" value (zero) rather than bill the
+                # call against the model it no longer asks.
+                window_model = self.context_window_model
+                context_max = (
+                    self.context_window_tokens if window_model is None or window_model == call_model else 0
+                )
                 usage_sink.clear()
                 usage_sink["prompt_tokens"] = prompt_tokens
                 usage_sink["completion_tokens"] = completion_tokens
@@ -3170,7 +3185,7 @@ class TurnPathMixin:
                     # ``[model, *fallbacks]`` inside the provider's own retry layer, and
                     # has already been through it by the time it comes back an error.
                     if streamed_call and fallbacks_left and verdict is not None and verdict.should_fallback:
-                        previous = _switch_to_next_model()
+                        previous = await _switch_to_next_model()
                         logger.warning(
                             "LLM error [{}] on {}; trying fallback model {}: {}",
                             verdict.category,
@@ -3392,7 +3407,7 @@ class TurnPathMixin:
                     continue
                 if action is RecoveryAction.FALLBACK:
                     # The same step asked again, of the next model, so no iteration is billed.
-                    previous = _switch_to_next_model()
+                    previous = await _switch_to_next_model()
                     # A refusal is switched on once: the next model's own refusal is
                     # the upstream's verdict again, and ends the turn.
                     recovery.refusal_fell_back = recovery.refusal_fell_back or kind is ReplyKind.REFUSAL

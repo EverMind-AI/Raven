@@ -668,7 +668,7 @@ class WiringMixin:
 
     @property
     def context_window_tokens(self) -> int:
-        """How much the binding of the running turn can hold.
+        """How much the model the running turn sends to can hold.
 
         A property for the same reason ``provider`` and ``model`` are: two
         sessions can be on models of different sizes at once, so a single int
@@ -678,7 +678,19 @@ class WiringMixin:
         binding = active_binding() or self._default_binding
         return binding.context_window
 
-    async def _prepare_turn_window(self) -> int:
+    @property
+    def context_window_model(self) -> str | None:
+        """The model the running turn's window was resolved for.
+
+        Normally the session binding's model. An auto-routed turn resolves and
+        holds the window of the model it will actually call and names it here;
+        the report reads the pair together so a figure is never attributed to a
+        model other than the one it was resolved for.
+        """
+        binding = active_binding() or self._default_binding
+        return binding.held_window_model
+
+    async def _prepare_turn_window(self, model: str | None = None) -> int:
         """Resolve this turn's window at its first real consumer.
 
         Called from the paths that assemble a prompt or consolidate against the
@@ -692,12 +704,29 @@ class WiringMixin:
         window for its pre-assembly token consolidation only when that
         consolidation will read it.
 
+        ``model`` is the id the turn will actually send to -- the router's pick
+        when it made one. It is resolved through the same provider and the same
+        route answer the request path uses, and the answer is held for this turn
+        only: it lives on the turn's context, never on the session binding's
+        retained route, its engine or its consolidator. Without ``model`` the
+        binding's own window is prepared, as before.
+
         Hold the numeric answer for this turn. Another session using the
         same binding may refresh a provisional answer while this turn still
         has consumers to run.
         """
         binding = active_binding() or self._default_binding
-        if (window := binding.held_context_window) is not None:
+        target = model or binding.model
+        if binding.held_window_model == target and (window := binding.held_context_window) is not None:
+            return window
+        if target != binding.model:
+            routed = ModelBinding(
+                provider=binding.provider,
+                model=target,
+                configured_window=binding.configured_window,
+            )
+            window = await self._ensure_binding_window(routed)
+            binding.hold_context_window(window, model=target)
             return window
         window = await self._ensure_binding_window(binding)
         binding.hold_context_window(window)

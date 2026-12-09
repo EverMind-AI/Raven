@@ -74,6 +74,14 @@ class ModelBinding:
         this property does not ask for. The retained number
         ``ensure_context_window`` resolved (under that address, when it named
         one) answers instead.
+
+        A window held for the running turn answers before any of the above,
+        including when the turn sends to a model other than ``self.model``: an
+        auto-routed turn sizes its prompt, trimming and report for the model it
+        will actually call, and ``held_window_model`` names that model. The
+        held figure lives on the turn's context, never on this binding's
+        retained route, so alternating routed models cannot leave a residual
+        answer behind.
         """
         from raven.providers.rates import (
             DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -91,11 +99,34 @@ class ModelBinding:
 
     @property
     def held_context_window(self) -> int | None:
-        return _ACTIVE_WINDOW.get() if _ACTIVE.get() is self else None
+        held = _ACTIVE_WINDOW.get()
+        return held[1] if held is not None and _ACTIVE.get() is self else None
 
-    def hold_context_window(self, window: int) -> None:
+    @property
+    def held_window_model(self) -> str | None:
+        """Who the window in force belongs to, or ``None`` when none is held.
+
+        Normally ``self.model``. It differs while an auto-routed turn holds the
+        window of the model it is about to send to (see
+        ``AgentLoop._prepare_turn_window``): the request, its trimming and the
+        turn's report are all sized for that model, while the session binding
+        and everything else that reads ``self.model`` stay on the session's own
+        pair.
+        """
+        held = _ACTIVE_WINDOW.get()
+        return held[0] if held is not None and _ACTIVE.get() is self else None
+
+    def hold_context_window(self, window: int, *, model: str | None = None) -> None:
+        """Hold a window for the rest of this turn, naming the model it sizes.
+
+        ``model`` defaults to this binding's own. A caller that resolved the
+        window for another model -- the one an auto-router picked for this
+        turn -- passes it, without writing the figure to this binding's retained
+        route or to any session record: the hold is scoped to the ``use_binding``
+        block the turn runs in.
+        """
         if _ACTIVE.get() is self:
-            _ACTIVE_WINDOW.set(window)
+            _ACTIVE_WINDOW.set((model or self.model, int(window)))
 
     def _forget_window(self) -> None:
         """Drop a retained window that no longer describes this binding's route.
@@ -206,7 +237,7 @@ class ModelBinding:
 
 
 _ACTIVE: ContextVar["ModelBinding | None"] = ContextVar("raven_active_model_binding", default=None)
-_ACTIVE_WINDOW: ContextVar[int | None] = ContextVar("raven_active_context_window", default=None)
+_ACTIVE_WINDOW: ContextVar["tuple[str, int] | None"] = ContextVar("raven_active_context_window", default=None)
 
 
 def active_binding() -> "ModelBinding | None":
@@ -220,9 +251,16 @@ def active_binding() -> "ModelBinding | None":
 
 @contextmanager
 def use_binding(binding: "ModelBinding", *, context_window: int | None = None) -> Iterator["ModelBinding"]:
-    """Run a block -- and everything it awaits or spawns -- on one binding."""
+    """Run a block -- and everything it awaits or spawns -- on one binding.
+
+    ``context_window`` is a window the caller resolved for this block; it is
+    filed under ``binding.model``, the model the block was entered for. A turn
+    that sends to another model replaces it through
+    ``ModelBinding.hold_context_window(..., model=...)`` rather than entering a
+    second binding, so model selection and window sizing stay separate facts.
+    """
     token = _ACTIVE.set(binding)
-    window_token = _ACTIVE_WINDOW.set(context_window)
+    window_token = _ACTIVE_WINDOW.set((binding.model, int(context_window)) if context_window is not None else None)
     try:
         yield binding
     finally:
