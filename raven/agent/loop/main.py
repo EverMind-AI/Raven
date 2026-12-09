@@ -1279,6 +1279,7 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             # bare session key. Strip the lane back to its session, as the
             # direct-chat record path does (see raven.spine.turn.session_of).
             binding = self._with_live_window(self.binding_for_session(session_of(session_key)))
+            await self._ensure_binding_window(binding)
             resolution = await self._resolve_playbook_turn(req, session_key, binding)
             delegate_table = resolution.table
             if resolution.active:

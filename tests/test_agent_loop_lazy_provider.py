@@ -2,27 +2,27 @@
 
 ``LazyProvider`` exists so building the real provider -- which imports
 litellm, ~2-7s -- happens on a background prewarm thread instead of stalling
-``AgentLoop.__init__``. Construction still needs an answer for the model's
-context window, and used to get one by asking LiteLLM's static table, which
-imports LiteLLM right there on the main thread if it is not loaded yet --
-defeating the whole point of the lazy provider. ``resolve_context_window``'s
-``allow_fetch=False`` construction-time tier now also means "and don't import
-LiteLLM to answer this" (see ``rates._try_litellm_context_window``'s
-``allow_import``), and ``AgentLoop.__init__`` wires ``LazyProvider.on_built``
-to ``refresh_context_window`` so the window self-corrects once prewarm
-finishes the import in the background.
+``AgentLoop.__init__``. Construction may hold only a configured window or the
+placeholder default: a cold catalogue hit must not be adopted there. The first
+turn awaits ``ModelBinding.ensure_context_window``, which moves the blocking
+LiteLLM import to a worker thread and then resolves the window from local
+metadata before context assembly, trimming, or the reply budget read it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 from pathlib import Path
 
 from raven.agent.loop import AgentLoop
 from raven.agent.loop.bundles import ToolWiring, TurnPolicy
+from raven.contracts.llm_provider import LLMResponse
 from raven.providers.base import GenerationSettings, LLMProvider
+from raven.providers.binding import ModelBinding, use_binding
 from raven.providers.lazy import LazyProvider
+from raven.spine import ChatType, Origin, Source, TurnRequest
 
 
 class _StubProvider(LLMProvider):
@@ -38,6 +38,32 @@ class _StubProvider(LLMProvider):
         raise NotImplementedError
 
 
+class _AnswerProvider(_StubProvider):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def chat_with_retry(self, *args, **kwargs):
+        self.calls += 1
+        return LLMResponse(content="done", finish_reason="stop")
+
+
+def _req() -> TurnRequest:
+    return TurnRequest(
+        origin=Origin.USER,
+        source=Source(channel="cli", chat_id="c", sender_id="u", chat_type=ChatType.DM),
+        text="hi",
+    )
+
+
+class _Emit:
+    async def __call__(self, event) -> None:
+        return None
+
+
+def _drain() -> list:
+    return []
+
+
 def _make_lazy(factory=None) -> LazyProvider:
     if factory is None:
 
@@ -47,25 +73,254 @@ def _make_lazy(factory=None) -> LazyProvider:
     return LazyProvider(factory, default_model="stub", generation=GenerationSettings())
 
 
-def _make_loop(tmp_path: Path, provider) -> AgentLoop:
+def _make_loop(tmp_path: Path, provider, *, model: str = "stub") -> AgentLoop:
     return AgentLoop(
         provider=provider,
         workspace=tmp_path,
-        model="stub",
+        model=model,
         policy=TurnPolicy(max_iterations=2),
         tools=ToolWiring(restrict_to_workspace=True),
     )
 
 
 def test_construction_leaves_the_window_unresolved(tmp_path: Path) -> None:
-    """Nothing is asked about the model at construction: the window is the
-    binding's, resolved on the first read, which is inside a turn -- by then
-    the lazy provider has been built and LiteLLM's catalogue is loadable.
-    A window computed here would be the catalogue-miss default forever."""
+    """Construction holds a placeholder, not a catalogue answer.
+
+    A window computed here would be cached on the binding before the first
+    turn; the turn's async resolution is what decides the value instead.
+    """
+    from raven.providers import rates
+
     lazy = _make_lazy()
     agent = _make_loop(tmp_path, lazy)
 
     assert "_context_window" not in agent._default_binding.__dict__
+    assert agent.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+
+
+def test_construction_does_not_adopt_a_cold_catalog_hit(tmp_path: Path, monkeypatch) -> None:
+    """A stale OpenRouter row must not become the binding's window at startup."""
+    from raven.providers import rates
+
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m2.5": {"context_length": 65_536}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+
+    agent = _make_loop(tmp_path, _make_lazy(), model="minimax-cn-api/MiniMax-M2.5")
+
+    assert "_context_window" not in agent._default_binding.__dict__
+    assert agent.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+
+
+def test_construction_does_not_call_the_metadata_wait(tmp_path: Path, monkeypatch) -> None:
+    """The blocking wait belongs to the first turn, never to construction."""
+    from raven.providers import rates
+
+    called: list[None] = []
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: called.append(None))
+
+    _make_loop(tmp_path, _make_lazy())
+
+    assert called == []
+
+
+def test_configured_window_skips_the_metadata_wait(monkeypatch) -> None:
+    """A configured window outranks every catalogue and needs no import wait."""
+    from raven.providers import rates
+
+    binding = ModelBinding(_StubProvider(), "minimax-cn-api/MiniMax-M2.5", configured_window=4096)
+    called: list[None] = []
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: called.append(None))
+
+    assert asyncio.run(binding.ensure_context_window()) == 4096
+    assert binding.context_window == 4096
+    assert called == []
+
+
+def test_ready_without_model_data_falls_back_to_the_default(monkeypatch) -> None:
+    """Once LiteLLM is ready a model it lacks still gets the documented default."""
+    from raven.providers import rates
+
+    binding = ModelBinding(_StubProvider(), "nobody/no-window")
+    called: list[None] = []
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: called.append(None))
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: None)
+
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert called == []
+
+
+def test_an_import_failure_does_not_cache_a_window(monkeypatch) -> None:
+    """A failed import leaves the next turn a chance to retry."""
+    from raven.providers import rates
+
+    state = {"ready": False}
+
+    def fail() -> None:
+        raise RuntimeError("litellm is unavailable")
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", fail)
+    binding = ModelBinding(_StubProvider(), "minimax-cn-api/MiniMax-M2.5")
+
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: 1_000_000)
+    assert asyncio.run(binding.ensure_context_window()) == 1_000_000
+
+
+def test_documented_direct_window_wins_over_a_cached_gateway_row(monkeypatch) -> None:
+    """The direct route keeps the vendor figure; the gateway row is not read first."""
+    from raven.providers import rates
+
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+
+    binding = ModelBinding(_StubProvider(), "minimax-cn-api/MiniMax-M3.1-Flash")
+    gateway = ModelBinding(_StubProvider(), "openrouter/minimax/minimax-m3.1-flash")
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_000_000
+    assert binding.context_window == 1_000_000
+    assert asyncio.run(gateway.ensure_context_window()) == 1_048_576
+
+
+def test_default_binding_adopts_the_resolved_window_after_construction(tmp_path: Path, monkeypatch) -> None:
+    """The first turn updates the default binding and the objects built with it."""
+    from raven.providers import rates
+
+    state = {"ready": False}
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: state.__setitem__("ready", True))
+    monkeypatch.setattr(
+        rates,
+        "resolve_context_window",
+        lambda model, *, allow_fetch=True: 1_000_000 if state["ready"] else None,
+    )
+
+    agent = _make_loop(tmp_path, _make_lazy(factory=lambda: _StubProvider()), model="minimax-cn-api/MiniMax-M2.5")
+    assert "_context_window" not in agent._default_binding.__dict__
+    assert agent.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+
+    seen: list[int] = []
+    real_set_window = agent.context_engine.set_context_window
+
+    def set_window(tokens: int) -> None:
+        seen.append(tokens)
+        real_set_window(tokens)
+
+    monkeypatch.setattr(agent.context_engine, "set_context_window", set_window)
+
+    assert asyncio.run(agent._ensure_binding_window(agent.default_binding)) == 1_000_000
+    assert seen == [1_000_000]
+    assert agent.memory_consolidator.context_window_tokens == 1_000_000
+    assert agent.context_window_tokens == 1_000_000
+
+
+def test_the_first_real_turn_resolves_before_calling_the_model(tmp_path: Path, monkeypatch) -> None:
+    """The turn entry, not a direct helper call, is what adopts the window."""
+    from raven.providers import rates
+
+    state = {"ready": False}
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: state.__setitem__("ready", True))
+    monkeypatch.setattr(
+        rates,
+        "resolve_context_window",
+        lambda model, *, allow_fetch=True: 1_000_000 if state["ready"] else None,
+    )
+
+    answer = _AnswerProvider()
+    lazy = LazyProvider(lambda: answer, default_model="minimax-cn-api/MiniMax-M2.5", generation=GenerationSettings())
+    agent = _make_loop(tmp_path, lazy, model="minimax-cn-api/MiniMax-M2.5")
+
+    async def noop(**kwargs) -> None:
+        return None
+
+    agent._start_executor = noop
+    agent._connect_mcp = noop
+
+    result = asyncio.run(agent.run_turn(_req(), _Emit(), _drain, stream=False))
+
+    assert result is not None
+    assert answer.calls == 1
+    assert agent.default_binding.context_window == 1_000_000
+    assert agent.context_window_tokens == 1_000_000
+
+
+def test_first_turn_trimming_uses_the_resolved_window_not_the_old_catalog(monkeypatch) -> None:
+    """The old row is available first; the trimmer must use the later value."""
+    from raven.context_engine.history_trimmer import HistoryTrimmer
+    from raven.providers import rates
+
+    state = {"ready": False}
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m2.5": {"context_length": 65_536}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: state.__setitem__("ready", True))
+    seen_allows: list[bool] = []
+
+    def resolve(model, *, allow_fetch=True):
+        seen_allows.append(allow_fetch)
+        return 1_000_000 if state["ready"] else None
+
+    monkeypatch.setattr(rates, "resolve_context_window", resolve)
+
+    provider = _StubProvider()
+    binding = ModelBinding(provider, "minimax-cn-api/MiniMax-M2.5")
+    trimmer = HistoryTrimmer(provider, binding.model, lambda: [], rates.DEFAULT_CONTEXT_WINDOW_TOKENS)
+
+    assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert asyncio.run(binding.ensure_context_window()) == 1_000_000
+    assert seen_allows == [False]
+
+    with use_binding(binding):
+        assert trimmer.context_window_tokens == 1_000_000
+
+
+def test_a_switched_session_resolves_its_own_binding(tmp_path: Path, monkeypatch) -> None:
+    """A model switch gets a fresh binding and resolves that model's window."""
+    from raven.providers import rates
+
+    state = {"ready": False}
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: state.__setitem__("ready", True))
+    monkeypatch.setattr(
+        rates,
+        "resolve_context_window",
+        lambda model, *, allow_fetch=True: 1_000_000 if model.endswith("MiniMax-M3.1-Flash") else 200_000,
+    )
+
+    agent = _make_loop(tmp_path, _make_lazy(factory=lambda: _StubProvider()))
+    switched = ModelBinding(_StubProvider(), "minimax/MiniMax-M3.1-Flash")
+    agent.set_session_binding("session-1", switched)
+    state["ready"] = True
+
+    selected = agent.binding_for_session("session-1")
+    assert selected is switched
+    assert asyncio.run(agent._ensure_binding_window(selected)) == 1_000_000
+    assert selected.context_window == 1_000_000
+    assert agent.default_binding.context_window == 200_000
 
 
 def test_construction_does_not_build_the_lazy_provider(tmp_path: Path) -> None:
@@ -75,8 +330,7 @@ def test_construction_does_not_build_the_lazy_provider(tmp_path: Path) -> None:
 
 
 def test_construction_with_a_plain_provider_skips_the_wiring(tmp_path: Path) -> None:
-    """A provider with no ``on_built`` attribute (every provider but
-    LazyProvider) must not make construction raise trying to set one."""
+    """A provider with no lazy build still constructs without a window."""
     _make_loop(tmp_path, _StubProvider())  # must not raise
 
 
@@ -93,6 +347,7 @@ def test_a_window_missed_while_cold_is_not_remembered(tmp_path: Path, monkeypatc
     assert agent.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
     lazy._built()  # simulates prewarm's background build completing
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
     monkeypatch.setattr(rates, "resolve_context_window", lambda *a, **k: 4096)
     assert agent.context_window_tokens == 4096
 

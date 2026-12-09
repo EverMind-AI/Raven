@@ -23,6 +23,7 @@ runs under.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -57,30 +58,72 @@ class ModelBinding:
 
     @property
     def context_window(self) -> int:
-        """This model's real window, resolved once and remembered.
+        """This model's real window, or the placeholder until a turn resolves it.
 
-        Resolved on demand rather than at construction: building a provider is
-        what imports LiteLLM, and a lazily-built one has not done it yet, so a
-        window resolved eagerly would be the catalogue-miss default for every
-        model. By the first read there is a turn in flight and the import has
-        happened.
+        Construction must not adopt a cold catalogue hit: a window read here is
+        returned to a caller that may be building the context engine before any
+        turn exists, and caching that value would size trimming for the life of
+        the binding. The first turn calls :meth:`ensure_context_window`, which
+        waits for LiteLLM's local metadata in a worker thread and then fills
+        this in. A read is allowed to resolve only when LiteLLM is already
+        ready, because that path does not wait for anything.
 
-        ``allow_fetch=False`` keeps this off the network -- it is read inside a
-        running turn, on the event loop. A miss is therefore not cached: the
-        next read, once a catalogue is warm, can still find the real number.
+        ``allow_fetch=False`` keeps every read off the network -- this property
+        is read inside a running turn, on the event loop. A miss while LiteLLM
+        is cold is deliberately not cached: the next turn can still resolve it.
         """
-        from raven.providers.rates import DEFAULT_CONTEXT_WINDOW_TOKENS, resolve_context_window
+        from raven.providers.rates import DEFAULT_CONTEXT_WINDOW_TOKENS, _litellm_ready, resolve_context_window
 
         if self.configured_window:
             return self.configured_window
         remembered = self.__dict__.get("_context_window")
         if remembered:
             return int(remembered)
-        window = resolve_context_window(self.model, allow_fetch=False)
-        if window:
-            object.__setattr__(self, "_context_window", window)
-            return window
+        if _litellm_ready():
+            window = resolve_context_window(self.model, allow_fetch=False)
+            if window:
+                object.__setattr__(self, "_context_window", window)
+                return window
         return DEFAULT_CONTEXT_WINDOW_TOKENS
+
+    async def ensure_context_window(self) -> int:
+        """Resolve this binding's window before a turn sizes anything with it.
+
+        LiteLLM's import is blocking (roughly 2-7s) and may already be running
+        on the prewarm thread, so it is moved to a worker thread rather than
+        awaited on the event loop. Only local metadata is read afterwards:
+        ``allow_fetch=False`` keeps the OpenRouter catalogue off the network.
+        The documented vendor window and the explicit configured window keep
+        their existing precedence inside ``resolve_context_window``.
+
+        A configured window returns without waiting. If LiteLLM is ready but
+        has no row for this model, the existing default is stored so a turn
+        does not repeat the wait; an import failure is not stored, leaving a
+        later turn a chance to retry.
+        """
+        if self.configured_window:
+            return self.configured_window
+        remembered = self.__dict__.get("_context_window")
+        if remembered:
+            return int(remembered)
+
+        from raven.providers import rates
+
+        if not rates._litellm_ready():
+            try:
+                await asyncio.to_thread(rates.ensure_litellm_ready)
+            except Exception:
+                return rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+            if not rates._litellm_ready():
+                return rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+
+        try:
+            window = rates.resolve_context_window(self.model, allow_fetch=False)
+        except Exception:
+            return rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+        resolved = int(window) if window else rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+        object.__setattr__(self, "_context_window", resolved)
+        return resolved
 
 
 _ACTIVE: ContextVar["ModelBinding | None"] = ContextVar("raven_active_model_binding", default=None)

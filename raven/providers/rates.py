@@ -888,6 +888,19 @@ def _litellm_ready() -> bool:
     return not getattr(getattr(module, "__spec__", None), "_initializing", False)
 
 
+def ensure_litellm_ready() -> None:
+    """Block until LiteLLM's local metadata table is imported.
+
+    This is the blocking half of the two-step readiness check: callers on an
+    event loop must run it in a worker thread. It imports the bundled wheel and
+    never asks the network; the OpenRouter catalogue is a separate source and
+    is not fetched here.
+    """
+    from raven.providers.litellm_setup import import_litellm
+
+    import_litellm()
+
+
 @relayed()
 def _try_litellm_max_output(model: str, *, allow_import: bool = True, allow_fetch: bool = True) -> int | None:
     """The model's own output ceiling, from the same metadata as the window.

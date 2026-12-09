@@ -678,6 +678,27 @@ class WiringMixin:
         binding = active_binding() or self._default_binding
         return binding.context_window
 
+    async def _ensure_binding_window(self, binding: ModelBinding) -> int:
+        """Resolve the turn's window once, off the event loop.
+
+        Called at turn entry before context assembly and the reply budget read
+        the binding. The first call waits for LiteLLM's local metadata in a
+        worker thread; later calls return the binding's remembered value. When
+        this is the default binding, the context engine and consolidator copy
+        the answer so out-of-turn work no longer keeps the construction-time
+        placeholder.
+        """
+        window = await binding.ensure_context_window()
+        if binding is self._default_binding:
+            engine = getattr(self, "context_engine", None)
+            setter = getattr(engine, "set_context_window", None)
+            if setter is not None:
+                setter(window)
+            consolidator = getattr(self, "memory_consolidator", None)
+            if consolidator is not None:
+                consolidator.context_window_tokens = window
+        return window
+
     def _turn_scope(self):
         """Hold the settings a turn reads more than once, from here on.
 
