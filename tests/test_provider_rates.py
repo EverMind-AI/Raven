@@ -757,12 +757,26 @@ def test_try_litellm_context_window_allow_import_false_still_answers_once_initia
 
 def test_resolve_context_window_allow_fetch_false_also_forwards_allow_import_false(monkeypatch):
     """One flag, one layer of semantics: allow_fetch=False must reach the
-    LiteLLM tier as allow_import=False, not just the OpenRouter tier."""
+    LiteLLM tier as allow_import=False, not just the OpenRouter tier.
+
+    The endpoint pair travels with them: the tier is where a daemon's memo
+    would answer, so a caller that named no daemon must show up there as a
+    read that may not ask the memo.
+    """
     seen = {}
 
-    def _fake_litellm_tier(model, *, allow_import=True, allow_fetch=True):
+    def _fake_litellm_tier(
+        model,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
         seen["allow_import"] = allow_import
         seen["allow_fetch"] = allow_fetch
+        seen["allow_endpoint_memo"] = allow_endpoint_memo
+        seen["endpoint_api_base"] = endpoint_api_base
         return None
 
     monkeypatch.setattr(rates, "_try_litellm_context_window", _fake_litellm_tier)
@@ -772,6 +786,8 @@ def test_resolve_context_window_allow_fetch_false_also_forwards_allow_import_fal
 
     assert seen["allow_import"] is False
     assert seen["allow_fetch"] is False
+    assert seen["allow_endpoint_memo"] is True
+    assert seen["endpoint_api_base"] is None
 
 
 # --- Disk persistence of the OpenRouter catalog ---
@@ -1949,3 +1965,144 @@ def test_a_resolving_provider_re_resolves_when_the_section_address_moves(monkeyp
     assert "_context_window" not in binding.__dict__, "the other instance's window must not be kept"
     assert rates.endpoint_window(model, base) == 8192, "the answer from the old daemon still exists, and was not used"
     assert hits == ["/api/show"], "the moved section must not be probed to find out its window"
+
+
+def test_an_endpoint_that_overrides_the_flat_address_is_not_sized_by_that_daemon(monkeypatch):
+    """The address a request carries is the endpoint's, not the section's flat one.
+
+    ``Config.get_api_base`` reads the flat field (or the registry default) and
+    knows nothing about an ``endpoints`` entry's own address. A section whose
+    one endpoint points at another daemon therefore sends there while a window
+    read that asked the flat address would answer from the first daemon's
+    probe -- the wrong instance's figure, sizing trimming for a request that
+    never reaches it.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.resolving_provider import ResolvingProvider
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    probed = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-endpoint-override-model"
+    other = "http://127.0.0.1:11435"
+
+    assert rates.resolve_context_window("ollama_chat/raven-endpoint-override-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {
+                "ollama_chat": {
+                    "apiBase": probed,
+                    "endpoints": [{"label": "other", "apiBase": other, "apiKey": "fake-endpoint-key"}],
+                    "models": [model],
+                }
+            },
+        }
+    )
+    provider = ResolvingProvider(config)
+    binding = ModelBinding(provider=provider, model=model)
+
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
+
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "another instance's probe must not be retained"
+    assert rates.endpoint_window(model, probed) == 8192
+    assert hits == ["/api/show"], "the other daemon was neither probed nor the one whose answer was read"
+
+
+def test_a_rotor_sending_to_two_daemons_is_sized_by_neither_probe(monkeypatch):
+    """Rotation across two Ollama addresses has no one instance to name.
+
+    Both endpoints shape as the same direct local route, so the gateway
+    question answers one route; their addresses do not agree, and whichever
+    endpoint the rotor picks next is the one whose window applies. Keeping
+    either probe's figure -- or the default instance's -- would size turns
+    after a rotation with a number from a daemon that did not serve them.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider
+
+    _serve_ollama(monkeypatch, 8192)
+    probed = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-rotor-window-model"
+    # The build exports a gateway section's key; pin the name so the run does
+    # not inherit this test's synthetic one.
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {
+                "ollama_chat": {
+                    "models": [model],
+                    "endpoints": [
+                        {"label": "one", "apiBase": "http://127.0.0.1:11435", "apiKey": "fake-one"},
+                        {"label": "two", "apiBase": "http://127.0.0.1:11436", "apiKey": "fake-two"},
+                    ],
+                }
+            },
+        }
+    )
+    provider = make_provider(config)
+    assert provider.wire_route(model) is None, "differing addresses are no one route"
+
+    binding = ModelBinding(provider=provider, model=model)
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
+
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__
+    assert rates.endpoint_window(model, probed) == 8192
+
+
+def test_a_window_read_picks_one_adapter_and_leaves_the_router_alone(monkeypatch):
+    """One read, one adapter: the route and the address describe one request.
+
+    A router asked twice could answer from two adapters when a credentials
+    refresh lands between the calls -- one adapter's gateway with another's
+    address -- and the retained key pairs them. It must also not refresh the
+    router's shared state from a worker: that belongs to the request path.
+    """
+    from raven.config.schema import Config
+    from raven.providers.resolving_provider import ResolvingProvider
+
+    model = "ollama/raven-one-pick-model"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {"ollama_chat": {"apiBase": "http://127.0.0.1:11435", "models": [model]}},
+        }
+    )
+    refreshes: list[str] = []
+
+    def supplier():
+        refreshes.append("refresh")
+        return config
+
+    provider = ResolvingProvider(config, config_supplier=supplier)
+    picks: list[str] = []
+    original = provider._pick
+
+    def counting_pick(asked, **kwargs):
+        picks.append(asked or "")
+        return original(asked, **kwargs)
+
+    monkeypatch.setattr(provider, "_pick", counting_pick)
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
+
+    window, retain, key = rates.resolve_binding_context_window(model, provider)
+
+    assert window is None and retain is False
+    assert key is not None, "the declared route was settled, so a retry keeps its identity"
+    assert picks == [model], "the route and the address must come from one adapter"
+    assert refreshes == [], "a worker read must not refresh the request path's state"
+    assert provider._by_vendor == {}, "a worker read must not fill the adapter cache"
