@@ -7,8 +7,10 @@ the model to sort onto the steps of the matters they ask about: a reply that als
 started work too often went on the board as running, its question left off.
 The first attempt uses automatic tool choice. If the reply contains neither a
 board call nor its written JSON arguments, the next attempt requests the tool
-by name. The arguments are checked whole by :func:`apply_update`; a refusal goes
-back to the model with every fault it found, up to :data:`MAX_ATTEMPTS` times.
+by name; a further miss returns to automatic choice, as does a call that was
+made but refused. The arguments are checked whole by :func:`apply_update`; a
+refusal goes back to the model with every fault it found, up to
+:data:`MAX_ATTEMPTS` times.
 When every attempt is refused, the last update the model sent is still written as
 far as the board can take it -- see :func:`salvage` -- and only a fault in every
 step, in a step that places work, or in where its work goes leaves no update to be had. Then the turn's dispatches

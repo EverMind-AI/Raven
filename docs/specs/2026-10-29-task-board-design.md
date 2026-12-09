@@ -361,9 +361,11 @@ they descend from, and the page and recall resolve them there by lineage.
 **Call.** `provider.chat_with_retry` under `_llm_purpose("task_board")` so tracing and usage
 accounting name it. The first attempt uses automatic tool choice so it can reuse the
 cached prefix. If the model returns neither a board call nor its JSON arguments, the next
-attempt requests `task_board` by name. The provider can retry with `auto` if the upstream
-refuses that choice. The board keeps the same tools and accepts valid JSON arguments on
-either attempt. It runs at the main model's settings, none of them configured for the board: the
+attempt requests `task_board` by name; if that attempt returns neither either, the following
+attempt is automatic again, and a call that was made but refused is retried automatically
+too. The provider can retry with `auto` if the upstream refuses that choice. The board
+keeps the same tools and accepts valid JSON arguments on any attempt. It runs at the main
+model's settings, none of them configured for the board: the
 model, fallbacks and effort the turn's last call ran at (`LoopOutcome.last_model` /
 `last_effort`; passed as the turn passes it, None included, since a key left out is filled
 from the provider's copy frozen at construction). Taken from the turn rather

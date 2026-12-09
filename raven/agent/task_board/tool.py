@@ -1,10 +1,11 @@
 """The ``task_board`` tool: how the host model reads its own Task Board back.
 
-One schema carries both actions on purpose. The post-turn call sends the turn's
-own tools array, byte for byte, so a provider that caches by prefix reads the
-tools and the system message from cache; an update-only schema sent there alone
-would miss it from the first token. During a turn ``update`` is refused -- the board is kept
-by the post-turn call, which reads that call's arguments itself.
+One schema carries all three actions on purpose. The post-turn call sends the
+turn's own tools array, byte for byte, so a provider that caches by prefix reads
+the tools and the system message from cache; an update-only schema sent there
+alone would miss it from the first token. During a turn ``update`` and ``carry``
+are refused -- the board is kept by the post-turn call, which reads that call's
+arguments itself.
 """
 
 from __future__ import annotations
