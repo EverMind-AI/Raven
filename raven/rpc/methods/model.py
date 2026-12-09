@@ -256,7 +256,22 @@ def _provider_section(slug: str, section: Any) -> Any:
         return None
 
 
-def _shown_window(slug: str, model: str, section: Any) -> int | None:
+def _configured_model_overrides() -> Any:
+    """``agents.defaults.modelOverrides`` as the file has it, or None.
+
+    The picker's identity test reads the same overrides the request path does.
+    A file that cannot be loaded leaves the question unanswered; the caller
+    treats that as "cannot stand behind a window" rather than as "no override".
+    """
+    from raven.config.loader import load_config
+
+    try:
+        return load_config().agents.defaults.model_overrides
+    except Exception:
+        return _UNLOADED
+
+
+def _shown_window(slug: str, model: str, section: Any, *, overrides: Any = _UNLOADED) -> int | None:
     """The window this row may offer, or None when it cannot stand behind one.
 
     The section's route is judged the way the build judges it
@@ -270,6 +285,14 @@ def _shown_window(slug: str, model: str, section: Any) -> int | None:
     fixed window, and an estimate about a route the section has not chosen must
     not become an explicit setting the runtime then trusts above every later
     resolution. The same applies to a route that cannot be judged at all.
+
+    A matched ``model_overrides`` entry that may replace the request's id,
+    address or driver has the same consequence, and for the same reason: the
+    stored model no longer names what will be sent, so its figure is not that
+    request's window. The test is the one the cold route and the built adapters
+    share (``factory.declared_identity_confirmed``), and it is asked without
+    building, refreshing or contacting anything. The row then carries no
+    window, which every surface already renders as "unknown".
 
     The window is read from what is on hand, like every other window this
     picker shows; a cold catalogue leaves the badge off. These reads disable
@@ -288,18 +311,33 @@ def _shown_window(slug: str, model: str, section: Any) -> int | None:
     catalogue, plus the gateway's own row for a gateway section -- and the
     daemon question is left to the turn that actually sends the request.
     """
-    from raven.providers.factory import section_route
+    from raven.providers.factory import declared_identity_confirmed, section_route
     from raven.providers.rates import gateway_context_window, resolve_context_window
 
     try:
+        if overrides is _UNLOADED:
+            overrides = _configured_model_overrides()
+        if overrides is _UNLOADED:
+            return None
+        spec = find_by_name(slug)
+        base = getattr(section, "api_base", None) or (spec.usable_default_api_base if spec else None)
         if section is not None:
-            spec = find_by_name(slug)
-            base = getattr(section, "api_base", None) or (spec.usable_default_api_base if spec else None)
             settled, gateway = section_route(section, slug, model, fallback_base=base)
             if not settled:
                 return None
-            if gateway is not None and gateway.is_gateway:
-                return gateway_context_window(model, gateway)
+        else:
+            gateway = None
+        if not declared_identity_confirmed(
+            section,
+            slug,
+            model,
+            fallback_base=base,
+            gateway=gateway,
+            overrides=overrides,
+        ):
+            return None
+        if gateway is not None and gateway.is_gateway:
+            return gateway_context_window(model, gateway)
         return resolve_context_window(model, allow_fetch=False, allow_endpoint_memo=False)
     except Exception:
         return None
@@ -330,12 +368,13 @@ def _model_labels(slug: str, models: "list[str]", *, section: Any = _UNLOADED) -
 
     loaded = _provider_section(slug, section)
     overlays = _configured_overlays(slug, section=loaded)
+    overrides = _configured_model_overrides()
     served = {merge_key(slug, model): facts for model, facts in recall(slug).items()}
     out: dict[str, dict[str, Any]] = {}
     for model in models:
         facts = served.get(merge_key(slug, model))
         row = describe(slug, model, overlay=_overlay_for(overlays, slug, model), vendor=_vendor_facts(facts))
-        window = _shown_window(slug, model, loaded)
+        window = _shown_window(slug, model, loaded, overrides=overrides)
         if not (row.described or row.tagged or window or row.reasoning_efforts):
             # A model only the vendor's own list names still has the kind that
             # list proved, which is what keeps an embedding model out of the
@@ -994,9 +1033,11 @@ def _served_rows(
 
     live = [m for m in (probe.get("model_ids") or []) if isinstance(m, str) and m]
     try:
-        section = load_config().providers.get(slug)
+        live_config = load_config()
     except Exception:
-        section = None
+        live_config = None
+    section = live_config.providers.get(slug) if live_config is not None else None
+    overrides = live_config.agents.defaults.model_overrides if live_config is not None else _UNLOADED
     configured = {merge_key(slug, m) for m in (getattr(section, "models", None) or [])}
     overlays = _configured_overlays(slug, section=section)
 
@@ -1056,7 +1097,7 @@ def _served_rows(
         if row.output_modalities:
             entry["output_modalities"] = list(row.output_modalities)
         if include_windows:
-            if window := _shown_window(slug, stored, section):
+            if window := _shown_window(slug, stored, section, overrides=overrides):
                 entry["context_window"] = window
         rows[key] = entry
         if key in live_keys:

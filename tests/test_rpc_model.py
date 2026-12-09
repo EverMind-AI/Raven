@@ -3267,3 +3267,69 @@ def test_the_picker_offers_no_window_for_a_section_whose_endpoints_disagree(
 
     assert model_methods._shown_window("minimax", model, section) is None
     assert asked == [], "an unconfirmable route must not fall back to an id-keyed estimate"
+
+
+def test_the_picker_offers_no_window_when_an_override_may_rename_the_request(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row whose stored id no longer names the request offers no window.
+
+    ``model_overrides`` can replace the id, address or driver the request asks
+    for. The request path already refuses to retain a window resolved from the
+    stored id then; the picker must reach the same verdict, because a settings
+    surface writes the row's ``context_window`` as an explicit
+    ``agents.defaults.contextWindowTokens`` when the user switches to a fixed
+    window. The test uses the same model twice -- a neutral entry first, then a
+    renaming one -- so the None below is the override's doing and not a cold
+    cache.
+    """
+    from raven.config.schema import ProviderConfig
+    from raven.rpc.methods import model as model_methods
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    section = ProviderConfig(api_key="test", models=[model])
+
+    _write_config(
+        fake_home,
+        {"agents": {"defaults": {"modelOverrides": {"MiniMax-M3.1-Flash": {"temperature": 0.2}}}}},
+    )
+    assert model_methods._shown_window("minimax", model, section) == 1_000_000, "a body-only entry keeps the row"
+
+    _write_config(
+        fake_home,
+        {"agents": {"defaults": {"modelOverrides": {"MiniMax-M3.1-Flash": {"model": "minimax/renamed"}}}}},
+    )
+    assert model_methods._shown_window("minimax", model, section) is None, "a rename leaves no window to offer"
+
+    labels = model_methods._model_labels("minimax", [model], section=section)
+    assert labels.get(model, {}).get("context_window") is None, (
+        "the display source the settings page reads carries none either"
+    )
+
+
+def test_the_picker_keeps_the_daemons_figure_out_of_an_unconfirmed_override(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identity gate is asked before any tier, including the confirmed-route one.
+
+    Even a section whose route is stated must not show a number when an
+    override may change what is sent: the row would be adopted as a fixed
+    window for a request the figure does not describe.
+    """
+    from raven.config.schema import ProviderConfig
+    from raven.providers import rates
+    from raven.rpc.methods import model as model_methods
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    section = ProviderConfig(api_key="test", models=[model])
+    _write_config(
+        fake_home,
+        {"agents": {"defaults": {"modelOverrides": {"MiniMax-M3.1-Flash": {"model": "minimax/renamed"}}}}},
+    )
+
+    asked: list[str] = []
+    monkeypatch.setattr(rates, "resolve_context_window", lambda name, **_: asked.append(name) or 1_000_000)
+    monkeypatch.setattr(rates, "gateway_context_window", lambda name, gateway: 1_048_576)
+
+    assert model_methods._shown_window("minimax", model, section) is None
+    assert asked == [], "an unconfirmed identity must not reach the window tiers at all"

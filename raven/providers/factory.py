@@ -445,6 +445,37 @@ def _stated_address(
     return stated, True
 
 
+def declared_identity_confirmed(
+    section: Any,
+    provider_name: str | None,
+    model: str,
+    *,
+    fallback_base: str | None,
+    gateway: "ProviderSpec | None",
+    overrides: Any = None,
+) -> bool:
+    """Whether the effective overrides leave this request's identity as stated.
+
+    The declaration half of ``_stated_address`` without the address: a matched
+    ``model_overrides`` entry that may replace the id, the address or the driver
+    makes the stored id a placeholder for this request, and no figure resolved
+    from it describes what will be sent. A display may call this without
+    building a provider or contacting anything; it is the same rule the cold
+    route (``request_route``) and the built adapters apply, so a surface cannot
+    offer as confirmed a number the request path itself refuses to treat that
+    way.
+    """
+    _stated, confirmed = _stated_address(
+        section,
+        provider_name,
+        model,
+        fallback_base=fallback_base,
+        gateway=gateway,
+        overrides=overrides,
+    )
+    return confirmed
+
+
 def request_route(config: Config, model: str) -> "RequestRoute | None":
     """What the factory can say about a model's request route before a build.
 
