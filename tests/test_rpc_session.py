@@ -3252,6 +3252,135 @@ async def test_session_compress_resolves_the_default_window_before_it_compacts(
     assert result["removed"] == 0
 
 
+async def test_session_compress_applies_the_live_window_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A settings override sizes the manual pass exactly as it sizes a turn.
+
+    Automatic turns enter through ``AgentLoop._with_live_window``; compression
+    asks the same method for the default binding, so a number set since the
+    last turn applies without waiting for LiteLLM, and the summariser keeps the
+    default provider and model it already had.
+    """
+    from raven.agent.loop import AgentLoop
+    from raven.agent.loop.bundles import ToolWiring
+    from raven.config.live import LiveConfig
+    from raven.providers import rates
+    from raven.providers.base import LLMProvider
+    from raven.providers.binding import active_window
+
+    class _Stub(LLMProvider):
+        async def chat(self, *args, **kwargs):
+            raise NotImplementedError
+
+        def get_default_model(self) -> str:
+            return "vendor/compress-model"
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:compress_live_override"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}])
+
+    live = tmp_path / "live-config.json"
+    live.write_text(json.dumps({"agents": {"defaults": {"contextWindowTokens": 4096}}}), encoding="utf-8")
+
+    ensured: list[None] = []
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: ensured.append(None))
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: 1_000_000)
+
+    loop = AgentLoop(
+        provider=_Stub(api_key="test"),
+        workspace=tmp_path,
+        model="vendor/compress-model",
+        tools=ToolWiring(restrict_to_workspace=True),
+    )
+    loop._live_config = LiveConfig(path=live)
+
+    windows: list[int] = []
+
+    class _Consolidator:
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            windows.append(active_window(0))
+            return {"before_tokens": 10, "after_tokens": 10, "compacted": 0}
+
+    loop.context_engine = SimpleNamespace(owns_compaction=False)
+    loop.memory_consolidator = _Consolidator()
+
+    result = await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert ensured == [], "an explicit window must not wait for LiteLLM"
+    assert windows == [4096]
+    assert "_context_window" not in loop.default_binding.__dict__
+    assert result["summary"]["noop"] is True
+
+
+async def test_session_compress_re_resolves_after_the_override_is_cleared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clearing the setting must fall back to the resolved window.
+
+    The binding was built while the setting was in force; once the file no
+    longer carries it, the compression pass must use the provider's window
+    rather than the number the earlier turn happened to hold.
+    """
+    from raven.agent.loop import AgentLoop
+    from raven.agent.loop.bundles import EngineWiring, ToolWiring
+    from raven.config.live import LiveConfig
+    from raven.providers import rates
+    from raven.providers.base import LLMProvider
+    from raven.providers.binding import active_window
+
+    class _Stub(LLMProvider):
+        async def chat(self, *args, **kwargs):
+            raise NotImplementedError
+
+        def get_default_model(self) -> str:
+            return "vendor/compress-model"
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:compress_live_cleared"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}])
+
+    live = tmp_path / "live-config.json"
+    live.write_text(json.dumps({}), encoding="utf-8")
+
+    ensured: list[None] = []
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: ensured.append(None))
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: 1_000_000)
+
+    loop = AgentLoop(
+        provider=_Stub(api_key="test"),
+        workspace=tmp_path,
+        model="vendor/compress-model",
+        tools=ToolWiring(restrict_to_workspace=True),
+        engine=EngineWiring(context_window_tokens=8_192),
+    )
+    loop._live_config = LiveConfig(path=live)
+    assert loop.default_binding.configured_window == 8_192
+
+    windows: list[int] = []
+
+    class _Consolidator:
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            windows.append(active_window(0))
+            return {"before_tokens": 10, "after_tokens": 10, "compacted": 0}
+
+    loop.context_engine = SimpleNamespace(owns_compaction=False)
+    loop.memory_consolidator = _Consolidator()
+
+    await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert ensured == [None], "without the override the pass resolves the real window"
+    assert windows == [1_000_000]
+
+
 async def test_session_compress_refuses_a_turn_that_starts_during_the_window_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

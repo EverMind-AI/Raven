@@ -86,6 +86,30 @@ class _RoutedProvider(_AnswerProvider):
         return self.wire_model_id(model), gateway
 
 
+class _SwitchingRouteProvider(_AnswerProvider):
+    """A provider whose section is re-pointed between two read operations.
+
+    Stands in for the live default resolver rebuilding its adapter after a
+    providers edit: the first route is OpenRouter, the second one is the
+    vendor direct, and the binding is asked to size a turn on each.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gateway_name = "openrouter"
+        self.asked = 0
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None]":
+        from raven.providers.registry import find_gateway
+        from raven.providers.wire import wire_model
+
+        self.asked += 1
+        gateway = find_gateway(self.gateway_name) if self.gateway_name else None
+        if gateway is None:
+            return model, None
+        return wire_model(model, gateway=gateway), gateway
+
+
 class _NonOwningEngine:
     """A replacement engine that leaves compaction to the memory consolidator."""
 
@@ -813,6 +837,294 @@ def test_a_cold_route_that_is_not_known_is_not_retained(monkeypatch) -> None:
 
     assert asyncio.run(binding.ensure_context_window()) == 65_536
     assert binding.__dict__.get("_context_window") == 65_536
+
+
+def test_a_cold_and_a_built_native_responses_route_name_the_same_window(monkeypatch) -> None:
+    """The factory's native Responses client must not change the window's key.
+
+    An explicit OpenRouter section serving a direct-looking model id builds an
+    ``OpenAIResponsesProvider``, whose body carries the stripped id. The cold
+    declaration and that built client have to ask the same metadata row: a
+    client read as direct would size the request from MiniMax's 1,000,000 while
+    the request never reaches MiniMax.
+    """
+    from raven.config.schema import Config
+    from raven.providers import rates
+    from raven.providers.factory import make_provider, request_route
+    from raven.providers.openai_responses_provider import OpenAIResponsesProvider
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "openrouter"}},
+            "providers": {"openrouter": {"apiKey": "sk-or-test", "models": [model]}},
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None and cold.gateway.name == "openrouter"
+
+    built = make_provider(config, model)
+    assert isinstance(built, OpenAIResponsesProvider)
+    assert built.wire_model_id(model) == model, "the native body keeps its own id"
+    hot = built.wire_route(model)
+    assert hot is not None and hot[1] is not None and hot[1].name == "openrouter"
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    lazy = LazyProvider(
+        lambda: built,
+        default_model=model,
+        generation=GenerationSettings(),
+        route=cold,
+    )
+    binding = ModelBinding(lazy, model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_048_576
+    cold_key = binding.__dict__.get("_context_window_route")
+    assert cold_key is not None
+
+    lazy._built()
+    hot_window, hot_retain, hot_key = rates.resolve_binding_context_window(model, built)
+    assert (hot_window, hot_retain) == (1_048_576, True)
+    assert hot_key == cold_key, "the built native client names a different window row"
+
+
+def test_a_cold_and_a_built_chat_route_name_the_same_window(monkeypatch) -> None:
+    """The LiteLLM chat client keeps the cold route's row and its retained value."""
+    from raven.config.schema import Config
+    from raven.providers import rates
+    from raven.providers.factory import make_provider, request_route
+    from raven.providers.litellm_provider import LiteLLMProvider
+    from raven.providers.wire import wire_model
+
+    model = "z-ai/glm-4.5-air"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "openrouter"}},
+            "providers": {"openrouter": {"apiKey": "sk-or-test", "models": [model]}},
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None
+
+    built = make_provider(config, model)
+    assert isinstance(built, LiteLLMProvider)
+    assert built.wire_route(model) == (wire_model(model, gateway=cold.gateway), cold.gateway)
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"z-ai/glm-4.5-air": {"context_length": 65_536}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    lazy = LazyProvider(
+        lambda: built,
+        default_model=model,
+        generation=GenerationSettings(),
+        route=cold,
+    )
+    binding = ModelBinding(lazy, model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 65_536
+    cold_key = binding.__dict__.get("_context_window_route")
+
+    lazy._built()
+    hot_window, hot_retain, hot_key = rates.resolve_binding_context_window(model, built)
+    assert (hot_window, hot_retain) == (65_536, True)
+    assert hot_key == cold_key
+
+
+def test_a_cold_and_a_built_native_messages_route_name_the_same_window(monkeypatch) -> None:
+    """The native Messages client declares the gateway it sends through too."""
+    from raven.config.schema import Config
+    from raven.providers import rates
+    from raven.providers.anthropic_messages_provider import AnthropicMessagesProvider
+    from raven.providers.factory import make_provider, request_route
+
+    model = "claude-sonnet-5"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "openrouter"}},
+            "providers": {"openrouter": {"apiKey": "sk-or-test", "models": [model]}},
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None
+
+    built = make_provider(config, model)
+    assert isinstance(built, AnthropicMessagesProvider)
+    hot = built.wire_route(model)
+    assert hot is not None and hot[1] is not None and hot[1].name == "openrouter"
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"claude-sonnet-5": {"context_length": 200_000}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    lazy = LazyProvider(
+        lambda: built,
+        default_model=model,
+        generation=GenerationSettings(),
+        route=cold,
+    )
+    binding = ModelBinding(lazy, model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 200_000
+    cold_key = binding.__dict__.get("_context_window_route")
+
+    lazy._built()
+    hot_window, hot_retain, hot_key = rates.resolve_binding_context_window(model, built)
+    assert (hot_window, hot_retain) == (200_000, True)
+    assert hot_key == cold_key
+
+
+def test_a_rotor_whose_endpoints_share_a_route_keeps_the_window(monkeypatch) -> None:
+    """Every endpoint names the same gateway: the section has one answer."""
+    from raven.providers import rates
+    from raven.providers.endpoint_rotor import EndpointRotorProvider
+    from raven.providers.endpoints import ResolvedEndpoint
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    endpoints = [
+        ResolvedEndpoint(label="first", api_key="sk-or-first", api_base=None, extra_headers=None),
+        ResolvedEndpoint(label="second", api_key="sk-or-second", api_base=None, extra_headers=None),
+    ]
+    rotor = EndpointRotorProvider(
+        endpoints,
+        lambda endpoint: _RoutedProvider(gateway="openrouter"),
+        default_model=model,
+    )
+    route = rotor.wire_route(model)
+    assert route is not None and route[1] is not None and route[1].name == "openrouter"
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    binding = ModelBinding(rotor, model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_048_576
+    assert binding.__dict__.get("_context_window") == 1_048_576
+    assert binding.__dict__.get("_context_window_route") == (
+        "openrouter/minimax/MiniMax-M3.1-Flash",
+        "openrouter",
+    )
+
+
+def test_a_rotor_with_disagreeing_routes_does_not_keep_a_first_endpoints_window(monkeypatch) -> None:
+    """Rotation can pick another gateway, so one retained row would be wrong.
+
+    The two endpoints split between OpenRouter and a direct address. Naming the
+    first one's window as the section's would size every later turn after a
+    rotation with a row the request does not travel to.
+    """
+    from raven.providers import rates
+    from raven.providers.endpoint_rotor import EndpointRotorProvider
+    from raven.providers.endpoints import ResolvedEndpoint
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    endpoints = [
+        ResolvedEndpoint(label="gateway", api_key="sk-or-test", api_base=None, extra_headers=None),
+        ResolvedEndpoint(label="direct", api_key="direct-key", api_base=None, extra_headers=None),
+    ]
+    rotor = EndpointRotorProvider(
+        endpoints,
+        lambda endpoint: _RoutedProvider(gateway="openrouter" if endpoint.label == "gateway" else None),
+        default_model=model,
+    )
+    assert rotor.wire_route(model) is None
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    binding = ModelBinding(rotor, model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_048_576
+    assert "_context_window" not in binding.__dict__
+    assert "_context_window_route" not in binding.__dict__
+
+
+def test_a_hot_route_change_is_not_sized_by_the_previous_row(monkeypatch) -> None:
+    """A retained window belongs to the route it was resolved under.
+
+    One route keeps its answer: the second read asks the provider for the route
+    but does not repeat the catalogue lookup. Re-pointing the section to a
+    direct route must resolve again and replace the value, not keep the
+    gateway's 1,048,576 for a request that no longer goes there.
+    """
+    from raven.providers import rates
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    provider = _SwitchingRouteProvider()
+    lookups: list[str] = []
+
+    def litellm_lookup(name, **kwargs):
+        lookups.append(name)
+        return None
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", litellm_lookup)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    binding = ModelBinding(provider, model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_048_576
+    assert binding.__dict__.get("_context_window_route") == (
+        "openrouter/minimax/MiniMax-M3.1-Flash",
+        "openrouter",
+    )
+    assert lookups == ["openrouter/minimax/MiniMax-M3.1-Flash"]
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_048_576
+    assert lookups == ["openrouter/minimax/MiniMax-M3.1-Flash"], "the same route re-asked the catalogue"
+    assert provider.asked == 2, "the route is still asked on every read"
+
+    provider.gateway_name = ""
+    assert asyncio.run(binding.ensure_context_window()) == 1_000_000
+    assert binding.__dict__.get("_context_window") == 1_000_000
+    assert binding.__dict__.get("_context_window_route") == ("minimax/MiniMax-M3.1-Flash", "")
 
 
 def test_a_ready_litellm_beats_a_stale_catalogue_row(monkeypatch) -> None:
