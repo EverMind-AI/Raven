@@ -125,8 +125,9 @@ class PerModelProvider(LLMProvider):
         single-endpoint daemon the fallback does reach would stay unusable for
         a window read even though the request goes to exactly that daemon.
         Asking the picked provider once keeps both facts on one adapter (see
-        ``LLMProvider.window_route``); nothing is refreshed, built or asked over
-        the network here.
+        ``LLMProvider.window_route``); this read refreshes no adapter and asks
+        nothing over the network, and the address it forwards is the one the
+        picked provider already declares for its request.
         """
         picked = self._pick(model)
         ask = getattr(picked, "window_route", None)
