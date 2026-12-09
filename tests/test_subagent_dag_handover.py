@@ -1047,9 +1047,10 @@ async def test_handover_falls_back_when_crash_leaves_valid_json_user_row_without
     [
         [],
         [{"role": "assistant", "content": "", "tool_calls": [{"id": "call-1"}]}],
+        [{"role": "assistant", "content": "calling", "tool_calls": [{"id": "call-1"}]}],
         turn_rows.rows([turn_rows.thought("weighing it")]),
     ],
-    ids=["user-row", "tool-call", "reasoning-only"],
+    ids=["user-row", "tool-call", "narrated-tool-call", "reasoning-only"],
 )
 async def test_handover_falls_back_when_crash_stops_between_records_before_the_answer(
     tmp_path: Path, steps: list[dict]
@@ -1119,11 +1120,11 @@ async def test_a_steer_row_inside_a_finished_attempt_does_not_trigger_the_archiv
     assert [turn.user for turn in loaded.turns] == ["original", "steer it", "Now: fix one"]
 
 
-async def _steered_log_case(tmp_path: Path, steer_rows: list[str]):
+async def _steered_log_case(tmp_path: Path, steer_rows: list[str], archived: str = "archived first"):
     store = _local_store(tmp_path)
     await store.write_text(store.prompt_path("node"), "original")
     await store.write_text(store.attempt_prompt_path("node", 1), "original")
-    await store.write_text(store.attempt_output_path("node", 1), "archived first")
+    await store.write_text(store.attempt_output_path("node", 1), archived)
     path = transcript_path(tmp_path, "alpha", "shared")
     append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original")
     with path.open("a", encoding="utf-8") as fh:
@@ -1143,10 +1144,22 @@ async def test_an_answer_written_on_a_tool_call_row_does_not_trigger_the_archive
     loaded = await _steered_log_case(
         tmp_path,
         ['{"role": "assistant", "content": "final answer", "tool_calls": [{"id": "1"}]}'],
+        archived="final answer",
     )
 
     assert loaded.notices == ()
     assert [turn.user for turn in loaded.turns] == ["original"]
+
+
+async def test_narration_on_a_tool_call_row_does_not_prove_the_attempt_finished(tmp_path: Path):
+    loaded = await _steered_log_case(
+        tmp_path,
+        ['{"role": "assistant", "content": "calling", "tool_calls": [{"id": "1"}]}'],
+        archived="final answer",
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.assistant for turn in loaded.turns] == ["final answer"]
 
 
 async def test_a_steered_attempt_finished_on_a_tool_call_row_does_not_trigger_the_archive_fallback(tmp_path: Path):
@@ -1154,7 +1167,7 @@ async def test_a_steered_attempt_finished_on_a_tool_call_row_does_not_trigger_th
     await store.write_text(store.prompt_path("node"), "original")
     await store.write_text(store.attempt_prompt_path("node", 1), "original")
     await store.write_text(store.attempt_prompt_path("node", 2), "Now: fix one")
-    await store.write_text(store.attempt_output_path("node", 1), "archived first")
+    await store.write_text(store.attempt_output_path("node", 1), "first answer")
     await store.write_text(store.attempt_output_path("node", 2), "archived second")
     await store.record_follow_up("node", "Now: fix one")
     append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original")

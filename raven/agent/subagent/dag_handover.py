@@ -29,11 +29,13 @@ class HandoverTurn:
     process or a remote host emitted. Such a row is carried as data, not as the
     person's words.
     """
-    finished: bool = field(default=False, compare=False)
-    """Whether the log shows the run past its tool calls for this turn.
+    tool_call_texts: tuple[str, ...] = field(default=(), compare=False)
+    """Text written on this turn's tool-call rows.
 
     A closing answer written on a tool-call row is not the reply, so such a turn
-    reads as ``_NO_ANSWER``; this flag keeps it as proof that the write finished.
+    reads as ``_NO_ANSWER``. Narration said before a later tool call looks the
+    same, so this text proves the attempt finished only when it is the archived
+    output of that attempt.
     """
 
 
@@ -158,7 +160,7 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
     user: str | None = None
     steered = False
     answer: str | None = None
-    finished = False
+    tool_texts: list[str] = []
     for row in rows:
         if "_type" in row:
             continue
@@ -167,16 +169,17 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
             if user is not None:
                 turns.append(
                     HandoverTurn(
-                        agent, user, answer if answer is not None else _NO_ANSWER, steered=steered, finished=finished
+                        agent, user, answer if answer is not None else _NO_ANSWER, steered=steered, tool_call_texts=tuple(tool_texts)
                     )
                 )
             user = _text_content(row.get("content")) or ""
             steered = bool(row.get("steer"))
             answer = None
-            finished = False
+            tool_texts = []
         elif role == "assistant" and user is not None and row.get("tool_calls"):
-            if _text_content(row.get("content")):
-                finished = True
+            text = _text_content(row.get("content"))
+            if text:
+                tool_texts.append(text)
         elif role == "assistant" and user is not None:
             content = _text_content(row.get("content"))
             # Trailing thoughts get a row of their own with no text; it is not the reply.
@@ -186,7 +189,7 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
                 answer = content
     if user is not None:
         turns.append(
-            HandoverTurn(agent, user, answer if answer is not None else _NO_ANSWER, steered=steered, finished=finished)
+            HandoverTurn(agent, user, answer if answer is not None else _NO_ANSWER, steered=steered, tool_call_texts=tuple(tool_texts))
         )
     return tuple(turns)
 
@@ -318,13 +321,19 @@ async def _lacks_archived_answer(
     # cannot say whether the attempt finished.
     ends = (*indices[1:], len(turns))
     for attempt, index, end in zip(attempts, indices, ends, strict=True):
-        if any(turn.finished or turn.assistant != _NO_ANSWER for turn in turns[index:end]):
+        if any(turn.assistant != _NO_ANSWER for turn in turns[index:end]):
             continue
         try:
-            if await store.read_text(store.attempt_output_path(node_id, attempt)):
-                return True
+            archived = await store.read_text(store.attempt_output_path(node_id, attempt))
         except (FileNotFoundError, KeyError):
             continue
+        if not archived:
+            continue
+        # The archived output is the attempt's last message, so a tool-call row
+        # carrying exactly that text is the attempt's own ending.
+        if any(text.strip() == archived.strip() for turn in turns[index:end] for text in turn.tool_call_texts):
+            continue
+        return True
     return False
 
 
