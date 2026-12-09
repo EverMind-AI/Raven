@@ -615,6 +615,10 @@ def test_highlight_rejects_partial_match_within_grouped_number(space):
         ("Write 800-1000 words in sections with descriptive headings.", (800, 1000)),
         ("Write 800-1000 words in paragraphs.", (800, 1000)),
         ("Use 100-150 words for each substantive section. Write 800-1000 words total.", (800, 1000)),
+        ("Use 100-150 words in section 2. Keep the full report to at most 900 words.", (None, 900)),
+        ("Use 100-150 words in Section III. Keep the full report to at most 900 words.", (None, 900)),
+        ("Section 2 should be 100-150 words. Keep the full report to at most 900 words.", (None, 900)),
+        ("Explain section 230 in at most 500 words.", (None, 500)),
     ],
 )
 def test_length_bound_leaves_out_limits_on_one_part(task, bound):
@@ -645,3 +649,15 @@ def test_balanced_code_span_in_short_table_row_is_preserved():
     assert table.rows[1] == ("`left|right`", "done", "")
     page = render_page(source)
     assert "<td><code>left|right</code></td><td>done</td><td></td>" in page
+
+
+@pytest.mark.parametrize(
+    ("row", "cells"),
+    [
+        ("| Try `red|blue` | ready |", "<td>Try <code>red|blue</code></td><td>ready</td><td></td>"),
+        ("| (`red|blue`). | ready |", "<td>(<code>red|blue</code>).</td><td>ready</td><td></td>"),
+        ("| `red|blue` | it`s | don`t |", "<td><code>red|blue</code></td><td>it`s</td><td>don`t</td>"),
+    ],
+)
+def test_code_span_merge_survives_the_stray_tick_fallback(row, cells):
+    assert cells in render_page("| A | B | C |\n| --- | --- | --- |\n" + row)

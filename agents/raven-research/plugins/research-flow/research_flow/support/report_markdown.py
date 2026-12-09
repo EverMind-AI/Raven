@@ -11,6 +11,7 @@ Raw HTML is not a construct here. A tag in the report is text, and the page esca
 from __future__ import annotations
 
 import re
+import unicodedata
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 
@@ -234,6 +235,31 @@ def _unclosed_tick_width_for_cell(text: str) -> int | None:
     return None
 
 
+def _in_word(char: str) -> bool:
+    # CJK is written without spaces, so a code span may sit right against it.
+    return char.isalnum() and unicodedata.east_asian_width(char) != "W"
+
+
+def _spans_stand_apart(cell: str) -> bool:
+    """Whether every code span holding a pipe in ``cell`` opens and closes outside a word."""
+    runs = list(_TICK_RUN_RE.finditer(cell))
+    index = 0
+    while index < len(runs):
+        start, end = runs[index].span()
+        width = end - start - (start - len(cell[:start].rstrip("\\"))) % 2
+        match = next((j for j in range(index + 1, len(runs)) if len(runs[j].group()) == width), None)
+        if not width or match is None:
+            index += 1
+            continue
+        close_start, close_end = runs[match].span()
+        if "|" in cell[end:close_start] and (
+            (start and _in_word(cell[start - 1])) or (close_end < len(cell) and _in_word(cell[close_end]))
+        ):
+            return False
+        index = match + 1
+    return True
+
+
 def _cells(line: str, width: int = 0) -> tuple[str, ...]:
     body = line.strip()
     if body.startswith("|"):
@@ -246,11 +272,13 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
     else:
         cells = []
         index = 0
-        has_non_span_merge = False
+        # Each cell's parts again, unmerged where the merge may be two stray ticks.
+        unpaired: list[str] = []
         while index < len(parts):
             open_width = _unclosed_tick_width_for_cell(parts[index])
             if open_width is None:
                 cells.append(parts[index])
+                unpaired.append(parts[index])
                 index += 1
                 continue
             merged = index
@@ -270,16 +298,15 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
                 if open_width is None:
                     break
             cell = "|".join(parts[index : merged + 1])
-            if merged > index:
-                stripped = cell.strip()
-                if open_width is not None or not (stripped.startswith("`") and stripped.endswith("`")):
-                    has_non_span_merge = True
             cells.append(cell)
+            if open_width is None and _spans_stand_apart(cell):
+                unpaired.append(cell)
+            else:
+                unpaired.extend(parts[index : merged + 1])
             index = merged + 1
-        # A stray tick in two adjacent cells can still pair across a pipe and leave the row short;
-        # keep merges that form an edge-to-edge balanced code span (e.g. `left|right`) in short rows.
-        if len(cells) < width and len(parts) >= width and has_non_span_merge:
-            cells = parts
+        # A stray tick in two adjacent cells can still pair across a pipe and leave the row short.
+        if len(cells) < width and len(parts) >= width:
+            cells = unpaired
     return tuple(cell.strip().replace("\\|", "|") for cell in cells)
 
 

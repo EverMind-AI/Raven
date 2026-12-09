@@ -272,8 +272,11 @@ def _range_bound(hit: re.Match[str]) -> tuple[int, int] | None:
 # section"), or one whose name leads into the number. Naming a part is not enough, and "on"
 # after the number introduces a subject ("800 words on sections 3 and 4 of the manual").
 _PART = r"(?:(?:sub)?sections?|paragraphs?|intro(?:duction)?|conclusion|appendix)\b"
+# A number tells one part from the rest, so it needs no determiner ("in section 2").
+_NUMBERED_PART = r"(?:(?:sub)?sections?|paragraphs?)[ \t]+(?:\d|(?-i:[IVX]+)\b)"
 _PART_BEFORE_RE = re.compile(
-    r"(?:\b" + _PART + r"(?:\s+(?:(?:should|must)\s+be|of|to|at|under|within|is)\b|\s*[:\uff1a])+"
+    r"(?:\b(?:sub)?(?:section|paragraph)\s+\d+(?:\.\d+)*(?:\s+(?:should|must)\s+be\b|\s*[:\uff1a])"
+    r"|\b" + _PART + r"(?:\s+(?:(?:should|must)\s+be|of|to|at|under|within|is)\b|\s*[:\uff1a])+"
     r"|\b(?:each|every|per)\s+" + _PART + r"[^,]*)"
     r"(?:\s*\b(?:about|around|roughly|approximately|between)\b)?\s*\Z",
     re.I,
@@ -284,7 +287,9 @@ _PART_AFTER_RE = re.compile(
     + _PART
     + r"|in[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?"
     + _PART
-    + r"|(?:intro(?:duction)?|conclusion|appendix)\b)"
+    + r"|(?:intro(?:duction)?|conclusion|appendix)\b|"
+    + _NUMBERED_PART
+    + r")"
     r")",
     re.I,
 )
