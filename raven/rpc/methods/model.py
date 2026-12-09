@@ -257,7 +257,7 @@ def _provider_section(slug: str, section: Any) -> Any:
 
 
 def _shown_window(slug: str, model: str, section: Any) -> int | None:
-    """The window a request from this section is sized with.
+    """The window a request from this section is sized with, or None.
 
     The section's route is judged the way the build judges it
     (``factory.section_route``) without building or waiting for anything. An
@@ -267,24 +267,27 @@ def _shown_window(slug: str, model: str, section: Any) -> int | None:
     shown, not a claim about the route.
 
     The window is read from what is on hand, like every other window this
-    picker shows; a cold catalogue leaves the badge off.
+    picker shows; a cold catalogue leaves the badge off. These reads disable
+    external fetches, but they are not free of local work: a cache-only tier
+    may still ask the host through the local relay, and a relay fault is the
+    host refusing that one question. The badge is auxiliary, so none of it may
+    fail the row or the list it belongs to -- a route that cannot be judged, a
+    credential that cannot be resolved, or a metadata read that raises all
+    leave the badge off.
     """
     from raven.providers.factory import section_route
     from raven.providers.rates import gateway_context_window, resolve_context_window
 
-    if section is not None:
-        spec = find_by_name(slug)
-        base = getattr(section, "api_base", None) or (spec.usable_default_api_base if spec else None)
-        try:
+    try:
+        if section is not None:
+            spec = find_by_name(slug)
+            base = getattr(section, "api_base", None) or (spec.usable_default_api_base if spec else None)
             settled, gateway = section_route(section, slug, model, fallback_base=base)
-        except Exception:
-            # A display row must render even when the section's credential
-            # cannot be resolved here (an unset apiKeyEnv, say); the row's own
-            # credential state reports that gap, and the badge falls back.
-            return resolve_context_window(model, allow_fetch=False)
-        if settled and gateway is not None and gateway.is_gateway:
-            return gateway_context_window(model, gateway)
-    return resolve_context_window(model, allow_fetch=False)
+            if settled and gateway is not None and gateway.is_gateway:
+                return gateway_context_window(model, gateway)
+        return resolve_context_window(model, allow_fetch=False)
+    except Exception:
+        return None
 
 
 def _model_labels(slug: str, models: "list[str]", *, section: Any = _UNLOADED) -> dict[str, dict[str, Any]]:
@@ -934,7 +937,7 @@ async def model_check_key(params: dict) -> dict:
         section_override=override,
     )
     if probe.get("ok"):
-        _, served = _served_rows(slug, probe)
+        _, served = _served_rows(slug, probe, include_windows=False)
         await _remember_served(slug, served)
     http_status = probe.get("http_status")
     models_count = probe.get("models_count")
@@ -949,7 +952,9 @@ async def model_check_key(params: dict) -> dict:
     }
 
 
-def _served_rows(slug: str, probe: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+def _served_rows(
+    slug: str, probe: dict[str, Any], *, include_windows: bool = True
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """What ``slug`` can serve, as the picker's rows, from one probe's answer.
 
     The second half is what the vendor itself said about the ids it listed --
@@ -961,6 +966,10 @@ def _served_rows(slug: str, probe: dict[str, Any]) -> tuple[dict[str, dict[str, 
     alone), keyed by identity so the two spellings of one model are one row.
     Shared by the catalogue read and the connect's check, which ask the vendor
     the same question.
+
+    ``include_windows=False`` is for the caller that keeps only the second
+    half: a window badge is a display fact, and resolving one per offered id
+    is work (and a possible local relay round trip) no connect check reads.
     """
     from raven.config.loader import load_config
     from raven.providers.catalog import describe
@@ -1031,8 +1040,9 @@ def _served_rows(slug: str, probe: dict[str, Any]) -> tuple[dict[str, dict[str, 
             entry["input_modalities"] = list(row.input_modalities)
         if row.output_modalities:
             entry["output_modalities"] = list(row.output_modalities)
-        if window := _shown_window(slug, stored, section):
-            entry["context_window"] = window
+        if include_windows:
+            if window := _shown_window(slug, stored, section):
+                entry["context_window"] = window
         rows[key] = entry
         if key in live_keys:
             served[stored] = {
@@ -1094,7 +1104,10 @@ async def model_fetch_models(params: dict) -> dict:
         test_provider, slug, timeout_s=_FETCH_TIMEOUT_S, full_catalogue=True, check_credential=parsed.verify
     )
     asked = bool(probe.get("ok"))
-    rows, served = _served_rows(slug, probe)
+    # Off-thread, like the probe: building the rows reads a window per offered
+    # id, and a cache-only tier may still ask the host through the local relay.
+    # The row build is the picker's, not the event loop's to carry.
+    rows, served = await asyncio.to_thread(_served_rows, slug, probe)
     if asked:
         await _remember_served(slug, served)
 

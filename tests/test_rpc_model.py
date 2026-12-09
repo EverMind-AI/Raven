@@ -3143,3 +3143,57 @@ async def test_an_effort_set_refreshes_the_codex_catalogue(tmp_path, monkeypatch
     )
     assert result["effort"] == "high"
     assert calls == [("gpt-5.6-sol", True)]
+
+
+async def test_a_live_list_survives_a_window_lookup_fault(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A badge is auxiliary: the host refusing that one question must not fail the list.
+
+    ``model.fetch_models`` returns a catalogue the vendor already answered.
+    The window badge is a second, cache-only question, and its local relay may
+    answer with a fault. The probe succeeded, so the rows must still be
+    returned -- without the badge, not with an RPC error.
+    """
+    from raven.providers import rates
+
+    _write_config(fake_home, {"providers": {"custom": {"apiKey": "k", "apiBase": "https://example.test/v1"}}})
+    payload = {"ok": True, "status": "valid", "model_ids": ["zz-vendor/window-fault-model"]}
+    monkeypatch.setattr("raven.config.update_providers.test_provider", lambda *a, **k: payload)
+
+    def refuse(*args, **kwargs):
+        from raven.providers.relay import RelayFaultError
+
+        raise RelayFaultError("the host does not serve that function")
+
+    monkeypatch.setattr(rates, "resolve_context_window", refuse)
+    monkeypatch.setattr(rates, "gateway_context_window", refuse)
+
+    out = await model_fetch_models({"slug": "custom"})
+
+    assert out["status"] == "ok"
+    live = [row for row in out["models"] if row["source"] == "live"]
+    assert live, "the vendor's successful answer must still be listed"
+    assert "context_window" not in live[0], "the failed badge is left off"
+
+
+async def test_the_live_list_builds_its_rows_off_the_event_loop(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The row build reads a window per offered id, and a cache-only tier may
+    still ask the host through the local relay. The loop carrying the caller
+    must not be the thread that waits on it."""
+    import threading
+
+    _write_config(fake_home, {"providers": {"custom": {"apiKey": "k", "apiBase": "https://example.test/v1"}}})
+    payload = {"ok": True, "status": "valid", "model_ids": ["zz-vendor/thread-model"]}
+    monkeypatch.setattr("raven.config.update_providers.test_provider", lambda *a, **k: payload)
+    seen: list[int] = []
+
+    def shown(*args, **kwargs):
+        seen.append(threading.get_ident())
+        return None
+
+    monkeypatch.setattr(model_module, "_shown_window", shown)
+
+    out = await model_fetch_models({"slug": "custom"})
+
+    assert out["status"] == "ok"
+    assert seen, "no window read ran; the assertion below would be vacuous"
+    assert threading.get_ident() not in seen, "the row build ran on the event loop"
