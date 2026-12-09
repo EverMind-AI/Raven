@@ -45,6 +45,7 @@ from raven.config.loader import drain_migration_notices, load_config, raven_home
 from raven.config.raven import load_raven_config
 from raven.config.schema import REASONING_EFFORTS
 from raven.providers import effort_levels
+from raven.providers.binding import use_binding
 from raven.providers.overlay import declared_for
 from raven.providers.rates import resolve_context_window
 from raven.providers.usage import reported_cost, token_count
@@ -1513,6 +1514,27 @@ async def session_undo(
     return {"removed": removed}
 
 
+def _compress_window_binding(agent_loop: Any) -> Any | None:
+    """The binding whose window a manual compression must read.
+
+    The consolidator sizes itself against the running turn's window and, outside
+    a turn, against the binding this loop was built with. Construction holds the
+    configured window or the placeholder until a prompt-assembling turn resolves
+    the real value, so an explicit compression before that turn would size
+    itself with the placeholder. Resolving the same binding here restores the
+    window compression read when construction resolved it from local data.
+
+    A session with a model of its own is covered by the same binding: outside a
+    turn the consolidator has always read this default fallback, and binding the
+    session's model here would also move which provider and model summarise it.
+    That is a separate, pre-existing behavior.
+
+    ``None`` covers a caller with no real binding to resolve (a duck-typed loop
+    in a test or an embedder), so the caller keeps the previous path unchanged.
+    """
+    return getattr(agent_loop, "default_binding", None)
+
+
 async def session_compress(
     params: dict,
     *,
@@ -1561,7 +1583,22 @@ async def session_compress(
             "summary": {"headline": "nothing to compress", "noop": True, "note": note},
         }
 
-    stats = await consolidator.maybe_consolidate_by_tokens(session, force=True)
+    # The consolidator reads the running turn's window, and outside a turn that
+    # is its construction fallback. An empty session returns before it reads
+    # anything, so the window is not resolved for it.
+    binding = _compress_window_binding(agent_loop) if session.messages else None
+    if binding is not None:
+        try:
+            await binding.ensure_context_window()
+        except Exception:
+            # A window this could not resolve is the fallback the handler used
+            # before; it must not fail an explicit compaction.
+            logger.opt(exception=True).warning(
+                "session.compress: cannot resolve the window for {}; using the fallback", session_key
+            )
+            binding = None
+    with use_binding(binding) if binding is not None else nullcontext():
+        stats = await consolidator.maybe_consolidate_by_tokens(session, force=True)
     before_tokens = int(stats.get("before_tokens", 0))
     after_tokens = int(stats.get("after_tokens", before_tokens))
     compacted = int(stats.get("compacted", 0))

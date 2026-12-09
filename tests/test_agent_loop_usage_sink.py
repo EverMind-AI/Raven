@@ -60,6 +60,22 @@ def _hide_litellm_entry(monkeypatch, *models: str) -> None:
     monkeypatch.setattr(litellm, "model_cost", table)
 
 
+def _mark_litellm_initialised(monkeypatch) -> None:
+    """Publish the imported module the way Raven's initialisation pass does.
+
+    A sync window read resolves a catalogue row only once that pass has
+    finished; a litellm entry in ``sys.modules`` is not that state, and another
+    test module having run the pass is test order, not readiness. Publishing
+    the module here keeps both out of the test: no pass is run, and the state
+    lasts only for the test that asked.
+    """
+    import litellm
+
+    from raven.providers import litellm_setup
+
+    monkeypatch.setattr(litellm_setup, "_READY", litellm)
+
+
 class UsageProvider(LLMProvider):
     """Returns a fixed reply with a known usage snapshot. No tool calls."""
 
@@ -420,6 +436,10 @@ def test_the_window_follows_the_model_the_turn_is_bound_to(workspace, monkeypatc
     ``allow_fetch=False`` -- an in-process cache entry of any age answers rather
     than a live fetch. Populated directly rather than through a mocked network
     call, which ``allow_fetch=False`` never reaches.
+
+    The sync read resolves a row only after Raven's LiteLLM pass has finished,
+    so the test publishes that state itself instead of depending on another
+    module to have imported it during collection.
     """
     provider = UsageProvider("stub", 0, 0)
     agent = _make_agent(workspace, provider, model="stub", window=None)
@@ -429,6 +449,7 @@ def test_the_window_follows_the_model_the_turn_is_bound_to(workspace, monkeypatc
     # the real one so allow_fetch=False's in-process-cache branch actually runs.
     monkeypatch.setattr(rates, "_fetch_openrouter_models", _REAL_FETCH)
     _hide_litellm_entry(monkeypatch, "openrouter/deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro")
+    _mark_litellm_initialised(monkeypatch)
     rates._OPENROUTER_CACHE["deepseek/deepseek-v4-pro"] = {
         "pricing": {"prompt": "0.0000005", "completion": "0.0000015"},
         "context_length": 163840,

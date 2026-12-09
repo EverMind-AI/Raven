@@ -696,7 +696,8 @@ def test_try_litellm_context_window_allow_import_false_skips_an_uninitialised_li
 
     The pass holds the initialisation lock after the module body returns, so a
     caller that reads the module as ready blocks on that lock from the event
-    loop. The stored module is the signal the pass is done.
+    loop. The stored module is the pass's own signal, and a later
+    ``import_litellm`` answers it before taking the lock.
     """
     from raven.providers import litellm_setup
 
@@ -724,7 +725,8 @@ def test_litellm_ready_follows_raven_initialisation_not_the_module_body(monkeypa
 
     The pass holds the initialisation lock after the module body returns, so
     trusting the module body let an event-loop caller into import_litellm and
-    onto that lock. The stored module is the signal the pass is done.
+    onto that lock. The stored module is the pass's own signal, and a later
+    ``import_litellm`` answers it before taking the lock.
     """
     from raven.providers import litellm_setup
 

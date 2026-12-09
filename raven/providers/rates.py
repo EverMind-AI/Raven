@@ -872,9 +872,10 @@ def _litellm_ready() -> bool:
     A litellm entry in ``sys.modules`` is not enough. The pass that silences
     the import, registers Raven's rows and drops the tokenizer copies still
     holds ``litellm_setup._INITIALISING`` after the module body returns, so a
-    caller that treats the bare module as ready can block on that lock -- and
-    no event-loop caller may. ``litellm_initialised`` publishes the one signal
-    that the lock is free and the metadata table is Raven's.
+    caller that treats the bare module as ready can wait on that lock -- and
+    no event-loop caller may. ``litellm_initialised`` reports the module that
+    pass stores once its work is done, and a later ``import_litellm`` answers
+    with that stored module before taking the lock.
     """
     if relay_active():
         # The tables are the host's, already loaded there; asking costs a local round trip.

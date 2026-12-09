@@ -3173,6 +3173,118 @@ async def test_session_compress_reports_what_the_consolidator_archived(
     assert result["summary"]["token_line"] == "900 -> 300 tokens"
 
 
+async def test_session_compress_resolves_the_default_window_before_it_compacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit compression sizes itself with the window the default binding's
+    first prompt turn would resolve, not the construction placeholder.
+
+    The consolidator reads that binding outside a turn. The window is resolved
+    after the LiteLLM wait, from local data only, and the consolidator reads it
+    through the binding for the pass only.
+    """
+    from raven.providers import rates
+    from raven.providers.binding import ModelBinding, active_binding
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:compress_default_window"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"}])
+
+    state = {"ready": False}
+    ensured: list[None] = []
+    fetches: list[bool] = []
+
+    def ensure() -> None:
+        ensured.append(None)
+        state["ready"] = True
+
+    def resolve(model, *, allow_fetch=True):
+        fetches.append(allow_fetch)
+        return 1_000_000 if state["ready"] else None
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", ensure)
+    monkeypatch.setattr(rates, "resolve_context_window", resolve)
+
+    binding = ModelBinding(SimpleNamespace(), "vendor/compress-model")
+
+    class _Consolidator:
+        def __init__(self) -> None:
+            self.windows: list[int | None] = []
+            self.forces: list[bool] = []
+
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            bound = active_binding()
+            self.windows.append(bound.context_window if bound is not None else None)
+            self.forces.append(force)
+            return {"before_tokens": 10, "after_tokens": 10, "compacted": 0}
+
+    consolidator = _Consolidator()
+    loop = SimpleNamespace(
+        sessions=SessionManager(tmp_path),
+        memory_consolidator=consolidator,
+        context_engine=SimpleNamespace(owns_compaction=False),
+        default_binding=binding,
+    )
+
+    result = await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert ensured == [None], "the pass must wait for LiteLLM before sizing"
+    assert fetches == [False], "the resolved window must come from local data only"
+    assert consolidator.windows == [1_000_000]
+    assert consolidator.forces == [True]
+    assert binding.context_window == 1_000_000
+    assert active_binding() is None, "the compression must not leave its binding behind"
+    assert result["removed"] == 0
+
+
+async def test_session_compress_does_not_wait_for_a_window_on_an_empty_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The consolidator returns on an empty session before reading a window, so
+    compression must not resolve one for it."""
+    from raven.providers import rates
+    from raven.providers.binding import ModelBinding, active_binding
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:compress_empty"
+    mgr = SessionManager(tmp_path)
+    mgr.get_or_create(session_key)
+
+    ensured: list[None] = []
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: ensured.append(None))
+
+    binding = ModelBinding(SimpleNamespace(), "vendor/compress-model")
+    seen: list[int | None] = []
+
+    class _Consolidator:
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            bound = active_binding()
+            seen.append(bound.context_window if bound is not None else None)
+            return {"before_tokens": 0, "after_tokens": 0, "compacted": 0}
+
+    loop = SimpleNamespace(
+        sessions=mgr,
+        memory_consolidator=_Consolidator(),
+        context_engine=SimpleNamespace(owns_compaction=False),
+        default_binding=binding,
+    )
+
+    result = await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert ensured == [], "an empty session has no window consumer to wait for"
+    assert seen == [None]
+    assert "_context_window" not in binding.__dict__
+    assert result["summary"]["noop"] is True
+
+
 async def test_session_list_reaches_the_channels_it_was_asked_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
