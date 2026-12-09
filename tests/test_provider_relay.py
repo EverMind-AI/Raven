@@ -584,7 +584,7 @@ async def test_a_binding_uses_the_catalogue_when_the_relay_refuses_the_window(mo
     assert cache_reads == [model]
 
 
-def test_a_window_lookup_keeps_an_unrelated_relay_error_visible(monkeypatch) -> None:
+def test_a_window_lookup_does_not_swallow_an_unrelated_error(monkeypatch) -> None:
     """Only a fault reply means "ask elsewhere"; a bug in the call still raises."""
     from raven.providers import rates
 
