@@ -298,6 +298,58 @@ def test_an_import_failure_does_not_cache_a_window(monkeypatch) -> None:
     assert asyncio.run(binding.ensure_context_window()) == 1_000_000
 
 
+def test_an_import_failure_reuses_the_offline_catalogue_then_corrects(monkeypatch) -> None:
+    """The offline row answers this read; a ready retry keeps the real value."""
+    from raven.providers import rates
+
+    state = {"ready": False, "fail": True}
+    catalogue = {"vendor/model": {"context_length": 65_536}}
+
+    def ensure() -> None:
+        if state["fail"]:
+            raise RuntimeError("litellm is unavailable")
+        state["ready"] = True
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", ensure)
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: catalogue)
+    monkeypatch.setattr(
+        rates,
+        "_try_litellm_context_window",
+        lambda *args, **kwargs: 1_000_000 if state["ready"] else None,
+    )
+
+    binding = ModelBinding(_StubProvider(), "openrouter/vendor/model")
+
+    assert asyncio.run(binding.ensure_context_window()) == 65_536
+    assert "_context_window" not in binding.__dict__
+
+    state["fail"] = False
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_000_000
+    assert binding.__dict__.get("_context_window") == 1_000_000
+    assert binding.context_window == 1_000_000
+
+
+def test_an_import_failure_without_a_catalogue_hit_uses_the_default(monkeypatch) -> None:
+    """Neither the import nor the offline catalogue answers: the default does."""
+    from raven.providers import rates
+
+    def fail() -> None:
+        raise RuntimeError("litellm is unavailable")
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", fail)
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
+
+    binding = ModelBinding(_StubProvider(), "openrouter/vendor/missing")
+
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__
+
+
 def test_a_documented_window_does_not_wait_for_an_import_failure(monkeypatch) -> None:
     """A documented direct route answers before the import, and is not lost to it."""
     from raven.providers import rates
@@ -653,7 +705,6 @@ def test_overlapping_turns_keep_the_windows_they_prepared(tmp_path: Path, monkey
     monkeypatch.setattr(rates, "relay_active", lambda: False)
     monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
     monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: state["window"])
-    monkeypatch.setattr(rates, "_try_litellm_output_ceiling", lambda *args, **kwargs: None)
     agent = _make_loop(tmp_path, _AnswerProvider(), model="vendor/model")
     agent._start_executor = _noop_async
     agent._connect_mcp = _noop_async

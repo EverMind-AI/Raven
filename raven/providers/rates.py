@@ -1147,7 +1147,12 @@ def _catalogue_context_window(model: str, *, allow_fetch: bool) -> int | None:
 
 
 def resolve_binding_context_window(model: str) -> tuple[int | None, bool]:
-    """Read the window and whether it can be retained. Run in a worker."""
+    """Read the window and whether it can be retained. Run in a worker.
+
+    A local initialisation that fails or has not finished still reads the
+    offline catalogue for this operation. The answer is not retained, so the
+    next operation asks a now-ready LiteLLM before falling back again.
+    """
     if relay_active():
         window = _try_litellm_context_window(model, allow_import=True, allow_fetch=False)
         if window:
@@ -1156,12 +1161,17 @@ def resolve_binding_context_window(model: str) -> tuple[int | None, bool]:
         # import failure. Keep any catalogue fallback eligible for a retry.
         return _catalogue_context_window(model, allow_fetch=False), False
 
-    if not _litellm_ready():
-        ensure_litellm_ready()
-        if not _litellm_ready():
-            return None, False
+    ready = _litellm_ready()
+    if not ready:
+        try:
+            ensure_litellm_ready()
+        except Exception:
+            # A failed import must not cost the offline answer this operation
+            # can still use.
+            pass
+        ready = _litellm_ready()
     window = resolve_context_window(model, allow_fetch=False)
-    return window, bool(window)
+    return window, bool(window) and ready
 
 
 _DEFAULT_WINDOW_WARNED: set[str] = set()
