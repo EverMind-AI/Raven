@@ -1159,6 +1159,20 @@ def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | Non
     return _window_tiers(model, allow_fetch=allow_fetch)
 
 
+def endpoint_window(model: str | None) -> int | None:
+    """What the model's own server last reported, if it was ever asked.
+
+    The one window fact that needs no route question: only a request that
+    reached that server wrote the memo, under the id the request goes out
+    under (see ``_endpoint_memo``). No import, no request, no wait, and nothing
+    is written -- a synchronous read on the event loop may use it.
+    """
+    if not model:
+        return None
+    memo = _endpoint_memo(model)
+    return memo[0] if memo else None
+
+
 def _window_tiers(model: str, *, allow_fetch: bool) -> int | None:
     """LiteLLM's table, then the catalogue -- no vendor documented figure.
 

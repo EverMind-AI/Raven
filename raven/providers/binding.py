@@ -68,8 +68,18 @@ class ModelBinding:
         resolved answer. It also does not ask the provider, whose route lookup
         may refresh credentials from disk -- this property is read on the event
         loop.
+
+        A window the model's own server reported is the one fact that does not
+        need the route: that endpoint answered about that model, and the answer
+        is shared through the existing memo. It is shown, never retained, so a
+        gateway section serving an endpoint-vendor name is corrected by the
+        turn's own route resolution before anything is sized.
         """
-        from raven.providers.rates import DEFAULT_CONTEXT_WINDOW_TOKENS, documented_context_window
+        from raven.providers.rates import (
+            DEFAULT_CONTEXT_WINDOW_TOKENS,
+            documented_context_window,
+            endpoint_window,
+        )
 
         if (window := self.held_context_window) is not None:
             return window
@@ -78,6 +88,8 @@ class ModelBinding:
         remembered = self.__dict__.get("_context_window")
         if remembered:
             return int(remembered)
+        if (learned := endpoint_window(self.model)) is not None:
+            return learned
         return documented_context_window(self.model) or DEFAULT_CONTEXT_WINDOW_TOKENS
 
     @property
