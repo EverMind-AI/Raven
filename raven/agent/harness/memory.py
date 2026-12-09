@@ -223,9 +223,7 @@ class DefaultMemory:
         # The reserve follows the window in force: the prompt was trimmed for
         # that window, and a fallback or a before_llm_call model must not spend
         # another model's learned room against it.
-        reserved = compaction.reserved_tokens(
-            cfg.reserved_tokens, self._reply_headroom(self._effective_model(), limit)
-        )
+        reserved = compaction.reserved_tokens(cfg.reserved_tokens, self._reply_headroom(self._effective_model(), limit))
         if not compaction.should_compact(state.last_context_used, limit, reserved, cfg.trigger_ratio):
             return ShrinkResult(messages, False)
         changed = False
