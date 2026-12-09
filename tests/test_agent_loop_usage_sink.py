@@ -1901,10 +1901,20 @@ async def test_an_explicit_window_outranks_the_picked_models_route(workspace, mo
     loop, router = _routed_gateway_loop(workspace, monkeypatch, base)
     router.answer = _ROUTE_PICKED_MODEL
     seen = _capture_acompletion(monkeypatch)
+    budgets: list = []
+    real_budget = loop.harness.memory.token_budget
+
+    def capture_budget(selected_skills=None):
+        budget = real_budget(selected_skills)
+        budgets.append(budget)
+        return budget
+
+    monkeypatch.setattr(loop.harness.memory, "token_budget", capture_budget)
     sink: dict = {}
 
     await _spine_turn(loop, sink)
 
+    assert budgets and budgets[-1].context_length == 50_000, "the pin sizes the prompt budget too"
     assert seen[-1]["model"] == "ollama_chat/raven-routed"
     assert sink["context_max"] == 50_000, "the explicit pin wins over the picked model's 8,192"
     assert sink["context_percent"] == round(100 * 1240 / 50_000)
