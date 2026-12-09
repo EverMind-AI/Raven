@@ -117,9 +117,10 @@ class ModelBinding:
     async def ensure_context_window(self) -> int:
         """Resolve this binding's window before a turn sizes anything with it.
 
-        LiteLLM's import is blocking (roughly 2-7s) and may already be running
-        on the prewarm thread, so it is moved to a worker thread rather than
-        awaited on the event loop. Only local metadata is read afterwards:
+        LiteLLM's import and Raven's post-import pass are blocking (the import
+        alone is roughly 2-7s) and may already be running on the prewarm
+        thread, so they are moved to a worker thread rather than awaited on the
+        event loop. Only local metadata is read afterwards:
         ``allow_fetch=False`` keeps the OpenRouter catalogue off the network.
         The documented vendor window and the explicit configured window keep
         their existing precedence inside ``resolve_context_window``.

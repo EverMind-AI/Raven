@@ -20,7 +20,6 @@ import contextlib
 import contextvars
 import pathlib
 import re
-import sys
 import threading
 import time
 from functools import lru_cache
@@ -868,28 +867,25 @@ def _trustworthy_ceiling(entry: dict | None) -> int | None:
 
 
 def _litellm_ready() -> bool:
-    """Whether LiteLLM is imported *and* done initializing.
+    """Whether LiteLLM is imported and Raven's initialisation pass has finished.
 
-    ``sys.modules`` gains the key when the import starts, not when it ends, so
-    membership alone is true for the seconds the module body is still running.
-    A caller that reads it that way and then imports does not get the cheap
-    hit it asked for: it blocks on LiteLLM's module import lock until the
-    thread already importing it is finished -- the exact wait ``allow_import``
-    exists to refuse. ``__spec__._initializing`` is the flag CPython's own
-    import machinery reads to tell a live import from a finished one; a module
-    carrying no spec is one no import is still running.
+    A litellm entry in ``sys.modules`` is not enough. The pass that silences
+    the import, registers Raven's rows and drops the tokenizer copies still
+    holds ``litellm_setup._INITIALISING`` after the module body returns, so a
+    caller that treats the bare module as ready can block on that lock -- and
+    no event-loop caller may. ``litellm_initialised`` publishes the one signal
+    that the lock is free and the metadata table is Raven's.
     """
     if relay_active():
         # The tables are the host's, already loaded there; asking costs a local round trip.
         return True
-    module = sys.modules.get("litellm")
-    if module is None:
-        return False
-    return not getattr(getattr(module, "__spec__", None), "_initializing", False)
+    from raven.providers.litellm_setup import litellm_initialised
+
+    return litellm_initialised()
 
 
 def ensure_litellm_ready() -> None:
-    """Block until LiteLLM's local metadata table is imported.
+    """Block until LiteLLM is imported and Raven's initialisation pass is done.
 
     This is the blocking half of the two-step readiness check: callers on an
     event loop must run it in a worker thread. It imports the bundled wheel and
@@ -1025,13 +1021,12 @@ def _try_litellm_context_window(model: str, *, allow_import: bool = True, allow_
     bound only over-trims, where this module's documented default (200000) would
     over-estimate an 8k model by a factor of twenty-five.
 
-    ``allow_import=False`` answers only from a LiteLLM that has already
-    finished importing (see ``_litellm_ready``): importing it costs ~2-7s, and
-    a caller passing this (``AgentLoop`` construction, racing the lazy
-    provider's prewarm thread over that same import) wants the cheap tiers
-    only, not to wait out the import it is trying to defer. Once LiteLLM is in
-    hand the check is free and the lookup proceeds exactly as with
-    ``allow_import=True``.
+    ``allow_import=False`` answers only from a LiteLLM whose Raven
+    initialisation pass has finished (see ``_litellm_ready``): importing it
+    costs ~2-7s, and a caller passing this -- a sync window read on the event
+    loop -- wants the cheap tiers only, not to wait out the import it is trying
+    to defer. Once the pass is finished the check is free and the lookup
+    proceeds exactly as with ``allow_import=True``.
 
     ``allow_fetch=False`` skips ``get_model_info`` for a model LiteLLM would
     answer by asking the model's own server (see ``_may_query_endpoint``).

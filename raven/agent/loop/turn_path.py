@@ -4060,7 +4060,12 @@ class TurnPathMixin:
             # Token consolidation against the window is this engine's
             # pre-assembly consumer; an engine that owns compaction does the
             # same work inside ``assemble``, which resolves before its budget.
-            await self._prepare_turn_window()
+            # With no messages, or with a non-positive window, the consolidator
+            # returns before sizing anything. Preparing the window for that
+            # return would wait for a consumer that cannot run; a turn that
+            # does assemble resolves at ``_assemble_context_messages``.
+            if session.messages and self.memory_consolidator.context_window_tokens > 0:
+                await self._prepare_turn_window()
             await self.memory_consolidator.maybe_consolidate_by_tokens(session)
 
         # ── Personalization flow (global switch: agents.defaults.enablePersonalization) ──

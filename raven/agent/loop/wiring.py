@@ -712,10 +712,12 @@ class WiringMixin:
         window, not from the generic turn entry: a turn that returns before
         either (``/help``, a ``before_user_inbound`` short-circuit, a subagent
         intake reply, a verbatim delivery, a direct sub-agent chat, and a
-        personalization question when the engine owns compaction) never reaches
-        this and never waits for LiteLLM. A replacement engine that does not
-        own compaction prepares the window for its pre-assembly token
-        consolidation first.
+        personalization question when the engine owns compaction or when a
+        replacement engine's pre-assembly consolidation has no messages to
+        read or no positive window) never reaches this and never waits for
+        LiteLLM. A replacement engine that does not own compaction prepares the
+        window for its pre-assembly token consolidation only when that
+        consolidation will read it.
 
         The first call in a turn does the work; later calls for the same binding
         are no-ops, so the several consumers of one turn share one resolution.
@@ -733,7 +735,8 @@ class WiringMixin:
         """Resolve one binding's window once, off the event loop.
 
         Called through :meth:`_prepare_turn_window` before the first prompt
-        budget, trimming or token consolidation of a turn. The first call waits
+        budget, trimming or token consolidation that reads the window of a
+        turn. The first call waits
         for LiteLLM's local metadata in a worker thread; later calls return a
         remembered window, while a provisional miss is re-asked at the next
         turn. When this is the default binding, the context engine and

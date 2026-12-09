@@ -217,6 +217,17 @@ def import_litellm():
         return litellm
 
 
+def litellm_initialised() -> bool:
+    """Whether ``import_litellm`` has finished its pass and published the module.
+
+    A litellm entry in ``sys.modules`` is not this signal: the pass that
+    silences the import and registers Raven's rows still holds
+    ``_INITIALISING`` after the module body returns. A caller that must not
+    block on that lock -- an event loop, for one -- asks this instead.
+    """
+    return _READY is not None
+
+
 def warm_up_in_background() -> threading.Thread:
     """Start the litellm import on a daemon thread and return it.
 

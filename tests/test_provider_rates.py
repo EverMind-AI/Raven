@@ -663,19 +663,21 @@ def test_the_window_those_families_report_is_the_vendors_own(minimax_row):
     assert rates._try_litellm_context_window("minimax-global/MiniMax-M3") == 1_000_000
 
 
-# --- allow_import=False: a cheap caller must not pay LiteLLM's ~2-7s import ---
+# --- allow_import=False: a sync caller must not pay LiteLLM's ~2-7s import ---
 #
-# SF11: ``AgentLoop.__init__`` resolves a construction-time window with
-# ``allow_fetch=False`` before ``LazyProvider``'s background thread has had a
-# chance to import LiteLLM. Reaching for the import here on the main thread
-# defeats the whole point of deferring it. ``import_litellm()`` was already
-# forced at module load (see the top of this file) so LiteLLM is always
-# present in ``sys.modules`` for every other test below -- these two
-# temporarily hide that key to exercise the "not yet imported" branch.
+# A sync window read runs on the event loop while ``LazyProvider``'s
+# background thread may still be importing LiteLLM. Reaching for the import
+# here on the main thread defeats the whole point of deferring it.
+# ``import_litellm()`` was already forced at module load (see the top of this
+# file), so these tests clear Raven's stored module to exercise the
+# not-yet-initialised branch.
 
 
 def test_try_litellm_context_window_allow_import_false_skips_the_import_when_absent(monkeypatch):
+    from raven.providers import litellm_setup
+
     monkeypatch.delitem(sys.modules, "litellm", raising=False)
+    monkeypatch.setattr(litellm_setup, "_READY", None)
     called = {"n": 0}
     real_import_litellm = import_litellm
 
@@ -689,24 +691,26 @@ def test_try_litellm_context_window_allow_import_false_skips_the_import_when_abs
     assert called["n"] == 0
 
 
-def test_try_litellm_context_window_allow_import_false_skips_a_half_imported_litellm(monkeypatch):
-    """Presence in ``sys.modules`` is not readiness.
+def test_try_litellm_context_window_allow_import_false_skips_an_uninitialised_litellm(monkeypatch):
+    """A module in ``sys.modules`` is not Raven's finished pass.
 
-    CPython publishes the key when the import starts, so during the seconds
-    ``LazyProvider``'s prewarm thread spends inside ``litellm/__init__`` a
-    membership test says yes. Importing on the back of that answer blocks on
-    the module import lock until prewarm is done -- the whole stall the flag
-    refuses, taken anyway and invisibly.
+    The pass holds the initialisation lock after the module body returns, so a
+    caller that reads the module as ready blocks on that lock from the event
+    loop. The stored module is the signal the pass is done.
     """
-    half_imported = types.ModuleType("litellm")
-    half_imported.__spec__ = importlib.machinery.ModuleSpec("litellm", loader=None)
-    half_imported.__spec__._initializing = True
-    monkeypatch.setitem(sys.modules, "litellm", half_imported)
+    from raven.providers import litellm_setup
+
+    imported = types.ModuleType("litellm")
+    imported.__spec__ = importlib.machinery.ModuleSpec("litellm", loader=None)
+    imported.__spec__._initializing = False
+    monkeypatch.setitem(sys.modules, "litellm", imported)
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(litellm_setup, "_READY", None)
     called = {"n": 0}
 
     def _spy():
         called["n"] += 1
-        raise AssertionError("import_litellm called for a half-imported litellm")
+        raise AssertionError("import_litellm called before Raven's pass finished")
 
     monkeypatch.setattr("raven.providers.litellm_setup.import_litellm", _spy)
 
@@ -715,23 +719,35 @@ def test_try_litellm_context_window_allow_import_false_skips_a_half_imported_lit
     assert called["n"] == 0
 
 
-def test_litellm_ready_is_false_while_the_module_body_is_still_running(monkeypatch):
-    half_imported = types.ModuleType("litellm")
-    half_imported.__spec__ = importlib.machinery.ModuleSpec("litellm", loader=None)
-    half_imported.__spec__._initializing = True
-    monkeypatch.setitem(sys.modules, "litellm", half_imported)
+def test_litellm_ready_follows_raven_initialisation_not_the_module_body(monkeypatch):
+    """A module in sys.modules is not ready until Raven's pass has finished.
+
+    The pass holds the initialisation lock after the module body returns, so
+    trusting the module body let an event-loop caller into import_litellm and
+    onto that lock. The stored module is the signal the pass is done.
+    """
+    from raven.providers import litellm_setup
+
+    imported = types.ModuleType("litellm")
+    imported.__spec__ = importlib.machinery.ModuleSpec("litellm", loader=None)
+    imported.__spec__._initializing = False
+    monkeypatch.setitem(sys.modules, "litellm", imported)
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(litellm_setup, "_READY", None)
 
     assert rates._litellm_ready() is False
 
-    half_imported.__spec__._initializing = False
+    monkeypatch.setattr(litellm_setup, "_READY", imported)
 
     assert rates._litellm_ready() is True
 
 
-def test_try_litellm_context_window_allow_import_false_still_answers_once_imported():
-    """Once LiteLLM is already imported the gate is free, and the answer must
-    not differ from the ``allow_import=True`` (default) path."""
-    assert "litellm" in sys.modules
+def test_try_litellm_context_window_allow_import_false_still_answers_once_initialised():
+    """Once Raven's initialisation pass is done the gate is free, and the
+    answer must not differ from the ``allow_import=True`` (default) path."""
+    from raven.providers.litellm_setup import litellm_initialised
+
+    assert litellm_initialised()
     assert rates._try_litellm_context_window(
         "openai-codex/gpt-5.3-codex", allow_import=False
     ) == rates._try_litellm_context_window("openai-codex/gpt-5.3-codex")

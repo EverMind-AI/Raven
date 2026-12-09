@@ -5,13 +5,16 @@ litellm, ~2-7s -- happens on a background prewarm thread instead of stalling
 ``AgentLoop.__init__``. Construction may hold only a configured window or the
 placeholder default: a catalogue hit, cold or warm, must not be adopted there.
 The first prompt-assembling turn resolves the window through
-``ModelBinding.ensure_context_window``, which moves the blocking LiteLLM import
-to a worker thread and does it before the prompt budget, trimming or token
-compaction reads the binding. A miss is held as the provisional default for
+``ModelBinding.ensure_context_window``, which moves the blocking LiteLLM
+import and Raven's initialisation pass to a worker thread and does it before
+the prompt budget, trimming or token compaction reads the binding. A miss is
+held as the provisional default for
 that turn only; the next prompt turn asks again, so a later local answer can
 correct the same binding. A turn that returns before assembling or compacting
-(``/help``, a hook short-circuit, a subagent intake reply, a personalization
-question, a direct chat, a verbatim delivery) never resolves or waits.
+(``/help``, a hook short-circuit, a subagent intake reply, a direct chat, a
+verbatim delivery) never resolves or waits. A personalization question does
+the same when the engine owns compaction, or when a replacement engine's
+pre-assembly consolidation has no messages to read.
 """
 
 from __future__ import annotations
@@ -22,9 +25,10 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from raven.agent.loop import AgentLoop
-from raven.agent.loop.bundles import HostWiring, ToolWiring, TurnPolicy
+from raven.agent.loop.bundles import EngineWiring, HostWiring, ToolWiring, TurnPolicy
 from raven.contracts.llm_provider import LLMResponse
 from raven.providers.base import GenerationSettings, LLMProvider
 from raven.providers.binding import ModelBinding
@@ -54,6 +58,12 @@ class _AnswerProvider(_StubProvider):
         return LLMResponse(content="done", finish_reason="stop")
 
 
+class _NonOwningEngine:
+    """A replacement engine that leaves compaction to the memory consolidator."""
+
+    owns_compaction = False
+
+
 def _req(*, text: str = "hi", origin: Origin = Origin.USER) -> TurnRequest:
     return TurnRequest(
         origin=origin,
@@ -80,7 +90,7 @@ def _make_lazy(factory=None) -> LazyProvider:
     return LazyProvider(factory, default_model="stub", generation=GenerationSettings())
 
 
-def _make_loop(tmp_path: Path, provider, *, model: str = "stub", hooks=None) -> AgentLoop:
+def _make_loop(tmp_path: Path, provider, *, model: str = "stub", hooks=None, engine=None) -> AgentLoop:
     host = HostWiring(hooks=hooks) if hooks is not None else None
     return AgentLoop(
         provider=provider,
@@ -89,6 +99,7 @@ def _make_loop(tmp_path: Path, provider, *, model: str = "stub", hooks=None) -> 
         policy=TurnPolicy(max_iterations=2),
         tools=ToolWiring(restrict_to_workspace=True),
         host=host,
+        engine=engine,
     )
 
 
@@ -118,6 +129,21 @@ def _cold_litellm(monkeypatch) -> list[None]:
     monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
     monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: called.append(None))
     return called
+
+
+def _personalizer_asks(monkeypatch, question: str = "Which dates?") -> None:
+    from raven.agent.personalizer import Personalizer
+
+    monkeypatch.setattr("raven.config.live.personalization_enabled", lambda _live: True)
+
+    async def classify(self, content, history=None):
+        return {"needs_clarification": True, "domain": "travel"}
+
+    async def generate_question(self, content, domain=""):
+        return question
+
+    monkeypatch.setattr(Personalizer, "classify", classify)
+    monkeypatch.setattr(Personalizer, "generate_question", generate_question)
 
 
 def test_construction_leaves_the_window_unresolved(tmp_path: Path) -> None:
@@ -335,6 +361,78 @@ def test_the_metadata_wait_leaves_the_event_loop_running(monkeypatch) -> None:
     assert window == 1_000_000
     assert ticks, "the event loop never ran while the import was being waited for"
     assert elapsed < 2.0, f"the window wait blocked the event loop for {elapsed:.1f}s"
+
+
+def test_a_module_import_still_waits_for_the_initialisation_pass(monkeypatch) -> None:
+    """A litellm entry in sys.modules is not Raven's finished pass.
+
+    The pass holds the initialisation lock after the module body returns, so
+    ensure_context_window must still move the wait to a worker thread. If it
+    trusts the module body, resolve_context_window reaches import_litellm on
+    the event loop and can block on that lock.
+    """
+    from raven.providers import litellm_setup, rates
+
+    imported = SimpleNamespace(__spec__=SimpleNamespace(_initializing=False))
+    release = threading.Event()
+    ticks: list[None] = []
+
+    def wait_for_loop() -> None:
+        release.wait(4)
+        litellm_setup._READY = imported
+
+    monkeypatch.setitem(sys.modules, "litellm", imported)
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(litellm_setup, "_READY", None)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", wait_for_loop)
+    monkeypatch.setattr(
+        rates,
+        "resolve_context_window",
+        lambda *args, **kwargs: 1_000_000 if litellm_setup._READY is not None else None,
+    )
+
+    binding = ModelBinding(_StubProvider(), "vendor/new-model")
+
+    async def scenario() -> tuple[int, float]:
+        async def tick() -> None:
+            ticks.append(None)
+            release.set()
+
+        task = asyncio.create_task(tick())
+        started = time.monotonic()
+        window = await binding.ensure_context_window()
+        elapsed = time.monotonic() - started
+        await task
+        return window, elapsed
+
+    window, elapsed = asyncio.run(scenario())
+
+    assert window == 1_000_000
+    assert ticks, "the event loop never ran while the initialisation pass was waited for"
+    assert elapsed < 2.0, f"the window wait blocked the event loop for {elapsed:.1f}s"
+
+
+def test_a_module_import_does_not_resolve_the_sync_window(monkeypatch) -> None:
+    """A sync read on the event loop must not import while the pass holds the lock.
+
+    ``ModelBinding.context_window`` is read by the trimmer and consolidator; a
+    module in sys.modules is not enough to make that read safe.
+    """
+    from raven.providers import litellm_setup, rates
+
+    imported = SimpleNamespace(__spec__=SimpleNamespace(_initializing=False))
+    monkeypatch.setitem(sys.modules, "litellm", imported)
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(litellm_setup, "_READY", None)
+
+    def resolve(*args, **kwargs):
+        raise AssertionError("the sync window read imported litellm before the pass finished")
+
+    monkeypatch.setattr(rates, "resolve_context_window", resolve)
+    binding = ModelBinding(_StubProvider(), "vendor/new-model")
+
+    assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__
 
 
 def test_documented_direct_window_wins_over_a_cached_gateway_row(monkeypatch) -> None:
@@ -691,7 +789,7 @@ def test_a_subagent_intake_reply_does_not_wait_for_litellm(tmp_path: Path, monke
 
 
 def test_a_personalization_question_does_not_wait_for_litellm(tmp_path: Path, monkeypatch) -> None:
-    """Asking for clarification happens before assembly and reads no window."""
+    """With the shipped engine, asking for clarification reads no window."""
     called = _cold_litellm(monkeypatch)
     monkeypatch.setattr("raven.config.live.personalization_enabled", lambda _live: True)
 
@@ -719,6 +817,100 @@ def test_a_personalization_question_does_not_wait_for_litellm(tmp_path: Path, mo
     assert result is not None
     assert called == []
     assert "_context_window" not in agent._default_binding.__dict__
+    assert any(getattr(event, "content", None) == "Which dates?" for event in events)
+
+
+def test_a_non_owning_engine_does_not_wait_on_an_empty_session(tmp_path: Path, monkeypatch) -> None:
+    """The pre-assembly consolidation returns before reading an empty session.
+
+    A replacement engine's only consumer on this turn is that consolidation,
+    and it has no messages to measure. Waiting for LiteLLM here would not buy a
+    window, and the personalization question returns before assembly.
+    """
+    called = _cold_litellm(monkeypatch)
+    _personalizer_asks(monkeypatch)
+
+    agent = _make_loop(
+        tmp_path,
+        _make_lazy(factory=lambda: _StubProvider()),
+        engine=EngineWiring(context_engine=_NonOwningEngine()),
+    )
+    agent._start_executor = _noop_async
+    agent._connect_mcp = _noop_async
+    consolidator_sizes: list[int] = []
+    real_consolidate = agent.memory_consolidator.maybe_consolidate_by_tokens
+
+    async def consolidate(session, *, force=False):
+        consolidator_sizes.append(len(session.messages))
+        return await real_consolidate(session, force=force)
+
+    monkeypatch.setattr(agent.memory_consolidator, "maybe_consolidate_by_tokens", consolidate)
+    events: list = []
+
+    async def emit(event) -> None:
+        events.append(event)
+
+    result = asyncio.run(agent.run_turn(_req(text="book a trip"), emit, _drain, stream=False))
+
+    assert result is not None
+    assert consolidator_sizes == [0]
+    assert called == []
+    assert "_context_window" not in agent._default_binding.__dict__
+    assert any(getattr(event, "content", None) == "Which dates?" for event in events)
+
+
+def test_a_non_owning_engine_prepares_when_consolidation_reads_the_window(tmp_path: Path, monkeypatch) -> None:
+    """A non-empty session is the consumer that still needs the window.
+
+    The consolidation measures that history, so the first turn must resolve
+    the binding before entering it; the personalization question that follows
+    does not get to skip a consumer that really reads the window.
+    """
+    from raven.providers import rates
+
+    state = {"ready": False}
+    called: list[None] = []
+
+    def ensure() -> None:
+        called.append(None)
+        state["ready"] = True
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", ensure)
+    monkeypatch.setattr(
+        rates,
+        "resolve_context_window",
+        lambda *args, **kwargs: 1_000_000 if state["ready"] else None,
+    )
+    _personalizer_asks(monkeypatch)
+
+    agent = _make_loop(
+        tmp_path,
+        _make_lazy(factory=lambda: _StubProvider()),
+        engine=EngineWiring(context_engine=_NonOwningEngine()),
+    )
+    agent._start_executor = _noop_async
+    agent._connect_mcp = _noop_async
+    _seed_history(agent)
+    windows: list[int] = []
+    real_consolidate = agent.memory_consolidator.maybe_consolidate_by_tokens
+
+    async def consolidate(session, *, force=False):
+        windows.append(agent.memory_consolidator.context_window_tokens)
+        return await real_consolidate(session, force=force)
+
+    monkeypatch.setattr(agent.memory_consolidator, "maybe_consolidate_by_tokens", consolidate)
+    events: list = []
+
+    async def emit(event) -> None:
+        events.append(event)
+
+    result = asyncio.run(agent.run_turn(_req(text="book a trip"), emit, _drain, stream=False))
+
+    assert result is not None
+    assert called
+    assert windows and windows[0] == 1_000_000
+    assert agent._default_binding.context_window == 1_000_000
     assert any(getattr(event, "content", None) == "Which dates?" for event in events)
 
 
