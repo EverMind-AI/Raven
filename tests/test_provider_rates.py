@@ -771,10 +771,12 @@ def test_resolve_context_window_allow_fetch_false_also_forwards_allow_import_fal
         allow_import=True,
         allow_fetch=True,
         allow_endpoint_memo=True,
+        endpoint_api_base=None,
     ):
         seen["allow_import"] = allow_import
         seen["allow_fetch"] = allow_fetch
         seen["allow_endpoint_memo"] = allow_endpoint_memo
+        seen["endpoint_api_base"] = endpoint_api_base
         return None
 
     monkeypatch.setattr(rates, "_try_litellm_context_window", _fake_litellm_tier)
@@ -1724,10 +1726,10 @@ def test_a_window_the_endpoint_reported_answers_a_later_cache_only_read(monkeypa
 def test_a_configured_ollama_model_learns_its_window_and_reuses_it_without_fetching(monkeypatch):
     """Follow the stored id through the daemon and a later cache-only read.
 
-    A binding is deliberately not one of those readers: what a daemon reported
-    belongs to that running instance, and the binding cannot name the instance
-    its request will reach, so its own reads do not use the answer even after
-    the probe learned it.
+    This binding's provider is a bare stand-in: it names no address, so the
+    binding's own read stays on the id-keyed tiers and the daemon's answer is
+    not pre-filled. A provider that names the address the probe dialled does
+    adopt it -- the fixed single endpoint case is covered below.
     """
     from unittest.mock import Mock
 
@@ -1857,15 +1859,13 @@ def test_a_probe_answer_belongs_to_the_daemon_that_answered(monkeypatch):
     assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
-def test_a_binding_does_not_adopt_the_probed_daemons_window(monkeypatch):
-    """Learning a daemon's window does not put that instance's number on a turn.
+def test_a_binding_adopts_the_window_of_the_address_its_request_reaches(monkeypatch):
+    """A fixed single endpoint is sized by its daemon's report, as before.
 
-    A probe answered 8192 for the default instance. The binding's own read
-    cannot name the instance its request will reach -- a section may rotate
-    over several daemons, and the request path adopts provider edits after the
-    read -- so an instance-specific figure must not size the turn. The
-    id-keyed tiers answer instead, and a caller that does not size a request
-    can still read the learned answer.
+    The probe answered 8192 for the default instance and this section sends to
+    that same address, so the report is a fact about the request this turn
+    makes. The binding's read names the address its provider carries and adopts
+    the figure without asking anything again.
     """
     import asyncio
 
@@ -1888,19 +1888,20 @@ def test_a_binding_does_not_adopt_the_probed_daemons_window(monkeypatch):
     provider = make_provider(config)
     binding = ModelBinding(provider=provider, model=model)
 
-    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-    assert "_context_window" not in binding.__dict__, "an instance's figure is not this turn's window"
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "the same daemon's figure sizes the turn"
     assert rates.resolve_context_window("ollama_chat/same-instance-model", allow_fetch=False) == 8192
-    assert hits == ["/api/show"], "the binding asked nothing; the cache-only read reused the probe"
+    assert hits == ["/api/show"], "the binding asked nothing; the probe's answer was reused"
 
 
-def test_a_resolving_provider_does_not_adopt_a_probed_daemons_window(monkeypatch):
-    """The production gateway wrapper is sized the same way: by the id alone.
+def test_a_resolving_provider_adopts_the_window_its_picked_adapter_reaches(monkeypatch):
+    """The production gateway wrapper names the address through its own pick.
 
-    ``ResolvingProvider`` carries no address of its own and picks an adapter per
-    call. That is precisely a route whose daemon cannot be named before the
-    request, so the window read must not reach for a probe's answer -- the
-    id-keyed tiers answer, and nothing is retained as an instance fact.
+    ``ResolvingProvider`` carries no address of its own, but it picks one
+    adapter per call and that adapter declares the section's single address, so
+    the read can tie a probe's answer to the request. This section sends to the
+    address the probe dialled, and the turn is sized by its daemon's figure
+    without building or asking anything again.
     """
     import asyncio
 
@@ -1923,23 +1924,23 @@ def test_a_resolving_provider_does_not_adopt_a_probed_daemons_window(monkeypatch
     assert hits == ["/api/show"]
 
     provider = ResolvingProvider(config)
-    assert provider.api_base is None, "the wrapper is the point: its own field names no daemon"
+    assert provider.api_base is None, "the wrapper's own field names no daemon; its pick does"
     binding = ModelBinding(provider=provider, model=model)
 
-    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-    assert "_context_window" not in binding.__dict__
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192
     assert hits == ["/api/show"], "the binding asked nothing"
 
 
 def test_a_resolving_provider_keeps_one_window_when_the_section_address_moves(monkeypatch):
-    """The window is filed by id and gateway, so moving the address changes nothing.
+    """The id-keyed window follows the id; the address only moves its identity.
 
     The section's address moves to another daemon -- what a credentials refresh
-    adopts -- and the same model is served there. Both are direct local routes
-    for one id, and the figure this binding retains is the table's row for that
-    id, not either daemon's report. The retained route key therefore still
-    matches and the turn is sized by the same number; no instance is re-probed
-    and none is consumed.
+    adopts -- and the same model is served there. The figure this binding
+    retains is the table's row for that id, so both turns are sized by the same
+    number. The address the request carries is part of the retained route, so
+    the key moves with it: a figure a daemon reported at the old address cannot
+    be reused for the new one. Neither read asks a daemon.
     """
     import asyncio
 
@@ -1966,6 +1967,7 @@ def test_a_resolving_provider_keeps_one_window_when_the_section_address_moves(mo
     assert asyncio.run(binding.ensure_context_window()) == 16_384
     key = binding.__dict__.get("_context_window_route")
     assert key is not None and key[0] == "ollama/raven-gateway-moved-model", "the id the table is filed under"
+    assert len(key) == 3, "the address this request carries is part of the identity"
 
     # The swap ``ResolvingProvider._refresh_credentials`` makes when the live
     # config moved: adopt the new config and drop the adapters built from the
@@ -1976,7 +1978,8 @@ def test_a_resolving_provider_keeps_one_window_when_the_section_address_moves(mo
 
     assert asyncio.run(binding.ensure_context_window()) == 16_384
     assert binding.__dict__.get("_context_window") == 16_384
-    assert binding.__dict__.get("_context_window_route") == key, "the route did not move"
+    moved = binding.__dict__.get("_context_window_route")
+    assert moved is not None and moved[:2] == key[:2] and moved != key, "the address moved with the request"
     assert hits == [], "neither read asks a daemon: the table answered both"
 
 
@@ -2030,9 +2033,10 @@ def test_a_rotor_over_two_daemons_is_sized_by_the_id_not_either_probe(monkeypatc
     """Rotation across two Ollama addresses is one route and one window.
 
     Both endpoints are direct local routes for the same id, so the section
-    states a route. The window it is sized with is the id-keyed one, which is
-    the same whichever endpoint answers -- an address is not part of the key,
-    and a daemon's report is never read for it.
+    states a route -- but the rotor names no address, because rotation may
+    answer from either daemon. A report one of them gave is therefore not this
+    request's window; the id-keyed figure sizes the turn, the same whichever
+    endpoint answers.
     """
     import asyncio
 
@@ -2082,9 +2086,9 @@ def test_a_window_read_leaves_the_router_alone(monkeypatch):
 
     The request path owns the router's adapters: it is what refreshes them from
     a moved ``providers`` section. A window resolution runs in a worker, so it
-    must not refresh that state, must not cache the throwaway adapter it reads
-    through, and must not reach for a daemon's reported window -- it is sized by
-    the id-keyed tiers for the route it can declare.
+    must not refresh that state and must not cache the throwaway adapter it
+    reads through. The route and the address come from one pick, and the memo
+    is empty here, so the id-keyed tiers answer.
     """
     from raven.config.schema import Config
     from raven.providers.resolving_provider import ResolvingProvider
@@ -2115,8 +2119,16 @@ def test_a_window_read_leaves_the_router_alone(monkeypatch):
     monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
     seen: dict[str, object] = {}
 
-    def metadata_tier(name, *, allow_import=True, allow_fetch=True, allow_endpoint_memo=True):
+    def metadata_tier(
+        name,
+        *,
+        allow_import=True,
+        allow_fetch=True,
+        allow_endpoint_memo=True,
+        endpoint_api_base=None,
+    ):
         seen["allow_endpoint_memo"] = allow_endpoint_memo
+        seen["endpoint_api_base"] = endpoint_api_base
         return None
 
     monkeypatch.setattr(rates, "_try_litellm_context_window", metadata_tier)
@@ -2126,10 +2138,11 @@ def test_a_window_read_leaves_the_router_alone(monkeypatch):
 
     assert window is None and retain is False
     assert key is not None, "the declared route was settled, so a retry keeps its identity"
-    assert picks == [model], "one declaration read, not one per question"
+    assert picks == [model], "the route and the address come from one read"
     assert refreshes == [], "a worker read must not refresh the request path's state"
     assert provider._by_vendor == {}, "a worker read must not fill the adapter cache"
-    assert seen["allow_endpoint_memo"] is False, "the read cannot name the instance it reaches"
+    assert seen["allow_endpoint_memo"] is True, "the read named the address its request carries"
+    assert seen["endpoint_api_base"] == "http://127.0.0.1:11435", "the section's own address, not a guess"
 
 
 def test_a_per_model_wrapper_reads_the_route_without_adopting_a_config(monkeypatch):

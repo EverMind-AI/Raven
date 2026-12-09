@@ -1433,6 +1433,7 @@ def test_default_binding_adopts_the_resolved_window_after_construction(tmp_path:
         allow_import=True,
         allow_fetch=True,
         allow_endpoint_memo=True,
+        endpoint_api_base=None,
     ):
         return 1_000_000 if state["ready"] else None
 
@@ -1473,6 +1474,7 @@ def test_the_first_real_turn_resolves_before_calling_the_model(tmp_path: Path, m
         allow_import=True,
         allow_fetch=True,
         allow_endpoint_memo=True,
+        endpoint_api_base=None,
     ):
         return 1_000_000 if state["ready"] else None
 
@@ -1524,6 +1526,7 @@ def test_first_turn_trimming_uses_the_resolved_window_not_the_old_catalog(tmp_pa
         allow_import=True,
         allow_fetch=True,
         allow_endpoint_memo=True,
+        endpoint_api_base=None,
     ):
         seen_allows.append(allow_fetch)
         return 1_000_000 if state["ready"] else None
@@ -1585,6 +1588,7 @@ def test_a_provisional_miss_is_reasked_at_the_next_prompt_turn(tmp_path: Path, m
         allow_import=True,
         allow_fetch=True,
         allow_endpoint_memo=True,
+        endpoint_api_base=None,
     ):
         return state["window"]
 
@@ -1636,6 +1640,7 @@ def test_overlapping_turns_keep_the_windows_they_prepared(tmp_path: Path, monkey
         allow_import=True,
         allow_fetch=True,
         allow_endpoint_memo=True,
+        endpoint_api_base=None,
     ):
         return state["window"]
 
@@ -1925,6 +1930,7 @@ def test_a_non_owning_engine_prepares_when_consolidation_reads_the_window(tmp_pa
         allow_import=True,
         allow_fetch=True,
         allow_endpoint_memo=True,
+        endpoint_api_base=None,
     ):
         return 1_000_000 if state["ready"] else None
 
@@ -1976,6 +1982,7 @@ def test_a_switched_session_resolves_its_own_binding(tmp_path: Path, monkeypatch
         allow_import=True,
         allow_fetch=True,
         allow_endpoint_memo=True,
+        endpoint_api_base=None,
     ):
         return 1_000_000 if model.endswith("MiniMax-M3.1-Flash") else 200_000
 

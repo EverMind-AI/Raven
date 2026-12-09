@@ -3215,7 +3215,7 @@ def test_the_picker_does_not_offer_a_learned_daemon_window(fake_home: Path, monk
     model = "ollama/raven-picker-model"
     rates.reset_openrouter_cache()
     rates._remember_endpoint(model, window=8192, ceiling=None)
-    assert rates._ENDPOINT_WINDOWS.get(rates._endpoint_key(model)) == (8192, None), (
+    assert rates._endpoint_memo(model) == (8192, None), (
         "the daemon answer exists, so the check below is not vacuous"
     )
 
