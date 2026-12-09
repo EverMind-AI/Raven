@@ -54,6 +54,35 @@ from pydantic.alias_generators import to_camel
 
 from raven.providers.errors import MissingCredentialsError
 
+#: Path suffixes a base address may be written with. LiteLLM's own
+#: ``get_server_api_base`` drops them before it dials, so an address written
+#: with one names the same server as the bare base.
+_ADDRESS_SUFFIXES = ("/api/generate", "/api/chat", "/api/embed", "/api/embeddings", "/api/show", "/api/tags")
+
+
+def address_identity(api_base: str | None) -> str:
+    """The spelling under which two configured addresses name one server.
+
+    A base address may be written with a trailing slash and with one of the
+    ``/api/...`` paths LiteLLM itself strips before dialling; both name the
+    server the shorter spelling names. Callers that have to decide whether two
+    endpoints reach the same instance compare this answer rather than the raw
+    strings, so one rule decides it everywhere.
+
+    It is the same rule the window memo files its answers under (see
+    ``rates._endpoint_base``), which is why a comparison made here and a lookup
+    made there cannot disagree.
+
+    Nothing is contacted, and nothing is resolved against the environment: an
+    absent address answers ``""``, which callers must read as "no address
+    stated" rather than as a server.
+    """
+    base = (api_base or "").strip().rstrip("/")
+    for suffix in _ADDRESS_SUFFIXES:
+        if base.endswith(suffix):
+            return base[: -len(suffix)]
+    return base
+
 
 @dataclass(frozen=True)
 class ResolvedEndpoint:

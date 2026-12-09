@@ -95,23 +95,21 @@ _ENDPOINT_WINDOWS: dict[tuple[str, str], tuple[int, int | None]] = {}
 #: its Ollama driver reads ``OLLAMA_API_BASE`` and falls back to this.
 _ENDPOINT_DEFAULT_BASE = "http://localhost:11434"
 
-_ENDPOINT_SUFFIXES = ("/api/generate", "/api/chat", "/api/embed", "/api/embeddings", "/api/show", "/api/tags")
-
 
 def _endpoint_base(api_base: str | None = None) -> str:
     """The address a lookup is about, spelled the way the probe recorded it.
 
     ``None`` is the default instance -- the one ``get_model_info`` asks when it
     is handed no address -- not "unknown". Both spellings of one address answer
-    as one: the trailing slash and the ``/api/...`` path suffix are dropped, the
-    way LiteLLM's own ``get_server_api_base`` drops them.
+    as one, by ``providers.endpoints.address_identity``: the trailing slash and
+    the ``/api/...`` path suffix are dropped, the way LiteLLM's own
+    ``get_server_api_base`` drops them. Callers deciding whether two endpoints
+    reach this server ask that same rule, so a comparison and a lookup here
+    cannot disagree about what "the same address" means.
     """
-    base = (api_base or os.environ.get("OLLAMA_API_BASE") or _ENDPOINT_DEFAULT_BASE).strip()
-    base = base.rstrip("/")
-    for suffix in _ENDPOINT_SUFFIXES:
-        if base.endswith(suffix):
-            return base[: -len(suffix)]
-    return base
+    from raven.providers.endpoints import address_identity
+
+    return address_identity(api_base or os.environ.get("OLLAMA_API_BASE") or _ENDPOINT_DEFAULT_BASE)
 
 
 def _endpoint_key(name: str) -> str:

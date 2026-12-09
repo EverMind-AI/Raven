@@ -379,20 +379,32 @@ def _stated_address(
     A window a local daemon reported is a fact about one address, so a window
     read may use it only for a request that reaches exactly that address. The
     build hands each endpoint ``_endpoint_addresses``' answer; when they all
-    agree the section names one address and a caller may compare it with the
-    daemon a probe dialled. ``None`` means it names none -- the endpoints carry
-    different ones, or none is stated at all -- and the caller keeps the
-    id-keyed answer rather than guess. No endpoint is contacted here.
+    name the same server the section names one address and a caller may compare
+    it with the daemon a probe dialled. ``None`` means it names none -- the
+    endpoints reach different servers, or none is stated at all -- and the
+    caller keeps the id-keyed answer rather than guess.
+
+    "The same server" is ``providers.endpoints.address_identity``, the rule the
+    window memo files its answers under: one instance written with and without
+    a trailing slash (or with an ``/api/...`` path) is one instance, and a
+    rotor that later has to compare its endpoints' addresses must reach the
+    same verdict as this cold answer. The address returned is the one an
+    endpoint actually states, not the normalised spelling: it is what the
+    request carries. No endpoint is contacted here.
     """
     if section is None:
         return fallback_base
+    from raven.providers.endpoints import address_identity
+
     endpoints, address_for = _endpoint_addresses(
         section, provider_name, model, fallback_base=fallback_base
     )
-    addresses = {address_for(endpoint) for endpoint in endpoints}
-    if len(addresses) != 1:
+    addresses = [address_for(endpoint) for endpoint in endpoints]
+    identities = {address_identity(address) for address in addresses}
+    if len(identities) != 1 or not next(iter(identities)):
         return None
-    return next(iter(addresses))
+    stated = next((address for address in addresses if isinstance(address, str) and address.strip()), None)
+    return stated
 
 
 def request_route(config: Config, model: str) -> "RequestRoute | None":

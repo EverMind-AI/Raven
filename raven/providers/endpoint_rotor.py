@@ -32,7 +32,7 @@ from typing import Any
 from loguru import logger
 
 from raven.providers.base import ChatDelta, ErrorClassification, GenerationSettings, LLMProvider, LLMResponse
-from raven.providers.endpoints import ResolvedEndpoint
+from raven.providers.endpoints import ResolvedEndpoint, address_identity
 
 #: Seconds a failed endpoint sits out before it is tried again, doubling per
 #: consecutive failure (30, 60, 120, 240, 300-capped). Doubling lets a
@@ -388,14 +388,20 @@ class EndpointRotorProvider(LLMProvider):
 
         A window a daemon reported belongs to one address, so it may answer for
         a request from this section only when the endpoint that answers is that
-        daemon. Every endpoint has to say the same address for that: several
+        daemon. Every endpoint has to name the same server for that: several
         keys for one local Ollama service are one instance and one window, and
         the factory's cold declaration (``factory._stated_address``) already
         reports that single address for them, so this keeps the build agreeing
         with it instead of dropping the figure after the build.
 
-        Endpoints spread over different addresses, and any endpoint that names
-        none, are a group this read cannot confirm. It then answers ``None``
+        "The same server" is ``providers.endpoints.address_identity``, the rule
+        the cold declaration and the window memo both use, so one instance
+        written with and without a trailing slash is one endpoint here rather
+        than two. The address returned is the one an endpoint actually states,
+        because that is what the request carries.
+
+        Endpoints spread over different servers, and any endpoint that names no
+        address, are a group this read cannot confirm. It then answers ``None``
         rather than let the first endpoint stand for the rest: the window read
         keeps the id-keyed answer, and rotation between two instances cannot be
         sized by one of them.
@@ -407,7 +413,7 @@ class EndpointRotorProvider(LLMProvider):
             if not isinstance(base, str) or not base.strip():
                 return None
             addresses.append(base)
-        return addresses[0] if len(set(addresses)) == 1 else None
+        return addresses[0] if len({address_identity(base) for base in addresses}) == 1 else None
 
     def supports_prompt_caching(self, model: str) -> bool:
         """Delegates to the first endpoint's inner, same reasoning as ``can_serve``:
