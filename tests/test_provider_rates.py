@@ -2169,8 +2169,62 @@ def test_a_rotor_over_two_daemons_is_sized_by_the_id_not_either_probe(monkeypatc
 
     assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
     assert "_context_window" not in binding.__dict__, "neither instance's figure is a turn window"
+    assert provider.window_api_base(model) is None, "the rotor names no one address for the group"
     assert rates.resolve_context_window("ollama_chat/raven-rotor-window-model", allow_fetch=False) == 8192
     assert hits == ["/api/show"], "the section neither probed an endpoint nor read the learned answer"
+
+
+def test_a_rotor_over_one_daemon_keeps_the_identity_its_cold_route_states(monkeypatch):
+    """Several keys for one Ollama service are one address, before and after the build.
+
+    ``apiKeyList`` against one ``apiBase`` builds a rotor, and the factory's cold
+    declaration already reports that single address for it. The built rotor has
+    to answer the same, or the turn would be sized by the daemon's report only
+    until the provider is built and by the 200,000 placeholder afterwards --
+    a fixed configuration, not a hot edit. Nothing is probed or built here: the
+    address is read off the endpoints the rotor already holds.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider, request_route
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-shared-daemon-model"
+    # The build exports a local section's key; pin the name so the run does not
+    # inherit this test's synthetic one.
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    assert rates.resolve_context_window("ollama_chat/raven-shared-daemon-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {
+                "ollama_chat": {
+                    "apiBase": base,
+                    "apiKeyList": ["shared-one", "shared-two"],
+                    "models": [model],
+                }
+            },
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None
+    assert cold.gateway.is_local and not cold.gateway.is_gateway, "served locally, not re-filed"
+    assert cold.api_base == base, "cold: both keys reach one address"
+
+    provider = make_provider(config)
+    assert provider.wire_route(model) is not None, "one route for the whole rotor"
+    assert provider.window_api_base(model) == base, "built: the address the cold route stated"
+
+    binding = ModelBinding(provider=provider, model=model)
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "the same daemon's figure sizes the turn"
+    assert hits == ["/api/show"], "the rotor asked no daemon"
 
 
 def test_a_window_read_leaves_the_router_alone(monkeypatch):
@@ -2244,8 +2298,10 @@ def test_a_per_model_wrapper_reads_the_route_without_adopting_a_config(monkeypat
     ``PerModelProvider`` for the models its routing table does not name. A
     window read for such a model reaches the resolver through the wrapper, so
     the wrapper must forward the route and no more: the read neither refreshes
-    the resolver's adapters nor caches the throwaway adapter it reads through,
-    and it does not adopt the fallback's own (empty) address as an instance.
+    the resolver's adapters nor caches the throwaway adapter it reads through.
+    The address it forwards is the fallback's own, which is the endpoint that
+    would send; what that address is worth is the resolver's answer, not the
+    wrapper's (see the adoption test above).
     """
     import asyncio
 
@@ -2280,3 +2336,59 @@ def test_a_per_model_wrapper_reads_the_route_without_adopting_a_config(monkeypat
     assert refreshes == [], "the wrapper's read must not adopt a config through the resolver"
     assert resolver._by_vendor == {}, "the wrapper's read must not cache an adapter"
     assert binding.__dict__.get("_context_window_route") is None, "an unusable answer is not retained"
+
+
+def test_a_routing_wrapper_keeps_the_fallback_daemons_window_for_its_own_models(monkeypatch):
+    """KNN routing must not cost the default model the daemon it still reaches.
+
+    ``build_model_routing`` wraps the gateway's resolver when the ``knn``
+    backend is on, and a model the routing table does not name is still served
+    by that resolver -- here the single-endpoint Ollama the probe answered. The
+    wrapper carries no address of its own, so a read that stopped at the
+    wrapper would answer 200,000 for a request that reaches the daemon whose
+    8,192 is on hand. This is the assembled production wiring, not a stand-in:
+    the routing table holds one real entry, and the fallback is the path that
+    sends the default model.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.core.provider_stack import build_model_routing
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_resolving_provider
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-knn-fallback-model"
+    routed = "openai/raven-knn-routed-model"
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {"ollama_chat": {"apiBase": base, "models": [model]}},
+            "routing": {
+                "enabled": True,
+                "backend": "knn",
+                "models": [
+                    {"model": routed, "apiBase": "http://127.0.0.1:11435/v1", "apiKey": "sk-routed"}
+                ],
+            },
+        }
+    )
+    assert rates.resolve_context_window("ollama_chat/raven-knn-fallback-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
+
+    _, provider = build_model_routing(config, make_resolving_provider(config))
+    binding = ModelBinding(provider, model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "the fallback's own daemon sizes the turn"
+    assert hits == ["/api/show"], "the wrapper read asked no daemon"
+
+    # The other pole: a model the table does name is served by its own custom
+    # endpoint, so the Ollama daemon's figure is not its window even though the
+    # memo holds one.
+    routed_binding = ModelBinding(provider, routed)
+    assert asyncio.run(routed_binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in routed_binding.__dict__, "a routed endpoint is not that daemon"
+    assert rates._endpoint_memo(model) == (8192, None), "the daemon's answer exists and was not read here"
