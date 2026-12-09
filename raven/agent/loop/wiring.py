@@ -711,19 +711,19 @@ class WiringMixin:
         turn. The first call waits
         for LiteLLM's local metadata in a worker thread; later calls return a
         remembered window, while a provisional miss is re-asked at the next
-        turn. When this is the default binding, the context engine and
-        consolidator take the answer so out-of-turn work no longer keeps the
-        construction-time placeholder.
+        turn. The context engine and consolidator use the default binding's
+        retained window for out-of-turn work.
         """
         window = await binding.ensure_context_window()
         if binding is self._default_binding:
+            fallback = binding.context_window
             engine = getattr(self, "context_engine", None)
             setter = getattr(engine, "set_context_window", None)
             if setter is not None:
-                setter(window)
+                setter(fallback)
             consolidator = getattr(self, "memory_consolidator", None)
             if consolidator is not None:
-                consolidator.context_window_tokens = window
+                consolidator.context_window_tokens = fallback
         return window
 
     def _turn_scope(self):

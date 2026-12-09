@@ -538,6 +538,7 @@ async def test_a_binding_retries_a_catalogue_window_after_the_relay_misses(monke
     monkeypatch.setattr(rates, "_cache_only_openrouter_models", read_catalogue)
 
     assert await binding.ensure_context_window() == 65_536
+    assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
     assert await binding.ensure_context_window() == 128_000
     assert await binding.ensure_context_window() == 128_000
     assert queries == [

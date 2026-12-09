@@ -239,8 +239,7 @@ def test_ready_without_model_data_falls_back_to_the_default(monkeypatch) -> None
 
     assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
     assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-    assert binding.__dict__.get("_context_window") == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-    assert binding.__dict__.get("_context_window_provisional") is True
+    assert "_context_window" not in binding.__dict__
     assert called == []
 
 
@@ -267,14 +266,13 @@ def test_a_ready_miss_is_per_turn_and_the_binding_corrects(monkeypatch) -> None:
 
     assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
     assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-    assert binding.__dict__.get("_context_window_provisional") is True
+    assert "_context_window" not in binding.__dict__
     assert calls == [False]
 
     catalog["vendor/new-model"] = {"context_length": 1_000_000}
     assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
     assert asyncio.run(binding.ensure_context_window()) == 1_000_000
-    assert binding.__dict__.get("_context_window_provisional") is False
     assert binding.context_window == 1_000_000
     assert calls == [False, False]
 
@@ -317,7 +315,6 @@ def test_a_documented_window_does_not_wait_for_an_import_failure(monkeypatch) ->
     assert asyncio.run(binding.ensure_context_window()) == 1_000_000
     assert called == []
     assert binding.__dict__.get("_context_window") == 1_000_000
-    assert binding.__dict__.get("_context_window_provisional") is False
     assert binding.context_window == 1_000_000
 
 
@@ -640,7 +637,7 @@ def test_a_provisional_miss_is_reasked_at_the_next_prompt_turn(tmp_path: Path, m
     first = asyncio.run(agent.run_turn(_req(), _Emit(), _drain, stream=False))
     assert first is not None
     assert windows == [rates.DEFAULT_CONTEXT_WINDOW_TOKENS]
-    assert agent.default_binding.__dict__.get("_context_window_provisional") is True
+    assert "_context_window" not in agent.default_binding.__dict__
 
     state["window"] = 1_000_000
     second = asyncio.run(agent.run_turn(_req(), _Emit(), _drain, stream=False))

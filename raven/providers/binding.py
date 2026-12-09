@@ -71,7 +71,6 @@ class ModelBinding:
         documented = documented_context_window(self.model)
         if documented:
             object.__setattr__(self, "_context_window", int(documented))
-            object.__setattr__(self, "_context_window_provisional", False)
             return int(documented)
         return DEFAULT_CONTEXT_WINDOW_TOKENS
 
@@ -110,13 +109,12 @@ class ModelBinding:
         if self.configured_window:
             return self.configured_window
         remembered = self.__dict__.get("_context_window")
-        if remembered and not self.__dict__.get("_context_window_provisional"):
+        if remembered:
             return int(remembered)
 
         documented = rates.documented_context_window(self.model)
         if documented:
             object.__setattr__(self, "_context_window", int(documented))
-            object.__setattr__(self, "_context_window_provisional", False)
             return int(documented)
 
         try:
@@ -126,15 +124,14 @@ class ModelBinding:
 
         # A concurrent consumer can resolve this binding while the worker runs.
         remembered = self.__dict__.get("_context_window")
-        if remembered and not self.__dict__.get("_context_window_provisional"):
+        if remembered:
             return int(remembered)
         if answer is None:
             return rates.DEFAULT_CONTEXT_WINDOW_TOKENS
         window, retain = answer
-        window = window or rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-        object.__setattr__(self, "_context_window", window)
-        object.__setattr__(self, "_context_window_provisional", not retain)
-        return window
+        if retain:
+            object.__setattr__(self, "_context_window", window)
+        return window or rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
 _ACTIVE: ContextVar["ModelBinding | None"] = ContextVar("raven_active_model_binding", default=None)
