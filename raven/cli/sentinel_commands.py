@@ -926,10 +926,12 @@ def sentinel_attention(
                 highlight=False,
             )
             raise typer.Exit(code=1)
-        console.print(f"{section}\n", style="bold cyan", markup=False, emoji=False, highlight=False)
+        console.print(Text(section, style="bold cyan"), end="\n\n")
         console.print(body, markup=False, emoji=False)
         return
-    console.print(f"{path}\n", style="dim", markup=False, emoji=False)
+    header = console.render_str(str(path), markup=False, emoji=False)
+    header.stylize("dim")
+    console.print(header, end="\n\n")
     console.print(text, markup=False, emoji=False)
 
 
@@ -974,7 +976,9 @@ def sentinel_behaviors(
         raise typer.Exit(code=1)
     text = path.read_text(encoding="utf-8")
     if not since and not session_key and not folded:
-        console.print(f"{path}\n", style="dim", markup=False, emoji=False)
+        header = console.render_str(str(path), markup=False, emoji=False)
+        header.stylize("dim")
+        console.print(header, end="\n\n")
         console.print(text, markup=False, emoji=False)
         return
 

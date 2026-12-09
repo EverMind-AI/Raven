@@ -614,7 +614,8 @@ class TestBehaviorsCommand:
 
         full = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path)])
         assert full.exit_code == 0
-        assert expected_path in full.stdout
+        # The blank line after the path stays unstyled.
+        assert f"{expected_path}\n\n" in full.stdout
 
         bad = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), "--since", "nope"])
         assert bad.exit_code == 2
