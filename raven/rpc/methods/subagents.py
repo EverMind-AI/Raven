@@ -28,6 +28,7 @@ from raven.agent.subagent.backends import acp_menus, acp_snapshot_for, agent_met
 from raven.agent.subagent.backends.env import refresh_login_shell_env
 from raven.agent.subagent.presets import (
     BUNDLED_SHIM_PRESETS,
+    THIRD_PARTY_SUBAGENT_PRESET_ALIASES,
     THIRD_PARTY_SUBAGENT_PRESETS,
     third_party_subagent_preset,
     third_party_subagent_presets,
@@ -703,7 +704,7 @@ def _lend_keys(preset: Any, providers: list[Any]) -> list[str]:
 
 
 def _preset_key(asked: Any) -> Any:
-    """The preset a caller named, by its key or by the name it is shown under ("CodeBuddy").
+    """The preset a caller named, by its key, display name or a former display name.
 
     Seen live: `{"preset": "CodeBuddy"}` was refused as an unknown preset, and
     the caller went looking for the agent elsewhere.
@@ -713,6 +714,9 @@ def _preset_key(asked: Any) -> Any:
     wanted = asked.strip().lower()
     for key, preset in THIRD_PARTY_SUBAGENT_PRESETS.items():
         if wanted in (key.lower(), str(preset.get("name") or "").lower()):
+            return key
+    for key, aliases in THIRD_PARTY_SUBAGENT_PRESET_ALIASES.items():
+        if any(wanted == alias.lower() for alias in aliases):
             return key
     return asked
 

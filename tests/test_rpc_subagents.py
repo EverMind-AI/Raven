@@ -4756,6 +4756,15 @@ async def test_add_takes_a_preset_by_the_name_it_is_shown_under(
         await subagents_add({"preset": "no-such-agent"})
 
 
+@pytest.mark.parametrize("preset", ["kiro", "Kiro", "Kiro CLI", "  kIrO ClI  "])
+async def test_add_kiro_accepts_its_old_preset_name(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch, preset: str
+) -> None:
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _pings_ok)
+    assert await subagents_add({"preset": preset}) == {"added": True, "name": "Kiro"}
+    assert next(e for e in _stored(config_path) if e["name"] == "Kiro")["preset"] == "kiro"
+
+
 def _holding_keys(config_path: Path, monkeypatch: pytest.MonkeyPatch, **keys: str) -> None:
     """Raven's own provider keys in the fixture config, read the way lending reads them."""
     raw = json.loads(config_path.read_text(encoding="utf-8"))

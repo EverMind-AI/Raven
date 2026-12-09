@@ -337,6 +337,10 @@ THIRD_PARTY_SUBAGENT_PRESETS: dict[str, dict[str, Any]] = {
     **MIRASIM_PRESETS,
 }
 
+THIRD_PARTY_SUBAGENT_PRESET_ALIASES: dict[str, tuple[str, ...]] = {
+    "kiro": ("Kiro CLI",),
+}
+
 
 def _launchable(entry: dict[str, Any]) -> dict[str, Any]:
     """``entry`` with this install's interpreter written into a bundled shim's command.
@@ -953,6 +957,7 @@ __all__ = [
     "lendable_keys",
     "shim_requirement_for",
     "sign_in_hint_for",
+    "THIRD_PARTY_SUBAGENT_PRESET_ALIASES",
     "THIRD_PARTY_SUBAGENT_PRESETS",
     "session_mcp_for",
     "third_party_subagent_presets",
