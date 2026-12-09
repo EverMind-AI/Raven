@@ -23,14 +23,14 @@ import re
 import threading
 import time
 from functools import lru_cache
-from typing import Iterator
+from typing import Any, Iterator
 
 import httpx
 from loguru import logger
 
 from raven.providers import model_catalog_cache
 from raven.providers.relay import active as relay_active
-from raven.providers.relay import relayed
+from raven.providers.relay import RelayFaultError, relayed
 
 #: One home for the window ladder's documented fallback: an unknown model gets
 #: this many tokens of headroom rather than a number invented at the call site.
@@ -1086,20 +1086,49 @@ def _documented_window(model: str) -> int | None:
     return _DOCUMENTED_WINDOWS.get(filed_as.lower()) if filed_as else None
 
 
-def documented_context_window(model: str | None) -> int | None:
+def documented_context_window(model: str | None, *, wire_model: str | None = None) -> int | None:
     """The vendor's documented window for a direct route, or None.
 
     Reads only this module's static table (and the registry's metadata id), so
     a caller may ask before LiteLLM is imported without waiting for it. A
     gateway id answers None here even when this table names the model: the
     gateway's own context length is a different answer and comes from its row.
+
+    ``wire_model`` is the id the request is actually sent under, when the caller
+    knows it (see ``LLMProvider.wire_model_id``). The stored id is not the
+    route: an explicit OpenRouter provider serving ``minimax/MiniMax-M3.1-Flash``
+    sends under ``openrouter/minimax/MiniMax-M3.1-Flash``, whose window is the
+    gateway's row rather than the vendor's documented figure. A direct route
+    whose borrowed driver rewrites the prefix (``minimax-global`` reaches the
+    vendor as a bare id) still answers from the stored id's metadata mapping.
     """
     if not model:
         return None
     try:
+        if wire_model and wire_model != model:
+            routed = _documented_window(wire_model)
+            if routed:
+                return routed
+            if _routes_through_gateway(wire_model):
+                return None
         return _documented_window(model)
     except Exception:
         return None
+
+
+def _routes_through_gateway(model: str) -> bool:
+    """Whether this wire id's prefix names a gateway rather than its vendor.
+
+    Read from the route the provider reported, not rebuilt from the stored id:
+    the prefix that goes on the wire is the one that decides whose row answers.
+    """
+    from raven.providers.registry import find_gateway, split_model_id
+
+    prefix, _ = split_model_id(model)
+    if not prefix:
+        return False
+    gateway = find_gateway(provider_name=prefix)
+    return gateway is not None and gateway.is_gateway
 
 
 def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | None:
@@ -1146,20 +1175,42 @@ def _catalogue_context_window(model: str, *, allow_fetch: bool) -> int | None:
     return None
 
 
-def resolve_binding_context_window(model: str) -> tuple[int | None, bool]:
+def _request_model(provider: Any, model: str) -> str:
+    """The id this binding's provider sends, through the provider's own rule."""
+    resolve = getattr(provider, "wire_model_id", None)
+    return resolve(model) if callable(resolve) else model
+
+
+def resolve_binding_context_window(model: str, provider: Any = None) -> tuple[int | None, bool]:
     """Read the window and whether it can be retained. Run in a worker.
 
-    A local initialisation that fails or has not finished still reads the
-    offline catalogue for this operation. The answer is not retained, so the
-    next operation asks a now-ready LiteLLM before falling back again.
+    ``provider`` is the binding's provider, asked for the id the request is
+    actually sent under (``wire_model_id``): a gateway route and the vendor's
+    own row file different numbers for the same stored name. The wait and every
+    disk read stay in this worker.
+
+    A relay fault (the host refused this one call), or a local initialisation
+    that fails or has not finished, still reads the offline catalogue for this
+    operation. The answer is not retained, so the next operation asks a
+    now-ready LiteLLM before falling back again.
     """
+    routed = _request_model(provider, model)
+    documented = documented_context_window(model, wire_model=routed)
+    if documented:
+        return documented, True
+
     if relay_active():
-        window = _try_litellm_context_window(model, allow_import=True, allow_fetch=False)
+        try:
+            window = _try_litellm_context_window(routed, allow_import=True, allow_fetch=False)
+        except RelayFaultError:
+            # A fault reply is the host refusing the question, not a provider
+            # answer. The offline row still answers this operation.
+            window = None
         if window:
             return window, True
         # The existing relay reply uses None for both a lookup miss and an
         # import failure. Keep any catalogue fallback eligible for a retry.
-        return _catalogue_context_window(model, allow_fetch=False), False
+        return _catalogue_context_window(routed, allow_fetch=False), False
 
     ready = _litellm_ready()
     if not ready:
@@ -1170,7 +1221,7 @@ def resolve_binding_context_window(model: str) -> tuple[int | None, bool]:
             # can still use.
             pass
         ready = _litellm_ready()
-    window = resolve_context_window(model, allow_fetch=False)
+    window = resolve_context_window(routed, allow_fetch=False)
     return window, bool(window) and ready
 
 

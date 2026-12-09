@@ -58,6 +58,26 @@ class _AnswerProvider(_StubProvider):
         return LLMResponse(content="done", finish_reason="stop")
 
 
+class _RoutedProvider(_StubProvider):
+    """A provider whose wire id is the one its gateway or driver sends.
+
+    Delegates to ``providers.wire`` rather than re-spelling the rule: the test
+    exercises the id a real provider reports for the same route.
+    """
+
+    def __init__(self, *, gateway: str | None = None, client_provider: str | None = None) -> None:
+        self._gateway = gateway
+        self._client_provider = client_provider
+
+    def wire_model_id(self, model: str) -> str:
+        from raven.providers.registry import find_gateway
+        from raven.providers.wire import wire_model
+
+        if self._gateway is not None:
+            return wire_model(model, gateway=find_gateway(self._gateway))
+        return wire_model(model, client_provider=self._client_provider)
+
+
 class _NonOwningEngine:
     """A replacement engine that leaves compaction to the memory consolidator."""
 
@@ -524,6 +544,93 @@ def test_documented_direct_window_wins_over_a_cached_gateway_row(monkeypatch) ->
     assert asyncio.run(binding.ensure_context_window()) == 1_000_000
     assert binding.context_window == 1_000_000
     assert asyncio.run(gateway.ensure_context_window()) == 1_048_576
+
+
+def test_an_explicit_gateway_resolves_the_window_under_the_id_it_sends(monkeypatch) -> None:
+    """An explicit OpenRouter provider outranks the model's own direct prefix.
+
+    The stored ``minimax/...`` name must not answer with MiniMax's documented
+    window when the request is sent as ``openrouter/minimax/...``; the gateway
+    files its own row, and that is the one a trimming budget may trust.
+    """
+    from raven.providers import rates
+
+    seen: list[str] = []
+
+    def litellm_lookup(model, **kwargs):
+        seen.append(model)
+        return None
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", litellm_lookup)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    binding = ModelBinding(_RoutedProvider(gateway="openrouter"), "minimax/MiniMax-M3.1-Flash")
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_048_576
+    assert seen == ["openrouter/minimax/MiniMax-M3.1-Flash"]
+    assert binding.context_window == 1_048_576
+
+
+def test_a_borrowed_driver_keeps_the_vendors_documented_window(monkeypatch) -> None:
+    """The wire id is a bare id here, so the stored metadata spelling answers.
+
+    ``minimax-global`` reaches MiniMax through its own driver; the documented
+    table is keyed by the vendor's metadata id, which the stored id maps to.
+    """
+    from raven.providers import rates
+
+    called: list[None] = []
+
+    def litellm_lookup(*args, **kwargs):
+        called.append(None)
+        return 128_000
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", litellm_lookup)
+
+    binding = ModelBinding(_RoutedProvider(client_provider="minimax-global"), "minimax-global/MiniMax-M3")
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_000_000
+    assert called == []
+    assert binding.context_window == 1_000_000
+
+
+def test_a_pre_turn_read_does_not_freeze_the_route_dependent_window(monkeypatch) -> None:
+    """The sync fallback is a static guess, not the resolved value.
+
+    A read before the turn answers the stored id's documented figure but must
+    not write it to the binding: the turn then resolves under the wire id and
+    keeps that answer.
+    """
+    from raven.providers import rates
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    binding = ModelBinding(_RoutedProvider(gateway="openrouter"), "minimax/MiniMax-M3.1-Flash")
+
+    assert binding.context_window == 1_000_000
+    assert "_context_window" not in binding.__dict__
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_048_576
+    assert binding.context_window == 1_048_576
 
 
 def test_a_ready_litellm_beats_a_stale_catalogue_row(monkeypatch) -> None:

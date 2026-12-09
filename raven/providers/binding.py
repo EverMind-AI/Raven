@@ -58,7 +58,15 @@ class ModelBinding:
 
     @property
     def context_window(self) -> int:
-        """Read the window in force without entering a metadata lookup."""
+        """Read the window in force without entering a metadata lookup.
+
+        The stored-id documented answer is a static fallback only, and is not
+        written to ``_context_window``: which documented figure applies depends
+        on the route the provider will take, and that question is answered by
+        :meth:`ensure_context_window` (in its worker) once the provider can name
+        it. Caching this guess here would let a pre-turn read outrank the
+        resolved answer.
+        """
         from raven.providers.rates import DEFAULT_CONTEXT_WINDOW_TOKENS, documented_context_window
 
         if (window := self.held_context_window) is not None:
@@ -68,11 +76,7 @@ class ModelBinding:
         remembered = self.__dict__.get("_context_window")
         if remembered:
             return int(remembered)
-        documented = documented_context_window(self.model)
-        if documented:
-            object.__setattr__(self, "_context_window", int(documented))
-            return int(documented)
-        return DEFAULT_CONTEXT_WINDOW_TOKENS
+        return documented_context_window(self.model) or DEFAULT_CONTEXT_WINDOW_TOKENS
 
     @property
     def held_context_window(self) -> int | None:
@@ -99,10 +103,12 @@ class ModelBinding:
     async def ensure_context_window(self) -> int:
         """Resolve this binding's window before a turn sizes anything with it.
 
-        Explicit or documented windows answer directly. Other windows are
-        resolved in a worker, including the wait for LiteLLM and any relay or
-        disk I/O. A missing or provisional answer can be retried on the next
-        turn.
+        An explicit window answers directly. Everything else -- the documented
+        lookup, the wait for LiteLLM and any relay or disk I/O -- is resolved in
+        a worker under the id this binding's provider will actually send
+        (``wire_model_id``), so a gateway route cannot be sized by the vendor
+        figure its stored prefix names. A missing or provisional answer can be
+        retried on the next turn.
         """
         from raven.providers import rates
 
@@ -112,13 +118,8 @@ class ModelBinding:
         if remembered:
             return int(remembered)
 
-        documented = rates.documented_context_window(self.model)
-        if documented:
-            object.__setattr__(self, "_context_window", int(documented))
-            return int(documented)
-
         try:
-            answer = await asyncio.to_thread(rates.resolve_binding_context_window, self.model)
+            answer = await asyncio.to_thread(rates.resolve_binding_context_window, self.model, self.provider)
         except Exception:
             answer = None
 

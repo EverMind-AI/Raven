@@ -547,6 +547,58 @@ async def test_a_binding_retries_a_catalogue_window_after_the_relay_misses(monke
     assert cache_reads == [model]
 
 
+async def test_a_binding_uses_the_catalogue_when_the_relay_refuses_the_window(monkeypatch) -> None:
+    """A fault reply is the host refusing the question, not a provider answer.
+
+    The row already on hand sizes this operation; it is not retained, so the
+    next ask reaches the host again and the real value replaces it.
+    """
+    from raven.providers import rates
+
+    model = "vendor/relay-window-fault"
+    binding = ModelBinding(SimpleNamespace(), model)
+    replies = iter(("fault", "window"))
+    queries = []
+    cache_reads = []
+
+    def ask(op, *, fn, args, kwargs):
+        queries.append((op, fn))
+        if next(replies) == "fault":
+            raise relay.RelayFaultError("the host does not serve that function")
+        return 128_000
+
+    def read_catalogue():
+        cache_reads.append(model)
+        return {model: {"context_length": 65_536}}
+
+    monkeypatch.setattr(relay, "active", lambda: True)
+    monkeypatch.setattr(rates, "relay_active", lambda: True)
+    monkeypatch.setattr(relay, "ask", ask)
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", read_catalogue)
+
+    assert await binding.ensure_context_window() == 65_536
+    assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert await binding.ensure_context_window() == 128_000
+    assert await binding.ensure_context_window() == 128_000
+    assert queries == [("call", "raven.providers.rates:_try_litellm_context_window")] * 2
+    assert cache_reads == [model]
+
+
+def test_a_window_lookup_keeps_an_unrelated_relay_error_visible(monkeypatch) -> None:
+    """Only a fault reply means "ask elsewhere"; a bug in the call still raises."""
+    from raven.providers import rates
+
+    def ask(op, *, fn, args, kwargs):
+        raise ValueError("not a relay verdict")
+
+    monkeypatch.setattr(relay, "active", lambda: True)
+    monkeypatch.setattr(rates, "relay_active", lambda: True)
+    monkeypatch.setattr(relay, "ask", ask)
+
+    with pytest.raises(ValueError):
+        rates.resolve_binding_context_window("vendor/relay-window-error")
+
+
 async def test_a_catalogue_question_is_answered_by_the_host_and_remembered(
     served, monkeypatch: pytest.MonkeyPatch
 ) -> None:
