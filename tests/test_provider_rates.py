@@ -2984,6 +2984,56 @@ def test_a_renaming_override_does_not_retain_the_stored_ids_documented_window(mo
     assert binding.__dict__.get("_context_window_route") is None
 
 
+def test_a_native_route_asks_every_match_for_identity():
+    """The native Responses and Messages builders apply every matching entry.
+
+    A shorter routing entry still reaches a request whose longest entry is
+    neutral, so the cold route and the built native client must both mark the
+    identity unconfirmed. The LiteLLM winner rule would read this as confirmed
+    and retain the stored id's row for a request that asks another model.
+    """
+    from raven.config.schema import Config
+    from raven.providers.factory import request_route
+    from raven.providers.openai_responses_provider import OpenAIResponsesProvider
+
+    model = "openai/raven-native-overlap"
+    overrides = {
+        "raven-native": {"model": "openai/raven-native-renamed"},
+        "raven-native-overlap": {"temperature": 0.2},
+    }
+    config = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "model": model,
+                    "provider": "openai",
+                    "modelOverrides": overrides,
+                }
+            },
+            "providers": {
+                "openai": {
+                    "apiKey": "test",
+                    "apiBase": "https://api.openai.com/v1",
+                    "protocol": "responses",
+                }
+            },
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None
+    assert cold.identity_unconfirmed is True
+
+    built = OpenAIResponsesProvider(
+        api_key="test",
+        api_base="https://api.openai.com/v1",
+        default_model=model,
+        provider_name="openai",
+        model_overrides=overrides,
+    )
+    assert built.window_identity_confirmed(model) is False
+    assert built.window_route(model) == (None, None)
+
+
 def test_a_hosted_vllm_section_does_not_take_the_ollama_daemons_window(monkeypatch):
     """A stored ``ollama/<model>`` id does not make the request the probe's.
 

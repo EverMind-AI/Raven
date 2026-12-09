@@ -387,15 +387,16 @@ def _stated_address(
     replace the id actually sent -- and the caller keeps the id-keyed answer
     rather than guess.
 
-    ``overrides`` is the section's ``model_overrides``. The LiteLLM builder
-    applies exactly one matched entry -- the longest pattern -- so the predicate
-    reads that winner (see ``base.override_may_change_identity``). A winning
-    entry that is not fully neutral states no address and, in the second half
-    of the return, an unconfirmed identity: the request could ask another
-    model, another address or another driver, so nothing resolved from the
-    stored id may be retained. The address half keeps the rule above; the second
-    half lets the caller mark the whole route provisional even when no address
-    was named for another reason.
+    ``overrides`` is the section's ``model_overrides``. The builder's own merge
+    rule decides the verdict: the LiteLLM shape applies exactly one matched
+    entry, the longest pattern, while the native Responses and Messages clients
+    apply every match in dict order. A winning (or, for a native client, any)
+    entry that is not fully neutral states no address and, in the second half of
+    the return, an unconfirmed identity: the request could ask another model,
+    another address or another driver, so nothing resolved from the stored id
+    may be retained. The address half keeps the rule above; the second half lets
+    the caller mark the whole route provisional even when no address was named
+    for another reason.
 
     "The same server" is ``providers.endpoints.wire_address_identity`` read
     with the route the build will take: ``gateway`` is the spec
@@ -410,16 +411,24 @@ def _stated_address(
     normalised spelling: it is what the request carries. No endpoint is
     contacted here.
     """
-    from raven.providers.base import override_may_change_identity
+    from raven.providers.base import (
+        every_matching_override_may_change_identity,
+        override_may_change_identity,
+    )
     from raven.providers.endpoints import wire_address_identity
     from raven.providers.protocol import effective_protocol
     from raven.providers.wire import wire_model
 
     if _built_as_fixed_client(provider_name):
         return None, True
-    if override_may_change_identity(overrides, wire_model(model, gateway=gateway)):
-        return None, False
     protocol = effective_protocol(section, model, provider_name)
+    wire_id = wire_model(model, gateway=gateway)
+    if protocol in ("responses", "anthropic"):
+        identity_unconfirmed = every_matching_override_may_change_identity(overrides, wire_id)
+    else:
+        identity_unconfirmed = override_may_change_identity(overrides, wire_id)
+    if identity_unconfirmed:
+        return None, False
     if section is None:
         addresses: list[str | None] = [fallback_base]
     else:
