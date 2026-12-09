@@ -2459,8 +2459,8 @@ def test_a_fixed_ollama_section_keeps_its_daemons_window_cold_and_built(monkeypa
     The section resolves to the ``ollama_chat`` spec -- the same answer the
     request path builds the wire id's prefix from -- and its single endpoint is
     the address the probe dialled. The cold declaration names that address, the
-    built adapter names it again, and the turn is sized by the daemon's 8,192
-    before and after the build without a second ask.
+    built adapter names it again, and one binding is sized by the daemon's 8,192
+    before and after that binding's own build, without a second ask.
     """
     import asyncio
 
@@ -2500,15 +2500,88 @@ def test_a_fixed_ollama_section_keeps_its_daemons_window_cold_and_built(monkeypa
         generation=GenerationSettings(),
         route=cold,
     )
-    cold_binding = ModelBinding(lazy, model)
-    assert asyncio.run(cold_binding.ensure_context_window()) == 8192
-    assert cold_binding.__dict__.get("_context_window") == 8192, "the daemon's figure sizes the cold turn"
+    binding = ModelBinding(lazy, model)
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "the daemon's figure sizes the cold turn"
 
     lazy._built()
-    warm_binding = ModelBinding(built, model)
-    assert asyncio.run(warm_binding.ensure_context_window()) == 8192
-    assert warm_binding.__dict__.get("_context_window") == 8192, "and the built turn"
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "and the built turn, on the same binding"
     assert hits == ["/api/show"], "neither state asked the daemon again"
+
+
+def test_a_model_override_that_renames_the_request_keeps_the_id_keyed_window(monkeypatch):
+    """A matched override can send another model id, so the memo is not read.
+
+    The probe filed 8,192 for the binding's id at this daemon, and a synthetic
+    second figure of 4,096 for the id the override actually sends -- with the
+    two distinguishable, neither may size the turn, because this module cannot
+    confirm which id goes out. The request path's own merge is proven in
+    ``test_litellm_provider_model_overrides`` (chat and streaming both replace
+    ``model``); this test holds the window read to refusing the instance value.
+    One binding is checked before and after its build, and the id-keyed
+    placeholder answers both times.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.base import GenerationSettings
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider, request_route
+    from raven.providers.lazy import LazyProvider
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-override-a-model"
+    renamed = "ollama/raven-override-b-model"
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    assert rates.resolve_context_window("ollama_chat/raven-override-a-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
+    # Filed the way a probe of that id would file it, under the daemon's
+    # address: a read that silently followed the override's id would answer
+    # 4,096, and one that ignored the override 8,192.
+    rates._remember_endpoint(renamed, window=4096, ceiling=None)
+    assert rates._endpoint_memo(model) == (8192, None)
+    assert rates._endpoint_memo(renamed) == (4096, None)
+
+    config = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "model": model,
+                    "provider": "ollama_chat",
+                    "modelOverrides": {"raven-override-a-model": {"model": renamed}},
+                }
+            },
+            "providers": {"ollama_chat": {"apiBase": base, "models": [model]}},
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None
+    assert cold.gateway.name == "ollama_chat"
+    assert cold.api_base is None, "cold: a matched override may rename the request"
+
+    built = make_provider(config)
+    assert built.model_overrides, "the built adapter carries the section's overrides"
+    assert built.window_api_base(model) is None, "built: the same verdict"
+
+    lazy = LazyProvider(
+        lambda: built,
+        default_model=model,
+        generation=GenerationSettings(),
+        route=cold,
+    )
+    binding = ModelBinding(lazy, model)
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "no unconfirmed id's memo may size the turn"
+
+    lazy._built()
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "and the built turn keeps the placeholder"
+    assert rates._endpoint_memo(model) == (8192, None), "the binding id's figure exists"
+    assert rates._endpoint_memo(renamed) == (4096, None), "and so does the sent id's"
+    assert hits == ["/api/show"], "neither read asked a daemon"
 
 
 def test_a_hosted_vllm_section_does_not_take_the_ollama_daemons_window(monkeypatch):

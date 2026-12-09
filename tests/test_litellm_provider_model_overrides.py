@@ -235,3 +235,49 @@ async def test_extra_body_unchanged_without_user_override(monkeypatch: pytest.Mo
     await p.chat(messages=[{"role": "user", "content": "hi"}])
 
     assert seen[0]["extra_body"] == {"provider": {"order": ["Anthropic"]}}
+
+
+def _stream_chunk(text: str) -> Any:
+    """One OpenAI-shaped streamed chunk: content on the delta, no usage."""
+    delta = MagicMock(content=text, tool_calls=None, reasoning_content=None, refusal=None)
+    choice = MagicMock(delta=delta, finish_reason=None, index=0)
+    return MagicMock(choices=[choice], usage=None)
+
+
+@pytest.mark.asyncio
+async def test_model_override_replaces_the_sent_model_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `model_overrides` is applied after the wire id is resolved, so a top-level
+    # `model` key is what the request actually asks for. The window read must
+    # not assume the resolved id is the one sent (see
+    # `providers.base.override_may_change_model`), which is why the merge is
+    # pinned here on the non-streaming path.
+    seen = _capture(monkeypatch)
+    p = _provider("my-model", {"my-model": {"model": "other-model"}})
+
+    await p.chat(messages=[{"role": "user", "content": "hi"}])
+
+    assert seen[0]["model"] == "other-model"
+
+
+@pytest.mark.asyncio
+async def test_model_override_replaces_the_streamed_model_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Streaming shares `_apply_model_overrides` with chat(), and the merge runs
+    # before `acompletion`, so the streamed request asks the same id. Captured
+    # at the first chunk, which is where the provider issues the call.
+    seen: list[dict[str, Any]] = []
+
+    async def _chunks():
+        yield _stream_chunk("ok")
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return _chunks()
+
+    monkeypatch.setattr("raven.providers.litellm_provider.acompletion", fake_acompletion)
+    p = _provider("my-model", {"my-model": {"model": "other-model"}})
+
+    stream = p.chat_stream(messages=[{"role": "user", "content": "hi"}])
+    await stream.__anext__()
+    await stream.aclose()
+
+    assert seen[0]["model"] == "other-model"
