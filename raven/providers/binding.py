@@ -88,6 +88,17 @@ class ModelBinding:
         if _ACTIVE.get() is self:
             _ACTIVE_WINDOW.set(window)
 
+    def _forget_window(self) -> None:
+        """Drop a retained window that no longer describes this binding's route.
+
+        Called when the worker reports a different or unknown route, or cannot
+        confirm one. A concurrent resolver may already have cleared it.
+        """
+        if "_context_window" in self.__dict__:
+            object.__delattr__(self, "_context_window")
+        if "_context_window_route" in self.__dict__:
+            object.__delattr__(self, "_context_window_route")
+
     @property
     def construction_window(self) -> int:
         """What construction may size with before a turn resolves the window.
@@ -118,6 +129,12 @@ class ModelBinding:
         only while it still matches, so a hot-edited section that rebuilds its
         adapter onto another gateway is re-resolved instead of keeping the old
         row. One route stays cached; the check itself is on the worker.
+
+        A route that becomes unknown, or an operation whose worker raised
+        before it could confirm the route, forgets the retained number rather
+        than leaving it for the synchronous reads on the event loop or for the
+        out-of-turn fallbacks a turn preparation copies down from those reads.
+        The next operation asks again.
         """
         from raven.providers import rates
 
@@ -140,25 +157,24 @@ class ModelBinding:
         # A concurrent consumer can resolve this binding while the worker runs.
         remembered = self.__dict__.get("_context_window")
         remembered_key = self.__dict__.get("_context_window_route")
-        if remembered and answer is not None and remembered_key is not None:
+        if answer is not None and remembered and remembered_key is not None:
             if remembered_key == answer[2]:
                 return int(remembered)
         if answer is None:
+            # The worker raised before it could confirm the route: the retained
+            # number cannot be shown to belong to the request's current route.
+            self._forget_window()
             return rates.DEFAULT_CONTEXT_WINDOW_TOKENS
         window, retain, key = answer
         if retain and key is not None:
             object.__setattr__(self, "_context_window", window)
             object.__setattr__(self, "_context_window_route", key)
-        elif key is not None and remembered_key is not None and key != remembered_key:
-            # The route moved and this operation could not replace the window
-            # (a fault, an unready initialisation). The old row describes the
-            # route the request no longer takes, so it must not keep answering
-            # the sync reads; the next operation asks again. A concurrent
-            # resumer may have cleared these already.
-            if "_context_window" in self.__dict__:
-                object.__delattr__(self, "_context_window")
-            if "_context_window_route" in self.__dict__:
-                object.__delattr__(self, "_context_window_route")
+        else:
+            # The route moved or became unknown and this operation could not
+            # replace the window. The old row describes a route the request no
+            # longer takes, so it must not keep answering the sync reads; the
+            # next operation asks again.
+            self._forget_window()
         return window or rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
