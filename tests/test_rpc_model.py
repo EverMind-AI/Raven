@@ -3331,3 +3331,74 @@ def test_the_picker_keeps_the_daemons_figure_out_of_an_unconfirmed_override(
 
     assert model_methods._shown_window("minimax", model, section) is None
     assert asked == [], "an unconfirmed identity must not reach the window tiers at all"
+
+
+def test_the_picker_offers_no_window_for_a_model_knn_routing_sends_elsewhere(fake_home: Path) -> None:
+    """A row whose request leaves this section offers no window.
+
+    ``knn`` routing wraps the provider in ``PerModelProvider``, which serves an
+    id its table names from that endpoint's own adapter. The row is still drawn
+    from the ordinary provider section, so the section's figure describes a
+    provider the request never reaches -- and a settings surface can write it as
+    an explicit fixed window. The match is the wrapper's own: the exact id.
+    """
+    from raven.config.schema import ProviderConfig
+    from raven.rpc.methods import model as model_methods
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    section = ProviderConfig(api_key="test", models=[model])
+
+    _write_config(fake_home, {})
+    assert model_methods._shown_window("minimax", model, section) == 1_000_000
+
+    _write_config(
+        fake_home,
+        {
+            "routing": {
+                "enabled": True,
+                "backend": "knn",
+                "models": [{"model": model, "apiBase": "http://127.0.0.1:9", "apiKey": "EMPTY"}],
+            }
+        },
+    )
+    assert model_methods._shown_window("minimax", model, section) is None
+
+
+def test_the_picker_offers_nothing_when_the_sections_wires_could_disagree(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two wires under one vendor mean the section's number is not the request's.
+
+    ``ResolvingProvider`` caches one adapter per vendor, built from whichever
+    model asked first, so a section whose models resolve to different wires can
+    send this row through an adapter built for another one. The picker's own
+    verdict is per row and per declared wire; when those verdicts split, no
+    single number describes the request and the row offers none.
+    """
+    from raven.config.schema import ProviderConfig
+    from raven.providers import rates
+    from raven.rpc.methods import model as model_methods
+
+    monkeypatch.setattr(rates, "gateway_context_window", lambda name, gateway: 4242)
+    _write_config(
+        fake_home,
+        {"agents": {"defaults": {"modelOverrides": {"openrouter": {"model": "openrouter/renamed"}}}}},
+    )
+
+    # One wire for the whole section: the row keeps its number.
+    single = ProviderConfig(
+        api_key="sk-or-v1-test",
+        models=["acme/alpha", "acme/beta"],
+        model_protocols={"acme/alpha": "anthropic", "acme/beta": "anthropic"},
+    )
+    assert model_methods._shown_window("acme", "acme/beta", single) == 4242
+
+    # The same section with a chat wire beside it: the override matches the
+    # gateway spelling the chat path reads and not the stored id the native
+    # paths read, so the row's verdict depends on which adapter serves it.
+    mixed = ProviderConfig(
+        api_key="sk-or-v1-test",
+        models=["acme/alpha", "acme/beta"],
+        model_protocols={"acme/alpha": "chat", "acme/beta": "anthropic"},
+    )
+    assert model_methods._shown_window("acme", "acme/beta", mixed) is None
