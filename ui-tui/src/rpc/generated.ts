@@ -4052,6 +4052,14 @@ export interface SessionResumeParams {
    */
   session_id?: string;
   cols?: number;
+  /**
+   * Load earlier: serve the page of rows that ends just before this row index.
+   */
+  before?: number;
+  /**
+   * Opt-in tail size or page size for ``before``; omit both ``limit`` and ``before`` for the full history.
+   */
+  limit?: number;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -4061,9 +4069,21 @@ export interface SessionResumeResult {
   session_id: string;
   info: SessionInitInfo;
   /**
-   * Every stored message, not a sliced history: N stored is N on the wire.
+   * Every stored message by default, or the tail / earlier page when ``limit`` or ``before`` is passed.
    */
   messages: TranscriptMessage[];
+  /**
+   * Decoded messages in the whole transcript; present on paged responses.
+   */
+  total_messages?: number;
+  /**
+   * Index of ``messages[0]`` in the decoded transcript; present on paged responses.
+   */
+  oldest_index?: number;
+  /**
+   * True when messages older than ``messages[0]`` exist.
+   */
+  has_more?: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
