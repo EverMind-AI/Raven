@@ -13,6 +13,8 @@ import React from 'react'
 import { PassThrough } from 'stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import type { InstanceRow } from '../rpc/generated.js'
+
 import { directKey, getDirectTranscript, patchDirectChat, resetDirectChat } from '../app/directChatStore.js'
 import { bindDirectSender, resetDirectSender } from '../app/directSend.js'
 import { applyDagEvent, applySubagentStatus, resetLiveAgents } from '../app/liveAgentsStore.js'
@@ -32,6 +34,49 @@ const seed = (status: 'completed' | 'running') => {
   patchDirectChat({
     instances: [{ agent: 'Coder', handle: 'h1', kind: 'cli', resumable: true, sessionKey: 's1', status }]
   })
+}
+
+const row = (agent: string, handle: string, status: 'completed' | 'running' = 'running'): InstanceRow => ({
+  agent,
+  handle,
+  kind: 'cli',
+  resumable: true,
+  sessionKey: 's1',
+  status
+})
+
+const updateNode = (
+  node: string,
+  instance: string,
+  subagent: string,
+  status: 'failed' | 'running',
+  attemptAgents?: string[]
+) => {
+  applyDagEvent({
+    payload: { attempt_agents: attemptAgents, instance, node, run_id: 'run-1', status, subagent },
+    type: 'dag.node_updated'
+  })
+}
+
+// One dag node on alpha/old, as a run that is working sees it.
+const seedMoved = () => {
+  resetUiState()
+  resetDirectChat()
+  resetLiveAgents()
+  resetDirectSender()
+  patchUiState({ sid: 's1' })
+  patchDirectChat({ instances: [row('alpha', 'old'), row('beta', 'new')] })
+  applyDagEvent({
+    payload: { nodes: [{ depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' }], run_id: 'run-1' },
+    type: 'dag.run_started'
+  })
+  updateNode('write', 'old', 'alpha', 'running')
+}
+
+// The node is handed to gamma/other and alpha/old drops off the registry.
+const moveWrite = () => {
+  updateNode('write', 'other', 'gamma', 'running', ['alpha', 'gamma'])
+  patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
 }
 
 const mount = (steerStatus: 'injected' | 'no_turn' | 'unsupported' = 'injected', focusId = 't1') => {
@@ -244,6 +289,148 @@ describe('the detail pane composer', () => {
     app.unmount()
   })
 
+  it('steers the pinned instance when a status reorder moves another row under the cursor', async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({ instances: [row('alpha', 'old'), row('beta', 'new')] })
+    applyDagEvent({
+      payload: {
+        nodes: [
+          { depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' },
+          { depends_on: [], id: 'read', instance: 'new', subagent: 'beta' }
+        ],
+        run_id: 'run-1'
+      },
+      type: 'dag.run_started'
+    })
+    updateNode('write', 'old', 'alpha', 'running')
+    updateNode('read', 'new', 'beta', 'running')
+    const sent: unknown[] = []
+    bindDirectSender(async (...args) => {
+      sent.push(args)
+    })
+    // No focusId: the focus effect re-seats the cursor whenever rows change,
+    // which would hide the reorder this case is about.
+    const app = mount('injected', null)
+    await delay(150)
+
+    // Status sort, with the cursor on `write` while both rows run.
+    await app.type('s')
+    await app.type('s')
+    await app.type('s')
+    await app.type('\r')
+    await delay(150)
+    await app.type('use the old findings')
+    await delay(100)
+
+    // The addressed node moves to another instance while the other node
+    // fails, so a failed row now sorts above the cursor without it moving.
+    updateNode('write', 'other', 'gamma', 'running', ['alpha', 'gamma'])
+    updateNode('read', 'new', 'beta', 'failed')
+    patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
+    await delay(200)
+
+    await app.type('\r')
+    await delay(100)
+
+    const steer = app.calls.find(c => c.method === 'subagents.instance.steer')
+    expect(steer?.params, app.screen()).toEqual({
+      agent: 'alpha',
+      handle: 'old',
+      session_key: 's1',
+      text: 'use the old findings'
+    })
+    expect(sent).toEqual([])
+    app.unmount()
+  })
+
+  it('drops the pin when Esc clears the draft', async () => {
+    seedMoved()
+    const app = mount('injected', 'run-1/write')
+    await delay(150)
+
+    await app.type('use the old findings')
+    await delay(100)
+    moveWrite()
+    await delay(150)
+
+    await app.type('\x1b')
+    await delay(120)
+    await app.type('use the new findings')
+    await delay(100)
+    await app.type('\r')
+    await delay(100)
+
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers.at(-1)?.params, app.screen()).toEqual({
+      agent: 'gamma',
+      handle: 'other',
+      session_key: 's1',
+      text: 'use the new findings'
+    })
+    app.unmount()
+  })
+
+  it('drops the pin when the pane is left and re-entered', async () => {
+    seedMoved()
+    const app = mount('injected', 'run-1/write')
+    await delay(150)
+
+    await app.type('use the old findings')
+    await delay(100)
+    moveWrite()
+    await delay(150)
+
+    await app.type('\t')
+    await delay(60)
+    await app.type('h')
+    await delay(60)
+    await app.type('\r')
+    await delay(150)
+    await app.type('use the new findings')
+    await delay(100)
+    await app.type('\r')
+    await delay(100)
+
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers.at(-1)?.params, app.screen()).toEqual({
+      agent: 'gamma',
+      handle: 'other',
+      session_key: 's1',
+      text: 'use the new findings'
+    })
+    app.unmount()
+  })
+
+  it('drops the pin when the draft is backspaced empty', async () => {
+    seedMoved()
+    const app = mount('injected', 'run-1/write')
+    await delay(150)
+
+    await app.type('stale')
+    await delay(100)
+    await app.type('\x7f'.repeat(5))
+    await delay(150)
+    moveWrite()
+    await delay(150)
+    await app.type('fresh')
+    await delay(100)
+    await app.type('\r')
+    await delay(100)
+
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers.at(-1)?.params, app.screen()).toEqual({
+      agent: 'gamma',
+      handle: 'other',
+      session_key: 's1',
+      text: 'fresh'
+    })
+    app.unmount()
+  })
+
   it('falls back to a send when the run ended before the steer arrived', async () => {
     seed('running')
     const sent: [unknown, string][] = []
@@ -272,6 +459,15 @@ describe('the detail pane composer', () => {
 
     expect(app.screen()).toContain('cannot take a message mid-turn')
     expect(getDirectTranscript(directKey('Coder', 'h1'))).toEqual([])
+
+    // The handed-back draft keeps the live answer, so Enter offers it again
+    // to the same instance instead of finding no composer.
+    await app.type('\r')
+    await delay(100)
+
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers).toHaveLength(2)
+    expect(steers[1]?.params).toEqual({ agent: 'Coder', handle: 'h1', session_key: 's1', text: 'carry on' })
     app.unmount()
   })
 })

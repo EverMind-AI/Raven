@@ -448,10 +448,15 @@ type Rpc = <T extends object>(
 
 const readSid = () => getUiState().sid
 
-/** The Direct Chat a run's detail pane can open: which instance, and whether it takes a prompt. */
+/**
+ * The Direct Chat a run's detail pane can open: which instance, whether it
+ * takes a prompt, and whether it was already working when the reference was
+ * taken.
+ */
 export interface InstanceConversationRef {
   resumable: boolean
   target: DirectTargetRef
+  working: boolean
 }
 
 /**
@@ -472,7 +477,11 @@ export const conversationOf = (item: SubagentProgress, instances: InstanceRow[])
 
   const row = instances.find(r => r.agent === instance.agent && r.handle === instance.handle)
 
-  return { resumable: row?.resumable === true, target: instance }
+  return {
+    resumable: row?.resumable === true,
+    target: instance,
+    working: item.status === 'running' || item.status === 'queued'
+  }
 }
 
 /**
@@ -771,7 +780,7 @@ function Detail({
       {conversation ? (
         <InstanceConversation
           cols={cols}
-          live={item.status === 'running' || item.status === 'queued'}
+          live={conversation.working}
           rpc={rpc}
           scope={item.id}
           t={t}
@@ -1142,19 +1151,16 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   const [draftPin, setDraftPin] = useState<InstanceConversationRef | null>(null)
   // A running dag node can be handed to another instance while this draft is
   // being written; keep the addressed conversation pinned until the draft is
-  // sent. The pin carries the resumable answer it was typed under: the moved
-  // node's old handle can leave the instance list, and re-deriving it there
-  // would unmount the composer with the draft still in it.
+  // sent. The pin carries the resumable answer and working state it was typed
+  // under: the moved node's old handle can leave the instance list, and
+  // re-deriving either there would unmount the composer or route the draft
+  // down the wrong lane.
   const conversation = draft.length > 0 && draftPin ? draftPin : currentConversation
   const composerOn = mode === 'detail' && conversation?.resumable === true
   // Whether the instance is mid-turn, from either signal (see `isTargetWorking`)
   // plus the run's own status, which the strip knows before the registry does.
   const conversationWorking =
-    conversation !== null &&
-    selected !== null &&
-    (isTargetWorking(direct, conversation.target) ||
-      selected.item.status === 'running' ||
-      selected.item.status === 'queued')
+    conversation !== null && (conversation.working || isTargetWorking(direct, conversation.target))
 
   const cols = stdout?.columns ?? 80
   const rowsH = Math.max(8, (stdout?.rows ?? 24) - 10)
@@ -1296,14 +1302,12 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   const sendToInstance = (text: string) => {
     const content = text.trim()
 
-    if (!conversation || !selected || content.length === 0) {
+    if (!conversation || content.length === 0) {
       return
     }
 
     const { target } = conversation
-    const resumable = conversation.resumable
     const key = directKey(target.agent, target.handle)
-    const item = selected.item
     const name = `${target.agent}/${target.handle}`
 
     const deliver = (text: string) => {
@@ -1322,7 +1326,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     // with no bound. The run announces the merged words itself (a user row on
     // its live transcript), so nothing is echoed here; a refusal hands the
     // text back to the draft rather than losing it.
-    const working = isTargetWorking(getDirectChat(), target) || item.status === 'running' || item.status === 'queued'
+    const working = isTargetWorking(getDirectChat(), target) || conversation.working
 
     if (!working) {
       return deliver(content)
@@ -1341,7 +1345,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
           detailScrollRef.current?.scrollToBottom?.()
         } else if (r?.status === 'unsupported') {
           setDraft(content)
-          setDraftPin({ target, resumable })
+          setDraftPin(conversation)
           setFlash(`${name} cannot take a message mid-turn; send it once the run lands`)
         } else {
           // The run ended between the keystroke and the call: nothing to
@@ -1351,7 +1355,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       })
       .catch((e: Error) => {
         setDraft(content)
-        setDraftPin({ target, resumable })
+        setDraftPin(conversation)
         setFlash(`steer failed: ${e.message}`)
       })
   }
