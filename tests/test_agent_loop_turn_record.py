@@ -144,6 +144,30 @@ async def test_completed_turn_restores_its_model_history_from_sqlite(workspace, 
     assert HistoryTrimmer.structural_errors(request) == []
 
 
+async def test_a_failed_history_window_capture_keeps_its_cause_in_the_log(workspace, monkeypatch) -> None:
+    """A capture that fails must leave the turn answer intact and the reason readable."""
+    from loguru import logger
+
+    provider = _ScriptProvider([LLMResponse(content="the answer", finish_reason="stop")])
+    agent = _agent(workspace, provider, compact=False)
+
+    def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("the window could not be captured")
+
+    monkeypatch.setattr(agent.context_engine, "capture_history_window", broken)
+    messages: list[Any] = []
+    sink = logger.add(lambda message: messages.append(message), level="WARNING", format="{message}")
+    try:
+        await agent._process_message(_turn("first request"), session_key=_KEY)
+    finally:
+        logger.remove(sink)
+
+    [failure] = [message for message in messages if "history window" in str(message)]
+    assert failure.record["exception"] is not None
+    assert "the window could not be captured" in str(failure.record["exception"])
+    assert agent.sessions.get_or_create(_KEY).messages[-1]["content"] == "the answer"
+
+
 def _reloaded(agent: AgentLoop) -> list[dict[str, Any]]:
     agent.sessions.invalidate(_KEY)
     return list(agent.sessions.get_or_create(_KEY).messages)

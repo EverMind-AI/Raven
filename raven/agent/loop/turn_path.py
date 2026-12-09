@@ -4757,7 +4757,7 @@ class TurnPathMixin:
                         message_count=message_count,
                     )
             except Exception:
-                logger.warning("Could not capture the history window for {}", key)
+                logger.opt(exception=True).warning("Could not capture the history window for {}", key)
         # Filing detail only, and popped after the closing save so the answer
         # is written under the identifier it was filed by: the rest of the
         # turn reads rows without the key the file uses.
