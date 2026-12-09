@@ -1207,7 +1207,16 @@ def _metadata_model(model: str, gateway: Any) -> str:
     its row under the prefix it routes with (``openrouter/minimax/...``).
     ``providers.wire`` is the one rule for that spelling, so the metadata id is
     rebuilt through it rather than by prefixing here.
+
+    A local section is not a gateway that re-files anything: it serves the
+    model itself. For an endpoint vendor that matters beyond spelling -- LiteLLM
+    files Ollama's completion route under ``ollama/`` while ``wire_model`` sends
+    it through ``ollama_chat/``, and this module keeps the two keys apart on
+    purpose (see ``_endpoint_metadata_model``) -- so the stored id answers the
+    lookup and the request spelling stays where it belongs.
     """
+    if getattr(gateway, "is_local", False) and _names_endpoint_vendor(model):
+        return model
     from raven.providers.wire import wire_model
 
     return wire_model(model, gateway=gateway)

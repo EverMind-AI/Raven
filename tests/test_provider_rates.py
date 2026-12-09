@@ -1731,6 +1731,39 @@ def test_a_configured_ollama_model_learns_its_window_and_reuses_it_without_fetch
     assert hits == ["/api/show"], "the binding and cache-only lookups must reuse the first answer"
 
 
+def test_a_local_ollama_binding_keeps_the_stored_key_for_its_window(monkeypatch):
+    """The id a request carries is not the id its window is filed under.
+
+    ``wire_model`` sends ``ollama/<name>`` through ``ollama_chat/``, which is the
+    spelling LiteLLM routes on -- but its table files the completion route under
+    ``ollama/``, and this module keeps the two keys apart on purpose. Rebuilding
+    the window key from the request id lost the row, so a built local provider's
+    binding fell to the placeholder while the stored id had a real window.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider
+
+    model = "ollama/raven-local-window"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {"ollama_chat": {"apiBase": "http://127.0.0.1:11434", "models": [model]}},
+        }
+    )
+    provider = make_provider(config)
+    assert provider.wire_route(model)[0] == "ollama_chat/raven-local-window"
+
+    _patch_table(monkeypatch, {"ollama/raven-local-window": {"max_input_tokens": 16384}})
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+
+    binding = ModelBinding(provider=provider, model=model)
+    assert asyncio.run(binding.ensure_context_window()) == 16384
+    assert binding.__dict__.get("_context_window") == 16384
+
+
 def test_a_daemon_that_did_not_answer_teaches_nothing(monkeypatch):
     """A failure is not a window, and must not be remembered as one.
 
