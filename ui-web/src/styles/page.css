@@ -2869,7 +2869,7 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 .tipp[data-on="true"] { opacity: 1; transform: none; }
 /* A sentence rather than a name: wrapped at a reading width, set a little
    looser, instead of one line across the window (state/tooltip.ts). */
-.tipp[data-wrap="true"] { white-space: normal; max-width: 240px; line-height: 1.5; padding: 5px 8px; text-align: left; overflow-wrap: anywhere; }
+.tipp[data-wrap="true"] { white-space: normal; max-width: 240px; line-height: 1.5; padding: 5px 8px; text-align: left; }
 /* A label that is a card rather than a pill: the cost chart's hover card
    wants the page's own paper and a hairline edge, not the pill's ink. */
 .tipp[data-card="true"] {

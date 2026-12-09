@@ -81,7 +81,7 @@ describe('prose renderer, typed values', () => {
   it('keeps the bare-url pass out of an href it just built', () => {
     wire()
     expect(md('[x](https://example.com/a) done')).toBe(
-      '<p><a href="https://example.com/a" data-tip="https://example.com/a" data-tip-wrap target="_blank" rel="noreferrer noopener">x</a> done</p>',
+      '<p><a href="https://example.com/a" data-tip="https://example.com/a" target="_blank" rel="noreferrer noopener">x</a> done</p>',
     )
   })
 
@@ -92,8 +92,10 @@ describe('prose renderer, typed values', () => {
        data-tip, so that attribute is the whole contract here. */
     expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
       .toContain('data-tip="https://github.com/EverMind-AI/Raven/pull/1504"')
+    /* One line, like every other address the reader meets: no wrap variant,
+       which would fold a url into a narrow bubble for no gain. */
     expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
-      .toContain('data-tip-wrap')
+      .not.toContain('data-tip-wrap')
     /* A bare url, and a label that already is the address, say it in the
        open: a pill repeating the visible text would only cover it. */
     expect(md('see https://example.com/x')).not.toContain('data-tip=')

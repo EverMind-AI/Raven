@@ -455,9 +455,10 @@ function makeInline(doc?: DocContext): Inline {
            already say it -- "[#1504](https://.../pull/1504)" shows the number,
            and the pill is where the address is read before committing to the
            click. A label that IS the address needs no pill: it is already
-           staring at the reader. data-tip-wrap keeps a long url inside a
-           readable bubble instead of one line across the window. */
-        const tip = tx && tx !== u ? ` data-tip="${u}" data-tip-wrap` : ''
+           staring at the reader. No data-tip-wrap: an address is one line,
+           and the pill's own single-line clamp (page.css .tipp) keeps an
+           over-long one inside the window. */
+        const tip = tx && tx !== u ? ` data-tip="${u}"` : ''
         return keep(`<a href="${u}"${tip} target="_blank" rel="noreferrer noopener">${tx || u}</a>`)
       }
       /* A `#fragment` is the document pointing inside itself: it is kept as an
