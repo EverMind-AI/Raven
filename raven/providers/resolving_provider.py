@@ -113,33 +113,37 @@ class ResolvingProvider(LLMProvider):
         """
         if refresh:
             self._refresh_credentials()
+        # One snapshot for the whole pick: another thread's refresh may replace
+        # ``self._config`` at any point, and a vendor looked up in one config
+        # while the adapter is built from the next is not one decision.
+        config = self._config
         effective = model or self._default_model
-        vendor = self._config.get_provider_name(effective)
+        vendor = config.get_provider_name(effective)
         if vendor is None:
             effective = self._default_model
-            vendor = self._config.get_provider_name(effective) or "_default"
+            vendor = config.get_provider_name(effective) or "_default"
         cached = self._by_vendor.get(vendor)
         if cached is not None:
             return cached
-        built = self._build(effective)
+        built = self._build(config, effective)
         if store:
             self._by_vendor[vendor] = built
         return built
 
-    def _build(self, model: str) -> LLMProvider:
+    def _build(self, config: "Config", model: str) -> LLMProvider:
         from raven.providers.factory import make_provider, model_address, request_route
 
         sub = LazyProvider(
-            factory=lambda: make_provider(self._config, model),
+            factory=lambda: make_provider(config, model),
             default_model=model,
             generation=self.generation,
-            route=request_route(self._config, model),
+            route=request_route(config, model),
             # The address this vendor's client will carry, declared here for
             # the same reason as the route: a window read must be able to name
             # the daemon its request reaches without building the client. It
             # follows an explicit endpoint the build picks, and is ``None``
             # when the section's endpoints disagree.
-            api_base=model_address(self._config, model),
+            api_base=model_address(config, model),
         )
         return sub
 
