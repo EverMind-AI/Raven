@@ -1860,3 +1860,92 @@ def test_a_binding_that_names_the_probed_daemon_keeps_its_window(monkeypatch):
     binding = ModelBinding(provider=provider, model=model)
 
     assert asyncio.run(binding.ensure_context_window()) == 8192
+
+
+def test_a_resolving_provider_confirms_the_daemon_its_adapter_reaches(monkeypatch):
+    """The gateway wrapper carries no address; the adapter it picks does.
+
+    A channel turn on the gateway's default binding runs through
+    ``ResolvingProvider``. The wrapper's own ``api_base`` is empty and the
+    address lives on the per-vendor adapter it would hand the model, so a
+    window read that only looks at the wrapper would call a known daemon answer
+    unconfirmed. Asking for the picked adapter is the evidence that keeps the
+    same-instance answer available on the production path.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.resolving_provider import ResolvingProvider
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-gateway-window-model"
+
+    def config_for(address: str):
+        return Config.model_validate(
+            {
+                "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+                "providers": {"ollama_chat": {"apiBase": address, "models": [model]}},
+            }
+        )
+
+    assert rates.resolve_context_window("ollama_chat/raven-gateway-window-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
+
+    provider = ResolvingProvider(config_for(base))
+    assert provider.api_base is None, "the wrapper is the point: its own field names no daemon"
+    binding = ModelBinding(provider=provider, model=model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192
+    assert hits == ["/api/show"], "the binding read the learned answer; it did not ask the daemon again"
+
+
+def test_a_resolving_provider_re_resolves_when_the_section_address_moves(monkeypatch):
+    """A retained daemon window does not survive the section naming another instance.
+
+    The first resolution is retained under a key that includes the confirmed
+    address. When the vendor adapters are rebuilt onto another address -- what
+    a credentials refresh does -- the same row and gateway on a different
+    instance is a different fact, so the retained number is not returned and
+    the new route resolves on its own.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.resolving_provider import ResolvingProvider
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-gateway-moved-model"
+
+    def config_for(address: str):
+        return Config.model_validate(
+            {
+                "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+                "providers": {"ollama_chat": {"apiBase": address, "models": [model]}},
+            }
+        )
+
+    assert rates.resolve_context_window("ollama_chat/raven-gateway-moved-model", allow_fetch=True) == 8192
+
+    provider = ResolvingProvider(config_for(base))
+    binding = ModelBinding(provider=provider, model=model)
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192
+    assert hits == ["/api/show"]
+
+    # The swap ``ResolvingProvider._refresh_credentials`` makes when the live
+    # config moved: adopt the new config and drop the adapters built from the
+    # old one, so the next pick rebuilds them on the new address.
+    provider._config = config_for("http://127.0.0.1:11435")
+    provider._by_vendor.clear()
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "the other instance's window must not be kept"
+    assert rates.endpoint_window(model, base) == 8192, "the answer from the old daemon still exists, and was not used"
+    assert hits == ["/api/show"], "the moved section must not be probed to find out its window"

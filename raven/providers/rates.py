@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hashlib
 import os
 import pathlib
 import re
@@ -1187,7 +1188,13 @@ def _routes_through_gateway(model: str) -> bool:
     return gateway is not None and gateway.is_gateway
 
 
-def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | None:
+def resolve_context_window(
+    model: str,
+    *,
+    allow_fetch: bool = True,
+    allow_endpoint_memo: bool = True,
+    endpoint_api_base: str | None = None,
+) -> int | None:
     """Return a model's real context window in tokens, or None.
 
     The vendor's documented figure for its own route first, then LiteLLM's
@@ -1208,11 +1215,21 @@ def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | Non
     and keeps the LiteLLM tier to lookups that read: no fresh import, and no
     metadata request to the model's own server, runs on this caller's behalf
     (see ``_try_litellm_context_window``).
+
+    ``allow_endpoint_memo`` and ``endpoint_api_base`` say which daemon the
+    caller's route reaches; see ``_try_litellm_context_window``. A caller that
+    cannot tie its route to an address passes ``allow_endpoint_memo=False``
+    rather than adopting another instance's probe.
     """
     documented = _documented_window(model)
     if documented:
         return documented
-    return _window_tiers(model, allow_fetch=allow_fetch)
+    return _window_tiers(
+        model,
+        allow_fetch=allow_fetch,
+        allow_endpoint_memo=allow_endpoint_memo,
+        endpoint_api_base=endpoint_api_base,
+    )
 
 
 def gateway_context_window(model: str, gateway: Any) -> int | None:
@@ -1321,9 +1338,41 @@ def _metadata_model(model: str, gateway: Any) -> str:
     return wire_model(model, gateway=gateway)
 
 
-def _route_key(metadata_model: str, gateway: Any) -> "tuple[str, str]":
-    """What a retained window belongs to: the row asked and the gateway that filed it."""
-    return metadata_model, (getattr(gateway, "name", "") or "")
+def _route_key(metadata_model: str, gateway: Any, endpoint_base: str | None = None) -> "tuple[str, ...]":
+    """What a retained window belongs to: the row asked, the gateway that filed it,
+    and -- when an endpoint probe could answer -- the daemon that answer is about.
+
+    A window learned from a daemon is a fact about that instance, so the same
+    row on another address is a different fact and must not reuse it. The
+    address is hashed rather than kept, so the key distinguishes instances
+    without retaining connection details; a route that could confirm none keeps
+    the two-part key, and a value retained under a longer key stops matching
+    once the confirmation is lost.
+    """
+    key: tuple[str, ...] = (metadata_model, (getattr(gateway, "name", "") or ""))
+    if endpoint_base:
+        key += (hashlib.sha256(endpoint_base.encode("utf-8")).hexdigest(),)
+    return key
+
+
+def _provider_api_base(provider: Any, model: str) -> str | None:
+    """The address this binding's request will reach, as far as its provider says.
+
+    The provider that sends the request carries the address. A per-call router
+    carries none of its own -- it keeps the address on the adapter it picks for
+    the model, so the router is asked which adapter that would be (the same
+    evidence ``wire_route`` reports the gateway from). Unknown is ``None``, and
+    a caller must not read that as the default instance.
+    """
+    seen: set[int] = set()
+    while provider is not None and id(provider) not in seen:
+        seen.add(id(provider))
+        base = getattr(provider, "api_base", None)
+        if isinstance(base, str) and base.strip():
+            return base
+        picker = getattr(provider, "serving_provider", None)
+        provider = picker(model) if callable(picker) else None
+    return None
 
 
 def _endpoint_lookup_route(provider: Any, gateway: Any, model: str, settled: bool) -> "tuple[bool, str | None]":
@@ -1334,8 +1383,9 @@ def _endpoint_lookup_route(provider: Any, gateway: Any, model: str, settled: boo
     route this binding will take names that daemon:
 
     * a direct route whose id names an endpoint vendor reaches the address its
-      provider declares, or the default instance when it declares none -- the
-      same one the probe asks;
+      provider reports -- its own, or the adapter a per-call router would hand
+      this model (``_provider_api_base``) -- or the default instance when it
+      reports none, the same one the probe asks;
     * a local section confirms the address its provider will send to, and only
       that address;
     * a local section whose provider cannot name its address before the build,
@@ -1345,14 +1395,16 @@ def _endpoint_lookup_route(provider: Any, gateway: Any, model: str, settled: boo
     """
     if not settled:
         return False, None
-    if gateway is None:
-        if not _names_endpoint_vendor(model):
-            return False, None
-        base = getattr(provider, "api_base", None)
-        return True, base if isinstance(base, str) and base.strip() else None
-    if not (getattr(gateway, "is_local", False) and _names_endpoint_vendor(model)):
+    # Asked only for an endpoint vendor's id: walking a per-call router for
+    # every other model would touch its credential refresh for a memo this
+    # read can never use.
+    if not _names_endpoint_vendor(model):
         return False, None
-    base = getattr(provider, "api_base", None)
+    base = _provider_api_base(provider, model)
+    if gateway is None:
+        return True, base
+    if not getattr(gateway, "is_local", False):
+        return False, None
     if isinstance(base, str) and base.strip():
         return True, base
     return False, None
@@ -1362,8 +1414,8 @@ def resolve_binding_context_window(
     model: str,
     provider: Any = None,
     *,
-    remembered: "tuple[tuple[str, str], int] | None" = None,
-) -> "tuple[int | None, bool, tuple[str, str] | None]":
+    remembered: "tuple[tuple[str, ...], int] | None" = None,
+) -> "tuple[int | None, bool, tuple[str, ...] | None]":
     """Read the window, whether it can be retained, and the route it belongs to.
 
     ``provider`` is the binding's provider, asked for the id *and* the gateway
@@ -1377,7 +1429,9 @@ def resolve_binding_context_window(
     that moved (a rebuilt adapter under a hot-edited section, an endpoint whose
     gateway changed) no longer matches and is resolved afresh. The key is
     ``None`` for a route not known before the build, so such an answer is never
-    remembered.
+    remembered. For an endpoint vendor's route the key also carries the
+    confirmed address, so the same row and gateway on another instance is a
+    different key and cannot reuse the old daemon's number.
 
     The catalog key is not the request body id. A native transport posts the id
     with the section's own prefix stripped, while a direct route's cold
@@ -1396,19 +1450,22 @@ def resolve_binding_context_window(
     A window a local daemon reported is read only when ``_endpoint_lookup_route``
     can tie the memo to the address this route reaches. A local section whose
     provider cannot name its address yet is sized by the id-keyed tiers (a
-    static table row or the catalogue), never by another daemon's probe.
+    static table row or the catalogue), never by another daemon's probe. A
+    retained number carries that address in its route key when the memo may
+    answer, so a section whose address moved re-resolves instead of keeping the
+    other instance's figure.
     """
     route = _request_route(provider, model)
     settled = route is not None
     if settled:
         routed, gateway = route
         metadata = _metadata_model(model, gateway) if gateway is not None else model
-        key = _route_key(metadata, gateway)
     else:
         routed = metadata = model
         gateway = None
-        key = None
     memo_ok, memo_base = _endpoint_lookup_route(provider, gateway, metadata, settled)
+    identity = _endpoint_base(memo_base) if memo_ok else None
+    key = _route_key(metadata, gateway, identity) if settled else None
 
     if remembered is not None and key is not None and remembered[0] == key:
         return int(remembered[1]), True, key
@@ -1452,7 +1509,9 @@ def resolve_binding_context_window(
     # vendor-qualified id while ``routed`` may be the prefix-stripped body id a
     # native transport posts. A gateway's id is not the vendor's, and an
     # unsettled route has none: neither may read the documented table for the
-    # stored name, which this ladder already leaves out.
+    # stored name, which this ladder leaves out. The daemon question rides
+    # along: a read that may not claim another instance's answer skips the
+    # memo here rather than reading it under the id alone.
     window = _window_tiers(
         metadata,
         allow_fetch=False,

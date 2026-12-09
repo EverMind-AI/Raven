@@ -72,6 +72,15 @@ class PerModelProvider(LLMProvider):
     def _pick(self, model: str | None) -> LLMProvider:
         return self._by_model.get(model or "", self._fallback)
 
+    def serving_provider(self, model: str) -> LLMProvider:
+        """The endpoint or fallback that would send ``model``, without a build.
+
+        The same evidence ``wire_route`` reports the gateway from: this
+        wrapper carries no address of its own, and a window read that must name
+        the instance a request reaches asks the adapter that will serve it.
+        """
+        return self._pick(model)
+
     @property
     def provider_name(self) -> str:
         """The one section this provider serves from, or ``""`` when there is no one.

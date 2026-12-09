@@ -121,8 +121,22 @@ class ResolvingProvider(LLMProvider):
             default_model=model,
             generation=self.generation,
             route=request_route(self._config, model),
+            # The address this vendor's client will carry, declared here for
+            # the same reason as the route: a window read must be able to name
+            # the daemon its request reaches without building the client.
+            api_base=self._config.get_api_base(model),
         )
         return sub
+
+    def serving_provider(self, model: str) -> LLMProvider:
+        """The adapter this router would hand ``model``, without building it.
+
+        The router itself carries no address; a caller that must name the
+        instance a request reaches -- a window read tying a daemon's answer to
+        this route -- asks here, the same evidence ``wire_route`` reports the
+        gateway from.
+        """
+        return self._pick(model)
 
     def get_default_model(self) -> str:
         return self._default_model
