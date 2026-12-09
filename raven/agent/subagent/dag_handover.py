@@ -164,6 +164,9 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
             answer = None
         elif role == "assistant" and user is not None and not row.get("tool_calls"):
             content = _text_content(row.get("content"))
+            # Trailing thoughts get a row of their own with no text; it is not the reply.
+            if not content and row.get("reasoning_content"):
+                continue
             if content is not None and not content.startswith("[failed]"):
                 answer = content
     if user is not None:

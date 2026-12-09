@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from raven.agent.subagent.backends import turn_rows
 from raven.agent.subagent.dag_handover import (
     HandoverError,
     HandoverTurn,
@@ -238,6 +239,17 @@ def test_non_text_user_content_still_starts_a_turn():
         {"role": "assistant", "content": "answer"},
     ]
     assert turns_from_rows(rows, agent="a") == (HandoverTurn("a", "", "answer"),)
+
+
+def test_a_reasoning_only_row_is_not_a_reply_but_an_empty_closing_row_is():
+    thinking = turn_rows.rows([turn_rows.thought("weighing it")])
+    prompt = {"role": "user", "content": "go"}
+
+    unanswered = turns_from_rows([prompt, *thinking], agent="alpha")
+    answered_empty = turns_from_rows([prompt, *thinking, {"role": "assistant", "content": ""}], agent="alpha")
+
+    assert unanswered[0].assistant == "(no answer)"
+    assert answered_empty[0].assistant == ""
 
 
 def test_tool_call_text_without_a_later_answer_is_not_carried():
@@ -1030,7 +1042,15 @@ async def test_handover_falls_back_when_crash_leaves_valid_json_user_row_without
     assert len(loaded.notices) == 1
 
 
-@pytest.mark.parametrize("steps", [[], [{"role": "assistant", "content": "", "tool_calls": [{"id": "call-1"}]}]])
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [],
+        [{"role": "assistant", "content": "", "tool_calls": [{"id": "call-1"}]}],
+        turn_rows.rows([turn_rows.thought("weighing it")]),
+    ],
+    ids=["user-row", "tool-call", "reasoning-only"],
+)
 async def test_handover_falls_back_when_crash_stops_between_records_before_the_answer(
     tmp_path: Path, steps: list[dict]
 ):
