@@ -18,6 +18,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from litellm.llms.ollama.common_utils import OllamaModelInfo as _OllamaModelInfo
 
 import raven.agent.loop.turn_path as agent_loop_main
 import raven.rpc.methods.session as session_methods
@@ -49,8 +50,6 @@ _REAL_FETCH = rates._fetch_openrouter_models
 # The real Ollama driver call, captured for the same reason: the suite's autouse
 # guard replaces it with an offline stub, and ``litellm.utils`` reads the class
 # at call time, so a test that wants the request path has to put it back.
-from litellm.llms.ollama.common_utils import OllamaModelInfo as _OllamaModelInfo
-
 _REAL_OLLAMA_INFO = _OllamaModelInfo.get_model_info
 
 
@@ -1639,9 +1638,7 @@ def _serve_ollama_window(monkeypatch, window: "int | dict[str, int]") -> list[st
 
     litellm.get_model_info.cache_clear()
     rates.reset_openrouter_cache()
-    from litellm.llms.ollama.common_utils import OllamaModelInfo
-
-    monkeypatch.setattr(OllamaModelInfo, "get_model_info", _REAL_OLLAMA_INFO)
+    monkeypatch.setattr(_OllamaModelInfo, "get_model_info", _REAL_OLLAMA_INFO)
     return hits
 
 
@@ -1781,27 +1778,28 @@ async def test_an_auto_routed_turn_is_sized_and_reported_for_the_picked_model(wo
 
     monkeypatch.setattr(loop.harness.memory, "token_budget", capture_budget)
 
-    # The engine's own sizing read is the trimmer's neighbour: it divides by
-    # the running turn's window, so it must see the routed figure too.
-    import raven.context_engine.history.compacting.runtime as compacting_runtime
+    # What the engine's own readers see at the moment of assembly: the loop
+    # property the budget is built from, and the shared ``active_window`` the
+    # history trimmer and consolidator size themselves with. Both must answer
+    # with the routed model's window, not the binding's.
+    from raven.providers.binding import active_window
 
-    real_window = compacting_runtime.active_window
-    assembled_windows: list[int] = []
+    real_assemble = loop.harness.memory.assemble
+    sizes: list[tuple[int, int]] = []
 
-    def capture_window(fallback):
-        window = real_window(fallback)
-        assembled_windows.append(window)
-        return window
+    async def capture_assemble(*args, **kwargs):
+        sizes.append((loop.context_window_tokens, active_window(0)))
+        return await real_assemble(*args, **kwargs)
 
-    monkeypatch.setattr(compacting_runtime, "active_window", capture_window)
+    monkeypatch.setattr(loop.harness.memory, "assemble", capture_assemble)
     sink: dict = {}
 
     outcome = await _spine_turn(loop, sink)
 
     assert router.prompts == ["hi"], "the router saw this turn's question"
     assert budgets and budgets[-1].context_length == _ROUTE_PICKED_WINDOW, "the prompt budget is the picked model's"
-    assert assembled_windows and _ROUTE_PICKED_WINDOW in assembled_windows, "the engine sized assembly by it too"
-    assert seen[-1]["model"] == "ollama_chat/raven-routed", "the request went to the picked model"
+    assert sizes and sizes[0] == (_ROUTE_PICKED_WINDOW, _ROUTE_PICKED_WINDOW), "the engine sized assembly by it too"
+    assert seen[-1]["model"] == loop.provider.wire_model_id(_ROUTE_PICKED_MODEL), "the request went to the picked model"
     assert outcome.model == _ROUTE_PICKED_MODEL, "the turn reports the model it called"
     assert sink["context_max"] == _ROUTE_PICKED_WINDOW, "the gauge divides by the window it was sized with"
     assert sink["context_used"] == 1240
@@ -1860,7 +1858,7 @@ async def test_a_turn_that_returns_to_the_default_does_not_reuse_the_routed_wind
     outcome = await _spine_turn(loop, default_sink)
 
     assert budgets[-1].context_length == 1_000_000, "the default turn is sized by the default's window"
-    assert seen[-1]["model"] == "minimax/MiniMax-M3.1-Flash"
+    assert seen[-1]["model"] == loop.provider.wire_model_id(_ROUTE_DEFAULT_MODEL)
     assert outcome.model == _ROUTE_DEFAULT_MODEL
     assert default_sink["context_max"] == 1_000_000, "no routed figure survived into the next turn"
     assert loop.default_binding.__dict__.get("_context_window") == 1_000_000, "the default resolved its own row"
@@ -1877,7 +1875,7 @@ async def test_an_explicit_window_outranks_the_picked_models_route(workspace, mo
     """
     import os
 
-    from raven.config.loader import get_config_path
+    from raven.home import get_config_path
 
     _serve_ollama_window(monkeypatch, _ROUTE_PICKED_WINDOW)
     base = os.environ["OLLAMA_API_BASE"]
@@ -1885,18 +1883,12 @@ async def test_an_explicit_window_outranks_the_picked_models_route(workspace, mo
 
     path = get_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Keep the suite's own baseline switches beside the pin: without the hub
-    # off, a turn's assembly would call out to the shared marketplace.
-    path.write_text(
-        json.dumps(
-            {
-                "permissions": {"mode": "full"},
-                "skillForge": {"router": {"hub": {"enabled": False}}},
-                "agents": {"defaults": {"contextWindowTokens": 50_000}},
-            }
-        ),
-        encoding="utf-8",
-    )
+    # The pin goes beside the suite's own baseline switches (permissions and the
+    # Hub opt-out), so this writes the one setting under test and leaves the
+    # rest of the file the run started with.
+    payload = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    payload.setdefault("agents", {}).setdefault("defaults", {})["contextWindowTokens"] = 50_000
+    path.write_text(json.dumps(payload), encoding="utf-8")
 
     loop, router = _routed_gateway_loop(workspace, monkeypatch, base)
     router.answer = _ROUTE_PICKED_MODEL
@@ -1915,7 +1907,7 @@ async def test_an_explicit_window_outranks_the_picked_models_route(workspace, mo
     await _spine_turn(loop, sink)
 
     assert budgets and budgets[-1].context_length == 50_000, "the pin sizes the prompt budget too"
-    assert seen[-1]["model"] == "ollama_chat/raven-routed"
+    assert seen[-1]["model"] == loop.provider.wire_model_id(_ROUTE_PICKED_MODEL)
     assert sink["context_max"] == 50_000, "the explicit pin wins over the picked model's 8,192"
     assert sink["context_percent"] == round(100 * 1240 / 50_000)
 

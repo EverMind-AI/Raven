@@ -273,8 +273,12 @@ class OrganGlueMixin:
         # compaction size themselves with it. Resolving here is what keeps the
         # wait out of turns that never reach an assembly. ``model`` is the id
         # this request will actually reach, so an auto-routed turn is sized by
-        # that model's window rather than the session binding's.
-        await self._prepare_turn_window(model)
+        # that model's window rather than the session binding's; no id keeps
+        # the binding's own path, and its call shape, unchanged.
+        if model is None:
+            await self._prepare_turn_window()
+        else:
+            await self._prepare_turn_window(model)
         # The wait above yields to the loop. A channel or cron turn is not in
         # the RPC busy map ``session.clear`` consults, so a clear can land in
         # it: ``clear`` empties the messages and mints a new log id in place.
