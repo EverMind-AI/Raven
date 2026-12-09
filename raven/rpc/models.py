@@ -7849,7 +7849,9 @@ class HarnessListParams(_StrictParams):
 
 
 class HarnessStartParams(_StrictParams):
-    model: Literal["deepseek", "mixed"]
+    model: Literal["deepseek", "mixed"] | None = None
+    strong_model: str | None = None
+    weak_model: str | None = None
     mode: Literal["smoke", "standard"]
     tasks: list[str]
 
@@ -7871,6 +7873,8 @@ class HarnessRun(_Strict):
     id: str
     phase: str
     model: str
+    strong_model: str
+    weak_model: str
     mode: str
     train: list[str]
     dev: list[str]
@@ -7891,6 +7895,7 @@ class HarnessRun(_Strict):
 
 class HarnessListResult(_Strict):
     setup: str
+    models: list[str]
     runs: list[HarnessRun]
 
 

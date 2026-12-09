@@ -23,17 +23,20 @@ def _write_private_json(path: Path, data: dict[str, Any]) -> None:
 
 
 def _resolve_provider_name(model: str, host: dict[str, Any]) -> str:
-    from raven.providers.registry import split_model_id
+    from raven.providers.registry import names_same_provider, split_model_id
 
     providers = host.get("providers") or {}
     defaults = (host.get("agents") or {}).get("defaults") or {}
+    head = split_model_id(model)[0]
+    explicit = next((name for name in providers if head and names_same_provider(head, name)), None)
+    if explicit:
+        return explicit
     if defaults.get("model") == model and defaults.get("provider") in providers:
         return str(defaults["provider"])
     for name, block in providers.items():
         if isinstance(block, dict) and model in (block.get("models") or []):
             return str(name)
-    head = split_model_id(model)[0]
-    return head if head in providers else str(defaults.get("provider") or "")
+    return str(defaults.get("provider") or "")
 
 
 def _prepare_isolated_raven_code(

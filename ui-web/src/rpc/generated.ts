@@ -3307,6 +3307,8 @@ export interface HarnessRun {
   rounds?: number;
   trial?: HarnessTrial;
   error?: string;
+  strong_model: string;
+  weak_model: string;
 }
 export interface HarnessTrial {
   task: string;
@@ -7317,9 +7319,12 @@ export interface HarnessListParams {}
 export interface HarnessListResult {
   setup: string;
   runs: HarnessRun[];
+  models: string[];
 }
 export interface HarnessStartParams {
-  model: 'deepseek' | 'mixed';
+  model?: 'deepseek' | 'mixed';
+  strong_model?: string;
+  weak_model?: string;
   mode: 'smoke' | 'standard';
   tasks: string[];
 }

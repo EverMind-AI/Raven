@@ -11,17 +11,27 @@ import './styles.css'
 
 const label = (key: string) => t('gui.harness.' + key)
 const percent = (n?: number) => n === undefined ? '—' : Math.round(n * 1000) / 10 + '%'
+const defaultStrong = 'tokrouter/gpt-6.2-sol'
+const defaultWeak = 'deepseek/deepseek-flash'
+const modelName = (model: string) => {
+  if (model === defaultStrong) return 'GPT-6.2-Sol (TokRouter)'
+  if (model === defaultWeak) return 'DeepSeek Flash'
+  return model
+}
 
 export function HarnessApp() {
   const open = useSyncExternalStore(page.subscribe, page.get) === 'harnessPage'
   useSyncExternalStore(lang.subscribe, lang.get)
-  const [model, setModel] = useState<HarnessStartParams['model']>('deepseek')
+  const [strongModel, setStrongModel] = useState(defaultStrong)
+  const [weakModel, setWeakModel] = useState(defaultWeak)
   const [mode, setMode] = useState<HarnessStartParams['mode']>('smoke')
   const [tasks, setTasks] = useState<string[]>([])
   const [revision, setRevision] = useState(0)
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState('')
   const { data, error } = useHistory(open, revision)
+  const models = [...new Set([defaultStrong, defaultWeak, ...(data?.models ?? []), strongModel, weakModel])]
+  const options = models.map(m => <option key={m} value={m}>{modelName(m)}</option>)
   const busy = pending || !data || Boolean(data.setup) || data.runs.some(r => !['done', 'failed'].includes(r.phase))
   async function act(action: () => Promise<unknown>) {
     setPending(true)
@@ -32,7 +42,7 @@ export function HarnessApp() {
   }
   const count = Math.min(tasks.length || Infinity, mode === 'smoke' ? 3 : 12)
   return <div className="harness-workbench">
-    <form className="harness-form" onSubmit={e => { e.preventDefault(); void act(() => generate({ model, mode, tasks })) }}>
+    <form className="harness-form" onSubmit={e => { e.preventDefault(); void act(() => generate({ strong_model: strongModel, weak_model: weakModel, mode, tasks })) }}>
       <h3>{label('generate')}</h3>
       <label>{label('dataset')}<input type="file" accept=".txt,text/plain" disabled={pending} onChange={e => {
         const input = e.currentTarget
@@ -51,9 +61,8 @@ export function HarnessApp() {
       <small>{label('dataset_hint')}</small>
       <label>{label('template')}<select disabled><option>Raven · AppWorld</option></select></label>
       <button type="button" className="mini" onClick={() => openSection('provider')}>{label('configure')}</button>
-      <label>{label('model')}<select value={model} onChange={e => setModel(e.target.value as typeof model)}>
-        <option value="deepseek">DeepSeek</option><option value="mixed">DeepSeek + GPT</option>
-      </select></label>
+      <label>{label('strong_model')}<select value={strongModel} onChange={e => setStrongModel(e.target.value)}>{options}</select></label>
+      <label>{label('weak_model')}<select value={weakModel} onChange={e => setWeakModel(e.target.value)}>{options}</select></label>
       <label>{label('preset')}<select value={mode} onChange={e => setMode(e.target.value as typeof mode)}>
         <option value="smoke">{label('smoke')}</option><option value="standard">{label('standard')}</option>
       </select></label>
@@ -65,7 +74,9 @@ export function HarnessApp() {
       {data?.runs.length === 0 && <p>{label('empty')}</p>}
       {data?.runs.map(r => <article className="harness-result" key={r.id}>
         <div><strong>{label(r.phase)}</strong> · {label(r.mode)}</div>
-        <small>{new Date(r.created * 1000).toLocaleString()} · {r.model === 'mixed' ? 'DeepSeek + GPT' : 'DeepSeek'} · {r.id.slice(0, 8)}</small>
+        <small>{new Date(r.created * 1000).toLocaleString()} · {r.id.slice(0, 8)}</small>
+        <dl><dt>{label('strong_model')}</dt><dd>{modelName(r.strong_model)}</dd>
+          <dt>{label('weak_model')}</dt><dd>{modelName(r.weak_model)}</dd></dl>
         {r.error && <p role="alert">{r.error}</p>}
         {r.sha256 && <>
           <p><strong>{label(r.selected === r.base ? 'retained' : 'promoted')}</strong></p>

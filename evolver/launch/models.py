@@ -32,8 +32,10 @@ def resolve_host_model(model: str, providers: dict) -> str:
     if not model.startswith("tokrouter/") or providers.get("tokrouter"):
         return model
     custom = providers.get("custom") or {}
-    endpoint = urlsplit(custom.get("api_base") or custom.get("apiBase") or "")
-    if endpoint.scheme == "https" and endpoint.hostname == "tokrouter.ai":
+    fallback = custom.get("api_base") or custom.get("apiBase") or ""
+    addresses = [ep.get("api_base") or ep.get("apiBase") or fallback for ep in custom.get("endpoints") or []]
+    endpoints = [urlsplit(address) for address in addresses or [fallback]]
+    if all(endpoint.scheme == "https" and endpoint.hostname == "tokrouter.ai" for endpoint in endpoints):
         return "custom/" + model.split("/", 1)[1]
     return model
 

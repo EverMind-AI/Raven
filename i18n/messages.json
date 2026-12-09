@@ -11961,9 +11961,13 @@
       "en": "Base harness",
       "zh": "基础 Harness"
     },
-    "gui.harness.model": {
-      "en": "Model combination",
-      "zh": "模型组合"
+    "gui.harness.strong_model": {
+      "en": "Strong model (analyzes and edits the harness)",
+      "zh": "强模型（分析失败、修改 Harness）"
+    },
+    "gui.harness.weak_model": {
+      "en": "Weak model (runs the harness)",
+      "zh": "弱模型（运行 Harness）"
     },
     "gui.harness.preset": {
       "en": "Evaluation",

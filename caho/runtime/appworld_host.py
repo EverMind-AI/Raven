@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from raven.home import get_config_path, raven_home
+from raven.ops.harness_models import DEFAULT_WEAK, role_connection
 
 
 def appworld_root(checkout: Path) -> Path:
@@ -15,7 +16,7 @@ def appworld_root(checkout: Path) -> Path:
     return local.resolve() if local.is_dir() else (raven_home() / "harness/appworld").resolve()
 
 
-def subject_source(checkout: Path) -> Path:
+def subject_source(checkout: Path, model: str = DEFAULT_WEAK) -> Path:
     override = os.environ.get("RAVEN_HARNESS_SUBJECT")
     if override:
         path = Path(override).expanduser().resolve()
@@ -23,25 +24,29 @@ def subject_source(checkout: Path) -> Path:
             raise ValueError("The configured RAVEN_HARNESS_SUBJECT file is missing.")
         return path
     legacy = checkout / "state/appworld_subject_deepseek_flash.json"
-    if legacy.is_file():
+    if model == DEFAULT_WEAK and legacy.is_file():
         return legacy.resolve()
-    from raven.config.update_providers import resolve_provider_credentials
-    if not resolve_provider_credentials("deepseek"):
-        raise ValueError("Add a DeepSeek API key in Raven Settings > Models to generate a harness.")
     return get_config_path().resolve()
 
 
-def freeze_subject(source: Path, path: Path) -> Path:
-    if source != get_config_path().resolve() or os.environ.get("RAVEN_HARNESS_SUBJECT"):
-        return source
+def freeze_subject(source: Path, path: Path, model: str = DEFAULT_WEAK) -> Path:
+    from evolver.launch.models import resolve_host_model
     from raven.config.loader import load_config
 
-    provider = load_config(source).providers.deepseek.model_dump(exclude_defaults=True)
+    config = load_config(source)
+    if source != get_config_path().resolve() or os.environ.get("RAVEN_HARNESS_SUBJECT"):
+        expected = resolve_host_model(model, config.providers.model_dump(exclude_unset=True))
+        if config.agents.defaults.model != expected:
+            raise ValueError(f"The subject configuration must use the selected weak model {model}.")
+        return source
+    routed, name, section = role_connection(config, model, "weak")
+    defaults = {"provider": name, "model": routed, "temperature": 0.0, "max_tool_iterations": 40}
+    if model == DEFAULT_WEAK:
+        defaults["context_window_tokens"] = 131072
     payload = {
-        "providers": {"deepseek": provider}, "skill_forge": {"enabled": False},
+        "providers": {name: section.model_dump(exclude_defaults=True)}, "skill_forge": {"enabled": False},
         "memory": {"backend": None}, "permissions": {"mode": "full", "tools": {"execute": "allow"}},
-        "agents": {"defaults": {"provider": "deepseek", "model": "deepseek/deepseek-flash",
-                                "temperature": 0.0, "max_tool_iterations": 40, "context_window_tokens": 131072}},
+        "agents": {"defaults": defaults},
     }
     with open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as fp:
         json.dump(payload, fp)

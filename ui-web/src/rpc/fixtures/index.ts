@@ -69,7 +69,7 @@ export function demoFixtures(env: FixtureEnv): Fixtures {
   }, ext.websearchOn)
 
   return {
-    'harness.list': () => ({ setup: 'Open the live gateway to generate a harness.', runs: [] }),
+    'harness.list': () => ({ setup: 'Open the live gateway to generate a harness.', models: [], runs: [] }),
     'harness.start': () => ({ id: 'offline' }),
     'harness.try': () => ({ id: 'offline' }),
     ...createSettings(env, ext).fixtures,

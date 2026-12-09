@@ -13,29 +13,27 @@ import time
 import uuid
 from pathlib import Path
 
+from raven.ops.harness_models import DEFAULT_STRONG, DEFAULT_WEAK, model_options, role_connection, role_models
 
 ROOT = Path(__file__).resolve().parents[2]
 ID = re.compile(r"[0-9a-f]{32}")
-MODELS = {"deepseek": "appworld_dsflash_ravengeneral", "mixed": "appworld_dsflash_gpt62_ravengeneral"}
-
-
 def runs() -> Path:
     return Path(os.environ.get("RAVEN_HARNESS_RUNS") or ROOT / ".harness-runs").resolve()
 
 
-def environment() -> tuple[Path, Path]:
+def environment() -> Path:
     if sys.platform != "linux" or os.geteuid() != 0:
         raise ValueError("Generation requires a dedicated Linux AppWorld worker with UID separation.")
     if not (ROOT / ".git").exists() or not (ROOT / "caho/run_caho.py").is_file():
         raise ValueError("Start the Harness workbench from a Raven source checkout.")
-    from caho.runtime.appworld_host import appworld_root, subject_source
+    from caho.runtime.appworld_host import appworld_root
 
     data = appworld_root(ROOT)
     for path in (data / "appworld-venv/bin/appworld",
                  data / "data/base_dbs/supervisor.db", split_path(data, "train"), split_path(data, "dev")):
         if not path.exists():
             raise ValueError("Prepare AppWorld with scripts/prepare-harness.sh or start the Docker workbench.")
-    return data, subject_source(ROOT)
+    return data
 
 
 def split_path(data: Path, split: str) -> Path:
@@ -80,36 +78,40 @@ def _lock():
     return lock
 
 
-def launch(model="deepseek", mode="smoke", tasks=None, *, trial=None) -> dict:
-    data, subject = environment()
-    if model not in MODELS or mode not in ("smoke", "standard"):
-        raise ValueError("Unknown model or evaluation preset")
-    if trial is None and model == "mixed":
-        from evolver.launch.models import resolve_host_model
-        from raven.config.loader import load_config
-        from raven.config.update_providers import provider_connection
+def launch(model=None, mode="smoke", tasks=None, *, strong_model=None, weak_model=None, trial=None) -> dict:
+    from raven.config.loader import load_config
 
-        providers = load_config().providers
-        editor = resolve_host_model("tokrouter/gpt-6.2-sol", providers.model_dump(exclude_unset=True))
-        name = editor.split("/", 1)[0]
-        if not provider_connection(name, providers.get(name))[1]:
-            raise ValueError("Configure TokRouter in Raven model provider settings, or select DeepSeek.")
+    data = environment()
+    from caho.runtime.appworld_host import freeze_subject, subject_source
+
+    if model not in (None, "deepseek", "mixed") or mode not in ("smoke", "standard"):
+        raise ValueError("Unknown model or evaluation preset")
     with _lock() as lock:
         if trial is None:
+            strong_model, weak_model = role_models(dict(model=model, strong_model=strong_model, weak_model=weak_model))
+            config = load_config()
+            options = model_options(config)
+            if strong_model not in options or weak_model not in options:
+                raise ValueError("Select a configured text model for each harness role.")
+            role_connection(config, strong_model, "strong")
             train, dev = task_ids(data, [] if tasks is None else tasks, mode)
             directory = runs() / uuid.uuid4().hex
             directory.mkdir(mode=0o700)
-            record = dict(id=directory.name, model=model, mode=mode, train=train, dev=dev, created=time.time())
+            preset = "custom"
+            if weak_model == DEFAULT_WEAK:
+                preset = {DEFAULT_STRONG: "mixed", DEFAULT_WEAK: "deepseek"}.get(strong_model, "custom")
+            record = dict(id=directory.name, model=preset, strong_model=strong_model, weak_model=weak_model,
+                          mode=mode, train=train, dev=dev, created=time.time())
         else:
             directory = lookup(trial)
             record = status(directory)
             if record["phase"] != "done":
                 raise ValueError("Finish generation before trying this harness")
+            _, weak_model = role_models(record)
         record["phase"] = "trying" if trial else "preparing"
         write(directory / "job.json", record)
         try:
-            from caho.runtime.appworld_host import freeze_subject
-            subject_path = freeze_subject(subject, directory / "subject.json")
+            subject_path = freeze_subject(subject_source(ROOT, weak_model), directory / "subject.json", weak_model)
             with (directory / "worker.log").open("ab") as log:
                 env = {**os.environ, "RAVEN_HARNESS_RUNS": str(directory.parent),
                        "RAVEN_HARNESS_APPWORLD": str(data), "RAVEN_HARNESS_SUBJECT": str(subject_path)}
@@ -140,22 +142,34 @@ def status(directory: Path) -> dict:
 
 
 def history() -> dict:
+    from raven.config.loader import load_config
+
     try:
         environment()
         setup = ""
     except ValueError as exc:
         setup = str(exc)
     entries = sorted(runs().glob("*/job.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    return {"setup": setup, "runs": [status(p.parent) for p in entries if ID.fullmatch(p.parent.name)]}
+    records = [status(p.parent) for p in entries if ID.fullmatch(p.parent.name)]
+    for record in records:
+        record["strong_model"], record["weak_model"] = role_models(record)
+    return {"setup": setup, "models": model_options(load_config()), "runs": records}
 
 
 def generate(directory: Path, record: dict) -> None:
+    from caho.runtime.appworld_host import subject_source
     from caho.run_caho import load_caho_config
     from evolver.tree import git_ops
     from raven.home import get_config_path
 
-    data, subject = environment()
-    cfg = load_caho_config(ROOT / f"caho/configs/{MODELS[record['model']]}.yaml")
+    strong, weak = role_models(record)
+    data, subject = environment(), subject_source(ROOT, weak)
+    template = "appworld_dsflash_ravengeneral" if strong == DEFAULT_WEAK else "appworld_dsflash_gpt62_ravengeneral"
+    cfg = load_caho_config(ROOT / f"caho/configs/{template}.yaml")
+    for role in ("meta_model", "editor"):
+        cfg[role]["model"] = strong
+        if strong not in (DEFAULT_STRONG, DEFAULT_WEAK):
+            cfg[role].pop("reasoning_effort", None)
     sha = git_ops.get_current_sha(ROOT)
     # Source checkouts can carry an uncommitted template. Freeze only the named
     # AppWorld entry point, using the same Git snapshot mechanism as CAHO.
@@ -225,7 +239,9 @@ def package(directory: Path, record: dict, selected: str) -> str:
             "command": "{PYTHON} {SUBAGENT_DIR}/package_agent.py {prompt}",
             "cwd": "{SUBAGENT_DIR}", "timeout": 500,
         })
-        write(stage / "harness-version.json", {"agent": name, "base": record["base"], "selected": selected})
+        strong, weak = role_models(record)
+        write(stage / "harness-version.json", {"agent": name, "base": record["base"], "selected": selected,
+                                              "strong_model": strong, "weak_model": weak})
         for file in ("package_agent.py", "appworld_pool.py", "appworld_host.py"):
             shutil.copyfile(ROOT / "caho/runtime" / file, stage / file)
         archive = stage / "harness.tar.gz"
@@ -240,10 +256,12 @@ def package(directory: Path, record: dict, selected: str) -> str:
 def try_package(directory: Path, record: dict) -> None:
     import asyncio
     import tarfile
+    from caho.runtime.appworld_host import freeze_subject, subject_source
     from raven.agent.subagent.backends import build_third_party_backend
     from raven.agent.subagent.vendored_agents import discover_product_rows
 
-    data, subject = environment()
+    _, weak = role_models(record)
+    data, subject = environment(), subject_source(ROOT, weak)
     task = record["train"][0]
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         home = Path(tmp) / ("appworld-" + record["id"][:12])
@@ -257,7 +275,8 @@ def try_package(directory: Path, record: dict) -> None:
         rows = discover_product_rows(Path(tmp))
         if len(rows) != 1 or rows[0].name != home.name or not rows[0].enabled:
             raise RuntimeError("Raven could not discover the packaged AppWorld agent")
-        env = {**rows[0].env, "RAVEN_HARNESS_APPWORLD": str(data), "RAVEN_HARNESS_SUBJECT": str(subject)}
+        frozen = freeze_subject(subject, Path(tmp) / "subject.json", weak)
+        env = {**rows[0].env, "RAVEN_HARNESS_APPWORLD": str(data), "RAVEN_HARNESS_SUBJECT": str(frozen)}
         backend = build_third_party_backend(rows[0].model_copy(update={"env": env}))
         output = asyncio.run(backend.run(task, task_id=record["id"], workspace=home, executor=None))
         record.update(trial=json.loads(output), phase="done")

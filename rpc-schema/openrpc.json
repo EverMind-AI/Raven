@@ -13121,11 +13121,18 @@
                 "$ref": "#/components/schemas/HarnessRun"
               },
               "type": "array"
+            },
+            "models": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [
             "setup",
-            "runs"
+            "runs",
+            "models"
           ],
           "type": "object"
         }
@@ -13138,12 +13145,26 @@
       "params": [
         {
           "name": "model",
-          "required": true,
+          "required": false,
           "schema": {
             "enum": [
               "deepseek",
               "mixed"
             ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "strong_model",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "weak_model",
+          "required": false,
+          "schema": {
             "type": "string"
           }
         },
@@ -20710,6 +20731,12 @@
           },
           "error": {
             "type": "string"
+          },
+          "strong_model": {
+            "type": "string"
+          },
+          "weak_model": {
+            "type": "string"
           }
         },
         "required": [
@@ -20719,7 +20746,9 @@
           "mode",
           "train",
           "dev",
-          "created"
+          "created",
+          "strong_model",
+          "weak_model"
         ],
         "type": "object"
       },
