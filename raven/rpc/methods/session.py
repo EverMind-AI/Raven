@@ -1535,6 +1535,29 @@ def _compress_window_binding(agent_loop: Any) -> Any | None:
     return getattr(agent_loop, "default_binding", None)
 
 
+def _live_window_binding(agent_loop: Any, binding: Any) -> Any:
+    """The binding carrying the window override the next automatic turn reads.
+
+    One resolution for both surfaces: an automatic turn enters through
+    ``AgentLoop._with_live_window``, which holds the current
+    ``agents.defaults.contextWindowTokens`` for that turn. A manual compression
+    asks the same method for the same binding, so an override set or cleared
+    since the last turn sizes this pass too, while the summariser keeps the
+    default provider and model it already had. A loop without that method keeps
+    the binding it handed over -- the previous path.
+    """
+    with_live = getattr(agent_loop, "_with_live_window", None)
+    if not callable(with_live):
+        return binding
+    try:
+        return with_live(binding)
+    except Exception:
+        logger.opt(exception=True).warning(
+            "session.compress: cannot read the live window setting; using the binding's own"
+        )
+        return binding
+
+
 async def session_compress(
     params: dict,
     *,
@@ -1589,6 +1612,8 @@ async def session_compress(
     # is its construction fallback. An empty session returns before it reads
     # anything, so the window is not resolved for it.
     binding = _compress_window_binding(agent_loop) if session.messages else None
+    if binding is not None:
+        binding = _live_window_binding(agent_loop, binding)
     window = None
     if binding is not None:
         revision = session.revision
