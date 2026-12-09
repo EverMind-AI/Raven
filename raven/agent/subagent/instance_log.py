@@ -13,8 +13,9 @@ conversation's sub-agent history:
 ``<session_dir>/subagents/instances/<agent>/<handle>.jsonl``
     The instance's conversation, in the *same format* as the session log at
     ``sessions/<group>/<chat_id>.jsonl`` -- a ``_type: "metadata"`` header, then
-    untagged message rows. Anything that can read a raven session can read a
-    sub-agent instance's session.
+    untagged message rows (plus an optional ``_type: "repair"`` marker when an
+    append terminates a torn trailing line). Anything that can read a raven
+    session can read a sub-agent instance's session.
 
 The wire frames behind those turns are deliberately *not* copied here. They are
 already written, in full and in order, by :mod:`raven.acp_client.journal`, and a

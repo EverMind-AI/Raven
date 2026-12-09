@@ -234,3 +234,19 @@ def test_a_header_torn_inside_a_character_has_no_title(tmp_path: Path) -> None:
 
     assert instance_title(tmp_path, "coder", "h1") == ""
     assert message_rows(tmp_path, "coder", "h1") == []
+
+
+def test_read_session_file_skips_repair_marker(tmp_path: Path) -> None:
+    from raven.session.manager import read_session_file
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first")
+    path = transcript_path(tmp_path, "coder", "h1")
+    with path.open("ab") as fh:
+        fh.write(b'{"role": "assistant", "content": "cut')
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="done")
+
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("role") for row in session.messages] == ["user", "user", "assistant"]
+    assert [row.get("content") for row in session.messages] == ["first", "second", "done"]

@@ -801,6 +801,10 @@ def read_session_file(path: Path, key: str) -> Session | None:
                     pending_clarification = data.get("pending_clarification")
                     revision = _stored_revision(data)
                     created_raw = data.get("created_at")
+                elif "_type" in data:
+                    # Non-message tagged records (e.g. ``{"_type": "repair"}`` written when
+                    # terminating a torn instance-log line) are not conversation messages.
+                    continue
                 else:
                     messages.append(data)
 

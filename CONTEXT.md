@@ -4047,7 +4047,9 @@ spans many calls, and those calls arrive through three lanes (`spawn`, a DAG nod
 Chat) that each write a different directory shape, so an instance's conversation was only
 readable by stitching all three together in the right order, which nothing did. Written in
 the *same format as the session log* at `sessions/<group>/<chat_id>.jsonl` - a
-`_type: "metadata"` header, then untagged message rows - so anything that reads a raven
+`_type: "metadata"` header, then untagged message rows (plus an optional
+`_type: "repair"` marker when an append terminates a torn trailing line) - so
+anything that reads a raven
 conversation reads this, and a Direct Chat draws a turn's thought and tool calls with the
 renderer it already has. The wire frames behind those turns are deliberately not copied
 here: the Frame Journal already holds them in full, a per-instance copy was measured to
