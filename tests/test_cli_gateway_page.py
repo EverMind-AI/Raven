@@ -336,12 +336,17 @@ async def test_a_relaunch_reclaims_the_exact_port_the_tab_is_on(home: Path, monk
     assert asked == [False], "an ordinary start should still probe forward"
 
 
-async def test_the_mounted_page_says_when_it_is_behind_its_sources(home: Path, tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("behind", [True, False])
+async def test_the_mounted_page_says_when_it_is_behind_its_sources(
+    home: Path, tmp_path: Path, monkeypatch, behind: bool
+) -> None:
     """The gateway host hands the resolver's judgement to the app the way
     standalone serve does, so the page it mounts carries the header -- pinned
     here because the predicate and the header are each tested alone, and a
     host that forgot to wire them would keep both green."""
+    import asyncio
     import os
+    import threading
 
     import aiohttp
 
@@ -354,17 +359,47 @@ async def test_the_mounted_page_says_when_it_is_behind_its_sources(home: Path, t
     (ui / "dist" / "index.html").write_text("<html>", encoding="utf-8")
     (ui / "src" / "main.tsx").write_text("x", encoding="utf-8")
     os.utime(ui / "dist" / "index.html", (1_000, 1_000))
-    os.utime(ui / "src" / "main.tsx", (2_000, 2_000))
+    changed = 2_000 if behind else 500
+    os.utime(ui / "src" / "main.tsx", (changed, changed))
     monkeypatch.setattr(serve_commands, "_PACKAGED_UI_DIST", tmp_path / "nowhere")
     monkeypatch.setattr(serve_commands, "_UI_DIR", ui)
 
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    page_behind_sources = serve_commands.page_behind_sources
+    blocking = False
+
+    def blocked_page_behind_sources(dist: Path | None) -> bool:
+        if not blocking:
+            return page_behind_sources(dist)
+        started.set()
+        try:
+            release.wait(5)
+            return page_behind_sources(dist)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(serve_commands, "page_behind_sources", blocked_page_behind_sources)
     mount = await mount_page(_FakeLoop(_FakeCron()), 18931)
     assert mount is not None
+    blocking = True
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.head(f"{mount.url}/") as resp:
-                assert resp.status == 200
-                assert resp.headers["X-Raven-Page-Behind"] == "sources"
-                assert resp.headers["Cache-Control"] == "no-cache"
+            page_request = asyncio.ensure_future(session.head(f"{mount.url}/"))
+            try:
+                assert await asyncio.to_thread(started.wait, 5)
+                async with session.get(f"{mount.url}/health", timeout=aiohttp.ClientTimeout(total=2)) as health:
+                    assert health.status == 200
+                    assert (await health.json())["service"] == "raven-serve"
+                assert not finished.is_set(), "the freshness scan stalled the event loop"
+            finally:
+                release.set()
+                resp = await page_request
+                resp.release()
+            assert resp.status == 200
+            assert resp.headers.get("X-Raven-Page-Behind") == ("sources" if behind else None)
+            assert resp.headers["Cache-Control"] == "no-cache"
     finally:
+        release.set()
         await mount.teardown()

@@ -410,6 +410,14 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
         # instead of becoming a notice.
         self.tools.set_hard_withheld_source(self._hard_withheld_names)
 
+        async def _refresh_live_config():
+            while True:
+                path, snapshot = await self._live_config.refresh_async()
+                if path == self._live_config.path():
+                    return self._live_config.use_snapshot(path, snapshot)
+
+        self.tools.set_live_config_refresher(_refresh_live_config)
+
         # Context engine — the single ContextAssembler.
         # Constructed here (after self.tools) so the factory can capture
         # ``self.tools.get_definitions`` as a deferred callable; the actual

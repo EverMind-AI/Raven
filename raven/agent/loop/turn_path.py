@@ -2842,13 +2842,15 @@ class TurnPathMixin:
                     emit_tool_event = on_tool_event is not None and tool_call.name != "message"
                     if emit_tool_event:
                         _tool = self.tools.get(tool_call.name)
+                        with await self.tools.refresh_live_config():
+                            is_blocking = self.tools.is_blocking(tool_call.name, tool_call.arguments)
                         await on_tool_event(
                             "start",
                             {
                                 "tool_call_id": tool_call.id,
                                 "name": tool_call.name,
                                 "arguments": tool_call.arguments,
-                                "blocking": self.tools.is_blocking(tool_call.name, tool_call.arguments),
+                                "blocking": is_blocking,
                                 # Tool-authored call label; None -> UI derives one.
                                 "display": _display_label(_tool, tool_call.arguments),
                             },
@@ -2867,7 +2869,11 @@ class TurnPathMixin:
                     call_args = tool_call.arguments if isinstance(tool_call.arguments, dict) else {}
                     producing_tool = self.tools.get(tool_call.name)
                     owner_of = getattr(producing_tool, "metadata_owner", None)
-                    produced = owner_of(call_args) if owner_of is not None else None
+                    if owner_of is not None:
+                        with await self.tools.refresh_live_config():
+                            produced = owner_of(call_args)
+                    else:
+                        produced = None
                     produced_name = produced.name if produced is not None else tool_call.name
                     if produced_name == "ask_user":
                         from raven.agent.subagent import watch_work as _ww
@@ -2956,16 +2962,20 @@ class TurnPathMixin:
                         if (table := current_delegate()) and table is not table_before:
                             from raven.context_engine.segments import render
 
-                            watch_note += render.worker_table_note(
-                                render.live_dispatch_tools(self.tools.get_definitions)
-                            )
+                            with await self.tools.refresh_live_config():
+                                dispatch_tools = render.live_dispatch_tools(self.tools.get_definitions)
+                            watch_note += render.worker_table_note(dispatch_tools)
                         from raven.context_engine.segments import render
 
                         # Read off the tool the call reached, as take_metadata is: through
                         # tool_call, the only route to a run_subagent_dag the fold hides,
                         # a dispatch's receipt comes back under tool_call's name.
                         called = self.tools.get(tool_call.name)
-                        reached = called.metadata_owner(tool_call.arguments or {}) if called is not None else None
+                        if called is not None:
+                            with await self.tools.refresh_live_config():
+                                reached = called.metadata_owner(tool_call.arguments or {})
+                        else:
+                            reached = None
                         if reached is not None and reached.name in render.DISPATCH_TOOLS:
                             channel = (session_key or "").partition(":")[0]
                             watch_note += render.reply_rules_note(
@@ -2980,8 +2990,12 @@ class TurnPathMixin:
                             # a call that earned no note is followed by none that would.
                             if render.is_work_call(reached.name, reached_args):
                                 work_note_due = False
+                                with await self.tools.refresh_live_config():
+                                    dispatch_tools = render.live_dispatch_tools(self.tools.get_definitions)
                                 watch_note += render.work_tool_note(
-                                    reached.name, reached_args, render.live_dispatch_tools(self.tools.get_definitions)
+                                    reached.name,
+                                    reached_args,
+                                    dispatch_tools,
                                 )
                     # The registry already unwrapped any ToolResult: `result` is
                     # the model-facing text, with the optional display string
@@ -3011,7 +3025,8 @@ class TurnPathMixin:
                         duration_ms,
                         preview.replace("\n", " ")[:200],
                     )
-                    tool_metadata = self.tools.take_metadata(tool_call.name, tool_call.arguments)
+                    with await self.tools.refresh_live_config():
+                        tool_metadata = self.tools.take_metadata(tool_call.name, tool_call.arguments)
                     if produced_name == "ask_user" and tool_metadata:
                         tool_metadata = {**tool_metadata, "ask_user_preview": preview}
                     if agent_output:
@@ -3064,7 +3079,11 @@ class TurnPathMixin:
                     # them.
                     arguments = tool_call.arguments if isinstance(tool_call.arguments, dict) else {}
                     producing = self.tools.get(tool_call.name)
-                    owner = producing.metadata_owner(arguments) if producing is not None else None
+                    if producing is not None:
+                        with await self.tools.refresh_live_config():
+                            owner = producing.metadata_owner(arguments)
+                    else:
+                        owner = None
                     result_name = owner.name if owner is not None else tool_call.name
                     result_blocks = _scrubbed_blocks(
                         tool_call.arguments, getattr(result, "blocks", None), agent_output=agent_output

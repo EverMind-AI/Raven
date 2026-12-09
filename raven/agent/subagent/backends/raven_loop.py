@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -324,6 +324,23 @@ class RavenLoopBackend:
         effective = self.mcp_allow if mcps is None else mcps
         return resolve_grant(effective, self.mcp_source, raven_loop_target())
 
+    async def _refresh_live_config(self, live_config: LiveConfig) -> AbstractContextManager[None]:
+        """Reuse a source pin for the active path, or refresh it locally off-loop."""
+        refresh_source = getattr(self.mcp_source, "refresh_live_config", None)
+        if callable(refresh_source):
+            scope = await refresh_source()
+            if not isinstance(scope, nullcontext):
+                with scope:
+                    path = live_config.path()
+                    snapshot = live_config.pinned_snapshot(path)
+                    if snapshot is not None:
+                        return live_config.use_snapshot(path, snapshot)
+
+        while True:
+            path, snapshot = await live_config.refresh_async()
+            if path == live_config.path():
+                return live_config.use_snapshot(path, snapshot)
+
     async def run(
         self,
         task: str,
@@ -345,70 +362,73 @@ class RavenLoopBackend:
         media: Sequence[Media] = (),
     ) -> str:
         token = IN_SUBAGENT_RUN.set(True)
-        grant = self.resolve_mcp_grant(mcps)
-        # The in-process half of what ``_meta`` carries over ACP. A forked
-        # worker reads its charter off the wire and opens the scope in its own
-        # turn; a sub-agent that runs here never crosses a process boundary, so
-        # the dispatch's charter would otherwise be set by ``spawn`` and read by
-        # nobody -- the brief would ride along in the task text while the tools,
-        # the checks and the deadline it named were silently dropped.
-        #
-        # Read here rather than deeper for the reason ``IN_SUBAGENT_RUN`` is set
-        # here: this call is the whole of the dispatched run, and a scope that
-        # did not span it would leave part of the run unbriefed.
-        charter = charter_mod.parse(outbound_charter())
-        if charter is not None:
-            # The same line the ACP lane logs on arrival. Without it a briefed
-            # in-process run and an unbriefed one read identically in the log,
-            # and the difference between them is the whole of this feature.
-            logger.info("agent playbook: charter applied to this run {}", charter.boundary_summary())
-        run = activity.current()
-        # In-process: this call is the handover, so it is the run's first sign
-        # of life; the acp and cli lanes stamp when the prompt reaches the agent.
-        activity.note_alive(run)
-        control = run.control if run is not None else None
-        report = TurnReport(run.uid) if control is not None and run is not None else None
-        run_session = session_key or task_id
-        if control is not None and report is not None:
-
-            async def request_report() -> str:
-                report.requested.set()
-                return "report_requested"
-
-            control.report_now = request_report
         try:
-            with (
-                annotate_mcp_failure(grant),
-                charter_mod.charter_scope(charter),
-                turn_clock.execution_scope(run_session, report.execution_id if report else None),
-            ):
-                return await self._run(
-                    task,
-                    task_id=task_id,
-                    workspace=workspace,
-                    executor=executor,
-                    session_key=session_key,
-                    instance=instance,
-                    provider=provider,
-                    model=model,
-                    grant=grant,
-                    history=history,
-                    on_messages=on_messages,
-                    on_delta=on_delta,
-                    media=media,
-                    report=report,
-                    authored_task=authored_task,
-                )
-        except asyncio.CancelledError:
-            if report is not None:
-                try:
-                    await reap_execution(run_session, report.execution_id)
-                except TimeoutError:
-                    logger.error("Subagent {} could not stop all its background commands", task_id)
-            raise
+            with await self._refresh_live_config(_LIVE_CONFIG):
+                grant = mcp_grant if mcp_grant is not None else self.resolve_mcp_grant(mcps)
+            # The in-process half of what ``_meta`` carries over ACP. A forked
+            # worker reads its charter off the wire and opens the scope in its own
+            # turn; a sub-agent that runs here never crosses a process boundary, so
+            # the dispatch's charter would otherwise be set by ``spawn`` and read by
+            # nobody -- the brief would ride along in the task text while the tools,
+            # the checks and the deadline it named were silently dropped.
+            #
+            # Read here rather than deeper for the reason ``IN_SUBAGENT_RUN`` is set
+            # here: this call is the whole of the dispatched run, and a scope that
+            # did not span it would leave part of the run unbriefed.
+            charter = charter_mod.parse(outbound_charter())
+            if charter is not None:
+                # The same line the ACP lane logs on arrival. Without it a briefed
+                # in-process run and an unbriefed one read identically in the log,
+                # and the difference between them is the whole of this feature.
+                logger.info("agent playbook: charter applied to this run {}", charter.boundary_summary())
+            run = activity.current()
+            # In-process: this call is the handover, so it is the run's first sign
+            # of life; the acp and cli lanes stamp when the prompt reaches the agent.
+            activity.note_alive(run)
+            control = run.control if run is not None else None
+            report = TurnReport(run.uid) if control is not None and run is not None else None
+            run_session = session_key or task_id
+            if control is not None and report is not None:
+
+                async def request_report() -> str:
+                    report.requested.set()
+                    return "report_requested"
+
+                control.report_now = request_report
+            try:
+                with (
+                    annotate_mcp_failure(grant),
+                    charter_mod.charter_scope(charter),
+                    turn_clock.execution_scope(run_session, report.execution_id if report else None),
+                ):
+                    return await self._run(
+                        task,
+                        task_id=task_id,
+                        workspace=workspace,
+                        executor=executor,
+                        session_key=session_key,
+                        instance=instance,
+                        provider=provider,
+                        model=model,
+                        grant=grant,
+                        history=history,
+                        on_messages=on_messages,
+                        on_delta=on_delta,
+                        media=media,
+                        report=report,
+                        authored_task=authored_task,
+                    )
+            except asyncio.CancelledError:
+                if report is not None:
+                    try:
+                        await reap_execution(run_session, report.execution_id)
+                    except TimeoutError:
+                        logger.error("Subagent {} could not stop all its background commands", task_id)
+                raise
+            finally:
+                if control is not None:
+                    control.report_now = None
         finally:
-            if control is not None:
-                control.report_now = None
             IN_SUBAGENT_RUN.reset(token)
 
     async def _run(  # noqa: C901 -- this is the bounded in-process worker loop
@@ -440,7 +460,7 @@ class RavenLoopBackend:
         # binding is the fallback it was always meant to be. Read per run
         # because this backend is cached across bindings; a pin that resolves
         # to nothing usable leaves the pair alone (see `live_pin_resolver`).
-        pinned = self._pin() if self._pin is not None else None
+        pinned = await asyncio.to_thread(self._pin) if self._pin is not None else None
         if pinned is not None:
             provider, model = pinned.provider, pinned.model
         # Build subagent tools (no message tool, no spawn tool). The gate is
@@ -449,11 +469,14 @@ class RavenLoopBackend:
         # approval prompt of its own. Its ask-tier calls are refused with the
         # reason in the tool error; the parent can rerun the step in the user's
         # own turn, where approval is interactive.
-        from raven.config.live import LiveConfig, permissions_config
+        from raven.config.live import permissions_config
         from raven.permissions import BuiltinRulings, PermissionGate
         from raven.permissions.turn import set_current_tool_call_id
 
         live_config = LiveConfig()
+
+        async def refresh_config():
+            return await self._refresh_live_config(live_config)
 
         def _subagent_permissions():
             # The parent turn's mode, not a pin: the user authorized the spawn,
@@ -489,6 +512,7 @@ class RavenLoopBackend:
         _verifier = DefaultAction()
         tools = ToolRegistry(permission_gate=gate, verifier_provider=lambda: _verifier)
         tools.set_withheld_source(lambda: _withheld_here(tools, self.mcp_source))
+        tools.set_live_config_refresher(refresh_config)
         for wrapper, origin in grant.for_registry():
             tools.register(wrapper, origin=origin)
 
@@ -518,8 +542,11 @@ class RavenLoopBackend:
         # row or the node left out.
         from raven.memory_engine import LocalSkillCatalog
 
-        skill_catalog = LocalSkillCatalog(
-            self.agent_home, start_watcher=False, blocklist_reader=lambda: skill_blocklist(_LIVE_CONFIG)
+        skill_catalog = await asyncio.to_thread(
+            LocalSkillCatalog,
+            self.agent_home,
+            start_watcher=False,
+            blocklist_reader=lambda: skill_blocklist(_LIVE_CONFIG),
         )
         if allowed("read_skill"):
             from raven.agent.tools.skill_hub import ReadSkillTool
@@ -562,14 +589,14 @@ class RavenLoopBackend:
             web_search = WebSearchTool(
                 api_key=live_key(search_provider), proxy=self.web_proxy, provider=search_provider
             )
-            if web_search.ready:
+            if await asyncio.to_thread(lambda: web_search.ready):
                 tools.register(web_search)
         if self.image_search and allowed("image_search"):
             picture_vendor = image_search_vendor(self.web_search_provider, self._web_key)
             image_search = ImageSearchTool(
                 api_key=live_key(picture_vendor), proxy=self.web_proxy, provider=picture_vendor
             )
-            if image_search.api_key:
+            if await asyncio.to_thread(lambda: image_search.api_key):
                 tools.register(image_search)
         if allowed("web_fetch"):
             # Both halves are read live, as the main loop's fetch tool reads
@@ -600,20 +627,20 @@ class RavenLoopBackend:
         # A resumed instance brings its own history, system prompt included;
         # rebuilding the prompt here would append a second system turn. A
         # fresh run's prompt carries the role's skill whitelist.
-        messages: list[dict[str, Any]] = (
-            list(history)
-            if history
-            else [
-                {
-                    "role": "system",
-                    "content": build_subagent_prompt(
-                        self.agent_home, workspace, tools.tool_names, self.skills_allow, catalog=skill_catalog
-                    ),
-                }
-            ]
-        )
+        if history:
+            messages: list[dict[str, Any]] = list(history)
+        else:
+            prompt = await asyncio.to_thread(
+                build_subagent_prompt,
+                self.agent_home,
+                workspace,
+                tools.tool_names,
+                self.skills_allow,
+                catalog=skill_catalog,
+            )
+            messages = [{"role": "system", "content": prompt}]
         iteration = 0
-        max_iterations = self._resolved_max_iterations()
+        max_iterations = await asyncio.to_thread(self._resolved_max_iterations)
         participants = charter_mod.charter_participants()
         # The question a generated function reads is the task the dispatching
         # model wrote, not the one this lane hands the loop: the charter's
@@ -634,7 +661,9 @@ class RavenLoopBackend:
                 logger.exception("generated charter participant %s raised; treating it as silence", verb)
                 return None
 
-        def participant_step(phase: str, *, response: Any = None) -> StepView:
+        async def participant_step(phase: str, *, response: Any = None) -> StepView:
+            with await tools.refresh_live_config():
+                defs = tuple(tools.get_definitions())
             return StepView(
                 session_key=session_key or task_id,
                 iteration=iteration,
@@ -647,12 +676,12 @@ class RavenLoopBackend:
                 mode=None,
                 mode_overlay=None,
                 phase=phase,
-                tools=tuple(tools.get_definitions()),
+                tools=defs,
                 max_iterations=max_iterations,
             )
 
         if participants:
-            intake = await participant_answer("intake", task, participant_step("user_inbound"))
+            intake = await participant_answer("intake", task, await participant_step("user_inbound"))
             if isinstance(intake, Mapping):
                 if intake.get("reply") is not None:
                     return str(intake["reply"])
@@ -711,13 +740,15 @@ class RavenLoopBackend:
                 break
             iteration += 1
             if participants:
-                advice = await participant_answer("advise", participant_step("iteration"))
+                advice = await participant_answer("advise", await participant_step("iteration"))
                 if isinstance(advice, str) and advice:
                     _append_participant_note(messages, advice)
             reply_streamed = False
+            with await tools.refresh_live_config():
+                tool_definitions = tools.get_definitions()
             if on_delta is None:
                 response = await call_with_usage(
-                    provider.chat_with_retry(messages=messages, tools=tools.get_definitions(), model=model)
+                    provider.chat_with_retry(messages=messages, tools=tool_definitions, model=model)
                 )
                 if response.finish_reason == "error" and not response.has_tool_calls:
                     # The ladder was chat_with_retry's own, so an error here is
@@ -745,7 +776,7 @@ class RavenLoopBackend:
                     stream_llm_call(
                         provider,
                         messages=messages,
-                        tools=tools.get_definitions(),
+                        tools=tool_definitions,
                         model=model,
                         on_token_delta=on_delta,
                         retry_delays=self.retry_delays,
@@ -786,7 +817,7 @@ class RavenLoopBackend:
                         (response.content or "")[:160],
                     )
                     response = await call_with_usage(
-                        provider.chat_with_retry(messages=messages, tools=tools.get_definitions(), model=model)
+                        provider.chat_with_retry(messages=messages, tools=tool_definitions, model=model)
                     )
                     reply_streamed = False
                     if response.finish_reason == "error" and not response.has_tool_calls:
@@ -803,7 +834,7 @@ class RavenLoopBackend:
                 messages.append({"role": "user", "content": LOOP_REDIRECT_NOTE})
                 iteration -= 1
                 continue
-            if (recovered := recover_text_tool_calls(response, tools.get_definitions())) is not None:
+            if (recovered := recover_text_tool_calls(response, tool_definitions)) is not None:
                 logger.warning(
                     "Subagent [{}] read {} <use_mcp_tool> block(s) in the reply as calls",
                     task_id,
@@ -890,12 +921,15 @@ class RavenLoopBackend:
                             len(file_change.after.encode("utf-8")),
                         )
                     if before_files is not None:
-                        activity.record_snapshot_changes(
+                        after_files = await asyncio.to_thread(take_snapshot, exec_root)
+                        changes = await asyncio.to_thread(
+                            activity.compute_snapshot_changes,
                             before_files,
-                            await asyncio.to_thread(take_snapshot, exec_root),
+                            after_files,
                             workspace,
                             already=accounted,
                         )
+                        activity.apply_snapshot_changes(changes)
                     # Recorded beside the call, so the run's account says how
                     # its calls went and not only that it made them. Through the
                     # registry's own predicate: a call refused before dispatch
@@ -948,7 +982,9 @@ class RavenLoopBackend:
                             raise SubagentActionAbortedError
                         break
                 if participants:
-                    advice = await participant_answer("advise", participant_step("after_iteration", response=response))
+                    advice = await participant_answer(
+                        "advise", await participant_step("after_iteration", response=response)
+                    )
                     if isinstance(advice, str) and advice:
                         _append_participant_note(messages, advice)
             else:
@@ -1015,7 +1051,7 @@ class RavenLoopBackend:
         if cut_at_ceiling:
             activity.note_output_limit()
         if final_result is None and participants:
-            salvaged = await participant_answer("salvage", participant_step("answerless"))
+            salvaged = await participant_answer("salvage", await participant_step("answerless"))
             final_result = salvaged if isinstance(salvaged, str) and salvaged else None
         if final_result is None:
             # Nothing to hand back. Raised rather than returned, so the node
