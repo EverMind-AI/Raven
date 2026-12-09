@@ -79,7 +79,7 @@ const moveWrite = () => {
   patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
 }
 
-const mount = (steerStatus: 'injected' | 'no_turn' | 'unsupported' = 'injected', focusId = 't1') => {
+const mount = (steerStatus: 'injected' | 'no_turn' | 'unsupported' = 'injected', focusId: null | string = 't1') => {
   const calls: { method: string; params: Record<string, unknown> }[] = []
   const gw = {
     request: async (method: string, params: Record<string, unknown> = {}) => {
