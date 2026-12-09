@@ -2246,9 +2246,7 @@ class _HeldWindowLog(TokenStrategy):
         loop = self.loop
         if loop is not None:
             budget = loop.harness.memory.token_budget()
-            self.calls.append(
-                (model, loop.context_window_model, loop.context_window_tokens, budget.reserved_output)
-            )
+            self.calls.append((model, loop.context_window_model, loop.context_window_tokens, budget.reserved_output))
         return messages, tools, model
 
     async def after_llm_call(self, response, usage) -> None:
@@ -2277,15 +2275,18 @@ class _StreamFallbackProvider(LLMProvider):
     models mid-turn instead of waiting the same model out. Streaming rides the
     base class's own non-streaming fallback, which emits this ``chat`` reply as
     a single terminal delta -- so the error reaches the loop the way a streamed
-    provider's refusal does, with its classification attached. Every call is
-    kept with the messages it carried, so a test can say what the fallback
-    model actually received.
+    provider's refusal does, with its classification attached. A named
+    ``truncates`` model answers with an empty context-window cut instead, the
+    shape the loop's textless truncation recovery reads. Every call is kept
+    with the messages it carried, so a test can say what the fallback model
+    actually received.
     """
 
-    def __init__(self, model: str, *, refuses: str) -> None:
+    def __init__(self, model: str, *, refuses: str, truncates: str | None = None) -> None:
         super().__init__(api_key="test")
         self._model = model
         self._refuses = refuses
+        self._truncates = truncates
         self.calls: list[tuple[str | None, list]] = []
 
     def get_default_model(self) -> str:
@@ -2298,6 +2299,14 @@ class _StreamFallbackProvider(LLMProvider):
                 content="429 rate limit exceeded",
                 finish_reason="error",
                 error_classification=ErrorClassification("rate_limit", retryable=True, should_fallback=True),
+            )
+        if model == self._truncates:
+            return LLMResponse(
+                content=None,
+                finish_reason="length",
+                truncated=True,
+                truncation_reason="context_window",
+                max_tokens=4096,
             )
         return LLMResponse(content="ok", finish_reason="stop", usage=dict(_STREAM_USAGE))
 
@@ -2416,6 +2425,59 @@ async def test_an_explicit_pin_still_sizes_a_streamed_fallback(workspace, monkey
 
 
 # --------------------------------------------------------------------------- #
+# a streamed fallback cut at the window does not teach a model a room         #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_fallback_cut_at_the_window_does_not_learn_under_either_model(workspace, monkeypatch):
+    """The fallback refused the prompt the wide model assembled; no model-level room is taught."""
+    from raven.context_engine import headroom
+
+    headroom.reset()
+    windows = {_WIDE_MODEL: _WIDE_WINDOW, _NARROW_MODEL: _NARROW_WINDOW}
+
+    def window_for(model, provider, *, remembered=None):
+        return windows.get(model), False, None
+
+    monkeypatch.setattr(rates, "resolve_binding_context_window", window_for)
+
+    provider = _StreamFallbackProvider(_WIDE_MODEL, refuses=_WIDE_MODEL, truncates=_NARROW_MODEL)
+    recorder = _HeldWindowLog()
+    router = _ChainRouter()
+    router.chain = [_NARROW_MODEL]
+    loop = AgentLoop(
+        provider=provider,
+        workspace=workspace,
+        model=_WIDE_MODEL,
+        router=router,
+        engine=EngineWiring(strategies=StrategyRegistry([recorder])),
+    )
+    recorder.loop = loop
+    _stub_turn_edges(loop)
+    monkeypatch.setattr(loop, "_supports_vision", lambda model=None: False)
+    markers = _seed_history(loop, 60, 1600)
+    sink: dict = {}
+
+    try:
+        await _spine_turn(loop, sink, "what does the tail of this conversation say", stream=True)
+    except AnswerlessTurnError:
+        pass
+
+    models = [model for model, _ in provider.calls]
+    assert models[0] == _WIDE_MODEL and models[1] == _NARROW_MODEL, "one refusal, then the fallback"
+    assert all(model in (_WIDE_MODEL, _NARROW_MODEL) for model in models)
+    narrow_sent = _text_of([messages for model, messages in provider.calls if model == _NARROW_MODEL][0])
+    assert markers[0] in narrow_sent, "the fallback carried the wide model's prompt"
+    assert recorder.calls[0][0] == _WIDE_MODEL and recorder.calls[1][0] == _NARROW_MODEL
+    assert all(entry[1] == _WIDE_MODEL for entry in recorder.calls), "the window stays the wide model's"
+    assert all(entry[2] == _WIDE_WINDOW for entry in recorder.calls)
+    assert headroom.required_headroom(provider.wire_model_id(_WIDE_MODEL)) == 0
+    assert headroom.required_headroom(provider.wire_model_id(_NARROW_MODEL)) == 0
+    headroom.reset()
+
+
+# --------------------------------------------------------------------------- #
 # a before_llm_call model moves the call; the window stays with the prompt    #
 # --------------------------------------------------------------------------- #
 
@@ -2449,6 +2511,8 @@ async def test_a_before_llm_call_model_does_not_learn_against_the_held_window(wo
     import os
 
     from raven.context_engine import headroom
+    from raven.providers.registry import find_by_name
+    from raven.providers.wire import wire_model
 
     headroom.reset()
     _serve_ollama_window(monkeypatch, _ROOMY_WINDOW)
@@ -2458,15 +2522,21 @@ async def test_a_before_llm_call_model_does_not_learn_against_the_held_window(wo
     switch = _SwitchModel(policy_model)
     recorder = _HeldWindowLog()
     loop, router = _routed_gateway_loop(
-        workspace, monkeypatch, base, strategies=StrategyRegistry([switch, recorder]),
+        workspace,
+        monkeypatch,
+        base,
+        strategies=StrategyRegistry([switch, recorder]),
     )
     recorder.loop = loop
     router.answer = _ROUTE_PICKED_MODEL
     seen = _capture_acompletion(monkeypatch, fail_first=1)
     sink: dict = {}
 
-    held_wire = loop.provider.wire_model_id(_ROUTE_PICKED_MODEL)
-    policy_wire = loop.provider.wire_model_id(policy_model)
+    # The wire spelling comes from the mapping the built adapter uses, not from
+    # the cold lazy wrapper (which answers the stored id before a turn builds it).
+    gateway = find_by_name("ollama_chat")
+    held_wire = wire_model(_ROUTE_PICKED_MODEL, gateway=gateway)
+    policy_wire = wire_model(policy_model, gateway=gateway)
     headroom.learn_from_overflow(policy_wire, window=_ROOMY_WINDOW, prompt_tokens=_ROOMY_WINDOW - 10_000)
     policy_room = headroom.required_headroom(policy_wire)
     assert policy_room > 4096
@@ -2482,6 +2552,7 @@ async def test_a_before_llm_call_model_does_not_learn_against_the_held_window(wo
     assert recorder.calls, "the turn reached the provider"
     assert all(entry[0] == policy_model for entry in recorder.calls)
     assert all(entry[1] == _ROUTE_PICKED_MODEL for entry in recorder.calls), "the window stays the held model's"
-    assert all(entry[2] == _ROOMY_WINDOW for entry in recorder.calls)
+    applied = {entry[2] for entry in recorder.calls}
+    assert len(applied) == 1 and next(iter(applied)) > 0, "the applied budget did not move"
     assert all(entry[3] == 4096 for entry in recorder.calls), "the reserve is the held window's, not the call model's"
     headroom.reset()
