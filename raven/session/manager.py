@@ -765,7 +765,8 @@ def read_session_file(path: Path, key: str) -> Session | None:
 
         # utf-8-sig, as the session list reads it: a byte order mark in front of the metadata line
         # would leave it unparsed, and the session would open without its title or archive flag.
-        with open(path, encoding="utf-8-sig") as f:
+        # surrogateescape: undecodable bytes are judged per record below, not for the whole stream.
+        with open(path, encoding="utf-8-sig", errors="surrogateescape") as f:
             # Of the file this read, taken before reading it: a write that lands
             # while the file is read (or replaces it) leaves the stamp behind the
             # file, so the next save notices it changed rather than writing over
@@ -773,15 +774,29 @@ def read_session_file(path: Path, key: str) -> Session | None:
             st = os.fstat(f.fileno())
             file_stamp = (st.st_size, st.st_mtime_ns, _tail_stamp(f, st.st_size))
             f.seek(0)
+            torn_bytes: str | None = None
             for line in f:
                 line = line.strip()
                 if not line:
                     continue
 
+                # A record cut inside a multibyte character is tolerated only when the
+                # writer closed it off with a repair marker; any other undecodable text
+                # (a transcript in a legacy code page) still fails the read, as before.
+                if torn_bytes is not None:
+                    if not line.startswith('{"_type": "repair"'):
+                        torn_bytes.encode("utf-8", "surrogateescape").decode("utf-8")
+                    torn_bytes = None
+                undecodable = not line.isascii() and any("\udc80" <= ch <= "\udcff" for ch in line)
                 try:
                     data = json.loads(line)
+                    if undecodable:
+                        # Whole record, wrong encoding: not a torn write.
+                        line.encode("utf-8", "surrogateescape").decode("utf-8")
                 except json.JSONDecodeError:
                     # Partial trailing line from a crashed append.
+                    if undecodable:
+                        torn_bytes = line
                     logger.debug("Skipping undecodable line in session {}", key)
                     continue
 
@@ -807,6 +822,8 @@ def read_session_file(path: Path, key: str) -> Session | None:
                     continue
                 else:
                     messages.append(data)
+            if torn_bytes is not None:
+                torn_bytes.encode("utf-8", "surrogateescape").decode("utf-8")
 
         if patches:
             positions = {str(row.get("_row_id")): index for index, row in enumerate(messages) if row.get("_row_id")}

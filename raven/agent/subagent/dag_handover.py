@@ -296,8 +296,12 @@ async def _lacks_archived_answer(
     """
     wanted = canonical_agent_name(source_agent)
     attempts = [number for number, agent in enumerate(agents, start=1) if canonical_agent_name(agent) == wanted]
-    for attempt, index in zip(attempts, indices, strict=True):
-        if turns[index].assistant != _NO_ANSWER:
+    # An attempt owns every turn up to the next attempt's prompt: a steer row
+    # inside it takes the closing answer, so the dispatched prompt's own turn
+    # cannot say whether the attempt finished.
+    ends = (*indices[1:], len(turns))
+    for attempt, index, end in zip(attempts, indices, ends, strict=True):
+        if any(turn.assistant != _NO_ANSWER for turn in turns[index:end]):
             continue
         try:
             if await store.read_text(store.attempt_output_path(node_id, attempt)):

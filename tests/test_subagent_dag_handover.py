@@ -1088,6 +1088,37 @@ async def test_handover_falls_back_when_crash_stops_between_records_before_the_a
     assert len(loaded.notices) == 1
 
 
+async def test_a_steer_row_inside_a_finished_attempt_does_not_trigger_the_archive_fallback(tmp_path: Path):
+    store = _local_store(tmp_path)
+    await store.write_text(store.prompt_path("node"), "original")
+    await store.write_text(store.attempt_prompt_path("node", 1), "original")
+    await store.write_text(store.attempt_prompt_path("node", 2), "Now: fix one")
+    await store.write_text(store.attempt_output_path("node", 1), "archived first")
+    await store.write_text(store.attempt_output_path("node", 2), "archived second")
+    await store.record_follow_up("node", "Now: fix one")
+    # The first attempt was steered: its closing answer sits on the steer turn.
+    path = transcript_path(tmp_path, "alpha", "shared")
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original")
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write('{"role": "user", "content": "steer it", "steer": true}\n')
+        fh.write('{"role": "assistant", "content": "first answer"}\n')
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second answer"
+    )
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert loaded.notices == ()
+    assert [turn.user for turn in loaded.turns] == ["original", "steer it", "Now: fix one"]
+
+
 async def test_a_malformed_follow_up_entry_raises_instead_of_shifting_later_messages(tmp_path: Path):
     store = _local_store(tmp_path)
     await store.write_text(store.prompt_path("node"), "original")
