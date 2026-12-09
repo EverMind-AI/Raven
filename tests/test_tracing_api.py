@@ -797,6 +797,32 @@ def test_standard_span_required_attributes(trace_dir):
     assert json.loads(_stored_text(output_path))["thinking_blocks"] == _Resp.thinking_blocks
 
 
+def test_reasoning_loop_without_usage_omits_usage_attributes():
+    from raven.agent.loop.recovery import looped
+    from raven.observability import semconv
+    from raven.providers.base import LLMResponse
+    from raven.providers.reasoning_loop import REASONING_LOOP
+
+    stopped = LLMResponse(content="", finish_reason=REASONING_LOOP, usage={})
+    ordinary = LLMResponse(content="hi", finish_reason="stop", usage={})
+    reported = LLMResponse(
+        content="", finish_reason=REASONING_LOOP, usage={"prompt_tokens": 12, "completion_tokens": 3}
+    )
+
+    assert looped(stopped)
+    ordinary_attrs = semconv.llm_attrs(ordinary, "stub", "stub")
+    assert ordinary_attrs["llm.usage.input_tokens"] == 0
+    assert ordinary_attrs["llm.usage.output_tokens"] == 0
+    assert ordinary_attrs["llm.usage.total_tokens"] == 0
+    reported_attrs = semconv.llm_attrs(reported, "stub", "stub")
+    assert reported_attrs["llm.usage.input_tokens"] == 12
+    assert reported_attrs["llm.usage.output_tokens"] == 3
+    assert reported_attrs["llm.usage.total_tokens"] == 15
+    stopped_attrs = semconv.llm_attrs(stopped, "stub", "stub")
+    assert not any(key.startswith("llm.usage.") for key in stopped_attrs)
+    assert stopped_attrs["llm.finish_reason"] == REASONING_LOOP
+
+
 def test_llm_span_carries_the_request_size_and_the_transport_facts(trace_dir):
     """Both halves of a call are greppable from the span, not only the artifact.
 
