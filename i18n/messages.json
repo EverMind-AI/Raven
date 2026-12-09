@@ -14111,7 +14111,7 @@
     },
     "gui.skills.blocked": {
       "en": "[blocked]",
-      "zh": "[已拦截]"
+      "zh": "[已屏蔽]"
     },
     "gui.skillsTools.change": {
       "en": "Change",

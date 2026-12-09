@@ -7528,7 +7528,7 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.export.stop_report_label': '放弃',
     'gui.nav.skills_tools': '技能与工具',
     'gui.page.skills_tools': '技能与工具',
-    'gui.skills.blocked': '[已拦截]',
+    'gui.skills.blocked': '[已屏蔽]',
     'gui.skillsTools.change': '更改',
     'gui.skillsTools.clear': '清除',
     'gui.skillsTools.configure': '配置',
