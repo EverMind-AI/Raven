@@ -2291,6 +2291,164 @@ def test_one_daemon_written_two_ways_is_one_address_before_and_after_the_build(m
     assert hits == ["/api/show"], "neither read asks a daemon"
 
 
+def test_a_native_wire_at_another_path_does_not_take_the_daemons_window(monkeypatch):
+    """The Responses client keeps the path its base was written with.
+
+    It appends ``/responses`` to the base exactly as written, so a section at
+    ``<daemon>/api/chat`` sends to ``/api/chat/responses`` -- a request path the
+    window probe never dialled. The memo still holds the daemon's 8,192 for this
+    id; reading it here would size a request that daemon never answered. The
+    suffix rule belongs to the Ollama chat driver the probe travels, not to this
+    wire.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider, request_route
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-native-path-model"
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    assert rates.resolve_context_window("ollama_chat/raven-native-path-model", allow_fetch=True) == 8192
+    assert rates._endpoint_memo(model) == (8192, None)
+    assert hits == ["/api/show"]
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {
+                "ollama_chat": {
+                    "apiBase": f"{base}/api/chat",
+                    "apiKey": "native-path-key",
+                    "protocol": "responses",
+                    "models": [model],
+                }
+            },
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None, "one route for the section"
+    assert cold.gateway.is_local and not cold.gateway.is_gateway
+    assert cold.api_base is None, "a path this wire keeps is not the probed instance"
+
+    provider = make_provider(config)
+    assert provider.window_api_base(model) is None, "built: the cold verdict, not a comparison"
+
+    binding = ModelBinding(provider=provider, model=model)
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "another path's figure is not a turn window"
+    assert rates._endpoint_memo(model) == (8192, None), "the figure exists and was not read"
+    assert hits == ["/api/show"], "neither read asked a daemon"
+
+
+def test_a_native_rotor_keeps_the_id_keyed_window_when_one_path_differs(monkeypatch):
+    """One daemon written two ways is one instance over chat and two paths native.
+
+    ``<daemon>`` and ``<daemon>/api/chat`` reach one request base through the
+    Ollama driver, which drops the suffix, and two request bases through
+    Responses (``/responses`` and ``/api/chat/responses``). The group therefore
+    confirms no probed instance, cold or built, and the known 8,192 stays on
+    hand unread rather than sizing one path with the other's figure.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider, request_route
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-native-rotor-model"
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    assert rates.resolve_context_window("ollama_chat/raven-native-rotor-model", allow_fetch=True) == 8192
+    assert rates._endpoint_memo(model) == (8192, None)
+    assert hits == ["/api/show"]
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {
+                "ollama_chat": {
+                    "protocol": "responses",
+                    "models": [model],
+                    "endpoints": [
+                        {"label": "bare", "apiBase": base, "apiKey": "native-bare"},
+                        {"label": "path", "apiBase": f"{base}/api/chat", "apiKey": "native-path"},
+                    ],
+                }
+            },
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None, "one route for the section"
+    assert cold.api_base is None, "cold: the group does not name one confirmed instance"
+
+    provider = make_provider(config)
+    assert provider.wire_route(model) is not None, "one route for the whole rotor"
+    assert provider.window_api_base(model) is None, "built: the cold verdict"
+
+    binding = ModelBinding(provider=provider, model=model)
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "neither path's figure sizes the turn"
+    assert rates._endpoint_memo(model) == (8192, None), "the figure exists and was not read"
+    assert hits == ["/api/show"], "the rotor asked no daemon"
+
+
+def test_a_native_wire_written_with_a_trailing_slash_is_still_one_address(monkeypatch):
+    """Both native clients strip the trailing slash before joining their path.
+
+    So ``<daemon>`` and ``<daemon>/`` are one request base on the Responses
+    wire as well, and the daemon's figure is the turn's window. That is the
+    equivalence the memo already accepted, kept where the wire itself confirms
+    it; only the ``/api/...`` widening is dropped.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider, request_route
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-native-slashed-model"
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    assert rates.resolve_context_window("ollama_chat/raven-native-slashed-model", allow_fetch=True) == 8192
+    assert rates._endpoint_memo(model) == (8192, None)
+    assert hits == ["/api/show"]
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {
+                "ollama_chat": {
+                    "protocol": "responses",
+                    "models": [model],
+                    "endpoints": [
+                        {"label": "bare", "apiBase": base, "apiKey": "native-slash-one"},
+                        {"label": "slashed", "apiBase": f"{base}/", "apiKey": "native-slash-two"},
+                    ],
+                }
+            },
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None
+    assert cold.api_base in (base, f"{base}/"), "a real endpoint spelling"
+
+    provider = make_provider(config)
+    assert provider.window_api_base(model) is not None, "built: one request base"
+
+    binding = ModelBinding(provider=provider, model=model)
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "the daemon's figure sizes the turn"
+    assert hits == ["/api/show"], "neither read asks a daemon"
+
+
 def test_a_window_read_leaves_the_router_alone(monkeypatch):
     """The window worker reads a route without adopting anything.
 
