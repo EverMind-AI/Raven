@@ -332,6 +332,26 @@ def test_an_import_failure_reuses_the_offline_catalogue_then_corrects(monkeypatc
     assert binding.context_window == 1_000_000
 
 
+def test_an_unfinished_initialisation_reuses_the_offline_catalogue(monkeypatch) -> None:
+    """A wait that returns without readiness still keeps the offline row."""
+    from raven.providers import rates
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: None)
+    monkeypatch.setattr(
+        rates,
+        "_cache_only_openrouter_models",
+        lambda: {"vendor/model": {"context_length": 65_536}},
+    )
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+
+    binding = ModelBinding(_StubProvider(), "openrouter/vendor/model")
+
+    assert asyncio.run(binding.ensure_context_window()) == 65_536
+    assert "_context_window" not in binding.__dict__
+
+
 def test_an_import_failure_without_a_catalogue_hit_uses_the_default(monkeypatch) -> None:
     """Neither the import nor the offline catalogue answers: the default does."""
     from raven.providers import rates
