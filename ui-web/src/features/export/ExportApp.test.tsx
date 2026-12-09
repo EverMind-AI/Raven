@@ -107,9 +107,11 @@ describe('the export wizard', () => {
   it('raises and lowers its veil with the store', async () => {
     await show()
     expect($('#exportVeil')!.dataset.open).toBe('true')
+    expect($('#exportVeil')!.hasAttribute('inert')).toBe(false)
     expect($('.export-steps')).not.toBeNull()
     press('#exportClose')
     expect($('#exportVeil')!.dataset.open).toBe('false')
+    expect($('#exportVeil')!.hasAttribute('inert')).toBe(true)
     expect($('.export-app')).toBeNull()
   })
 

@@ -35,6 +35,7 @@ describe('the More group', () => {
     render(<MoreFly />)
 
     expect(panel().getAttribute('data-open')).toBe('false')
+    expect(panel().hasAttribute('inert')).toBe(true)
     expect(more().getAttribute('aria-expanded')).toBe('false')
     expect(panel().querySelector('#knowledgeBtn')?.textContent).toBe('Knowledge')
     expect(panel().querySelector('#importedBtn')?.textContent).toBe('Import session')
@@ -59,10 +60,12 @@ describe('the More group', () => {
 
     act(() => more().click())
     expect(panel().getAttribute('data-open')).toBe('true')
+    expect(panel().hasAttribute('inert')).toBe(false)
     expect(more().getAttribute('aria-expanded')).toBe('true')
 
     act(() => more().click())
     expect(panel().getAttribute('data-open')).toBe('false')
+    expect(panel().hasAttribute('inert')).toBe(true)
     expect(more().getAttribute('aria-expanded')).toBe('false')
   })
 
@@ -84,6 +87,7 @@ describe('the More group', () => {
     act(() => navfly.close())
 
     expect(document.activeElement).toBe(more())
+    expect(panel().hasAttribute('inert')).toBe(true)
   })
 
   it('shuts when a pointer lands outside it', async () => {

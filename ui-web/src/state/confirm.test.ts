@@ -58,6 +58,7 @@ describe('the confirm dialog', () => {
     expect(text('cfBody')).toBe('It cannot be undone.')
     expect(text('cfYes')).toBe('Delete')
     expect(veil()).toBe('true')
+    expect(el('veil').hasAttribute('inert')).toBe(false)
     /* Cancel holds the focus, so a stray Enter answers no. */
     expect(document.activeElement).toBe(el('cfNo'))
   })
@@ -69,6 +70,7 @@ describe('the confirm dialog', () => {
     el('cfYes').click()
     expect(seen).toEqual(['yes:false'])
     expect(veil()).toBe('false')
+    expect(el('veil').hasAttribute('inert')).toBe(true)
     el('cfYes').click()
     expect(seen).toEqual(['yes:false'])
   })

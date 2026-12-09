@@ -50,6 +50,9 @@ function dismiss(menu: HTMLElement, restoreFocus: boolean): void {
   const { trigger } = get()
   trigger?.setAttribute('aria-expanded', 'false')
   if (restoreFocus) trigger?.focus({ preventScroll: true })
+  /* After the restore: inert would blur a row inside the menu before the
+     trigger could take the focus back. */
+  menu.setAttribute('inert', '')
 }
 
 export function close(restoreFocus = false): void {
@@ -62,20 +65,25 @@ export function show(x: number, y: number, items: Array<MenuItem | '-'>): void {
   if (!menu) return
   close()
   set({ host: menu, items, trigger: null })
+  menu.removeAttribute('inert')
   menu.dataset.open = 'true'
-  const rect = menu.getBoundingClientRect()
-  const left = Math.min(x, window.innerWidth - rect.width - 8)
-  const top = Math.min(y, window.innerHeight - rect.height - 8)
+  /* The entrance scales the menu, so the live rect is smaller than the box it
+     settles at; the offset sizes are the untransformed box, the way
+     positionAnchored measures below. */
+  const width = menu.offsetWidth || menu.getBoundingClientRect().width
+  const height = menu.offsetHeight || menu.getBoundingClientRect().height
+  const left = Math.min(x, window.innerWidth - width - 8)
+  const top = Math.min(y, window.innerHeight - height - 8)
   menu.style.left = `${left}px`
   menu.style.top = `${top}px`
   /* The menu grows out of the point it was raised at, so the origin is that
      point inside the menu and the entrance starts a little back toward it.
      Clamped to the menu's own box: a point clamped to the window edge can sit
      outside the menu, and an origin outside the box would scale it off-screen. */
-  const ox = Math.max(0, Math.min(rect.width, x - left))
-  const oy = Math.max(0, Math.min(rect.height, y - top))
-  const dx = Math.max(-1, Math.min(1, (ox - rect.width / 2) / (rect.width / 2 || 1)))
-  const dy = Math.max(-1, Math.min(1, (oy - rect.height / 2) / (rect.height / 2 || 1)))
+  const ox = Math.max(0, Math.min(width, x - left))
+  const oy = Math.max(0, Math.min(height, y - top))
+  const dx = Math.max(-1, Math.min(1, (ox - width / 2) / (width / 2 || 1)))
+  const dy = Math.max(-1, Math.min(1, (oy - height / 2) / (height / 2 || 1)))
   menu.style.setProperty('--menu-origin', `${ox}px ${oy}px`)
   menu.style.setProperty('--menu-dx', `${dx * 6}px`)
   menu.style.setProperty('--menu-dy', `${dy * 6}px`)
@@ -85,6 +93,7 @@ export function showAnchored(trigger: HTMLElement, items: Array<MenuItem | '-'>,
   const menu = host()
   if (!menu) return
   close()
+  menu.removeAttribute('inert')
   menu.dataset.open = 'true'
   trigger.setAttribute('aria-expanded', 'true')
   set({ host: menu, items, trigger })

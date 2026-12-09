@@ -148,7 +148,13 @@ export function ExportApp(): JSX.Element | null {
 
   useEffect(() => {
     const veil = document.getElementById('exportVeil')
-    if (veil) veil.dataset.open = String(s.open)
+    if (veil) {
+      veil.dataset.open = String(s.open)
+      /* The close keeps the veil in the layout for its exit; inert takes its
+         controls out of the tab order for that window. */
+      if (s.open) veil.removeAttribute('inert')
+      else veil.setAttribute('inert', '')
+    }
     if (s.open) document.getElementById('exportModal')?.focus()
   }, [s.open])
 
