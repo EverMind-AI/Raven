@@ -54,9 +54,11 @@ from raven.utils.text import parse_frontmatter
 _DEFAULT_BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
 
 
-def _in_hub_staging(parts: tuple[str, ...]) -> bool:
-    """Whether a bundle is still being extracted by ``SkillHubClient``."""
-    return any(part.startswith(".staging-") for part in parts)
+def _in_hub_staging(path: Path) -> bool:
+    """Whether ``path`` is under ``hub/.staging-*``, where ``SkillHubClient``
+    extracts a bundle before publishing it."""
+    parts = path.parts
+    return any(parent == "hub" and child.startswith(".staging-") for parent, child in zip(parts, parts[1:]))
 
 
 def build_skill_meta(
@@ -247,7 +249,7 @@ class SkillRegistry:
             except ValueError:
                 continue
             parts = rel.parts
-            if not parts or _in_hub_staging(parts):
+            if not parts or _in_hub_staging(resolved_path.parent):
                 return None  # the iterator skips these
             return default if len(parts) == 1 else parts[0]
         return None
@@ -485,7 +487,7 @@ class SkillRegistry:
                 continue
             if len(parts) > max_depth:
                 continue
-            if _in_hub_staging(parts):
+            if _in_hub_staging(skill_md.parent):
                 continue
             parent = skill_md.parent
             is_sub = False

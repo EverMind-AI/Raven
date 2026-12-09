@@ -4,6 +4,7 @@ and lenient zip extraction (skip unsafe entries, hard-reject traversal)."""
 from __future__ import annotations
 
 import io
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -301,3 +302,44 @@ async def test_extract_propagates_rename_error_when_no_winner_exists(
     with pytest.raises(OSError, match="rename failed"):
         client._extract_into_cache(bundle, dest)
     assert not dest.exists()
+
+
+async def test_extract_cleanup_keeps_bundle_published_just_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "foo@v1"
+    dest.mkdir()
+    real_rmdir, real_rmtree = Path.rmdir, shutil.rmtree
+
+    def _publish_winner(target: object) -> None:
+        if Path(str(target)) == dest:
+            (dest / "SKILL.md").write_text("winner")
+
+    def _racy_rmdir(self: Path) -> None:
+        _publish_winner(self)
+        real_rmdir(self)
+
+    def _racy_rmtree(path, *args, **kwargs) -> None:
+        _publish_winner(path)
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rmdir", _racy_rmdir)
+    monkeypatch.setattr(shutil, "rmtree", _racy_rmtree)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._extract_into_cache(_zip({"SKILL.md": "loser"}), dest)
+
+    assert (dest / "SKILL.md").read_text() == "winner"
+    assert [p.name for p in tmp_path.iterdir()] == ["foo@v1"]
+
+
+def test_staging_named_skill_outside_hub_cache_stays_visible(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    skill_md = tmp_path / "skills" / ".staging-notes" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text("---\nname: staging-notes\ndescription: x\n---\nbody\n")
+    registry = SkillRegistry(tmp_path)
+
+    assert "staging-notes" in [s.name for s in registry.list_all()]
+    assert registry.resolve_source_for_path(skill_md) == "workspace"

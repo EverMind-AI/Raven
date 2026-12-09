@@ -18,10 +18,10 @@ Design split (see docs/skill-hub-integration-design.md):
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import os
-import shutil
 import tempfile
 import uuid
 import zipfile
@@ -308,7 +308,7 @@ class SkillHubClient:
 
     @staticmethod
     def _is_usable_cache_dir(dest: Path) -> bool:
-        return dest.is_dir() and any(not p.name.startswith(".") for p in dest.iterdir())
+        return dest.is_dir() and any(dest.iterdir())
 
     def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
         """Extract aside and rename into place, so a failed extraction never
@@ -318,8 +318,10 @@ class SkillHubClient:
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=self._cache_dir) as tmp:
             staging = Path(tmp) / "bundle"
             self._safe_extract(zip_bytes, staging)
-            if dest.is_dir() and not self._is_usable_cache_dir(dest):
-                shutil.rmtree(dest, ignore_errors=True)
+            # ``rmdir`` only removes an empty directory, so it cannot delete a
+            # bundle that a concurrent install has just published.
+            with contextlib.suppress(OSError):
+                dest.rmdir()
             try:
                 staging.rename(dest)
             except OSError:
