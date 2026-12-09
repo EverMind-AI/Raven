@@ -316,6 +316,26 @@ def winning_model_override(overrides: Any, model: str) -> "tuple[str, dict[str, 
     return max(matches, key=lambda item: len(item[0]))
 
 
+def override_match_id(model: str, *, wire_id: str, protocol: str) -> str:
+    """The id a request builder matches ``model_overrides`` against.
+
+    The LiteLLM chat and streaming paths collect matches on the resolved wire id
+    they hand ``acompletion`` (``litellm_provider._apply_model_overrides``,
+    called after ``wire_model_id``). The native Responses and Messages bodies
+    match the stored id they were asked for, before stripping their own prefix
+    (``openai_responses_provider._build_request`` and
+    ``anthropic_messages_provider._body`` both read the stored ``model``). Asking
+    one rule from the transport's own ``api_protocol`` keeps the window read and
+    the send path on the same string: a vendor prefix present on the stored id
+    and gone from the body must not make the two disagree about whether an
+    override applies.
+
+    Both builders' ids are passed in rather than rebuilt here, so the caller
+    keeps the spelling it will actually send (a gateway prefix included).
+    """
+    return model if protocol in ("responses", "anthropic") else wire_id
+
+
 def override_may_change_identity(overrides: Any, model: str) -> bool:
     """Whether the entry a LiteLLM request applies may change what it asks.
 
@@ -1060,6 +1080,20 @@ class LLMProvider(_LLMProviderPaper):
             return None
         return base
 
+    def override_match_model(self, model: str) -> str:
+        """The id this adapter's request builder matches overrides against.
+
+        See ``override_match_id``: the transport's own ``api_protocol`` decides
+        whether the builder reads the wire id or the stored id. Every adapter
+        answers from that one rule, so the window read cannot pick a different
+        spelling than the path that sends the request.
+        """
+        return override_match_id(
+            model,
+            wire_id=self.wire_model_id(model),
+            protocol=str(getattr(self, "api_protocol", "") or "chat"),
+        )
+
     def window_identity_confirmed(self, model: str) -> bool:
         """Whether this request's id, address and driver are the ones it states.
 
@@ -1071,7 +1105,7 @@ class LLMProvider(_LLMProviderPaper):
         overrides it with the single longest match its two send paths apply.
         """
         return not every_matching_override_may_change_identity(
-            getattr(self, "model_overrides", None), self.wire_model_id(model)
+            getattr(self, "model_overrides", None), self.override_match_model(model)
         )
 
     def window_route(self, model: str) -> "tuple[tuple[str, Any | None] | None, str | None]":

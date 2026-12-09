@@ -174,9 +174,13 @@ class LiteLLMShape(LLMProvider):
         pattern (``litellm_provider._apply_model_overrides``). A shorter entry
         carrying a routing key is therefore not part of the request when a
         longer one wins, and it must not veto a daemon window whose model,
-        address and driver those sends leave unchanged.
+        address and driver those sends leave unchanged. The id asked is this
+        shape's ``override_match_model`` answer -- the wire id -- which is what
+        the merge actually matches on.
         """
-        return not override_may_change_identity(getattr(self, "model_overrides", None), self.wire_model_id(model))
+        return not override_may_change_identity(
+            getattr(self, "model_overrides", None), self.override_match_model(model)
+        )
 
     def can_serve(self, model: str) -> bool:
         """See ``LLMProvider.can_serve``.

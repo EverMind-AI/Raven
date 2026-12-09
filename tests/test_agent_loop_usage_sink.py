@@ -298,8 +298,12 @@ async def test_usage_sink_reuses_the_turns_window_without_a_live_lookup(workspac
     The report used to resolve the model id again with ``allow_fetch=True``,
     which could answer a different figure than the trimmer used (a daemon at
     the default address, or a live catalogue row). The turn's binding holds its
-    window at the first consumer, so the report reads that and touches no
-    network.
+    window at the first consumer, so the report reads that.
+
+    The turn's own vision-capability probe also joins the OpenRouter catalogue
+    and builds a client of its own. It is not the window read under test, so its
+    verdict is pinned here and the client count below measures only a window
+    fetch -- a report that reintroduced the second lookup would still trip it.
     """
     from raven.providers import model_catalog_cache
 
@@ -314,6 +318,7 @@ async def test_usage_sink_reuses_the_turns_window_without_a_live_lookup(workspac
         model="openrouter/deepseek/deepseek-v4-pro",
         window=None,
     )
+    monkeypatch.setattr(agent, "_supports_vision", lambda model=None: False)
     sink: dict = {}
 
     await agent._process_message(
@@ -366,18 +371,27 @@ async def test_usage_sink_does_not_resolve_a_second_window(workspace, monkeypatc
 
     A second lookup can answer another figure -- a daemon at the default
     address, a live catalogue row -- which is how the gauge came to disagree
-    with the window the trimmer used. Pinned by making the lookup raise: the
-    report must not reach it. ``raising=False`` keeps the pin meaningful for a
-    module that no longer imports the name.
+    with the window the trimmer used. The spy covers every spelling that lookup
+    has had: the module that owns the function, the loop's shared namespace that
+    re-exported it, and the turn module that imported it. A regression of the
+    shape this fix removed therefore trips the assertion instead of passing on a
+    name the module no longer defines.
     """
+    import raven.agent.loop._shared as loop_shared
 
-    def fail(*args, **kwargs):
-        raise AssertionError("the usage report resolved a second window")
+    calls: list[str] = []
 
-    monkeypatch.setattr(agent_loop_main, "resolve_context_window", fail, raising=False)
+    def spy(model, *args, **kwargs):
+        calls.append(model)
+        return 0
+
+    monkeypatch.setattr(rates, "resolve_context_window", spy)
+    monkeypatch.setattr(loop_shared, "resolve_context_window", spy, raising=False)
+    monkeypatch.setattr(agent_loop_main, "resolve_context_window", spy, raising=False)
 
     provider = UsageProvider("stub", 1000, 500)
     agent = _make_agent(workspace, provider, model="stub", window=40000)
+    monkeypatch.setattr(agent, "_supports_vision", lambda model=None: False)
     sink: dict = {}
 
     await agent._process_message(
@@ -392,6 +406,7 @@ async def test_usage_sink_does_not_resolve_a_second_window(workspace, monkeypatc
 
     assert sink["context_max"] == 40000
     assert sink["context_used"] == 1500
+    assert calls == [], "the report resolved a second window"
 
 
 # --------------------------------------------------------------------------- #

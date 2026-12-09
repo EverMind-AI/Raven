@@ -3034,6 +3034,177 @@ def test_a_native_route_asks_every_match_for_identity():
     assert built.window_route(model) == (None, None)
 
 
+def test_the_gateway_resolver_forwards_the_picked_adapter_route(monkeypatch):
+    """The gateway's resolver must ask one adapter for one window route.
+
+    ``make_resolving_provider`` is what ``raven gateway`` builds. Its window
+    read used to compose ``wire_route`` and ``window_api_base`` separately, so
+    the picked ``LazyProvider``'s ``identity_unconfirmed`` declaration -- and
+    the built adapter's own gate -- never reached the caller. A renaming
+    override on a documented model then retained the stored id's 1,000,000 for
+    a request that asks another model. This walks one binding from cold to warm
+    through that production entry and pins the parameters actually sent.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_resolving_provider
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    renamed = "minimax/raven-gateway-renamed"
+    config = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "model": model,
+                    "modelOverrides": {"minimax/": {"model": renamed}},
+                }
+            },
+            "providers": {
+                "minimax": {
+                    "apiKey": "test",
+                    "apiBase": "https://api.minimax.io/v1",
+                    "protocol": "chat",
+                }
+            },
+        }
+    )
+    assert rates.documented_context_window(model) == 1_000_000
+
+    resolver = make_resolving_provider(config, allow_unconfigured=True)
+    assert resolver.window_route(model) == (None, None), "cold: one picked adapter, one answer"
+
+    binding = ModelBinding(resolver, model)
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "the cold read keeps nothing"
+
+    picked = resolver._pick(model)
+    picked._built()
+    assert resolver.window_route(model) == (None, None), "warm: the built adapter is still asked once"
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "and neither does the warm read"
+
+    seen = _capture_chat(monkeypatch)
+    asyncio.run(resolver.chat(messages=[{"role": "user", "content": "hi"}]))
+    assert seen[0]["model"] == renamed, "the resolver sends what the winner names"
+
+
+@pytest.mark.parametrize("protocol", ["responses", "anthropic"], ids=["responses", "anthropic"])
+def test_a_prefixed_native_override_uses_the_id_its_builder_reads(protocol):
+    """Both native bodies match overrides on the stored id, prefix included.
+
+    ``minimax/MiniMax-M3.1-Flash`` is posted as ``MiniMax-M3.1-Flash`` by both
+    native clients, but their merge reads the stored id. A ``minimax/`` entry
+    therefore renames the request; a window read keyed by the stripped id used
+    to miss it and retain the documented 1,000,000 for the old model. The cold
+    declaration and the built adapter have to reach the same verdict.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.anthropic_messages_provider import AnthropicMessagesProvider
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider, request_route
+    from raven.providers.openai_responses_provider import OpenAIResponsesProvider
+
+    classes = {"responses": OpenAIResponsesProvider, "anthropic": AnthropicMessagesProvider}
+    model = "minimax/MiniMax-M3.1-Flash"
+    renamed = "minimax/raven-native-renamed"
+    overrides = {"minimax/": {"model": renamed}}
+    assert rates.documented_context_window(model) == 1_000_000
+
+    config = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "model": model,
+                    "provider": "minimax",
+                    "modelOverrides": overrides,
+                }
+            },
+            "providers": {
+                "minimax": {
+                    "apiKey": "test",
+                    "apiBase": "https://api.minimax.io/v1",
+                    "protocol": protocol,
+                }
+            },
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None
+    assert cold.identity_unconfirmed is True, "cold: the stored prefix is what the builder reads"
+
+    built = make_provider(config)
+    assert isinstance(built, classes[protocol])
+    assert built.wire_model_id(model) == "MiniMax-M3.1-Flash", "the body drops the prefix"
+    assert built.window_identity_confirmed(model) is False, "the merge still reads it"
+    assert built.window_route(model) == (None, None)
+
+    if protocol == "responses":
+        body = built._build_request([{"role": "user", "content": "hi"}], None, model, None, 0.7, None, None)[1]
+    else:
+        body = built._body(
+            messages=[{"role": "user", "content": "hi"}],
+            tools=None,
+            model=model,
+            max_tokens=None,
+            temperature=0.7,
+            reasoning_effort=None,
+            tool_choice=None,
+            stream=False,
+        )
+    assert body["model"] == renamed, "the send path applies the prefixed entry"
+
+    binding = ModelBinding(built, model)
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "the old model's documented figure is not kept"
+    assert binding.__dict__.get("_context_window_route") is None
+
+    pinned = ModelBinding(built, model, configured_window=8_192)
+    assert asyncio.run(pinned.ensure_context_window()) == 8_192, "an explicit pin still wins"
+
+
+@pytest.mark.parametrize("protocol", ["responses", "anthropic"], ids=["responses", "anthropic"])
+def test_a_native_route_with_a_neutral_override_keeps_its_documented_window(protocol):
+    """A body-only entry leaves the identity confirmed, so the documented row stays."""
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider, request_route
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    config = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "model": model,
+                    "provider": "minimax",
+                    "modelOverrides": {"minimax/": {"temperature": 0.2}},
+                }
+            },
+            "providers": {
+                "minimax": {
+                    "apiKey": "test",
+                    "apiBase": "https://api.minimax.io/v1",
+                    "protocol": protocol,
+                }
+            },
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None
+    assert cold.identity_unconfirmed is False
+
+    built = make_provider(config)
+    assert built.window_identity_confirmed(model) is True
+    binding = ModelBinding(built, model)
+    assert asyncio.run(binding.ensure_context_window()) == 1_000_000
+    assert binding.__dict__.get("_context_window") == 1_000_000
+
+
 def test_a_hosted_vllm_section_does_not_take_the_ollama_daemons_window(monkeypatch):
     """A stored ``ollama/<model>`` id does not make the request the probe's.
 
