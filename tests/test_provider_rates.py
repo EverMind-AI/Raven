@@ -2165,7 +2165,9 @@ def test_a_rotor_over_two_daemons_is_sized_by_the_id_not_either_probe(monkeypatc
             },
         }
     )
-    assert request_route(config, model) is None, "two servers, so no single address cold"
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None, "one route for the section"
+    assert cold.api_base is None, "but two servers behind it, so no one address cold"
     provider = make_provider(config)
     assert provider.wire_route(model) is not None, "two instances of one route"
 
