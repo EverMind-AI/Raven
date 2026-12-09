@@ -32,6 +32,28 @@ describe('skillRows', () => {
     expect(rows.workspace[0]?.blocked).toBeUndefined()
   })
 
+  it('keeps a source group named __proto__', () => {
+    // A nested skill's group is its first directory segment, and a directory
+    // may legally be called `__proto__`. Built by plain assignment that key
+    // would set the prototype instead of adding a group, so both surfaces
+    // would silently drop every skill under it.
+    const rows = skillRows({
+      ['__proto__']: [{ blocked: false, name: 'nested', source: '__proto__' }],
+      workspace: [{ blocked: true, name: 'paused', source: 'workspace' }]
+    })
+
+    expect(Object.keys(rows).sort()).toEqual(['__proto__', 'workspace'])
+    expect(rows['__proto__']).toEqual([{ blocked: false, name: 'nested', source: '__proto__' }])
+    expect(rows.workspace).toEqual([{ blocked: true, name: 'paused', source: 'workspace' }])
+  })
+
+  it('keeps a bare-name group named __proto__ from an older server', () => {
+    const rows = skillRows({ ['__proto__']: ['nested'] })
+
+    expect(Object.keys(rows)).toEqual(['__proto__'])
+    expect(rows['__proto__']).toEqual([{ name: 'nested' }])
+  })
+
   it('drops an entry that carries no name', () => {
     const rows = skillRows({ workspace: [{ blocked: false }, 'active', null, 7] })
 

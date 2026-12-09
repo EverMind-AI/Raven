@@ -140,6 +140,22 @@ describe('SkillsHub blocked marker', () => {
     app.unmount()
   })
 
+  it('keeps a source group named __proto__ in the skills hub', async () => {
+    // A nested skill's group is its first directory segment, and a directory
+    // may legally be called `__proto__`. Rebuilding the read map by plain
+    // assignment would drop that key, so the category would never be listed.
+    const app = mount({
+      rows: { ['__proto__']: [{ blocked: false, name: 'nested', source: '__proto__' }] }
+    })
+
+    await waitForFrame(app, '__proto__')
+    await app.type('\r')
+    await waitForFrame(app, 'nested')
+
+    expect(app.frame()).not.toContain('undefined')
+    app.unmount()
+  })
+
   it('asks the server for the rows before it reads them', async () => {
     // The rows only ride on an explicit opt-in, so a client that reads them
     // has to send `include_rows`; a server that predates the flag ignores it

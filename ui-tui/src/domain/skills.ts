@@ -49,17 +49,21 @@ export const skillRows = (skills: unknown): Record<string, SkillListRow[]> => {
     return {}
   }
 
-  const rows: Record<string, SkillListRow[]> = {}
+  const groups: Array<[string, SkillListRow[]]> = []
 
   for (const [source, entries] of Object.entries(skills as Record<string, unknown>)) {
     if (!Array.isArray(entries)) {
       continue
     }
 
-    rows[source] = entries.map(toSkillRow).filter((row): row is SkillListRow => row !== null)
+    groups.push([source, entries.map(toSkillRow).filter((row): row is SkillListRow => row !== null)])
   }
 
-  return rows
+  // A source directory may be called `__proto__`: the registry names a nested
+  // skill's group after its first segment. Assigning that key on a plain object
+  // hits the inherited setter and creates no own property, so both surfaces
+  // would drop the group; `Object.fromEntries` defines each key as data.
+  return Object.fromEntries(groups)
 }
 
 /** The label a skill row is drawn with.

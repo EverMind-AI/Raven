@@ -415,6 +415,29 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('keeps a source group named __proto__ in /skills list', async () => {
+    // A nested skill's group is its first directory segment, and a directory
+    // may legally be called `__proto__`. Reading the shared row map by plain
+    // assignment drops that group, so its skills would never be listed.
+    const ctx = buildCtx({
+      gateway: {
+        ...buildGateway(),
+        rpc: vi.fn(() =>
+          Promise.resolve({
+            rows: { ['__proto__']: [{ blocked: false, name: 'nested', source: '__proto__' }] },
+            skills: { ['__proto__']: ['nested'] }
+          })
+        )
+      }
+    })
+
+    createSlashHandler(ctx)('/skills list')
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.panel).toHaveBeenCalledWith('Skills', [{ items: ['nested'], title: '__proto__' }])
+    })
+  })
+
   it('reads a bare-name skill list from an older server without inventing fields', async () => {
     // A server that predates the row shape sends the names alone. Read as a
     // row, every field of a bare name is undefined, and the panel draws
