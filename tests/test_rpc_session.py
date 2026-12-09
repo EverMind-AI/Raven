@@ -3308,6 +3308,69 @@ async def test_session_compress_refuses_a_turn_that_starts_during_the_window_wai
     assert consolidator.calls == 0, "no compression may run under the turn that arrived"
 
 
+@pytest.mark.parametrize("change", ["delete", "replace", "clear"])
+async def test_session_compress_rechecks_the_session_after_preparing_the_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from raven.session.manager import SessionWriterConflictError
+
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    session_key = "tui:compress_session_revision"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "original"}])
+    mgr = SessionManager(tmp_path)
+    preparing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def prepare_window() -> int:
+        preparing.set()
+        await release.wait()
+        return 128_000
+
+    async def compress(*args, **kwargs):
+        pytest.fail("compression started after the session changed")
+
+    loop = SimpleNamespace(
+        sessions=mgr,
+        memory_consolidator=SimpleNamespace(maybe_consolidate_by_tokens=compress),
+        default_binding=SimpleNamespace(ensure_context_window=prepare_window),
+    )
+    task = asyncio.create_task(
+        session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+    )
+    try:
+        await asyncio.wait_for(preparing.wait(), timeout=2)
+        if change == "clear":
+            previous = mgr.get_or_create(session_key)
+            await session_module.session_clear({"session_id": session_key}, agent_loop_factory=lambda: loop)
+            assert mgr.peek(session_key) is previous
+        else:
+            result = await session_delete({"session_id": session_key}, agent_loop_factory=lambda: loop)
+            assert result["deleted"] == session_key
+            if change == "replace":
+                replacement = mgr.get_or_create(session_key)
+                replacement.record({"role": "user", "content": "replacement"})
+                mgr.save(replacement)
+        release.set()
+        with pytest.raises(SessionWriterConflictError, match="changed while preparing compression"):
+            await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    if change == "delete":
+        assert mgr.peek(session_key) is None
+        assert not mgr.exists(session_key)
+    elif change == "replace":
+        assert mgr.peek(session_key) is replacement
+        assert [message["content"] for message in replacement.messages] == ["replacement"]
+    else:
+        assert mgr.peek(session_key) is previous
+        assert previous.messages == []
+
+
 async def test_session_compress_does_not_wait_for_a_window_on_an_empty_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

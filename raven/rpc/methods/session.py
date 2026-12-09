@@ -1588,6 +1588,8 @@ async def session_compress(
     # anything, so the window is not resolved for it.
     binding = _compress_window_binding(agent_loop) if session.messages else None
     if binding is not None:
+        revision = session.revision
+        persisted = mgr.exists(session_key)
         try:
             await binding.ensure_context_window()
         except Exception:
@@ -1604,6 +1606,12 @@ async def session_compress(
                 f"session {session_key!r} has an active turn; interrupt it before compressing",
                 data={"session_key": session_key},
             )
+        if (
+            mgr.peek(session_key) is not session
+            or session.revision != revision
+            or (persisted and not mgr.exists(session_key))
+        ):
+            raise SessionWriterConflictError(f"session {session_key!r} changed while preparing compression")
     with use_binding(binding) if binding is not None else nullcontext():
         stats = await consolidator.maybe_consolidate_by_tokens(session, force=True)
     before_tokens = int(stats.get("before_tokens", 0))
