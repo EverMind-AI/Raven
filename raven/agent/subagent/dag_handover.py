@@ -257,22 +257,51 @@ def _attempts_on(prompts: Sequence[str], agents: Sequence[str], agent: str) -> t
     )
 
 
-def _covers_archived_attempts(turns: Sequence[HandoverTurn], prompts: Sequence[str]) -> bool:
-    """Whether the log proves it holds every archived attempt, the latest one last."""
+def _archived_attempt_turns(turns: Sequence[HandoverTurn], prompts: Sequence[str]) -> tuple[int, ...] | None:
+    """The log turn of each archived attempt, or ``None`` unless all are there, the latest one last."""
     if not prompts:
-        return False
+        return None
     cursor = 0
-    latest_index = -1
+    indices: list[int] = []
     for prompt in prompts:
         found = next((index for index in range(cursor, len(turns)) if turns[index].user == prompt), None)
         if found is None:
-            return False
-        latest_index = found
+            return None
+        indices.append(found)
         cursor = found + 1
     latest_prompt = prompts[-1]
     # The log carries no attempt identity, so a unique latest prompt on the final
     # user row is the only proof that this attempt's turn was appended.
-    return latest_index == len(turns) - 1 and sum(turn.user == latest_prompt for turn in turns) == 1
+    if indices[-1] != len(turns) - 1 or sum(turn.user == latest_prompt for turn in turns) != 1:
+        return None
+    return tuple(indices)
+
+
+async def _lacks_archived_answer(
+    store: DagRunStore,
+    node_id: str,
+    turns: Sequence[HandoverTurn],
+    indices: Sequence[int],
+    *,
+    agents: Sequence[str],
+    source_agent: str,
+) -> bool:
+    """Whether the log has no answer for an attempt whose archive holds one.
+
+    A write that stopped between two records leaves every line well formed, so
+    only the archive can show that the turn is incomplete.
+    """
+    wanted = canonical_agent_name(source_agent)
+    attempts = [number for number, agent in enumerate(agents, start=1) if canonical_agent_name(agent) == wanted]
+    for attempt, index in zip(attempts, indices, strict=True):
+        if turns[index].assistant != _NO_ANSWER:
+            continue
+        try:
+            if await store.read_text(store.attempt_output_path(node_id, attempt)):
+                return True
+        except (FileNotFoundError, KeyError):
+            continue
+    return False
 
 
 async def load_handover_turns(
@@ -294,7 +323,10 @@ async def load_handover_turns(
         if turns:
             prompts = await _archived_attempt_prompts(store, node_id, attempts=len(attempt_agents))
             own = _attempts_on(prompts, attempt_agents, source_agent) if prompts is not None else ()
-            if own and _covers_archived_attempts(turns, own):
+            indices = _archived_attempt_turns(turns, own)
+            if indices is not None and not await _lacks_archived_answer(
+                store, node_id, turns, indices, agents=attempt_agents, source_agent=source_agent
+            ):
                 return LoadedHandover(turns)
     return LoadedHandover(
         await read_node_turns(store, node_id, attempt_agents=attempt_agents),

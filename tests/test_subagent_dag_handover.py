@@ -1030,6 +1030,44 @@ async def test_handover_falls_back_when_crash_leaves_valid_json_user_row_without
     assert len(loaded.notices) == 1
 
 
+@pytest.mark.parametrize("steps", [[], [{"role": "assistant", "content": "", "tool_calls": [{"id": "call-1"}]}]])
+async def test_handover_falls_back_when_crash_stops_between_records_before_the_answer(
+    tmp_path: Path, steps: list[dict]
+):
+    store = _local_store(tmp_path)
+    await store.write_text(store.prompt_path("node"), "original")
+    await store.write_text(store.attempt_prompt_path("node", 1), "original")
+    await store.write_text(store.attempt_prompt_path("node", 2), "Now: fix one")
+    await store.write_text(store.attempt_output_path("node", 1), "archived first")
+    await store.write_text(store.attempt_output_path("node", 2), "archived second")
+    await store.record_follow_up("node", "Now: fix one")
+    # The first attempt's write stopped after a newline, so every line is complete.
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original", messages=steps)
+    append_turn(
+        tmp_path,
+        agent="alpha",
+        handle="shared",
+        session_key="session",
+        prompt="Now: fix one",
+        answer="second answer",
+    )
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert loaded.turns == (
+        HandoverTurn("alpha", "original", "archived first"),
+        HandoverTurn("alpha", "Now: fix one", "archived second"),
+    )
+    assert len(loaded.notices) == 1
+
+
 async def test_a_malformed_follow_up_entry_raises_instead_of_shifting_later_messages(tmp_path: Path):
     store = _local_store(tmp_path)
     await store.write_text(store.prompt_path("node"), "original")
