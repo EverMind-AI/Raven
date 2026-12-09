@@ -257,31 +257,62 @@ def make_provider(config: Config, model: str | None = None):
 def request_route(config: Config, model: str) -> "RequestRoute | None":
     """What the factory can say about a model's request route before a build.
 
-    The same inputs ``make_provider`` hands a LiteLLM client decide it: the
-    section the model routes to (``agents.defaults.provider`` outranks the
-    model's own prefix), that section's key, and the address the request will
-    carry. Reusing ``find_gateway`` keeps one gateway rule instead of a second
-    copy of it.
+    The same inputs ``make_provider`` hands each client decide it: the section
+    the model routes to (``agents.defaults.provider`` outranks the model's own
+    prefix), that endpoint's key, and the address the request will carry.
+    Reusing ``find_gateway`` keeps one gateway rule instead of a second copy of
+    it.
 
-    ``None`` means only the build can tell: a section whose keys and addresses
-    are declared per endpoint decides its gateway from the endpoint a request
-    lands on, which is not visible before construction.
+    Every endpoint the section declares is judged, not only its flat key. A
+    section offering several endpoints (``endpoints`` or ``apiKeyList``) builds
+    a rotor, and the rotor answers only when all of its inners agree. Reading
+    the first key would call a mixed list one route before the build and let a
+    window resolved from it be retained for requests another endpoint serves.
+
+    ``None`` means the section has no one route to state: its endpoints
+    disagree, or the section is one only a build can resolve. A caller then
+    treats the answer as provisional for the operation and asks again later,
+    the same way an unsettled route is treated; no endpoint is contacted here.
     """
+    from raven.providers.endpoints import provider_endpoints
     from raven.providers.lazy import RequestRoute
+    from raven.providers.protocol import effective_protocol, native_api_base
     from raven.providers.registry import find_gateway
 
     p = config.get_provider(model)
     provider_name = config.get_provider_name(model)
-    if p is not None and p.endpoints:
-        gateway = find_gateway(provider_name)
-        return RequestRoute(gateway=gateway) if gateway is not None else None
-    return RequestRoute(
-        gateway=find_gateway(
+    if p is None:
+        return RequestRoute(gateway=find_gateway(provider_name, None, config.get_api_base(model)))
+
+    endpoints = provider_endpoints(p)
+    # A section listing endpoints (or keys) states each key at its own entry;
+    # the flat pair is then not a key source at all. A section with neither
+    # keeps one endpoint whose key is possibly resolved from ``apiKeyEnv``.
+    declares_its_own = bool(getattr(p, "endpoints", None) or getattr(p, "api_key_list", None))
+    # The address differs by the branch the build will take: a native client
+    # resolves the protocol's own base, a LiteLLM client the configured one.
+    # Asking the same two helpers the factory asks keeps the route from being
+    # decided on an address the request will not carry.
+    protocol = effective_protocol(p, model, provider_name)
+    native = protocol in ("responses", "anthropic")
+
+    def address_for(endpoint) -> str | None:
+        if native:
+            return native_api_base(provider_name, protocol, endpoint.api_base or p.api_base)
+        return endpoint.api_base or config.get_api_base(model)
+
+    routes = [
+        find_gateway(
             provider_name,
-            p.effective_api_key if p else None,
-            config.get_api_base(model),
+            endpoint.api_key if declares_its_own else p.effective_api_key,
+            address_for(endpoint),
         )
-    )
+        for endpoint in endpoints
+    ]
+    first = routes[0]
+    if any(route != first for route in routes[1:]):
+        return None
+    return RequestRoute(gateway=first)
 
 
 def make_lazy_provider(config: Config):
