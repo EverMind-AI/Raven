@@ -522,6 +522,7 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             provider=lambda: self.provider,
             model=lambda: self.model,
             context_window_tokens=lambda: self.context_window_tokens,
+            context_model=lambda: self.context_window_model,
             system_prompt=lambda _skills: self.context.build_system_prompt(),
             compaction=lambda: self._compaction,
             headroom=lambda: self.context_config.headroom,
