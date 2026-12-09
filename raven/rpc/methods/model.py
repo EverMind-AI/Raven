@@ -271,7 +271,70 @@ def _configured_model_overrides() -> Any:
         return _UNLOADED
 
 
-def _shown_window(slug: str, model: str, section: Any, *, overrides: Any = _UNLOADED) -> int | None:
+def _configured_routing() -> Any:
+    """``routing`` from the live config, or ``_UNLOADED`` when it cannot be read.
+
+    A row is drawn from one provider section, but the runtime may send its
+    request somewhere else first: the ``knn`` backend wraps the provider in
+    ``PerModelProvider``, which serves an id the routing table names from that
+    endpoint's own ``custom`` adapter (``core/provider_stack.py``). A row whose
+    request leaves the section cannot stand behind the section's figure, so an
+    unreadable file is treated the way an unreadable overrides map is -- as no
+    answer to stand behind.
+    """
+    from raven.config.loader import load_config
+
+    try:
+        return load_config().routing
+    except Exception:
+        return _UNLOADED
+
+
+def _served_by_another_endpoint(routing: Any, model: str) -> bool:
+    """Whether ``knn`` routing sends this exact id past the section it is listed in.
+
+    The wrapper matches the request's model id against its own table verbatim
+    (``PerModelProvider._pick``), so the same exact comparison is what answers
+    here. Anything else -- routing disabled, another backend, a name the table
+    does not carry -- falls back to the section, which is the provider these
+    rows are drawn from.
+    """
+    if not getattr(routing, "enabled", False) or getattr(routing, "backend", "") != "knn":
+        return False
+    return any(getattr(entry, "model", None) == model for entry in (getattr(routing, "models", None) or []))
+
+
+def _declared_protocols(slug: str, section: Any) -> set[str] | None:
+    """Every wire this section's declared models may be built for, or None.
+
+    ``ResolvingProvider`` caches one adapter per *vendor*, built from whichever
+    model asked first (``resolving_provider.py``), so two models in one section
+    that resolve to different protocols can share an adapter depending on build
+    order. This is the set a row's identity verdict has to agree across; a
+    caller listing many rows computes it once and hands it to each.
+
+    ``None`` means the declaration could not be read. The row then offers no
+    window, the same way an unreadable overrides map does: a figure nothing can
+    stand behind must not become an explicit setting.
+    """
+    from raven.providers.protocol import effective_protocol
+
+    try:
+        declared = [name for name in (getattr(section, "models", None) or []) if isinstance(name, str) and name]
+        return {str(effective_protocol(section, name, slug)) for name in declared}
+    except Exception:
+        return None
+
+
+def _shown_window(
+    slug: str,
+    model: str,
+    section: Any,
+    *,
+    overrides: Any = _UNLOADED,
+    routing: Any = _UNLOADED,
+    protocols: set[str] | None = None,
+) -> int | None:
     """The window this row may offer, or None when it cannot stand behind one.
 
     The section's route is judged the way the build judges it
@@ -293,6 +356,19 @@ def _shown_window(slug: str, model: str, section: Any, *, overrides: Any = _UNLO
     share (``factory.declared_identity_confirmed``), and it is asked without
     building, refreshing or contacting anything. The row then carries no
     window, which every surface already renders as "unknown".
+
+    That test answers about the section's declared route, so two runtime facts
+    that can move the request outside it are checked first. An id the ``knn``
+    routing table names is served by that endpoint's own adapter, not by the
+    section this row is drawn from, and the section's figure is then a figure
+    about a provider the request never reaches. And a section whose declared
+    models resolve to different wires may build any of them from one
+    vendor-cached adapter (``resolving_provider.py``), so a verdict that only
+    holds for this row's own wire is not a verdict about the request; the row
+    offers nothing unless every wire the section declares reaches the same one.
+    Both are display refusals, not route changes: what the runtime sends is
+    untouched (unifying the picker with the runtime's effective route is a
+    larger change, and is not attempted here).
 
     The window is read from what is on hand, like every other window this
     picker shows; a cold catalogue leaves the badge off. These reads disable
@@ -319,6 +395,12 @@ def _shown_window(slug: str, model: str, section: Any, *, overrides: Any = _UNLO
             overrides = _configured_model_overrides()
         if overrides is _UNLOADED:
             return None
+        if routing is _UNLOADED:
+            routing = _configured_routing()
+        if routing is _UNLOADED:
+            return None
+        if _served_by_another_endpoint(routing, model):
+            return None
         spec = find_by_name(slug)
         base = getattr(section, "api_base", None) or (spec.usable_default_api_base if spec else None)
         if section is not None:
@@ -327,14 +409,32 @@ def _shown_window(slug: str, model: str, section: Any, *, overrides: Any = _UNLO
                 return None
         else:
             gateway = None
-        if not declared_identity_confirmed(
-            section,
-            slug,
-            model,
-            fallback_base=base,
-            gateway=gateway,
-            overrides=overrides,
-        ):
+        # The verdict has to be the same for every wire this section's adapter
+        # may be built for; a split answer means the row's figure describes a
+        # request this section does not (yet) know how it will send.
+        wires: set[str] = set(protocols or ())
+        if section is not None:
+            from raven.providers.protocol import effective_protocol
+
+            if protocols is None:
+                declared = _declared_protocols(slug, section)
+                if declared is None:
+                    return None
+                wires |= declared
+            wires.add(str(effective_protocol(section, model, slug)))
+        verdicts = {
+            declared_identity_confirmed(
+                section,
+                slug,
+                model,
+                fallback_base=base,
+                gateway=gateway,
+                overrides=overrides,
+                protocol=wire,
+            )
+            for wire in (wires or {None})
+        }
+        if verdicts != {True}:
             return None
         if gateway is not None and gateway.is_gateway:
             return gateway_context_window(model, gateway)
@@ -369,12 +469,20 @@ def _model_labels(slug: str, models: "list[str]", *, section: Any = _UNLOADED) -
     loaded = _provider_section(slug, section)
     overlays = _configured_overlays(slug, section=loaded)
     overrides = _configured_model_overrides()
+    routing = _configured_routing()
+    declared_protocols = _declared_protocols(slug, loaded) if loaded is not None else set()
     served = {merge_key(slug, model): facts for model, facts in recall(slug).items()}
     out: dict[str, dict[str, Any]] = {}
     for model in models:
         facts = served.get(merge_key(slug, model))
         row = describe(slug, model, overlay=_overlay_for(overlays, slug, model), vendor=_vendor_facts(facts))
-        window = _shown_window(slug, model, loaded, overrides=overrides)
+        window = (
+            None
+            if declared_protocols is None
+            else _shown_window(
+                slug, model, loaded, overrides=overrides, routing=routing, protocols=declared_protocols
+            )
+        )
         if not (row.described or row.tagged or window or row.reasoning_efforts):
             # A model only the vendor's own list names still has the kind that
             # list proved, which is what keeps an embedding model out of the
@@ -1038,6 +1146,8 @@ def _served_rows(
         live_config = None
     section = live_config.providers.get(slug) if live_config is not None else None
     overrides = live_config.agents.defaults.model_overrides if live_config is not None else _UNLOADED
+    routing = live_config.routing if live_config is not None else _UNLOADED
+    declared_protocols = _declared_protocols(slug, section) if section is not None else set()
     configured = {merge_key(slug, m) for m in (getattr(section, "models", None) or [])}
     overlays = _configured_overlays(slug, section=section)
 
@@ -1096,8 +1206,10 @@ def _served_rows(
             entry["input_modalities"] = list(row.input_modalities)
         if row.output_modalities:
             entry["output_modalities"] = list(row.output_modalities)
-        if include_windows:
-            if window := _shown_window(slug, stored, section, overrides=overrides):
+        if include_windows and declared_protocols is not None:
+            if window := _shown_window(
+                slug, stored, section, overrides=overrides, routing=routing, protocols=declared_protocols
+            ):
                 entry["context_window"] = window
         rows[key] = entry
         if key in live_keys:

@@ -373,6 +373,7 @@ def _stated_address(
     fallback_base: str | None,
     gateway: "ProviderSpec | None",
     overrides: Any = None,
+    protocol: Any = None,
 ) -> "tuple[str | None, bool]":
     """The one address every endpoint a build from ``section`` may pick carries.
 
@@ -424,7 +425,8 @@ def _stated_address(
 
     if _built_as_fixed_client(provider_name):
         return None, True
-    protocol = effective_protocol(section, model, provider_name)
+    if protocol is None:
+        protocol = effective_protocol(section, model, provider_name)
     wire_id = wire_model(model, gateway=gateway)
     match_id = override_match_id(model, wire_id=wire_id, protocol=protocol)
     if protocol in ("responses", "anthropic"):
@@ -453,6 +455,7 @@ def declared_identity_confirmed(
     fallback_base: str | None,
     gateway: "ProviderSpec | None",
     overrides: Any = None,
+    protocol: Any = None,
 ) -> bool:
     """Whether the effective overrides leave this request's identity as stated.
 
@@ -464,6 +467,14 @@ def declared_identity_confirmed(
     route (``request_route``) and the built adapters apply, so a surface cannot
     offer as confirmed a number the request path itself refuses to treat that
     way.
+
+    ``protocol`` asks the question for another wire than the one
+    ``effective_protocol`` resolves for this model, which is what lets a caller
+    check whether adapters that may share one model's protocol agree about the
+    id. It answers about the section's declared route only: a request the
+    runtime may send somewhere else (per-model routing) or through an adapter
+    built for another model of the same vendor is a different question, and the
+    caller must ask that one before offering a figure.
     """
     _stated, confirmed = _stated_address(
         section,
@@ -472,6 +483,7 @@ def declared_identity_confirmed(
         fallback_base=fallback_base,
         gateway=gateway,
         overrides=overrides,
+        protocol=protocol,
     )
     return confirmed
 
