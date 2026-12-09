@@ -314,7 +314,6 @@ function ChatParams(): JSX.Element {
      from what the person types, through the validation below. */
   const [asked, setAsked] = useState(false)
   const sent = useRef<number | null>(null)
-  const inflight = useRef<number | null>(null)
   const pending = asked && pin === null
   const bump = (d: number): void => {
     const step = iters.value >= 100 ? 10 : 1
@@ -329,16 +328,10 @@ function ChatParams(): JSX.Element {
        correct it instead of asking for a fixed window again. */
     if (!v || v < CTX_MIN) { store.refuse(t('gui.settings.roles.ctx_min', { n: CTX_MIN })); return }
     if (v === pin || v === sent.current) return
-    /* While a value is in flight, submit it once; close and record it only
-       after the write lands, so a refusal leaves the same value retryable. */
-    if (inflight.current === v) return
-    inflight.current = v
-    let ok = false
-    try {
-      ok = await store.write('agents.defaults.contextWindowTokens', v)
-    } finally {
-      if (inflight.current === v) inflight.current = null
-    }
+    /* The setting key has one write in flight: a second value must wait, not
+       interleave, and the store's busy record survives the success remount. */
+    if (store.isBusy('set:agents.defaults.contextWindowTokens')) return
+    const ok = await store.write('agents.defaults.contextWindowTokens', v)
     if (!ok) return
     sent.current = v
     setAsked(false)

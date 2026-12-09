@@ -740,6 +740,74 @@ describe('model roles', () => {
     await act(async () => { release(data) })
     expect(attempts).toHaveLength(1)
   })
+
+  it('serializes the setting key across different values in flight', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    const attempts: Array<{ key: string; value: unknown }> = []
+    let release: (value: typeof data) => void = () => {}
+    const pending = new Promise<typeof data>((resolve) => { release = resolve })
+    install(data, {
+      set: async (key, value) => {
+        attempts.push({ key, value })
+        return pending
+      },
+    })
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.ctx_pin')) })
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(box, { target: { value: '50000' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      fireEvent.change(box, { target: { value: '60000' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      fireEvent.change(box, { target: { value: '50000' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]).toEqual({ key: 'agents.defaults.contextWindowTokens', value: 50000 })
+    const next = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    ;(next.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 50000
+    await act(async () => { release(next) })
+    await settle()
+    expect(attempts).toHaveLength(1)
+    expect((screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement).value).toBe('50000')
+  })
+
+  /* The source writes with settings.set and then reloads with settings.get.
+     A rejection therefore can be a refused write or a write that landed and
+     failed its readback. The page keeps the typed value retryable either way;
+     it does not claim the value was not written. */
+  it('a write that landed but failed to read back stays retryable', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    const attempts: Array<{ key: string; value: unknown }> = []
+    let landed = false
+    install(data, {
+      set: async (key, value) => {
+        attempts.push({ key, value })
+        if (attempts.length === 1) {
+          landed = true
+          throw new Error('readback failed')
+        }
+        return data
+      },
+    })
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.ctx_pin')) })
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(box, { target: { value: '50000' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+    expect(attempts).toHaveLength(1)
+    expect(landed).toBe(true)
+    const retry = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    expect(retry.value).toBe('50000')
+    await act(async () => { fireEvent.keyDown(retry, { key: 'Enter' }) })
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual({ key: 'agents.defaults.contextWindowTokens', value: 50000 })
+  })
 })
 
 describe('another memory backend', () => {
