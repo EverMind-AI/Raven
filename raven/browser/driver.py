@@ -890,8 +890,7 @@ class Browser:
                 return await self._navigate(page, target)
             except BrowserBusyError as exc:
                 raise BrowserBusyTabCreatedError(
-                    "the new tab was created, but the navigation requested by this call "
-                    f"has not started: {exc}"
+                    f"the new tab was created, but the navigation requested by this call has not started: {exc}"
                 ) from None
         return await self._state(page=page)
 
