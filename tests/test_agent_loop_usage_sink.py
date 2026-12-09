@@ -2458,7 +2458,7 @@ async def test_a_before_llm_call_model_does_not_learn_against_the_held_window(wo
     switch = _SwitchModel(policy_model)
     recorder = _HeldWindowLog()
     loop, router = _routed_gateway_loop(
-        workspace, monkeypatch, base, strategies=StrategyRegistry([switch, recorder])
+        workspace, monkeypatch, base, strategies=StrategyRegistry([switch, recorder]),
     )
     recorder.loop = loop
     router.answer = _ROUTE_PICKED_MODEL
