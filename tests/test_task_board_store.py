@@ -1868,16 +1868,13 @@ def _rich_group() -> TaskGroup:
     )
 
 
-def _mutations(group: TaskGroup) -> dict[str, Callable[[TaskGroup], None]]:
+def _mutations() -> dict[str, Callable[[TaskGroup], None]]:
     """One change per field of every dataclass the write compares, keyed by where it lands.
 
     Read off ``dataclasses.fields`` rather than listed by hand: a field added to
     one of these dataclasses later has to be named here, or this test stops
     covering it and says so.
     """
-    step = group.steps[0]
-    link = step.tasks[0]
-    revision = group.revisions[0]
     return {
         "group.id": lambda g: setattr(g, "id", "g_renamed"),
         "group.title": lambda g: setattr(g, "title", "another title"),
@@ -1924,18 +1921,15 @@ def test_dirty_names_every_field_of_every_dataclass_it_compares():
         .replace("step.", "ProgressStep.")
         .replace("link.", "TaskLink.")
         .replace("revision.", "GroupRevision.")
-        for key in _mutations(_rich_group())
+        for key in _mutations()
     }
     # `steps` and `revisions` are named as the lists they are, and `tasks` and
     # `questions` likewise; the fields inside them are the per-element ones.
-    named -= {"TaskGroup.steps", "TaskGroup.revisions", "ProgressStep.tasks", "ProgressStep.questions"}
-    named |= {"TaskGroup.steps", "TaskGroup.revisions", "ProgressStep.tasks", "ProgressStep.questions"}
-
     assert named == _covered_fields()
 
 
 def test_dirty_is_true_for_a_change_to_any_single_field():
-    for where, mutate in _mutations(_rich_group()).items():
+    for where, mutate in _mutations().items():
         before = _rich_group()
         after = copy.deepcopy(before)
         mutate(after)
