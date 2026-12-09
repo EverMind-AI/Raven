@@ -74,6 +74,30 @@ const waitForFrame = async (app: ReturnType<typeof mount>, text: string) => {
   expect(app.frame()).toContain(text)
 }
 
+const BLOCKED_FIRST = {
+  rows: {
+    workspace: [
+      { blocked: true, name: 'paused', source: 'workspace' },
+      { blocked: false, name: 'active', source: 'workspace' }
+    ]
+  }
+}
+
+const waitForRequests = async (
+  app: ReturnType<typeof mount>,
+  action: string,
+  count = 1
+): Promise<Array<Record<string, unknown>>> => {
+  for (let i = 0; i < 40; i++) {
+    const found = app.requests.filter(request => request.action === action)
+    if (found.length >= count) {
+      return found
+    }
+    await delay(30)
+  }
+  throw new Error(`timed out waiting for ${count} ${action} request(s): ${JSON.stringify(app.requests)}`)
+}
+
 describe('SkillsHub blocked marker', () => {
   it('marks a blocked skill without hiding it', async () => {
     const app = mount({
@@ -159,6 +183,64 @@ describe('SkillsHub blocked marker', () => {
     await waitForFrame(app, '[blocked]')
 
     expect(app.frame()).not.toContain('undefined')
+    app.unmount()
+  })
+
+  it('inspects a blocked skill by its bare name when Enter opens it', async () => {
+    const app = mount(BLOCKED_FIRST)
+
+    await waitForFrame(app, 'workspace')
+    await app.type('\r')
+    await waitForFrame(app, '[blocked] paused')
+    await app.type('\r')
+
+    const [inspect] = await waitForRequests(app, 'inspect')
+
+    expect(inspect?.method).toBe('skills.manage')
+    expect(inspect?.query).toBe('paused')
+    expect(inspect?.query).not.toBe('[blocked] paused')
+    expect(typeof inspect?.query).toBe('string')
+    app.unmount()
+  })
+
+  it('inspects a blocked skill by its bare name from the number shortcut', async () => {
+    const app = mount(BLOCKED_FIRST)
+
+    await waitForFrame(app, 'workspace')
+    await app.type('\r')
+    await waitForFrame(app, '[blocked] paused')
+    await app.type('1')
+
+    const [inspect] = await waitForRequests(app, 'inspect')
+
+    expect(inspect?.method).toBe('skills.manage')
+    expect(inspect?.query).toBe('paused')
+    expect(inspect?.query).not.toBe('[blocked] paused')
+    expect(typeof inspect?.query).toBe('string')
+    app.unmount()
+  })
+
+  it('keeps the actions shortcuts and install on the bare skill name', async () => {
+    const app = mount(BLOCKED_FIRST)
+
+    await waitForFrame(app, 'workspace')
+    await app.type('\r')
+    await waitForFrame(app, '[blocked] paused')
+    await app.type('\r')
+    await waitForRequests(app, 'inspect')
+
+    await app.type('i')
+    const inspected = await waitForRequests(app, 'inspect', 2)
+
+    await app.type('x')
+    const installed = await waitForRequests(app, 'install')
+
+    for (const request of [...inspected, ...installed]) {
+      expect(request.method).toBe('skills.manage')
+      expect(typeof request.query).toBe('string')
+      expect(request.query).toBe('paused')
+      expect(request.query).not.toBe('[blocked] paused')
+    }
     app.unmount()
   })
 })
