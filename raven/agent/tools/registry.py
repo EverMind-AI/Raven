@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import copy
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -414,6 +414,7 @@ class ToolRegistry:
         # ``execute`` consults it for dispatch, so the three cannot disagree);
         # the session array adds a further wait, joining only at a refresh.
         self._withheld: Callable[[], frozenset[str]] | None = None
+        self._live_config_refresher: Callable[[], Awaitable[contextlib.AbstractContextManager[None]]] | None = None
         self._schema_hidden: set[str] = set()
         # A name the constructor's own list takes off for the life of the
         # process (an eval harness's strict subset). It never enters a session
@@ -534,6 +535,23 @@ class ToolRegistry:
         key, select a base, flip the switch). Asked per read, like the switch.
         """
         self._withheld_reason = source
+
+    def set_live_config_refresher(
+        self, refresher: Callable[[], Awaitable[contextlib.AbstractContextManager[None]]] | None
+    ) -> None:
+        """Install an async refresher that reads live config off the event loop.
+
+        Returns a context manager that pins the freshly read config snapshot so
+        synchronous registry checks (``withheld_names``, ``resolve_configured``,
+        ``get_definitions``) run on the owning event loop without re-reading disk.
+        """
+        self._live_config_refresher = refresher
+
+    async def refresh_live_config(self) -> contextlib.AbstractContextManager[None]:
+        """Refresh the backing live config off-loop and return its pin scope."""
+        if self._live_config_refresher is None:
+            return contextlib.nullcontext()
+        return await self._live_config_refresher()
 
     def _verifier_refusals(self, name: str, params: dict[str, Any]) -> list[str]:
         """Why the Action role refuses this call, or an empty list.
@@ -1510,25 +1528,26 @@ class ToolRegistry:
         # longer registered. The freeze admits on an unset scope (a registry
         # that never enters one, an internally-initiated call), so unlike the
         # channel gate it refuses nothing it should not.
-        tool = self._visible(name)
-        # A registered tool answers data questions from its admitted spec; a
-        # session overlay tool never passed the door and answers live.
-        spec = self._specs.get(name) if tool is not None and self._tools.get(name) is tool else None
-        withheld = self.withheld_names()
-        if not tool or name in withheld or not self._visible_to_this_turn(name):
-            # A name in the session's frozen array that is withheld is
-            # advertised: the model can see its schema, so answer with the
-            # reason and the fact that it returns, not with "not found".
-            if tool is not None and name in withheld:
-                refusal = self.unavailable_refusal(name)
-                if refusal is not None:
-                    return refusal
-            # No catalog listing on the end of it. Unfolded, every schema is
-            # already in this request and a list only repeats it; folded, a
-            # cataloged tool is reached through ``tool_call``, which appends the
-            # pointer this surface cannot. Measured at 1470 tokens for a
-            # 210-tool deploy, in the tool result, kept in history for the run.
-            return absent_tool_error(name)
+        with await self.refresh_live_config():
+            withheld = self.withheld_names()
+            tool = self._visible(name)
+            # A registered tool answers data questions from its admitted spec; a
+            # session overlay tool never passed the door and answers live.
+            spec = self._specs.get(name) if tool is not None and self._tools.get(name) is tool else None
+            if not tool or name in withheld or not self._visible_to_this_turn(name):
+                # A name in the session's frozen array that is withheld is
+                # advertised: the model can see its schema, so answer with the
+                # reason and the fact that it returns, not with "not found".
+                if tool is not None and name in withheld:
+                    refusal = self.unavailable_refusal(name)
+                    if refusal is not None:
+                        return refusal
+                # No catalog listing on the end of it. Unfolded, every schema is
+                # already in this request and a list only repeats it; folded, a
+                # cataloged tool is reached through ``tool_call``, which appends the
+                # pointer this surface cannot. Measured at 1470 tokens for a
+                # 210-tool deploy, in the tool result, kept in history for the run.
+                return absent_tool_error(name)
 
         # Refused before dispatch, not after validation: a truncated call whose
         # required fields happen to have arrived still validates, and running it
@@ -1602,7 +1621,9 @@ class ToolRegistry:
             # happen before the timeout ceiling below, so a human deciding is
             # never timer-killed.
             if self._permission_gate is not None:
-                refusal = await self._permission_gate.enforce(name, params, tool=tool)
+                refusal = await self._permission_gate.enforce(
+                    name, params, tool=tool, refresh_config=self.refresh_live_config
+                )
                 if refusal is not None:
                     return ToolOutput(
                         refusal.model_text,
@@ -1620,13 +1641,15 @@ class ToolRegistry:
                 if verdict is not None:
                     return verdict
 
-            ceiling = (spec or tool).timeout_seconds or self.DEFAULT_TOOL_TIMEOUT_S
-            timeout_for = getattr(tool, "timeout_for", None)
-            if timeout_for is not None:
-                ceiling = timeout_for(params) or ceiling
-            # The body sees the gate that admitted it, so an action it finds
-            # while it runs is asked about the same way (raven.permissions.runtime).
-            if tool.blocking_for(params):
+            with await self.refresh_live_config():
+                ceiling = (spec or tool).timeout_seconds or self.DEFAULT_TOOL_TIMEOUT_S
+                timeout_for = getattr(tool, "timeout_for", None)
+                if timeout_for is not None:
+                    ceiling = timeout_for(params) or ceiling
+                # The body sees the gate that admitted it, so an action it finds
+                # while it runs is asked about the same way (raven.permissions.runtime).
+                is_blocking = tool.blocking_for(params)
+            if is_blocking:
                 # Intentionally waits on a human — must not be timer-killed.
                 with self._tool_body():
                     result = await tool.execute(**params)
@@ -1661,7 +1684,9 @@ class ToolRegistry:
             # declaration is read off the tool it forwarded to.
             declared = getattr(spec or tool, "agent_output", False)
             if not declared:
-                declared = bool(getattr(tool.metadata_owner(params), "agent_output", False))
+                with await self.refresh_live_config():
+                    owner = tool.metadata_owner(params)
+                declared = bool(getattr(owner, "agent_output", False))
             agent_output = declared and bool(getattr(result, "agent_output", False))
             if isinstance(result, (ToolResult, ToolOutput)):
                 model_text = result.model_text if isinstance(result, ToolResult) else str(result)

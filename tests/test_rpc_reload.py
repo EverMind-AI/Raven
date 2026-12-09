@@ -199,6 +199,84 @@ class TestContract:
         resp = await d.dispatch({"jsonrpc": "2.0", "id": 1, "method": "reload.mcp", "params": {}})
         assert resp["result"]["status"] == "noop"
 
+    async def test_concurrent_reloads_are_serialized(self, config) -> None:
+        import asyncio
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        in_flight = 0
+        max_in_flight = 0
+        apply_calls = 0
+
+        class _SerializedLoop:
+            def __init__(self) -> None:
+                self._applied = False
+
+            def mcp_config_changed(self, _servers: dict) -> bool:
+                return not self._applied
+
+            async def apply_mcp_config(self, _servers: dict) -> ApplyReport:
+                nonlocal in_flight, max_in_flight, apply_calls
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                apply_calls += 1
+                started.set()
+                try:
+                    await release.wait()
+                    self._applied = True
+                    return ApplyReport(reloaded=1, tools_changed=True)
+                finally:
+                    in_flight -= 1
+
+        loop = _SerializedLoop()
+        t1 = asyncio.create_task(reload_mcp({"confirm": True}, agent_loop_factory=lambda: loop))
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        t2 = asyncio.create_task(reload_mcp({"confirm": True}, agent_loop_factory=lambda: loop))
+        await asyncio.sleep(0.02)
+        assert max_in_flight == 1
+        release.set()
+        r1, r2 = await asyncio.gather(t1, t2)
+        assert max_in_flight == 1
+        assert apply_calls == 1
+        assert r1["status"] == "reloaded"
+        assert r2["status"] == "noop"
+
+    def test_contended_reload_lock_does_not_retain_closed_event_loop(self, config) -> None:
+        import asyncio
+        import gc
+        import weakref
+
+        async def _exercise() -> None:
+            started = asyncio.Event()
+            release = asyncio.Event()
+
+            class _SlowLoop:
+                def mcp_config_changed(self, _servers: dict) -> bool:
+                    return True
+
+                async def apply_mcp_config(self, _servers: dict) -> ApplyReport:
+                    started.set()
+                    await release.wait()
+                    return ApplyReport(reloaded=1, tools_changed=True)
+
+            slow = _SlowLoop()
+            t1 = asyncio.create_task(reload_mcp({"confirm": True}, agent_loop_factory=lambda: slow))
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            t2 = asyncio.create_task(reload_mcp({"confirm": True}, agent_loop_factory=lambda: slow))
+            await asyncio.sleep(0.01)
+            release.set()
+            await asyncio.gather(t1, t2)
+
+        ev_loop = asyncio.new_event_loop()
+        loop_ref = weakref.ref(ev_loop)
+        try:
+            ev_loop.run_until_complete(_exercise())
+        finally:
+            ev_loop.close()
+        del ev_loop
+        gc.collect()
+        assert loop_ref() is None
+
 
 class TestThePublishedContract:
     """Every branch's response validates against the declared result model.

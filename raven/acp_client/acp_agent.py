@@ -713,14 +713,16 @@ class _TurnCollector:
             accounted.append(path)
             self._record_blocks(path, group, before)
         if before is not None:
-            activity.record_snapshot_changes(
+            after = await self._listing()
+            changes = await asyncio.to_thread(
+                activity.compute_snapshot_changes,
                 before,
-                await self._listing(),
+                after,
                 self._workspace,
                 already=accounted,
-                run=self._run,
-                seen_created=self._created,
+                seen_created=frozenset(self._created),
             )
+            activity.apply_snapshot_changes(changes, run=self._run, seen_created=self._created)
 
     async def _open_listing(self, call_id: str, kind: Any) -> None:
         """Take the call's baseline listing, once, unless its kind writes nothing."""
@@ -2748,6 +2750,11 @@ class AcpAgentBackend:
                     prompt_sent_at = time.monotonic()
                     settle_notice: str | None = None
                     try:
+                        attachments = (
+                            await asyncio.to_thread(lambda: attachment_blocks(media, root=_uploads_root()))
+                            if launched is None and media
+                            else ()
+                        )
                         result = await client.request(
                             "session/prompt",
                             {
@@ -2761,7 +2768,7 @@ class AcpAgentBackend:
                                     # Links to this computer's files, which an agent
                                     # on another machine cannot open; the manager has
                                     # already told the caller they were not sent.
-                                    *(attachment_blocks(media, root=_uploads_root()) if launched is None else ()),
+                                    *attachments,
                                 ],
                             },
                             timeout=deadline_s,

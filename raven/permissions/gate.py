@@ -26,6 +26,7 @@ its context.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from loguru import logger
@@ -245,12 +246,22 @@ class PermissionGate:
             suggested_pattern=suggested_pattern,
         )
 
-    async def enforce(self, tool_name: str, params: dict[str, Any], tool: Tool | None = None) -> ToolResult | None:
+    async def enforce(
+        self,
+        tool_name: str,
+        params: dict[str, Any],
+        tool: Tool | None = None,
+        *,
+        refresh_config: Callable[[], Awaitable[AbstractContextManager[None]]] | None = None,
+    ) -> ToolResult | None:
         """None waves the call through; a ``ToolResult`` replaces it.
 
         ``tool`` is the registered object behind ``tool_name``, consulted only
         for what a prompt should show (``Tool.approval_kind`` and
         ``approval_evidence``); the decision never reads it.
+
+        ``refresh_config`` reads off-loop and returns a pin for the decision.
+        After persisting a rule, take a fresh pin to check what actually landed.
         """
         turn = current_turn()
         digest = action_digest(tool_name, params)
@@ -272,7 +283,8 @@ class PermissionGate:
                 "User denied this action earlier in the current turn",
                 source="denied_earlier",
             )
-        decision = await self.check(tool_name, params)
+        with await refresh_config() if refresh_config is not None else nullcontext():
+            decision = await self.check(tool_name, params)
         if isinstance(decision, Allow):
             self._annotate({"permission.decision": "allow", "permission.source": decision.source.value})
             return None
@@ -353,7 +365,10 @@ class PermissionGate:
                 report = getattr(turn.responder, "record_grant", None)
                 if callable(report) and outcome.approval_id:
                     report(outcome.approval_id, outcome.pattern.strip(), added)
-            covered = on_disk and user_tier(tool_name, params, self._config_source().tools) is Tier.ALLOW
+            covered = False
+            if on_disk:
+                with await refresh_config() if refresh_config is not None else nullcontext():
+                    covered = user_tier(tool_name, params, self._config_source().tools) is Tier.ALLOW
             if outcome.choice is ApprovalChoice.ALLOW_SESSION or (
                 outcome.choice is ApprovalChoice.ALLOW_ALWAYS and not covered
             ):
