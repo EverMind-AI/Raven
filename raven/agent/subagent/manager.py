@@ -36,7 +36,7 @@ from raven.agent.subagent.direct_chat import (
 )
 from raven.agent.subagent.history import SpawnRecord, session_history_root, spawn_live_key
 from raven.agent.subagent.instance_state import InstanceState, instance_state_path
-from raven.agent.subagent.instances import get_registry, hold_handle, mint_handle
+from raven.agent.subagent.instances import bounded_write_lock, get_registry, hold_handle, mint_handle
 from raven.agent.subagent.live_control import LiveDelegation, cancel_execution, controlling
 from raven.agent.subagent.mode_tiers import resolve_tier, turn_tier_in_force
 from raven.agent.subagent.prompt_backend import LocalFileBackend
@@ -176,10 +176,11 @@ async def _write_spawn_status(session_key: str | None, agent: str, handle: str, 
     if not session_key:
         return
     try:
-        await asyncio.wait_for(
-            get_registry().upsert_spawn(session_key, agent, handle, status),
-            timeout=_REGISTRY_WRITE_TIMEOUT_S,
-        )
+        with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
+            await asyncio.wait_for(
+                get_registry().upsert_spawn(session_key, agent, handle, status),
+                timeout=_REGISTRY_WRITE_TIMEOUT_S,
+            )
     except Exception:  # noqa: BLE001 - a status row must never fail or hang a spawn
         logger.opt(exception=True).warning(
             "Subagent instance registry write failed for {}/{!r} (status={})",
@@ -187,6 +188,52 @@ async def _write_spawn_status(session_key: str | None, agent: str, handle: str, 
             handle,
             status,
         )
+
+
+async def _settle_cancelled_spawn_status(
+    session_key: str | None, agent: str, handle: str, prior: dict[str, Any] | None
+) -> None:
+    """Put a spawn's entry back as it was before ``running``, so no phantom row outlives a cancel.
+
+    ``prior`` is the entry snapshot taken before the ``running`` write (``None``:
+    the spawn created it, so it is removed). Runs while the task is being
+    cancelled: shielded and retried with backoff, so a file lock another process
+    holds briefly cannot leave the ``running`` row behind.
+    """
+    if not session_key:
+        return
+    for attempt in range(4):
+        with bounded_write_lock(_REGISTRY_WRITE_TIMEOUT_S):
+            write = asyncio.ensure_future(
+                asyncio.wait_for(
+                    get_registry().restore_spawn_entry(session_key, agent, handle, prior),
+                    timeout=_REGISTRY_WRITE_TIMEOUT_S,
+                )
+            )
+        failure: BaseException | None = None
+        while not write.done():
+            try:
+                await asyncio.shield(write)
+            except asyncio.CancelledError:
+                continue
+            except Exception as exc:  # noqa: BLE001
+                failure = exc
+                break
+        if failure is None and not write.cancelled():
+            failure = write.exception()
+        if failure is None:
+            return
+        if attempt == 3:
+            logger.opt(exception=failure).warning(
+                "Could not clear the running row of cancelled spawn {}/{!r}", agent, handle
+            )
+            return
+        sleeper = asyncio.ensure_future(asyncio.sleep(0.25 * (attempt + 1)))
+        while not sleeper.done():
+            try:
+                await asyncio.shield(sleeper)
+            except asyncio.CancelledError:
+                continue
 
 
 def _mark_outcome(outcome: str) -> None:
@@ -1959,6 +2006,7 @@ class SubagentManager:
         # the same instance a direct chat talks to, and watching it there is
         # the same question.
         cancelled = False
+        row_restored = False
         left = False
         # Whether the outcome reached the conversation: only an announce the
         # draining scheduler refused says no -- of a reply, or of a failure
@@ -2007,7 +2055,13 @@ class SubagentManager:
                     # still the ``pending`` spawn() reported, and a status
                     # written earlier re-labelled an instance mid-answer with a
                     # turn it had not started (2026-09-08).
-                    await _write_spawn_status(session_key, agent, handle, "running")
+                    prior_entry = get_registry().spawn_entry(session_key, agent, handle) if session_key else None
+                    try:
+                        await _write_spawn_status(session_key, agent, handle, "running")
+                    except asyncio.CancelledError:
+                        await _settle_cancelled_spawn_status(session_key, agent, handle, prior_entry)
+                        row_restored = True
+                        raise
                     self._emit_status(
                         origin, task_id, task_summary, "running", call_id=call_id, started_at=int(time.time() * 1000)
                     )
@@ -2106,7 +2160,8 @@ class SubagentManager:
                         "Subagent [{}] stays running on its machine; picked up when this computer starts again", task_id
                     )
                     raise
-                await _write_spawn_status(session_key, agent, handle, "cancelled")
+                if not row_restored:
+                    await _write_spawn_status(session_key, agent, handle, "cancelled")
                 self._emit_status(
                     origin, task_id, task_summary, "cancelled", call_id=call_id, ended_at=int(time.time() * 1000)
                 )

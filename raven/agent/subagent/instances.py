@@ -11,26 +11,52 @@ A record's lifetime is its chat session's: there is no time-based expiry, and
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from loguru import logger
 
 from raven.config.agent_names import canonical_agent_name
 from raven.utils.atomic_io import atomic_replace, write_transaction
 from raven.utils.paths import mint_slug
+from raven.utils.portable_lock import LockTimeoutError
 
 _FILENAME = "subagent_instances.json"
 
 _Key = tuple[str, str, str]
 
 _MAX_SLUG_CHARS = 32
+
+_WRITE_LOCK_TIMEOUT_S: ContextVar[float | None] = ContextVar("subagent_registry_write_lock_timeout_s", default=None)
+
+
+@contextmanager
+def bounded_write_lock(timeout: float) -> Iterator[None]:
+    """Bind a file-lock acquisition deadline for registry writes in this task.
+
+    A write that settles after an external cancel (the commit is allowed to
+    finish) must not read as success: on a clean exit the cancellation is
+    re-raised, so no caller carries on to dispatch work. The deadline's own
+    ``wait_for`` has already uncancelled by then, so expiry is not mistaken for it.
+    """
+    task = asyncio.current_task()
+    cancelling = task.cancelling() if task is not None else 0
+    token = _WRITE_LOCK_TIMEOUT_S.set(timeout)
+    try:
+        yield
+    finally:
+        _WRITE_LOCK_TIMEOUT_S.reset(token)
+    if task is not None and task.cancelling() > cancelling:
+        raise asyncio.CancelledError
 
 
 def _slug(seed: str) -> str:
@@ -114,8 +140,105 @@ class InstanceRegistry:
     def __init__(self, path: Path | None = None) -> None:
         self._path = path or default_registry_path()
         self._lock = asyncio.Lock()
+        self._state_lock = threading.Lock()
+        self._write_context = threading.local()
         self._records: dict[_Key, dict[str, Any]] | None = None
         self._stamp: tuple[int, int] | None = None
+        self._snapshot: tuple[tuple[int, int] | None, tuple[dict[str, Any], ...]] | None = None
+
+    def _publish_snapshot(self, stamp: tuple[int, int] | None, records: dict[_Key, dict[str, Any]]) -> None:
+        self._snapshot = (stamp, tuple(dict(rec) for rec in records.values()))
+
+    def _invalidate_cache(self) -> None:
+        self._records = None
+        self._stamp = None
+        self._snapshot = None
+
+    async def _run_write(self, fn: Callable[[], Any]) -> Any:
+        lock_timeout = _WRITE_LOCK_TIMEOUT_S.get()
+        deadline = None if lock_timeout is None else time.monotonic() + max(0.0, lock_timeout)
+        gate = threading.Lock()
+        loop = asyncio.get_running_loop()
+        commit_done: asyncio.Future[tuple[Any, BaseException | None]] = loop.create_future()
+        cancelled = False
+        committing = False
+
+        def _check() -> None:
+            if cancelled or (deadline is not None and time.monotonic() >= deadline):
+                raise LockTimeoutError("registry write expired before commit")
+
+        def _txn() -> Any:
+            nonlocal committing
+            with gate:
+                _check()
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            with write_transaction(self._path, timeout=remaining):
+                with gate:
+                    _check()
+                remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+                acquired = (
+                    self._state_lock.acquire() if remaining is None else self._state_lock.acquire(timeout=remaining)
+                )
+                if not acquired:
+                    raise TimeoutError("registry state lock timed out")
+                try:
+                    with gate:
+                        _check()
+
+                    def _begin_commit() -> None:
+                        nonlocal committing
+                        with gate:
+                            _check()
+                            committing = True
+
+                    self._write_context.begin_commit = _begin_commit
+                    try:
+                        return fn()
+                    except BaseException:
+                        self._invalidate_cache()
+                        raise
+                    finally:
+                        del self._write_context.begin_commit
+                finally:
+                    self._state_lock.release()
+
+        def _run_txn() -> None:
+            try:
+                result = _txn()
+            except BaseException as exc:
+                outcome = (None, exc)
+            else:
+                outcome = (result, None)
+            finally:
+                try:
+                    loop.call_soon_threadsafe(commit_done.set_result, outcome)
+                except RuntimeError:
+                    pass  # The loop may have closed after a pre-commit cancellation.
+
+        async with self._lock:
+            worker = asyncio.create_task(asyncio.to_thread(_run_txn))
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                with gate:
+                    if not committing:
+                        cancelled = True
+                        raise
+                # The worker task can be cancelled independently of its thread.
+                # Wait for the thread's signal, not the cancelled task.
+                while True:
+                    try:
+                        return_value, error = await asyncio.shield(commit_done)
+                        break
+                    except asyncio.CancelledError:
+                        continue
+                if worker.cancelled():
+                    raise
+            else:
+                return_value, error = await asyncio.shield(commit_done)
+            if error is not None:
+                raise error
+            return return_value
 
     def _file_stamp(self) -> tuple[int, int] | None:
         """What the file looked like when we last read or wrote it."""
@@ -125,24 +248,8 @@ class InstanceRegistry:
             return None
         return (st.st_mtime_ns, st.st_size)
 
-    def _load(self) -> dict[_Key, dict[str, Any]]:
-        """Records as they are on disk, re-read whenever the file has moved on.
-
-        This store is shared by processes, not owned by one: a sub-agent spawn
-        is its own ``cli`` process and registers itself there, while the gateway
-        serving the UI is a different process entirely. Caching the file for the
-        lifetime of a process meant the gateway answered every later question
-        from the snapshot it happened to load at startup -- so a session's own
-        sub-agents were invisible to the panel that exists to list them, and
-        stayed invisible until the gateway was restarted.
-
-        It also bounds the damage a concurrent writer can do: ``_flush`` writes
-        the whole cached map back, so flushing from a stale cache would drop
-        every record another process had added in the meantime.
-        """
+    def _read_disk_records(self) -> tuple[tuple[int, int] | None, dict[_Key, dict[str, Any]]]:
         stamp = self._file_stamp()
-        if self._records is not None and stamp == self._stamp:
-            return self._records
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -164,12 +271,40 @@ class InstanceRegistry:
             if held is not None and (held.get("updatedAtMs") or 0) > (rec.get("updatedAtMs") or 0):
                 continue
             records[key] = rec  # type: ignore[index]
+        return stamp, records
+
+    def _load(self) -> dict[_Key, dict[str, Any]]:
+        """Records as they are on disk, re-read whenever the file has moved on.
+
+        This store is shared by processes, not owned by one: a sub-agent spawn
+        is its own ``cli`` process and registers itself there, while the gateway
+        serving the UI is a different process entirely. Caching the file for the
+        lifetime of a process meant the gateway answered every later question
+        from the snapshot it happened to load at startup -- so a session's own
+        sub-agents were invisible to the panel that exists to list them, and
+        stayed invisible until the gateway was restarted.
+
+        It also bounds the damage a concurrent writer can do: ``_flush`` writes
+        the whole cached map back, so flushing from a stale cache would drop
+        every record another process had added in the meantime.
+        """
+        stamp = self._file_stamp()
+        if self._records is not None and stamp == self._stamp:
+            return self._records
+        stamp, records = self._read_disk_records()
         self._records = records
         # Stamped from the stat taken BEFORE the read: a writer that lands
         # between the two is then seen as a change on the next call rather than
         # being stamped as already-loaded and skipped forever.
         self._stamp = stamp
+        self._publish_snapshot(stamp, records)
         return records
+
+    def _commit(self) -> None:
+        begin_commit = getattr(self._write_context, "begin_commit", None)
+        if begin_commit is not None:
+            begin_commit()
+        self._flush()
 
     def _flush(self) -> None:
         assert self._records is not None  # noqa: S101
@@ -180,10 +315,11 @@ class InstanceRegistry:
             # A value the file cannot hold, such as text UTF-8 cannot encode. Each write
             # flushes the whole cache, so a row left in it would fail every later write in
             # the process, whichever session made it; the next read reloads the file instead.
-            self._records = None
+            self._invalidate_cache()
             raise
         # Our own write is not a reason to re-read on the next call.
         self._stamp = self._file_stamp()
+        self._publish_snapshot(self._stamp, self._records)
 
     async def lookup(self, session_key: str, agent: str, handle: str, *, kind: str = "cli") -> str | None:
         """The transport session id bound to this handle, or ``None``.
@@ -193,16 +329,22 @@ class InstanceRegistry:
         over another -- a cli session id cannot be resumed by ``session/load``.
         Defaults to ``cli`` so every existing caller keeps its behaviour.
         """
+        key = (session_key, canonical_agent_name(agent), handle)
+
+        def _read() -> dict[str, Any] | None:
+            with self._state_lock:
+                rec = self._load().get(key)
+                return dict(rec) if rec is not None else None
+
         async with self._lock:
-            rec = self._load().get((session_key, canonical_agent_name(agent), handle))
+            rec = await asyncio.to_thread(_read)
         if not rec or rec.get("kind") != kind:
             return None
         return rec.get("agentId")
 
     async def commit(self, session_key: str, agent: str, handle: str, agent_id: str, *, kind: str = "cli") -> None:
-        async with self._lock:
-            with write_transaction(self._path):
-                self._bind(self._load(), (session_key, canonical_agent_name(agent), handle), agent_id, kind)
+        key = (session_key, canonical_agent_name(agent), handle)
+        await self._run_write(lambda: self._bind(self._load(), key, agent_id, kind))
 
     async def bind_if_absent(
         self, session_key: str, agent: str, handle: str, agent_id: str, *, kind: str = "cli"
@@ -224,19 +366,27 @@ class InstanceRegistry:
         ``running`` the manager put on it when the turn began -- or the
         instance reads as interrupted after a reply that was announced.
         """
-        async with self._lock:
-            with write_transaction(self._path):
-                records = self._load()
-                key = (session_key, canonical_agent_name(agent), handle)
-                rec = records.get(key)
-                if rec and rec.get("kind") == kind and rec.get("agentId") and rec["agentId"] != agent_id:
-                    return str(rec["agentId"])
-                # Unbound, or bound to this very id: this run's own row either way.
-                self._bind(records, key, agent_id, kind)
-                return agent_id
+        key = (session_key, canonical_agent_name(agent), handle)
 
-    def _bind(self, records: dict[_Key, dict[str, Any]], key: _Key, agent_id: str, kind: str) -> None:
-        """Write ``key``'s binding into ``records`` and to disk; the caller holds the lock and the transaction."""
+        def _apply() -> str:
+            records = self._load()
+            rec = records.get(key)
+            if rec and rec.get("kind") == kind and rec.get("agentId") and rec["agentId"] != agent_id:
+                return str(rec["agentId"])
+            # Unbound, or bound to this very id: this run's own row either way.
+            self._bind(records, key, agent_id, kind, strict=True)
+            return agent_id
+
+        return await self._run_write(_apply)
+
+    def _bind(
+        self, records: dict[_Key, dict[str, Any]], key: _Key, agent_id: str, kind: str, *, strict: bool = False
+    ) -> None:
+        """Write ``key``'s binding into ``records`` and to disk; the caller holds the lock and the transaction.
+
+        A failed write drops the mapping. ``strict`` re-raises it for a caller that
+        reports the binding onward and must not claim one that does not exist.
+        """
         session_key, agent, handle = key
         now = int(time.time() * 1000)
         existing = records.get(key) or {}
@@ -251,12 +401,36 @@ class InstanceRegistry:
             **_dag_origin(existing),
         }
         try:
-            self._flush()
+            self._commit()
         except OSError as e:  # noqa: BLE001 - persistence is best-effort
-            logger.warning(
-                "subagent instance registry write failed (mapping live in-process, will not survive restart): {}",
-                e,
-            )
+            self._invalidate_cache()
+            logger.warning("subagent instance registry write failed (mapping dropped): {}", e)
+            if strict:
+                raise
+
+    def spawn_entry(self, session_key: str, agent: str, handle: str) -> dict[str, Any] | None:
+        """A copy of the entry for this handle as it stands now, or ``None``."""
+        agent = canonical_agent_name(agent)
+        for row in self.list_instances(session_key):
+            if row.get("agent") == agent and row.get("handle") == handle:
+                return dict(row)
+        return None
+
+    async def restore_spawn_entry(
+        self, session_key: str, agent: str, handle: str, prior: dict[str, Any] | None
+    ) -> None:
+        """Put the entry back exactly as ``prior`` (a ``spawn_entry`` copy); remove it when ``prior`` is ``None``."""
+        key = (session_key, canonical_agent_name(agent), handle)
+
+        def _apply() -> None:
+            records = self._load()
+            if prior is None:
+                records.pop(key, None)
+            else:
+                records[key] = dict(prior)
+            self._commit()
+
+        await self._run_write(_apply)
 
     async def upsert_spawn(
         self, session_key: str, agent: str, handle: str, status: str, agent_id: str | None = None
@@ -272,34 +446,33 @@ class InstanceRegistry:
         erase the session id ``commit`` already stored for that handle.
         """
         agent = canonical_agent_name(agent)
-        async with self._lock:
-            with write_transaction(self._path):
-                records = self._load()
-                key = (session_key, agent, handle)
-                now = int(time.time() * 1000)
-                existing = records.get(key) or {}
-                records[key] = {
-                    # Carried forward, not hardcoded: a status write shares this key
-                    # with the binding `commit` made, so stamping "cli" here would
-                    # retype an acp binding and `lookup` would then refuse to find it.
-                    "kind": existing.get("kind") or "cli",
-                    "sessionKey": session_key,
-                    "agent": agent,
-                    "handle": handle,
-                    "status": status,
-                    "agentId": agent_id or existing.get("agentId"),
-                    "createdAtMs": existing.get("createdAtMs", now),
-                    "updatedAtMs": now,
-                    **_dag_origin(existing),
-                }
-                try:
-                    self._flush()
-                except OSError as e:  # noqa: BLE001 - persistence is best-effort
-                    logger.warning(
-                        "subagent instance registry write failed (spawn status live in-process, "
-                        "will not survive restart): {}",
-                        e,
-                    )
+
+        def _apply() -> None:
+            records = self._load()
+            key = (session_key, agent, handle)
+            now = int(time.time() * 1000)
+            existing = records.get(key) or {}
+            records[key] = {
+                # Carried forward, not hardcoded: a status write shares this key
+                # with the binding `commit` made, so stamping "cli" here would
+                # retype an acp binding and `lookup` would then refuse to find it.
+                "kind": existing.get("kind") or "cli",
+                "sessionKey": session_key,
+                "agent": agent,
+                "handle": handle,
+                "status": status,
+                "agentId": agent_id or existing.get("agentId"),
+                "createdAtMs": existing.get("createdAtMs", now),
+                "updatedAtMs": now,
+                **_dag_origin(existing),
+            }
+            try:
+                self._commit()
+            except OSError as e:  # noqa: BLE001 - persistence is best-effort
+                self._invalidate_cache()
+                logger.warning("subagent instance registry write failed (spawn status dropped): {}", e)
+
+        await self._run_write(_apply)
 
     async def upsert_dag_node(
         self,
@@ -338,37 +511,91 @@ class InstanceRegistry:
         absence of the key on a row written before reassignment existed is a
         different fact from an explicit null (a stateless attempt).
         """
+        await self.upsert_dag_nodes(
+            [
+                dict(
+                    session_key=session_key,
+                    run_id=run_id,
+                    node_id=node_id,
+                    agent=agent,
+                    status=status,
+                    reason=reason,
+                    selected_routes=selected_routes,
+                    route_evidence=route_evidence,
+                    attempt_agents=attempt_agents,
+                    instance=instance,
+                    instance_auto=instance_auto,
+                )
+            ]
+        )
+
+    async def upsert_dag_nodes(self, updates: list[dict[str, Any]]) -> None:
+        """Apply many ``upsert_dag_node`` updates under one lock hold and ONE flush.
+
+        Each item holds ``upsert_dag_node``'s arguments as keywords. One whole-file
+        rewrite instead of N keeps the lock hold O(1) disk replaces.
+        """
+        if not updates:
+            return
+
+        def _apply() -> None:
+            live = self._load()
+            # Stage on a copy (rows are replaced, never mutated) and publish only
+            # once every row merged: a bad row leaves the live cache untouched.
+            staged = dict(live)
+            for u in updates:
+                self._apply_dag_node_locked(staged, **u)
+            self._records = staged
+            try:
+                self._commit()
+            except OSError as e:  # noqa: BLE001 - persistence is best-effort
+                # Disk failure: drop the staged rows so a later unrelated write
+                # cannot persist a batch the caller saw fail; the cache then still
+                # matches the untouched file.
+                self._records = live
+                logger.warning("subagent instance registry write failed (dag node batch dropped): {}", e)
+            except BaseException:
+                self._records = live  # failed flush: drop the staged rows
+                raise
+
+        await self._run_write(_apply)
+
+    @staticmethod
+    def _apply_dag_node_locked(
+        records: dict,
+        *,
+        session_key: str,
+        run_id: str,
+        node_id: str,
+        agent: str,
+        status: str,
+        reason: str | None = None,
+        selected_routes: list[str] | None = None,
+        route_evidence: str | None = None,
+        attempt_agents: list[str] | None = None,
+        instance: str | None = None,
+        instance_auto: bool = False,
+    ) -> None:
         agent = canonical_agent_name(agent)
         handle = f"{run_id}/{node_id}"
-        async with self._lock:
-            with write_transaction(self._path):
-                records = self._load()
-                key = (session_key, agent, handle)
-                now = int(time.time() * 1000)
-                existing = records.get(key) or {}
-                records[key] = {
-                    "kind": "dag-node",
-                    "sessionKey": session_key,
-                    "agent": agent,
-                    "handle": handle,
-                    "runId": run_id,
-                    "nodeId": node_id,
-                    "status": status,
-                    **({"reason": reason} if reason is not None else {}),
-                    **({"selectedRoutes": list(selected_routes)} if selected_routes is not None else {}),
-                    **({"routeEvidence": route_evidence} if route_evidence is not None else {}),
-                    **_attempt_history(attempt_agents, instance, instance_auto),
-                    "createdAtMs": existing.get("createdAtMs", now),
-                    "updatedAtMs": now,
-                }
-                try:
-                    self._flush()
-                except OSError as e:  # noqa: BLE001 - persistence is best-effort
-                    logger.warning(
-                        "subagent instance registry write failed (dag node state live in-process, "
-                        "will not survive restart): {}",
-                        e,
-                    )
+        key = (session_key, agent, handle)
+        now = int(time.time() * 1000)
+        existing = records.get(key) or {}
+        records[key] = {
+            "kind": "dag-node",
+            "sessionKey": session_key,
+            "agent": agent,
+            "handle": handle,
+            "runId": run_id,
+            "nodeId": node_id,
+            "status": status,
+            **({"reason": reason} if reason is not None else {}),
+            **({"selectedRoutes": list(selected_routes)} if selected_routes is not None else {}),
+            **({"routeEvidence": route_evidence} if route_evidence is not None else {}),
+            **_attempt_history(attempt_agents, instance, instance_auto),
+            "createdAtMs": existing.get("createdAtMs", now),
+            "updatedAtMs": now,
+        }
 
     async def move_dag_node(
         self,
@@ -385,6 +612,7 @@ class InstanceRegistry:
         reason: str | None = None,
         selected_routes: list[str] | None = None,
         route_evidence: str | None = None,
+        receipt: list[tuple[dict[_Key, dict[str, Any] | None], dict[_Key, dict[str, Any] | None]]] | None = None,
     ) -> None:
         """Move a node's ``dag-node`` row onto the agent about to run it.
 
@@ -411,33 +639,57 @@ class InstanceRegistry:
         old_agent = canonical_agent_name(old_agent)
         new_agent = canonical_agent_name(new_agent)
         handle = f"{run_id}/{node_id}"
-        async with self._lock:
-            with write_transaction(self._path):
-                records = self._load()
-                previous = records.pop((session_key, old_agent, handle), None)
-                held = previous if previous is not None else records.get((session_key, new_agent, handle)) or {}
-                now = int(time.time() * 1000)
-                records[(session_key, new_agent, handle)] = {
-                    "kind": "dag-node",
-                    "sessionKey": session_key,
-                    "agent": new_agent,
-                    "handle": handle,
-                    "runId": run_id,
-                    "nodeId": node_id,
-                    "status": status,
-                    **_carried_outcome(held, reason, selected_routes, route_evidence),
-                    **_attempt_history(attempt_agents, instance, instance_auto),
-                    "createdAtMs": held.get("createdAtMs", now),
-                    "updatedAtMs": now,
-                }
-                try:
-                    self._flush()
-                except OSError:
-                    # The map in memory now holds a row the file does not. Sharing
-                    # it would make this process answer differently from every
-                    # other reader over the same registry.
-                    self._records = None
-                    raise
+
+        def _apply() -> None:
+            records = self._load()
+            keys = {(session_key, old_agent, handle), (session_key, new_agent, handle)}
+            before = {key: copy.deepcopy(records.get(key)) for key in keys} if receipt is not None else None
+            previous = records.pop((session_key, old_agent, handle), None)
+            held = previous if previous is not None else records.get((session_key, new_agent, handle)) or {}
+            now = int(time.time() * 1000)
+            records[(session_key, new_agent, handle)] = {
+                "kind": "dag-node",
+                "sessionKey": session_key,
+                "agent": new_agent,
+                "handle": handle,
+                "runId": run_id,
+                "nodeId": node_id,
+                "status": status,
+                **_carried_outcome(held, reason, selected_routes, route_evidence),
+                **_attempt_history(attempt_agents, instance, instance_auto),
+                "createdAtMs": held.get("createdAtMs", now),
+                "updatedAtMs": now,
+            }
+            try:
+                self._commit()
+            except OSError:
+                # The map in memory now holds a row the file does not. Sharing
+                # it would make this process answer differently from every
+                # other reader over the same registry.
+                self._invalidate_cache()
+                raise
+            if receipt is not None and before is not None:
+                receipt.append((before, {key: copy.deepcopy(records.get(key)) for key in keys}))
+
+        await self._run_write(_apply)
+
+    async def restore_dag_node_move(
+        self, receipt: tuple[dict[_Key, dict[str, Any] | None], dict[_Key, dict[str, Any] | None]]
+    ) -> None:
+        before, after = receipt
+
+        def _restore() -> None:
+            records = self._load()
+            if any(records.get(key) != row for key, row in after.items()):
+                raise RuntimeError("registry assignment changed during cancellation")
+            for key, row in before.items():
+                if row is None:
+                    records.pop(key, None)
+                else:
+                    records[key] = row
+            self._commit()
+
+        await self._run_write(_restore)
 
     async def move_dag_node_run(
         self, session_key: str, *, agent: str, node_id: str, old_run_id: str, new_run_id: str
@@ -456,25 +708,27 @@ class InstanceRegistry:
         agent = canonical_agent_name(agent)
         old_handle = f"{old_run_id}/{node_id}"
         new_handle = f"{new_run_id}/{node_id}"
-        async with self._lock:
-            with write_transaction(self._path):
-                records = self._load()
-                source = records.pop((session_key, agent, old_handle), None)
-                if source is None:
-                    return
-                held = records.get((session_key, agent, new_handle))
-                if held is None or int(held.get("updatedAtMs") or 0) < int(source.get("updatedAtMs") or 0):
-                    records[(session_key, agent, new_handle)] = {
-                        **source,
-                        "handle": new_handle,
-                        "runId": new_run_id,
-                        "updatedAtMs": int(time.time() * 1000),
-                    }
-                try:
-                    self._flush()
-                except OSError:
-                    self._records = None
-                    raise
+
+        def _apply() -> None:
+            records = self._load()
+            source = records.pop((session_key, agent, old_handle), None)
+            if source is None:
+                return
+            held = records.get((session_key, agent, new_handle))
+            if held is None or int(held.get("updatedAtMs") or 0) < int(source.get("updatedAtMs") or 0):
+                records[(session_key, agent, new_handle)] = {
+                    **source,
+                    "handle": new_handle,
+                    "runId": new_run_id,
+                    "updatedAtMs": int(time.time() * 1000),
+                }
+            try:
+                self._commit()
+            except OSError:
+                self._invalidate_cache()
+                raise
+
+        await self._run_write(_apply)
 
     async def link_dag_node(self, session_key: str, agent: str, handle: str, run_id: str, node_id: str) -> None:
         """Mark the instance a DAG node is running on as belonging to that node.
@@ -493,36 +747,35 @@ class InstanceRegistry:
         report the graph twice.
         """
         agent = canonical_agent_name(agent)
-        async with self._lock:
-            with write_transaction(self._path):
-                records = self._load()
-                key = (session_key, agent, handle)
-                now = int(time.time() * 1000)
-                existing = records.get(key) or {}
-                if existing.get("runId") == run_id and existing.get("nodeId") == node_id:
-                    return
-                records[key] = {
-                    # `kind` is carried, never stamped: this may run before the
-                    # backend has committed its binding, and typing the row here
-                    # would make `lookup` refuse the acp id that arrives later.
-                    **existing,
-                    "kind": existing.get("kind") or "cli",
-                    "sessionKey": session_key,
-                    "agent": agent,
-                    "handle": handle,
-                    "runId": run_id,
-                    "nodeId": node_id,
-                    "createdAtMs": existing.get("createdAtMs", now),
-                    "updatedAtMs": now,
-                }
-                try:
-                    self._flush()
-                except OSError as e:  # noqa: BLE001 - persistence is best-effort
-                    logger.warning(
-                        "subagent instance registry write failed (dag node link live in-process, "
-                        "will not survive restart): {}",
-                        e,
-                    )
+
+        def _apply() -> None:
+            records = self._load()
+            key = (session_key, agent, handle)
+            now = int(time.time() * 1000)
+            existing = records.get(key) or {}
+            if existing.get("runId") == run_id and existing.get("nodeId") == node_id:
+                return
+            records[key] = {
+                # `kind` is carried, never stamped: this may run before the
+                # backend has committed its binding, and typing the row here
+                # would make `lookup` refuse the acp id that arrives later.
+                **existing,
+                "kind": existing.get("kind") or "cli",
+                "sessionKey": session_key,
+                "agent": agent,
+                "handle": handle,
+                "runId": run_id,
+                "nodeId": node_id,
+                "createdAtMs": existing.get("createdAtMs", now),
+                "updatedAtMs": now,
+            }
+            try:
+                self._commit()
+            except OSError as e:  # noqa: BLE001 - persistence is best-effort
+                self._invalidate_cache()
+                logger.warning("subagent instance registry write failed (dag node link dropped): {}", e)
+
+        await self._run_write(_apply)
 
     async def unbind(self, session_key: str, agent: str, handle: str) -> bool:
         """Drop only the transport session id, keeping the instance itself.
@@ -534,61 +787,80 @@ class InstanceRegistry:
         recovering it, and permanently if that turn then failed, since only a
         *successful* turn commits the replacement id.
         """
-        async with self._lock:
-            with write_transaction(self._path):
-                records = self._load()
-                key = (session_key, canonical_agent_name(agent), handle)
-                rec = records.get(key)
-                if rec is None or rec.get("agentId") is None:
-                    return False
-                records[key] = {**rec, "agentId": None, "updatedAtMs": int(time.time() * 1000)}
-                try:
-                    self._flush()
-                except OSError as e:  # noqa: BLE001 - persistence is best-effort
-                    logger.warning(
-                        "subagent instance registry write failed (binding dropped in-process, remains on disk): {}", e
-                    )
-                return True
+        key = (session_key, canonical_agent_name(agent), handle)
+
+        def _apply() -> bool:
+            records = self._load()
+            rec = records.get(key)
+            if rec is None or rec.get("agentId") is None:
+                return False
+            records[key] = {**rec, "agentId": None, "updatedAtMs": int(time.time() * 1000)}
+            try:
+                self._commit()
+            except OSError as e:  # noqa: BLE001 - persistence is best-effort
+                self._invalidate_cache()
+                logger.warning("subagent instance registry write failed (binding drop reverted): {}", e)
+                return False
+            return True
+
+        return await self._run_write(_apply)
 
     async def forget(self, session_key: str, agent: str, handle: str) -> bool:
         """Drop one record (e.g. after its CLI-side session was pruned). Returns
         whether a record was actually removed."""
-        async with self._lock:
-            with write_transaction(self._path):
-                records = self._load()
-                key = (session_key, canonical_agent_name(agent), handle)
-                if key not in records:
-                    return False
-                del records[key]
-                try:
-                    self._flush()
-                except OSError as e:  # noqa: BLE001 - persistence is best-effort
-                    logger.warning(
-                        "subagent instance registry write failed (record dropped in-process, remains on disk): {}", e
-                    )
-                return True
+        key = (session_key, canonical_agent_name(agent), handle)
+
+        def _apply() -> bool:
+            records = self._load()
+            if key not in records:
+                return False
+            del records[key]
+            try:
+                self._commit()
+            except OSError as e:  # noqa: BLE001 - persistence is best-effort
+                self._invalidate_cache()
+                logger.warning("subagent instance registry write failed (record drop reverted): {}", e)
+                return False
+            return True
+
+        return await self._run_write(_apply)
 
     async def delete_session(self, session_key: str) -> int:
         """Drop every record for a deleted chat session. Returns the count removed."""
-        async with self._lock:
-            with write_transaction(self._path):
-                records = self._load()
-                doomed = [k for k in records if k[0] == session_key]
-                for key in doomed:
-                    del records[key]
-                if doomed:
-                    try:
-                        self._flush()
-                    except OSError as e:  # noqa: BLE001 - persistence is best-effort
-                        logger.warning(
-                            "subagent instance registry write failed (records dropped in-process, remain on disk): {}",
-                            e,
-                        )
-                return len(doomed)
+
+        def _apply() -> int:
+            records = self._load()
+            doomed = [k for k in records if k[0] == session_key]
+            for key in doomed:
+                del records[key]
+            if doomed:
+                try:
+                    self._commit()
+                except OSError as e:  # noqa: BLE001 - persistence is best-effort
+                    self._invalidate_cache()
+                    logger.warning("subagent instance registry write failed (session delete reverted): {}", e)
+                    return 0
+            return len(doomed)
+
+        return await self._run_write(_apply)
 
     def list_instances(self, session_key: str | None = None) -> list[dict[str, Any]]:
         """Most-recently-used first, optionally scoped to one session."""
-        records = list(self._load().values())
+        stamp = self._file_stamp()
+        snapshot = self._snapshot
+        if snapshot is not None and snapshot[0] == stamp:
+            records = [dict(rec) for rec in snapshot[1]]
+        elif self._state_lock.acquire(blocking=False):
+            try:
+                records = [dict(rec) for rec in self._load().values()]
+            finally:
+                self._state_lock.release()
+        else:
+            # A writer is inside _flush(). Read the last atomic file from disk
+            # without blocking on _state_lock so sync callers and the gateway
+            # event loop stay responsive while disk I/O is stalled.
+            _disk_stamp, disk_records = self._read_disk_records()
+            records = [dict(rec) for rec in disk_records.values()]
         if session_key is not None:
             records = [r for r in records if r.get("sessionKey") == session_key]
         return sorted(records, key=lambda r: r.get("updatedAtMs") or 0, reverse=True)
@@ -716,4 +988,4 @@ async def hold_handle(session_key: str, agent: str, handle: str) -> AsyncIterato
             _handle_locks.pop(key, None)
 
 
-__all__ = ["InstanceRegistry", "get_registry", "default_registry_path", "hold_handle"]
+__all__ = ["InstanceRegistry", "bounded_write_lock", "get_registry", "default_registry_path", "hold_handle"]

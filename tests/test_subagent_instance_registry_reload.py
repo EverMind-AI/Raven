@@ -7,7 +7,9 @@ therefore has to notice writes it did not make.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -140,6 +142,210 @@ class TestARowTheFileCannotHoldGoesNoFurther:
         on_disk = json.loads(path.read_text(encoding="utf-8"))
         assert sorted(str(r["handle"]) for r in on_disk["instances"]) == ["first", "mine"]
         assert registry.list_instances("s2") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["spawn", "link", "commit", "unbind", "forget", "delete_session"])
+async def test_failed_write_is_not_persisted_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    path = tmp_path / "reg.json"
+    reg = InstanceRegistry(path)
+    await reg.commit("s1", "agent", "h1", "aid-1")
+    await reg.upsert_spawn("s1", "agent", "h1", "idle")
+    before = reg.list_instances("s1")[0].copy()
+    real_flush = reg._flush
+
+    def fail() -> None:
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(reg, "_flush", fail)
+    if operation == "spawn":
+        await reg.upsert_spawn("s1", "agent", "h1", "running")
+    elif operation == "link":
+        await reg.link_dag_node("s1", "agent", "h1", "run", "node")
+    elif operation == "commit":
+        await reg.commit("s1", "agent", "h1", "aid-2")
+    elif operation == "unbind":
+        assert await reg.unbind("s1", "agent", "h1") is False
+    elif operation == "forget":
+        assert await reg.forget("s1", "agent", "h1") is False
+    else:
+        assert await reg.delete_session("s1") == 0
+    assert reg.list_instances("s1") == [before]
+    monkeypatch.setattr(reg, "_flush", real_flush)
+    await reg.upsert_spawn("s1", "agent", "h2", "idle")
+    assert next(row for row in InstanceRegistry(path).list_instances("s1") if row["handle"] == "h1") == before
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_commit_cannot_write_later(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reg = InstanceRegistry(tmp_path / "reg.json")
+    entered = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+    real_load = reg._load
+
+    def blocked_load():
+        entered.set()
+        try:
+            assert release.wait(5)
+            return real_load()
+        finally:
+            done.set()
+
+    monkeypatch.setattr(reg, "_load", blocked_load)
+    task = asyncio.create_task(reg.upsert_spawn("s1", "agent", "late", "running"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    assert await asyncio.to_thread(done.wait, 2)
+    monkeypatch.setattr(reg, "_load", real_load)
+    await reg.upsert_spawn("s1", "agent", "other", "idle")
+    assert [row["handle"] for row in InstanceRegistry(reg._path).list_instances("s1")] == ["other"]
+
+
+@pytest.mark.asyncio
+async def test_expired_lock_wait_aborts_before_commit(tmp_path: Path) -> None:
+    from raven.utils.portable_lock import LockTimeoutError, file_lock
+
+    reg_path = tmp_path / "reg.json"
+    lock_path = reg_path.parent / ".lock" / (reg_path.name + ".lock")
+    reg = InstanceRegistry(reg_path)
+    await reg.upsert_spawn("s1", "agent", "seed", "idle")
+
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        with file_lock(lock_path):
+            held.set()
+            release.wait(5.0)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(2.0)
+    try:
+        with instances_mod.bounded_write_lock(0.15):
+            with pytest.raises((TimeoutError, LockTimeoutError)):
+                await asyncio.wait_for(reg.upsert_spawn("s1", "agent", "late", "running"), timeout=0.15)
+    finally:
+        release.set()
+        holder.join(2.0)
+
+    await asyncio.sleep(0.05)
+    assert [row["handle"] for row in InstanceRegistry(reg_path).list_instances("s1")] == ["seed"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_worker_waits_for_held_flush_without_blocking_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reg = InstanceRegistry(tmp_path / "reg.json")
+    entered = threading.Event()
+    release = threading.Event()
+    flushed = threading.Event()
+    watchdog_fired = threading.Event()
+    real_flush = reg._flush
+    real_to_thread = asyncio.to_thread
+    real_shield = asyncio.shield
+    worker = None
+    cancelled_worker_waits = 0
+
+    def slow_flush() -> None:
+        entered.set()
+        assert release.wait(5)
+        real_flush()
+        flushed.set()
+
+    async def tracked_to_thread(fn, *args, **kwargs):
+        nonlocal worker
+        if fn.__name__ == "_run_txn":
+            worker = asyncio.current_task()
+        return await real_to_thread(fn, *args, **kwargs)
+
+    def checked_shield(arg):
+        nonlocal cancelled_worker_waits
+        if arg is worker and worker is not None and worker.cancelled():
+            cancelled_worker_waits += 1
+            assert cancelled_worker_waits < 100, "spinning on cancelled worker task"
+        return real_shield(arg)
+
+    def watchdog() -> None:
+        if entered.wait(2) and not release.wait(2):
+            watchdog_fired.set()
+            release.set()
+
+    monkeypatch.setattr(reg, "_flush", slow_flush)
+    monkeypatch.setattr(asyncio, "to_thread", tracked_to_thread)
+    monkeypatch.setattr(asyncio, "shield", checked_shield)
+    guard = threading.Thread(target=watchdog, daemon=True)
+    guard.start()
+    writer = asyncio.create_task(reg.upsert_spawn("s1", "agent", "h1", "idle"))
+    try:
+        assert await real_to_thread(entered.wait, 2)
+        assert worker is not None
+        worker.cancel()
+        await asyncio.sleep(0.05)
+        assert not watchdog_fired.is_set()
+        assert not flushed.is_set()
+        assert not writer.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(writer, 2)
+        assert flushed.is_set()
+        assert [row["handle"] for row in InstanceRegistry(reg._path).list_instances("s1")] == ["h1"]
+    finally:
+        release.set()
+        await asyncio.gather(writer, return_exceptions=True)
+        guard.join(2)
+
+
+@pytest.mark.asyncio
+async def test_slow_commit_settles_after_timeout_without_blocking_rpc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.rpc.methods.instances import instances_list
+
+    reg = InstanceRegistry(tmp_path / "reg.json")
+    await reg.upsert_spawn("s1", "agent", "seed", "idle")
+    monkeypatch.setattr(instances_mod, "_registry", reg)
+    entered = threading.Event()
+    release = threading.Event()
+    real_flush = reg._flush
+
+    def slow_flush() -> None:
+        entered.set()
+        assert release.wait(6)
+        real_flush()
+
+    monkeypatch.setattr(reg, "_flush", slow_flush)
+
+    async def write() -> None:
+        with instances_mod.bounded_write_lock(2.0):
+            await asyncio.wait_for(reg.upsert_spawn("s1", "agent", "h1", "idle"), timeout=2.0)
+
+    writer = asyncio.create_task(write())
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        # While _flush() is stalled past 2.0s, both sync list_instances and
+        # async instances_list RPC return immediately from the committed snapshot.
+        mid_rpc = await asyncio.wait_for(instances_list({"session_key": "s1"}), timeout=0.5)
+        assert [row["handle"] for row in mid_rpc["instances"]] == ["seed"]
+        await asyncio.sleep(2.2)
+        assert not writer.done()
+        mid_rpc_after_timeout = await asyncio.wait_for(instances_list({"session_key": "s1"}), timeout=0.5)
+        assert [row["handle"] for row in mid_rpc_after_timeout["instances"]] == ["seed"]
+    finally:
+        release.set()
+        await writer
+    after_rpc = await asyncio.wait_for(instances_list({"session_key": "s1"}), timeout=1.0)
+    assert sorted(row["handle"] for row in after_rpc["instances"]) == ["h1", "seed"]
+    assert sorted(row["handle"] for row in InstanceRegistry(reg._path).list_instances("s1")) == ["h1", "seed"]
 
 
 class TestARowWrittenUnderAFormerNameOfItsAgent:
@@ -461,3 +667,19 @@ class TestAttemptHistoryOnAStatusWrite:
         assert row["attemptAgents"] == ["alpha", "beta"]
         assert row["nodeInstance"] is None
         assert row["nodeInstanceAuto"] is False
+
+
+@pytest.mark.asyncio
+async def test_bind_if_absent_reports_a_failed_write_instead_of_a_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = InstanceRegistry(tmp_path / "reg.json")
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(instances_mod, "atomic_replace", boom)
+    with pytest.raises(OSError):
+        await registry.bind_if_absent("s1", "Raven-Research", "h", "id-1")
+    monkeypatch.undo()
+    assert await registry.lookup("s1", "Raven-Research", "h") is None

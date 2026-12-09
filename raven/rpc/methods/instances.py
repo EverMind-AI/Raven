@@ -26,6 +26,7 @@ background task with no turn to cancel reaches it over the wire through
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -367,7 +368,7 @@ async def instances_list(
     session_key = str(params.get("session_key") or "")
 
     reconciled = reconcile_instance_rows(
-        get_registry().list_instances(session_key),
+        await asyncio.to_thread(get_registry().list_instances, session_key),
         live_handles=(lambda key: manager.live_handles(key) if manager is not None else set()),
         # Every graph tool, not just the registered one -- see
         # ``raven.agent.subagent.dag_live``.
