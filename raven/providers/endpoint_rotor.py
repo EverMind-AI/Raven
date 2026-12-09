@@ -32,7 +32,7 @@ from typing import Any
 from loguru import logger
 
 from raven.providers.base import ChatDelta, ErrorClassification, GenerationSettings, LLMProvider, LLMResponse
-from raven.providers.endpoints import ResolvedEndpoint, wire_address_identity
+from raven.providers.endpoints import ResolvedEndpoint, address_identity
 
 #: Seconds a failed endpoint sits out before it is tried again, doubling per
 #: consecutive failure (30, 60, 120, 240, 300-capped). Doubling lets a
@@ -394,35 +394,30 @@ class EndpointRotorProvider(LLMProvider):
         reports that single address for them, so this keeps the build agreeing
         with it instead of dropping the figure after the build.
 
-        "The same server" is ``providers.endpoints.wire_address_identity`` read
-        on the wire every inner was built for (they share one, like the other
-        wire properties this class delegates): the Ollama driver drops the
-        ``/api/...`` paths it is written with, a native client keeps them, so
-        the same suffix is one daemon over chat and two request paths over
-        Responses. The address returned is the one an endpoint actually states,
-        because that is what the request carries.
+        Each inner answers with its own wire's criterion, so an endpoint built
+        for another local deployment, a gateway, or a native transport names no
+        address at all (see ``LLMProvider.window_api_base``), and the group
+        cannot confirm an instance. The addresses that do answer are compared
+        under ``providers.endpoints.address_identity`` -- the spelling the
+        window memo files its answers under -- and the one an endpoint actually
+        states is returned, because that is what the request carries.
 
         Endpoints spread over different servers, any endpoint that names no
-        address, and any endpoint whose address the wire cannot confirm as the
-        probed instance, are a group this read cannot confirm. It then answers
-        ``None`` rather than let the first endpoint stand for the rest: the
-        window read keeps the id-keyed answer, and rotation between two
-        instances cannot be sized by one of them.
+        address, and any endpoint whose wire cannot confirm the probed instance
+        are a group this read cannot confirm. It then answers ``None`` rather
+        than let the first endpoint stand for the rest: the window read keeps
+        the id-keyed answer, and rotation between two instances cannot be sized
+        by one of them.
         """
-        wire = str(getattr(self._inners[0], "api_protocol", "") or "chat")
         addresses = []
-        identities = []
         for inner in self._inners:
             ask = getattr(inner, "window_api_base", None)
-            base = ask(model) if callable(ask) else getattr(inner, "api_base", None)
+            base = ask(model) if callable(ask) else None
             if not isinstance(base, str) or not base.strip():
                 return None
-            identity = wire_address_identity(base, wire)
-            if not identity:
-                return None
             addresses.append(base)
-            identities.append(identity)
-        return addresses[0] if len(set(identities)) == 1 else None
+        identities = {address_identity(base) for base in addresses}
+        return addresses[0] if len(identities) == 1 else None
 
     def supports_prompt_caching(self, model: str) -> bool:
         """Delegates to the first endpoint's inner, same reasoning as ``can_serve``:

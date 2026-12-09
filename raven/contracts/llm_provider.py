@@ -428,9 +428,10 @@ class LLMProvider(ABC):
         field; a wrapper carries none of its own and answers ``None`` unless it
         overrides this with the address of the adapter it would pick, and a
         caller must then keep the id-keyed answer instead of guessing. The
-        answer also depends on the wire that dials it: a base whose path that
-        wire keeps names a request the probe never made, so an adapter that
-        cannot confirm its base as the probed instance answers ``None`` (see
+        answer also depends on the driver that sends the request: only the
+        Ollama chat wire dials the instance the window memo's probe did, so an
+        adapter whose spec or transport is anything else -- a gateway, another
+        local deployment, a native client -- answers ``None`` (see
         ``providers.endpoints.wire_address_identity``).
         """
         base = getattr(self, "api_base", None)

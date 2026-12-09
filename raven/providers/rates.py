@@ -107,10 +107,11 @@ def _endpoint_base(api_base: str | None = None) -> str:
 
     That is the rule of the driver the probe travels, and of a caller deciding
     whether two addresses reach this server over that same driver
-    (``providers.endpoints.wire_address_identity``). A native wire keeps the
-    paths it is written with, and the providers answer no address for one this
-    key would rewrite, so an address arriving here is one its wire confirmed;
-    the lookup cannot answer for a path the probe never dialled.
+    (``providers.endpoints.wire_address_identity``). Only a request that driver
+    carries names an address here: another local deployment, a gateway and the
+    native clients all answer no address, so one arriving here is one the
+    probe's driver confirmed; the lookup cannot answer for a path the probe
+    never dialled.
     """
     from raven.providers.endpoints import address_identity
 
@@ -1401,23 +1402,27 @@ def resolve_binding_context_window(
     never remembered.
 
     What a daemon reported is read only for a request this read can tie to that
-    daemon: a direct route whose provider names the address it will carry
-    (``LLMProvider.window_route``), matching the address the probe dialled.
-    That is the fixed-single-endpoint case -- one local Ollama section, one
-    address, one daemon -- and it is where the figure the probe learned is worth
-    more than the id-keyed default. A local section is such a route even though
-    ``find_gateway`` answers with its spec: that spec is ``is_local``, not a
-    gateway, and ``_reaches_gateway`` is what tells the two apart, because only
-    a gateway files the id under another row. A section whose endpoints carry
-    different addresses names none, a gateway re-files the id under another
-    vendor, and a route not known before the build has no id whose daemon this
-    could be; all of those keep the id-keyed tiers -- the static table and the
-    catalogue -- which are the same for every endpoint of the model. The address
-    is not read from the request path: the provider answers it statically,
-    without building, refreshing or asking anything, so this worker still leaves
-    the adapters it does not own alone. A request path that adopts a gateway edit
-    after this read can therefore still be sized by the previous route's row for
-    one turn; the next turn resolves against the adopted one.
+    daemon: the provider names the address it will carry
+    (``LLMProvider.window_route``), matching the address the probe dialled, and
+    it names one only for a wire the Ollama driver carries
+    (``providers.endpoints.wire_address_identity``). That is the
+    fixed-single-endpoint case -- one local Ollama section, one address, one
+    daemon -- and it is where the figure the probe learned is worth more than
+    the id-keyed default. The stored id does not decide this: a gateway or
+    another local deployment rewrites the wire id's prefix, so a section that
+    serves an ``ollama/<model>`` id through ``hosted_vllm`` is not that
+    daemon's request, and a native Responses or Messages client is its own
+    driver. A section whose endpoints carry different addresses names none, a
+    gateway re-files the id under another vendor, a route built for another
+    driver names none, and a route not known before the build has no id whose
+    daemon this could be; all of those keep the id-keyed tiers -- the static
+    table and the catalogue -- which are the same for every endpoint of the
+    model. The address is not read from the request path: the provider answers
+    it statically, without building, refreshing or asking anything, so this
+    worker still leaves the adapters it does not own alone. A request path that
+    adopts a gateway edit after this read can therefore still be sized by the
+    previous route's row for one turn; the next turn resolves against the
+    adopted one.
 
     A relay is a host this process does not own, and the memo a host holds is
     keyed by its own daemons: the client cannot confirm that its section's
@@ -1446,11 +1451,7 @@ def resolve_binding_context_window(
     else:
         routed = metadata = model
         gateway = None
-    endpoint_base = (
-        request_base
-        if settled and not _reaches_gateway(gateway) and _names_endpoint_vendor(model)
-        else None
-    )
+    endpoint_base = request_base if settled else None
     identity = _endpoint_base(endpoint_base) if endpoint_base is not None else None
     key = _route_key(metadata, gateway, identity) if settled else None
 

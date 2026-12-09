@@ -30,7 +30,8 @@ class RequestRoute:
     resolved from it must not be retained.
 
     ``api_base`` is the one address every endpoint the build may pick sends to,
-    or ``None`` when the section's endpoints carry different ones. A window a
+    or ``None`` when the section's endpoints carry different ones -- or when the
+    route's wire is not the Ollama driver the window probe travels. A window a
     daemon reported may answer for this route only when it is the address the
     probe dialled, and the declared value is what lets a read say so before the
     build.

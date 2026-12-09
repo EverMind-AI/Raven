@@ -373,6 +373,7 @@ def _stated_address(
     model: str,
     *,
     fallback_base: str | None,
+    gateway: "ProviderSpec | None",
 ) -> str | None:
     """The one address every endpoint a build from ``section`` may pick carries.
 
@@ -381,30 +382,37 @@ def _stated_address(
     build hands each endpoint ``_endpoint_addresses``' answer; when they all
     name the same server the section names one address and a caller may compare
     it with the daemon a probe dialled. ``None`` means it names none -- the
-    endpoints reach different servers, or none is stated at all -- and the
-    caller keeps the id-keyed answer rather than guess.
+    endpoints reach different servers, none is stated at all, or the build's
+    driver is not the one the memo's probe travels -- and the caller keeps the
+    id-keyed answer rather than guess.
 
     "The same server" is ``providers.endpoints.wire_address_identity`` read
-    with the wire the build will use: the Ollama chat driver drops the
-    ``/api/...`` paths it is written with, a native client keeps them, so two
-    bases that reach one daemon over chat are two request paths over Responses.
-    A base the wire cannot confirm as the probed instance therefore states no
-    address, and a rotor that later compares its endpoints must reach the same
-    verdict as this cold answer. The address returned is the one an endpoint
-    actually states, not the normalised spelling: it is what the request
-    carries. No endpoint is contacted here.
+    with the route the build will take: ``gateway`` is the spec
+    ``section_route`` already resolved for every endpoint -- the same answer
+    ``make_provider`` builds the wire id's prefix from -- and only a route whose
+    prefix is the Ollama driver (on the chat protocol) drops the ``/api/...``
+    paths the memo's key was filed without. Another local deployment or a
+    gateway sends under its own prefix, and a native client is its own driver,
+    so a base that route cannot confirm as the probed instance states no address
+    here. A rotor that later compares its endpoints reaches the same verdict.
+    The address returned is the one an endpoint actually states, not the
+    normalised spelling: it is what the request carries. No endpoint is
+    contacted here.
     """
-    if section is None:
-        return fallback_base
     from raven.providers.endpoints import wire_address_identity
     from raven.providers.protocol import effective_protocol
 
-    endpoints, address_for = _endpoint_addresses(
-        section, provider_name, model, fallback_base=fallback_base
-    )
-    addresses = [address_for(endpoint) for endpoint in endpoints]
+    if _built_as_fixed_client(provider_name):
+        return None
     protocol = effective_protocol(section, model, provider_name)
-    identities = {wire_address_identity(address, protocol) for address in addresses}
+    if section is None:
+        addresses: list[str | None] = [fallback_base]
+    else:
+        endpoints, address_for = _endpoint_addresses(
+            section, provider_name, model, fallback_base=fallback_base
+        )
+        addresses = [address_for(endpoint) for endpoint in endpoints]
+    identities = {wire_address_identity(address, gateway, protocol) for address in addresses}
     if None in identities or len(identities) != 1 or not next(iter(identities)):
         return None
     stated = next((address for address in addresses if isinstance(address, str) and address.strip()), None)
@@ -423,7 +431,8 @@ def request_route(config: Config, model: str) -> "RequestRoute | None":
     The address is that declaration's other half: a fixed single endpoint
     states one, which is what lets a window read tell whether a probed daemon is
     the one this request reaches. A section whose endpoints send to different
-    addresses states none (see ``_stated_address``).
+    addresses -- or whose route is not the driver the window probe travels --
+    states none (see ``_stated_address``).
     """
     from raven.providers.lazy import RequestRoute
 
@@ -440,7 +449,9 @@ def request_route(config: Config, model: str) -> "RequestRoute | None":
         return None
     return RequestRoute(
         gateway=gateway,
-        api_base=_stated_address(section, provider_name, model, fallback_base=fallback_base),
+        api_base=_stated_address(
+            section, provider_name, model, fallback_base=fallback_base, gateway=gateway
+        ),
     )
 
 

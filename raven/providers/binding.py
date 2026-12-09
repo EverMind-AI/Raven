@@ -137,13 +137,15 @@ class ModelBinding:
         reaches: the same worker asks the provider for the route and the address
         it will carry in one read (``window_route``), answered statically from
         the config or the declared route, and a figure a probe learned at
-        another address does not answer. A fixed single endpoint names one, so
-        its daemon's report sizes the turn, as it did before this branch. A
-        section whose endpoints send to different addresses, a gateway, and a
-        route not known before the build name none, and the id-keyed tiers
-        answer instead. The address is checked without building or refreshing
-        anything: this worker runs beside the request path, which owns those
-        adapters.
+        another address does not answer. The address is named only when the
+        route's wire is the Ollama driver the probe travelled
+        (``providers.endpoints.wire_address_identity``), so a fixed single
+        Ollama endpoint names one and its daemon's report sizes the turn, as it
+        did before this branch. A section whose endpoints send to different
+        addresses, a gateway or another driver, and a route not known before the
+        build name none, and the id-keyed tiers answer instead. The address is
+        checked without building or refreshing anything: this worker runs beside
+        the request path, which owns those adapters.
 
         A retained window carries the route -- and the address, when one was
         named -- it was resolved under. The worker asks the provider for that

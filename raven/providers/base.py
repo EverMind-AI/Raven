@@ -879,23 +879,27 @@ class LLMProvider(_LLMProviderPaper):
         return {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
 
     def window_api_base(self, model: str) -> str | None:
-        """The base this adapter's request carries, if the wire can confirm it.
+        """The base this adapter's request carries, if the Ollama driver sends it.
 
-        What a base can confirm depends on the wire carrying it. The Ollama
-        driver drops the ``/api/...`` path a base is written with, so over chat
-        it is the same daemon the window memo's probe dialled; a native
-        transport appends its own path to the base exactly as written, so the
-        same suffix there is a request path the probe never reached. Answering
-        ``None`` for that keeps the id-keyed window rather than take the
-        daemon's figure (see ``providers.endpoints.wire_address_identity``).
+        The window memo holds what the Ollama driver's probe answered at one
+        address, so a base may answer a window read only when this adapter
+        sends through that driver. ``_gateway`` is the spec the request path
+        built this adapter's wire id from, and ``api_protocol`` is its
+        transport: another local deployment or a gateway rewrites the id's
+        prefix, and the native Responses and Messages clients are their own
+        drivers, so each answers ``None`` here -- as does an adapter with no
+        declared transport -- and the id-keyed window stays rather than take
+        another instance's figure (see
+        ``providers.endpoints.wire_address_identity``).
         """
         from raven.providers.endpoints import wire_address_identity
 
         base = getattr(self, "api_base", None)
         if not isinstance(base, str) or not base.strip():
             return None
-        wire = str(getattr(self, "api_protocol", "") or "chat")
-        return base if wire_address_identity(base, wire) is not None else None
+        wire = str(getattr(self, "api_protocol", "") or "")
+        gateway = getattr(self, "_gateway", None)
+        return base if wire_address_identity(base, gateway, wire) is not None else None
 
     def _provider_fence(self, model: str | None) -> Any:
         """The backend pin a request will carry, from the two places a config puts it.

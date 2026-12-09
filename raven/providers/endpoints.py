@@ -74,8 +74,9 @@ def address_identity(api_base: str | None) -> str:
     made there cannot disagree.
 
     It is the Ollama chat driver's rule, and the memo's probe travels that
-    driver. A wire that keeps the path it was configured with asks
-    ``wire_address_identity`` instead, which answers for that wire alone.
+    driver. Whether a request is carried by it is ``wire_address_identity``'s
+    question; only one that is may use this spelling to compare with the
+    probe.
 
     Nothing is contacted, and nothing is resolved against the environment: an
     absent address answers ``""``, which callers must read as "no address
@@ -88,30 +89,34 @@ def address_identity(api_base: str | None) -> str:
     return base
 
 
-def wire_address_identity(api_base: str | None, protocol: str) -> str | None:
-    """How a request on ``protocol``'s wire spells ``api_base``, or ``None``.
+def wire_address_identity(api_base: str | None, gateway: Any, protocol: str) -> str | None:
+    """The spelling the probe filed ``api_base`` under, or ``None``.
 
-    ``address_identity`` drops the ``/api/...`` paths because LiteLLM's Ollama
-    driver drops them itself before dialling: on that wire two such spellings
-    reach the same daemon, and it is the spelling the window memo files under.
-    A native Responses or Messages client appends its own path to the base
-    exactly as written, so the same suffix there is a different request path,
-    and the memo's figure for the probed daemon says nothing about it. This
-    answers ``None`` for those -- "this base cannot be confirmed as the probed
-    instance" -- and the caller keeps the id-keyed window rather than take
-    another instance's figure.
+    The window memo holds what the Ollama driver's probe answered at one
+    address, and ``address_identity`` is the spelling it filed that answer
+    under. A request may read it only when the driver that carries it is the
+    same one: ``gateway`` is the spec ``find_gateway`` reports for the section,
+    and its ``model_prefix`` is what the request path puts on the wire id --
+    ``ollama_chat`` is the Ollama driver, while a gateway in front or another
+    local deployment sends under its own prefix. The stored id does not decide
+    this, and ``protocol`` must be ``chat``: the native Responses and Messages
+    clients are their own drivers.
 
-    A trailing slash is one address on every wire, since each client strips it
-    before joining its own path, and an absent address answers ``""``, which
-    callers read as "no address stated".
+    ``None`` answers "this base cannot be confirmed as the probed instance",
+    and the caller keeps the id-keyed window rather than take another
+    instance's figure. A trailing slash is one address on this wire, since the
+    driver strips it before dialling, and an absent address answers ``""``,
+    which callers read as "no address stated".
     """
+    from raven.providers.registry import normalize_provider_name
+
+    prefix = getattr(gateway, "model_prefix", "") if gateway is not None else ""
+    if protocol != "chat" or normalize_provider_name(prefix) != "ollama_chat":
+        return None
     base = (api_base or "").strip().rstrip("/")
     if not base:
         return ""
-    identity = address_identity(base)
-    if protocol == "chat":
-        return identity
-    return identity if identity == base else None
+    return address_identity(base)
 
 
 @dataclass(frozen=True)
