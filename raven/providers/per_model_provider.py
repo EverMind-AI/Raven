@@ -115,6 +115,36 @@ class PerModelProvider(LLMProvider):
         route = getattr(picked, "wire_route", None)
         return route(model) if callable(route) else (picked.wire_model_id(model), None)
 
+    def window_route(self, model: str) -> "tuple[tuple[str, Any | None] | None, str | None]":
+        """The route and the address of the provider that will serve ``model``.
+
+        A model this routing table does not name is served by ``fallback`` --
+        the caller's own provider, which on a gateway install is the resolver
+        over the configured section. The wrapper itself carries no address, so
+        the inherited answer for the second half would be ``None`` and a
+        single-endpoint daemon the fallback does reach would stay unusable for
+        a window read even though the request goes to exactly that daemon.
+        Asking the picked provider once keeps both facts on one adapter (see
+        ``LLMProvider.window_route``); nothing is refreshed, built or asked over
+        the network here.
+        """
+        picked = self._pick(model)
+        ask = getattr(picked, "window_route", None)
+        if callable(ask):
+            return ask(model)
+        route = getattr(picked, "wire_route", None)
+        resolved = route(model) if callable(route) else (picked.wire_model_id(model), None)
+        base = getattr(picked, "api_base", None)
+        return resolved, (base if isinstance(base, str) and base.strip() else None)
+
+    def window_api_base(self, model: str) -> str | None:
+        """Answered from the same single read as ``window_route``.
+
+        Kept as its own entry so a caller that asks the address alone sees the
+        served endpoint's, never the wrapper's own (empty) field.
+        """
+        return self.window_route(model)[1]
+
     def supports_prompt_caching(self, model: str) -> bool:
         """Asked of the endpoint that would serve this model, for the same reason
         as ``wire_model_id``: the field rides on that endpoint's wire, and the

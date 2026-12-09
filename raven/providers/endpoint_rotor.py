@@ -373,10 +373,8 @@ class EndpointRotorProvider(LLMProvider):
         the same window: the figure retained here is filed by the id and the
         gateway, so rotation between two instances of one model does not change
         the number a turn is sized with. A daemon's reported value is a
-        different question and this rotor names no address for it -- rotation
-        may answer from any of them, so ``window_api_base`` stays ``None`` (the
-        base answer, since a rotor carries no address of its own) and a window
-        read keeps the id-keyed figure instead of one instance's report.
+        different question and ``window_api_base`` answers it only for a group
+        that agrees on one address -- see there.
         """
         first = self._inners[0].wire_route(model)
         if first is None:
@@ -384,6 +382,32 @@ class EndpointRotorProvider(LLMProvider):
         if any(inner.wire_route(model) != first for inner in self._inners[1:]):
             return None
         return first
+
+    def window_api_base(self, model: str) -> str | None:
+        """The one address every endpoint this rotor may answer from carries, or ``None``.
+
+        A window a daemon reported belongs to one address, so it may answer for
+        a request from this section only when the endpoint that answers is that
+        daemon. Every endpoint has to say the same address for that: several
+        keys for one local Ollama service are one instance and one window, and
+        the factory's cold declaration (``factory._stated_address``) already
+        reports that single address for them, so this keeps the build agreeing
+        with it instead of dropping the figure after the build.
+
+        Endpoints spread over different addresses, and any endpoint that names
+        none, are a group this read cannot confirm. It then answers ``None``
+        rather than let the first endpoint stand for the rest: the window read
+        keeps the id-keyed answer, and rotation between two instances cannot be
+        sized by one of them.
+        """
+        addresses = []
+        for inner in self._inners:
+            ask = getattr(inner, "window_api_base", None)
+            base = ask(model) if callable(ask) else getattr(inner, "api_base", None)
+            if not isinstance(base, str) or not base.strip():
+                return None
+            addresses.append(base)
+        return addresses[0] if len(set(addresses)) == 1 else None
 
     def supports_prompt_caching(self, model: str) -> bool:
         """Delegates to the first endpoint's inner, same reasoning as ``can_serve``:
