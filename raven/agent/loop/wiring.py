@@ -681,12 +681,13 @@ class WiringMixin:
     async def _ensure_binding_window(self, binding: ModelBinding) -> int:
         """Resolve the turn's window once, off the event loop.
 
-        Called at turn entry before context assembly and the reply budget read
-        the binding. The first call waits for LiteLLM's local metadata in a
-        worker thread; later calls return the binding's remembered value. When
-        this is the default binding, the context engine and consolidator copy
-        the answer so out-of-turn work no longer keeps the construction-time
-        placeholder.
+        Called by a turn that will assemble or size a prompt, before context
+        assembly and the reply-budget read. The first call waits for LiteLLM's
+        local metadata in a worker thread; later calls return a remembered
+        window, while a provisional miss is re-asked at the next turn entry.
+        When this is the default binding, the context engine and consolidator
+        take the answer so out-of-turn work no longer keeps the
+        construction-time placeholder.
         """
         window = await binding.ensure_context_window()
         if binding is self._default_binding:

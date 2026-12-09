@@ -358,6 +358,11 @@ async def test_run_turn_counts_itself_so_a_switch_waits(monkeypatch) -> None:
     loop._with_live_window = lambda binding: binding
     loop.binding_for_session = lambda _key: object()
     loop._turn_scope = lambda: nullcontext()
+
+    async def _ensure_binding_window(_binding):
+        return 1000
+
+    loop._ensure_binding_window = _ensure_binding_window
     loop.tools = SimpleNamespace(
         session_scope_for=lambda _key: nullcontext(),
         turn_scope=lambda: nullcontext(),

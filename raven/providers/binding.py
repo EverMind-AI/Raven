@@ -60,17 +60,19 @@ class ModelBinding:
     def context_window(self) -> int:
         """This model's real window, or the placeholder until a turn resolves it.
 
-        Construction must not adopt a cold catalogue hit: a window read here is
-        returned to a caller that may be building the context engine before any
-        turn exists, and caching that value would size trimming for the life of
-        the binding. The first turn calls :meth:`ensure_context_window`, which
+        Construction sizes the context engine with :attr:`construction_window`,
+        not this property: a catalogue row read here while LiteLLM is warm can
+        be stale, and caching it would size trimming for the life of the
+        binding. The first turn calls :meth:`ensure_context_window`, which
         waits for LiteLLM's local metadata in a worker thread and then fills
         this in. A read is allowed to resolve only when LiteLLM is already
         ready, because that path does not wait for anything.
 
         ``allow_fetch=False`` keeps every read off the network -- this property
-        is read inside a running turn, on the event loop. A miss while LiteLLM
-        is cold is deliberately not cached: the next turn can still resolve it.
+        is read inside a running turn, on the event loop. A miss is answered
+        with the default and is not adopted as final: a provisional default
+        held for one turn is re-asked at the next turn entry, so a later
+        catalogue or endpoint answer can correct the binding.
         """
         from raven.providers.rates import DEFAULT_CONTEXT_WINDOW_TOKENS, _litellm_ready, resolve_context_window
 
@@ -86,6 +88,19 @@ class ModelBinding:
                 return window
         return DEFAULT_CONTEXT_WINDOW_TOKENS
 
+    @property
+    def construction_window(self) -> int:
+        """What construction may size with before a turn resolves the window.
+
+        The configured number or the placeholder, never a catalogue answer.
+        The first turn resolves the real value with LiteLLM ready and copies
+        it into the context engine, so a construction-time read cannot freeze
+        an ``allow_fetch=False`` row for the life of the binding.
+        """
+        from raven.providers.rates import DEFAULT_CONTEXT_WINDOW_TOKENS
+
+        return self.configured_window or DEFAULT_CONTEXT_WINDOW_TOKENS
+
     async def ensure_context_window(self) -> int:
         """Resolve this binding's window before a turn sizes anything with it.
 
@@ -96,15 +111,16 @@ class ModelBinding:
         The documented vendor window and the explicit configured window keep
         their existing precedence inside ``resolve_context_window``.
 
-        A configured window returns without waiting. If LiteLLM is ready but
-        has no row for this model, the existing default is stored so a turn
-        does not repeat the wait; an import failure is not stored, leaving a
-        later turn a chance to retry.
+        A configured window returns without waiting. A resolved window is
+        remembered. A miss is held as the provisional default for this turn
+        only: the next turn entry asks again, so a later local catalogue or
+        endpoint answer can correct the same binding. An import failure is
+        not remembered, leaving a later turn a chance to retry.
         """
         if self.configured_window:
             return self.configured_window
         remembered = self.__dict__.get("_context_window")
-        if remembered:
+        if remembered and not self.__dict__.get("_context_window_provisional"):
             return int(remembered)
 
         from raven.providers import rates
@@ -121,8 +137,13 @@ class ModelBinding:
             window = rates.resolve_context_window(self.model, allow_fetch=False)
         except Exception:
             return rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-        resolved = int(window) if window else rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+        if not window:
+            object.__setattr__(self, "_context_window", rates.DEFAULT_CONTEXT_WINDOW_TOKENS)
+            object.__setattr__(self, "_context_window_provisional", True)
+            return rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+        resolved = int(window)
         object.__setattr__(self, "_context_window", resolved)
+        object.__setattr__(self, "_context_window_provisional", False)
         return resolved
 
 
