@@ -2667,6 +2667,7 @@ def test_a_plain_generation_override_keeps_the_daemons_window_cold_and_built(mon
     assert streamed[0]["model"] == built.wire_model_id(model)
     assert streamed[0]["api_base"] == base
     assert streamed[0]["temperature"] == 0.2
+    assert streamed[0]["max_tokens"] == 64
 
     lazy = LazyProvider(
         lambda: built,
