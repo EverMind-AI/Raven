@@ -80,11 +80,11 @@ class TaskBoardTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "This conversation's task board -- one group per matter, one step per turn that moved it -- "
-            "kept for you after every turn, so never call action=update. action=recall: alone lists the "
-            "groups, with the questions they still wait on; group_id gives one group's thread; query "
-            "finds a matter by its words; include_turns adds each step's turn. action=carry belongs to "
-            "the after-turn pass; never call it."
+            "This conversation's task board -- one group per matter, one step per turn that moved it. "
+            "During the conversation, use action=recall. Alone it lists the groups and their open questions; "
+            "group_id gives one group's thread; query finds a matter by its words; include_turns adds each "
+            "step's turn. Use action=update or action=carry only when the host's post-turn instruction "
+            "requests that action."
         )
 
     @property
