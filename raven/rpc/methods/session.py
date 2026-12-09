@@ -1568,11 +1568,11 @@ async def session_compress(
     config = load_config()
     mgr = manager_for(agent_loop, config)
     session = mgr.get_or_create(session_key)
-    before_messages = len(session.messages)
 
     consolidator = getattr(agent_loop, "memory_consolidator", None)
     owns = bool(getattr(getattr(agent_loop, "context_engine", None), "owns_compaction", False))
     if consolidator is None or owns:
+        before_messages = len(session.messages)
         note = "the context engine manages context on its own" if owns else "no memory consolidator in this runtime"
         return {
             "before_messages": before_messages,
@@ -1613,6 +1613,7 @@ async def session_compress(
             or (persisted and not mgr.exists(session_key))
         ):
             raise SessionWriterConflictError(f"session {session_key!r} changed while preparing compression")
+    before_messages = len(session.messages)
     with use_binding(binding, context_window=window) if binding is not None else nullcontext():
         stats = await consolidator.maybe_consolidate_by_tokens(session, force=True)
     before_tokens = int(stats.get("before_tokens", 0))

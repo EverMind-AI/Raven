@@ -3308,7 +3308,7 @@ async def test_session_compress_refuses_a_turn_that_starts_during_the_window_wai
     assert consolidator.calls == 0, "no compression may run under the turn that arrived"
 
 
-@pytest.mark.parametrize("change", ["delete", "replace", "clear"])
+@pytest.mark.parametrize("change", ["delete", "replace", "clear", "append"])
 async def test_session_compress_rechecks_the_session_after_preparing_the_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -3320,16 +3320,20 @@ async def test_session_compress_rechecks_the_session_after_preparing_the_window(
     session_key = "tui:compress_session_revision"
     _write_session(tmp_path, session_key, [{"role": "user", "content": "original"}])
     mgr = SessionManager(tmp_path)
+    previous = mgr.get_or_create(session_key)
     preparing = asyncio.Event()
     release = asyncio.Event()
+    compressed = []
 
     async def prepare_window() -> int:
         preparing.set()
         await release.wait()
         return 128_000
 
-    async def compress(*args, **kwargs):
-        pytest.fail("compression started after the session changed")
+    async def compress(session, *, force):
+        assert force
+        compressed.append(session)
+        return {"compacted": 0}
 
     loop = SimpleNamespace(
         sessions=mgr,
@@ -3341,8 +3345,10 @@ async def test_session_compress_rechecks_the_session_after_preparing_the_window(
     )
     try:
         await asyncio.wait_for(preparing.wait(), timeout=2)
-        if change == "clear":
-            previous = mgr.get_or_create(session_key)
+        if change == "append":
+            previous.record({"role": "assistant", "content": "appended"})
+            mgr.save(previous)
+        elif change == "clear":
             await session_module.session_clear({"session_id": session_key}, agent_loop_factory=lambda: loop)
             assert mgr.peek(session_key) is previous
         else:
@@ -3353,20 +3359,28 @@ async def test_session_compress_rechecks_the_session_after_preparing_the_window(
                 replacement.record({"role": "user", "content": "replacement"})
                 mgr.save(replacement)
         release.set()
-        with pytest.raises(SessionWriterConflictError, match="changed while preparing compression"):
-            await task
+        if change == "append":
+            result = await task
+            assert result["before_messages"] == result["after_messages"] == 2
+        else:
+            with pytest.raises(SessionWriterConflictError, match="changed while preparing compression"):
+                await task
     finally:
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    if change == "append":
+        assert compressed == [previous]
+    else:
+        assert not compressed
     if change == "delete":
         assert mgr.peek(session_key) is None
         assert not mgr.exists(session_key)
     elif change == "replace":
         assert mgr.peek(session_key) is replacement
         assert [message["content"] for message in replacement.messages] == ["replacement"]
-    else:
+    elif change == "clear":
         assert mgr.peek(session_key) is previous
         assert previous.messages == []
 
