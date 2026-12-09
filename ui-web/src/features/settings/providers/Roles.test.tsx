@@ -919,6 +919,44 @@ describe('model roles', () => {
     expect(attempts).toHaveLength(1)
     expect((screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement).value).toBe('128000')
   })
+
+  it('clears a snake-case fixed window through the mode switch', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.context_window_tokens = 300000
+    const next = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    ;(next.raw.agents as { defaults: Record<string, unknown> }).defaults.context_window_tokens = null
+    const attempts: Array<{ key: string; value: unknown }> = []
+    install(data, {
+      set: async (key, value) => {
+        attempts.push({ key, value })
+        return next
+      },
+    })
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    expect(box.value).toBe('300000')
+    expect(screen.getByRole('button', { name: 'gui.settings.roles.ctx_pin' }).getAttribute('aria-pressed')).toBe('true')
+    const auto = screen.getByRole('button', { name: 'gui.settings.roles.ctx_auto' }) as HTMLButtonElement
+    await act(async () => { fireEvent.click(auto) })
+    await settle()
+    expect(attempts).toEqual([{ key: 'agents.defaults.contextWindowTokens', value: null }])
+    expect(screen.queryByLabelText('gui.settings.roles.ctx_fixed')).toBeNull()
+    const autoAfter = screen.getByRole('button', { name: 'gui.settings.roles.ctx_auto' })
+    expect(autoAfter.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('reads the snake spelling when the camel one is null', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    const defaults = (data.raw.agents as { defaults: Record<string, unknown> }).defaults
+    defaults.contextWindowTokens = null
+    defaults.context_window_tokens = 300000
+    install(data)
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    expect((screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement).value).toBe('300000')
+    expect(screen.getByRole('button', { name: 'gui.settings.roles.ctx_pin' }).getAttribute('aria-pressed')).toBe('true')
+  })
 })
 
 describe('another memory backend', () => {

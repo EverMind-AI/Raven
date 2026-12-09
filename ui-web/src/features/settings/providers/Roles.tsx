@@ -257,14 +257,24 @@ function iterCap(raw: Record<string, unknown>): IterCap {
   return { unlimited: false, value: ITER_DEFAULT }
 }
 
+/* The runtime's read order for the fixed window: the camel spelling first,
+   then the snake one; only a positive integer counts, so a null or an invalid
+   value falls through to the other spelling. */
+function pinnedWindow(raw: Record<string, unknown>): number | null {
+  for (const key of ['agents.defaults.contextWindowTokens', 'agents.defaults.context_window_tokens']) {
+    const v = dig(raw, key)
+    if (typeof v === 'number' && Number.isInteger(v) && v > 0) return v
+  }
+  return null
+}
+
 /* The three values the parameters drawer edits. Read out here rather than
    inside it, because the closed trigger says what they are. */
 function chatParams(raw: Record<string, unknown>): { effort: string; iters: IterCap; pin: number | null } {
-  const pinned = dig(raw, 'agents.defaults.contextWindowTokens')
   return {
     effort: (dig(raw, 'agents.defaults.reasoningEffort') as string) || '',
     iters: iterCap(raw),
-    pin: typeof pinned === 'number' && pinned > 0 ? pinned : null,
+    pin: pinnedWindow(raw),
   }
 }
 
