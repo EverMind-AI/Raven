@@ -574,6 +574,7 @@ def make_resolving_provider(config: Config, config_supplier=None, *, allow_uncon
 
 __all__ = [
     "check_provider_credentials",
+    "declared_identity_confirmed",
     "make_lazy_provider",
     "make_provider",
     "make_resolving_provider",

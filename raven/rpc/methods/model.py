@@ -257,7 +257,7 @@ def _provider_section(slug: str, section: Any) -> Any:
 
 
 def _configured_model_overrides() -> Any:
-    """``agents.defaults.modelOverrides`` as the file has it, or None.
+    """``agents.defaults.modelOverrides``, or ``_UNLOADED`` when it cannot be read.
 
     The picker's identity test reads the same overrides the request path does.
     A file that cannot be loaded leaves the question unanswered; the caller
