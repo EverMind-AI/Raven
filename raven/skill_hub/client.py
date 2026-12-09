@@ -308,7 +308,12 @@ class SkillHubClient:
 
     @staticmethod
     def _is_usable_cache_dir(dest: Path) -> bool:
-        return dest.is_dir() and any(dest.iterdir())
+        # Listing directly, with no ``is_dir`` check first: a concurrent
+        # install can remove an empty ``dest`` between the two calls.
+        try:
+            return any(dest.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            return False
 
     def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
         """Extract aside and rename into place, so a failed extraction never

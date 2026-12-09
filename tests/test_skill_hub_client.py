@@ -343,3 +343,43 @@ def test_staging_named_skill_outside_hub_cache_stays_visible(tmp_path: Path) -> 
 
     assert "staging-notes" in [s.name for s in registry.list_all()]
     assert registry.resolve_source_for_path(skill_md) == "workspace"
+
+
+@pytest.mark.asyncio
+async def test_install_treats_a_cache_dir_removed_during_the_probe_as_a_miss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "foo@v1"
+    dest.mkdir()
+    real_iterdir = Path.iterdir
+    removed: list[Path] = []
+
+    def _racy_iterdir(self: Path):
+        # Another installer drops the empty directory as it is being listed.
+        if self == dest and not removed:
+            removed.append(self)
+            self.rmdir()
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _racy_iterdir)
+    bundle = _zip({"SKILL.md": "body"})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=bundle))
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=transport))
+
+    await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert removed == [dest]
+    assert (dest / "SKILL.md").read_text() == "body"
+
+
+def test_workspace_below_a_staging_named_ancestor_keeps_its_skills(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    workspace = tmp_path / "hub" / ".staging-x" / "workspace"
+    skill_md = workspace / "skills" / "notes" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text("---\nname: notes\ndescription: x\n---\nbody\n")
+    registry = SkillRegistry(workspace)
+
+    assert "notes" in [s.name for s in registry.list_all()]
+    assert registry.resolve_source_for_path(skill_md) == "workspace"
