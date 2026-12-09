@@ -3269,9 +3269,7 @@ def test_the_picker_offers_no_window_for_a_section_whose_endpoints_disagree(
     assert asked == [], "an unconfirmable route must not fall back to an id-keyed estimate"
 
 
-def test_the_picker_offers_no_window_when_an_override_may_rename_the_request(
-    fake_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_picker_offers_no_window_when_an_override_may_rename_the_request(fake_home: Path) -> None:
     """A row whose stored id no longer names the request offers no window.
 
     ``model_overrides`` can replace the id, address or driver the request asks
