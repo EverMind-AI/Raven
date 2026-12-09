@@ -84,12 +84,10 @@ describe('conversationOf', () => {
 
     expect(conversationOf(item, [instanceRow({ resumable: true })])).toEqual({
       resumable: true,
-      target: { agent: 'Coder', handle: 'h1' },
-      working: true
+      target: { agent: 'Coder', handle: 'h1' }
     })
     expect(conversationOf(item, [instanceRow({ resumable: false })])?.resumable).toBe(false)
     expect(conversationOf(item, [])?.resumable).toBe(false)
-    expect(conversationOf(progress({ instance: item.instance, status: 'completed' }), [])?.working).toBe(false)
   })
 })
 

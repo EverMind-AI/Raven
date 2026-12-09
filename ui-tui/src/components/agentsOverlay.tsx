@@ -448,15 +448,10 @@ type Rpc = <T extends object>(
 
 const readSid = () => getUiState().sid
 
-/**
- * The Direct Chat a run's detail pane can open: which instance, whether it
- * takes a prompt, and whether it was already working when the reference was
- * taken.
- */
+/** The Direct Chat a run's detail pane can open: which instance, and whether it takes a prompt. */
 export interface InstanceConversationRef {
   resumable: boolean
   target: DirectTargetRef
-  working: boolean
 }
 
 /**
@@ -477,11 +472,7 @@ export const conversationOf = (item: SubagentProgress, instances: InstanceRow[])
 
   const row = instances.find(r => r.agent === instance.agent && r.handle === instance.handle)
 
-  return {
-    resumable: row?.resumable === true,
-    target: instance,
-    working: item.status === 'running' || item.status === 'queued'
-  }
+  return { resumable: row?.resumable === true, target: instance }
 }
 
 /**
@@ -1151,12 +1142,20 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   const selected = rows[cursor] ?? null
   const currentConversation = selected ? conversationOf(selected.item, instances) : null
   const [draftPin, setDraftPin] = useState<InstanceConversationRef | null>(null)
+  // Bumped by every edit, navigation and submit. A steer answer arrives later
+  // than the send it belongs to, and may only hand its text back while the
+  // draft it was sent from is still the composer's own: anything the user did
+  // since -- typing, moving the pin, leaving the pane -- moved this on, and the
+  // late answer must not overwrite it.
+  const draftEpochRef = useRef(0)
   // A running dag node can be handed to another instance while this draft is
-  // being written; keep the addressed conversation pinned until the draft is
-  // sent. The pin carries the resumable answer and the working state it was
-  // typed under: the moved node's old handle can leave the instance list, and
-  // re-deriving either there would unmount the composer or route the draft
-  // down the wrong lane.
+  // being written; keep the addressed target pinned until the draft is sent.
+  // The pin also keeps the resumable answer it was typed under: the moved
+  // node's old handle can leave the instance list, and re-deriving it there
+  // would unmount the composer with the draft still in it. It deliberately
+  // carries no working state -- whether the words steer or start a turn is
+  // decided from the addressed instance's live signals at submit time, so a
+  // snapshot taken earlier cannot outvote what is known now.
   const conversation = draft.length > 0 && draftPin ? draftPin : currentConversation
   const composerOn = mode === 'detail' && conversation?.resumable === true
   // The pin routes the draft; it must not freeze what the transcript sees.
@@ -1170,9 +1169,9 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     conversation.target.handle === currentConversation.target.handle
   // Whether the addressed instance is mid-turn now, from the live row and the
   // registry signal (see `isTargetWorking`).
+  const rowWorking = targetIsCurrent && (selected?.item.status === 'running' || selected?.item.status === 'queued')
   const conversationWorking =
-    conversation !== null &&
-    ((targetIsCurrent && currentConversation?.working === true) || isTargetWorking(direct, conversation.target))
+    conversation !== null && (rowWorking || isTargetWorking(direct, conversation.target))
 
   const cols = stdout?.columns ?? 80
   const rowsH = Math.max(8, (stdout?.rows ?? 24) - 10)
@@ -1213,6 +1212,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   useEffect(() => {
     // Reset detail scroll on navigation so the top of the new node shows.
     detailScrollRef.current?.scrollTo(0)
+    draftEpochRef.current += 1
     setDraft('')
     setDraftPin(null)
     setComposing(true)
@@ -1321,12 +1321,42 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     const { target } = conversation
     const key = directKey(target.agent, target.handle)
     const name = `${target.agent}/${target.handle}`
+    const epoch = ++draftEpochRef.current
 
-    const deliver = (text: string) => {
+    // The pin fixes who hears the words; how they travel is read from that
+    // instance now. A row still naming the target is the freshest word on it;
+    // otherwise the registry answers. With no word at all -- the moved node's
+    // old handle already gone -- the instance may still be mid-turn, so the
+    // steer contract decides: it answers `no_turn` when nothing is running.
+    const listed = getDirectChat().instances.some(r => r.agent === target.agent && r.handle === target.handle)
+    const working = conversationWorking
+
+    // Anything handed back lands only while this submit still owns the
+    // composer; a draft typed or a pane opened since then keeps its text.
+    const restore = () => {
+      if (draftEpochRef.current !== epoch) {
+        return
+      }
+
+      setDraft(content)
+      setDraftPin(conversation)
+    }
+
+    const deliver = (text: string, note?: string) => {
       appendDirectMessage(key, { role: 'user', text })
-      sendDirect(target, text).catch((e: Error) => {
-        appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail: e.message }) })
-      })
+      sendDirect(target, text)
+        .then(() => {
+          // Only a resolved send counts as sent; a refused one must not claim
+          // the words left the composer.
+          if (note !== undefined) {
+            setFlash(note)
+          }
+        })
+        .catch((e: Error) => {
+          appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail: e.message }) })
+          setFlash(`send failed: ${e.message}`)
+          restore()
+        })
       detailScrollRef.current?.scrollToBottom?.()
     }
 
@@ -1338,9 +1368,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     // with no bound. The run announces the merged words itself (a user row on
     // its live transcript), so nothing is echoed here; a refusal hands the
     // text back to the draft rather than losing it.
-    const working = isTargetWorking(getDirectChat(), target) || conversation.working
-
-    if (!working) {
+    if (!working && listed) {
       return deliver(content)
     }
 
@@ -1356,19 +1384,21 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
           setFlash(`steer landed — ${name} reads it before its next step`)
           detailScrollRef.current?.scrollToBottom?.()
         } else if (r?.status === 'unsupported') {
-          setDraft(content)
-          setDraftPin(conversation)
+          restore()
           setFlash(`${name} cannot take a message mid-turn; send it once the run lands`)
+        } else if (r?.status === 'no_turn') {
+          // The run ended between the keystroke and the call: nothing to merge
+          // into, so the words go as the next turn -- and only a confirmed
+          // send says they went.
+          deliver(content, `no turn to steer — sent to ${name}`)
         } else {
-          // The run ended between the keystroke and the call: nothing to
-          // merge into, so the words go as the next turn.
-          setFlash(`no turn to steer — sent to ${name}`)
-          deliver(content)
+          // A status the contract does not define is not a send.
+          restore()
+          setFlash(`steer failed: unexpected answer from ${name}; draft kept`)
         }
       })
       .catch((e: Error) => {
-        setDraft(content)
-        setDraftPin(conversation)
+        restore()
         setFlash(`steer failed: ${e.message}`)
       })
   }
@@ -1386,6 +1416,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     if (composerOn && composing) {
       if (key.escape) {
         if (draft.length > 0) {
+          draftEpochRef.current += 1
           setDraft('')
           setDraftPin(null)
         } else {
@@ -1643,6 +1674,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
               columns={Math.max(20, cols - 4)}
               focus={composing}
               onChange={next => {
+                draftEpochRef.current += 1
                 setDraft(next)
                 if (next.length > 0 && !draftPin && conversation) {
                   setDraftPin(conversation)

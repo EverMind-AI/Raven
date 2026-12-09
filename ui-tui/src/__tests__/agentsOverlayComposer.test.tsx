@@ -20,6 +20,7 @@ import { bindDirectSender, resetDirectSender } from '../app/directSend.js'
 import { applyDagEvent, applySubagentStatus, resetLiveAgents } from '../app/liveAgentsStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { AgentsOverlay } from '../components/agentsOverlay.js'
+import { stripAnsi } from '../lib/text.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 const delay = (ms: number) => new Promise(r => setTimeout(r, ms))
@@ -80,20 +81,30 @@ const moveWrite = () => {
 }
 
 const mount = (
-  steerStatus: 'injected' | 'no_turn' | 'reject' | 'unsupported' = 'injected',
-  focusId: null | string = 't1'
+  steerStatus: 'injected' | 'no_turn' | 'reject' | 'unknown' | 'unsupported' = 'injected',
+  focusId: null | string = 't1',
+  extra: { history?: () => { turns: unknown[] }; holdSteer?: boolean } = {}
 ) => {
   const calls: { method: string; params: Record<string, unknown> }[] = []
+  let releaseSteer: (status: 'injected' | 'no_turn' | 'reject' | 'unsupported') => void = () => {}
   const gw = {
     request: async (method: string, params: Record<string, unknown> = {}) => {
       calls.push({ method, params })
       if (method === 'subagents.instance.steer') {
+        if (extra.holdSteer) {
+          return await new Promise((resolve, reject) => {
+            releaseSteer = status => (status === 'reject' ? reject(new Error('boom')) : resolve({ status }))
+          })
+        }
         if (steerStatus === 'reject') {
           throw new Error('boom')
         }
-        return { status: steerStatus }
+        return steerStatus === 'unknown' ? {} : { status: steerStatus }
       }
-      return method === 'subagents.instance.history' ? { turns: [] } : {}
+      if (method === 'subagents.instance.history') {
+        return extra.history ? extra.history() : { turns: [] }
+      }
+      return {}
     }
   }
   const stdout = new PassThrough()
@@ -120,6 +131,7 @@ const mount = (
 
   return {
     calls,
+    releaseSteer: (status: 'injected' | 'no_turn' | 'reject' | 'unsupported') => releaseSteer(status),
     screen: () => out,
     type: async (s: string) => {
       stdin.write(s)
@@ -353,7 +365,7 @@ describe('the detail pane composer', () => {
     app.unmount()
   })
 
-  it('settles the addressed run under a draft and falls back to sending to it', async () => {
+  it('settles the addressed run under a draft and sends to it', async () => {
     resetUiState()
     resetDirectChat()
     resetLiveAgents()
@@ -393,18 +405,93 @@ describe('the detail pane composer', () => {
     await app.type('\r')
     await delay(100)
 
-    // The pin still routes the words to the instance they were typed on; the
-    // no-turn answer hands them to a new send and says so.
-    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
-    expect(steers.map(c => c.params)).toEqual([
-      { agent: 'alpha', handle: 'old', session_key: 's1', text: 'use the old findings' }
-    ])
+    // The pin still routes the words to the instance they were typed on, but
+    // that run is over: they go as the next turn, with no steer to attempt.
+    expect(app.calls.filter(c => c.method === 'subagents.instance.steer')).toEqual([])
     expect(sent).toEqual([[{ agent: 'alpha', handle: 'old' }, 'use the old findings']])
-    expect(app.screen()).toContain('no turn to steer — sent to alpha/old')
     app.unmount()
   })
 
-  it('sends a draft to the idle instance it was addressed to after that node moves', async () => {
+  it('reads the settled record and draws it when the addressed run lands', async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({ instances: [row('alpha', 'old')] })
+    applyDagEvent({
+      payload: { nodes: [{ depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' }], run_id: 'run-1' },
+      type: 'dag.run_started'
+    })
+    updateNode('write', 'old', 'alpha', 'running')
+    let landed = false
+    const app = mount('injected', 'run-1/write', {
+      history: () => ({
+        turns: landed
+          ? [
+              { at_ms: 1, call_id: 'c1', content: 'use the old findings', role: 'user' },
+              { at_ms: 2, call_id: 'c2', content: 'the landed reply', role: 'assistant' }
+            ]
+          : []
+      })
+    })
+    await delay(150)
+
+    await app.type('use the old findings')
+    await delay(100)
+    landed = true
+    updateNode('write', 'old', 'alpha', 'completed')
+    patchDirectChat({ instances: [row('alpha', 'old', 'completed')] })
+    await delay(900)
+
+    // The record the settled read carried is what the pane draws now.
+    expect(stripAnsi(app.screen())).toContain('the landed reply')
+    const reads = app.calls.filter(c => c.method === 'subagents.instance.history').length
+    await delay(900)
+    expect(app.calls.filter(c => c.method === 'subagents.instance.history').length).toBe(reads)
+    app.unmount()
+  })
+
+  it('steers when a turn starts on the instance before the registry catches up', async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({ instances: [row('alpha', 'old', 'completed')] })
+    applyDagEvent({
+      payload: { nodes: [{ depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' }], run_id: 'run-1' },
+      type: 'dag.run_started'
+    })
+    updateNode('write', 'old', 'alpha', 'completed')
+    const sent: unknown[] = []
+    bindDirectSender(async (...args) => {
+      sent.push(args)
+    })
+    const app = mount('injected', 'run-1/write')
+    await delay(150)
+
+    await app.type('use the old findings')
+    await delay(100)
+    // A turn starts on the instance and this client knows it at once; the
+    // registry row still says the run is over.
+    patchDirectChat({ running: [directKey('alpha', 'old')] })
+    await delay(150)
+    await app.type('\r')
+    await delay(100)
+
+    const steer = app.calls.find(c => c.method === 'subagents.instance.steer')
+    expect(steer?.params, app.screen()).toEqual({
+      agent: 'alpha',
+      handle: 'old',
+      session_key: 's1',
+      text: 'use the old findings'
+    })
+    expect(sent).toEqual([])
+    app.unmount()
+  })
+
+  it('asks the steer contract first when the moved node leaves no state behind', async () => {
     resetUiState()
     resetDirectChat()
     resetLiveAgents()
@@ -420,14 +507,16 @@ describe('the detail pane composer', () => {
     bindDirectSender(async (target, text) => {
       sent.push([target, text])
     })
-    const app = mount('injected', 'run-1/write')
+    const app = mount('no_turn', 'run-1/write')
     await delay(150)
 
     await app.type('use the old findings')
     await delay(100)
 
-    // The node is handed to another instance while the draft is open; the
-    // fixed target must not move with the row.
+    // The node is handed to another instance while the draft is open; the old
+    // handle leaves the registry with no word on whether its turn is still
+    // running. The pin keeps the target, and the contract decides: only its
+    // `no_turn` answer hands the words to a new turn.
     updateNode('write', 'other', 'gamma', 'running', ['alpha', 'gamma'])
     patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
     await delay(150)
@@ -435,8 +524,11 @@ describe('the detail pane composer', () => {
     await app.type('\r')
     await delay(100)
 
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers.map(c => c.params)).toEqual([
+      { agent: 'alpha', handle: 'old', session_key: 's1', text: 'use the old findings' }
+    ])
     expect(sent).toEqual([[{ agent: 'alpha', handle: 'old' }, 'use the old findings']])
-    expect(app.calls.filter(c => c.method === 'subagents.instance.steer')).toEqual([])
     app.unmount()
   })
 
@@ -564,6 +656,158 @@ describe('the detail pane composer', () => {
     const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
     expect(steers).toHaveLength(2)
     expect(steers[1]?.params).toEqual({ agent: 'Coder', handle: 'h1', session_key: 's1', text: 'carry on' })
+    app.unmount()
+  })
+
+  it('keeps a newer draft when a late steer answer arrives', async () => {
+    seed('running')
+    const app = mount('injected', 't1', { holdSteer: true })
+    await delay(150)
+
+    await app.type('first words')
+    await app.type('\r')
+    await delay(100)
+
+    await app.type('second words')
+    await delay(100)
+    app.releaseSteer('unsupported')
+    await delay(150)
+
+    await app.type('\r')
+    await delay(100)
+
+    // The refused answer must not put the old text back over the new draft.
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers.map(c => c.params.text)).toEqual(['first words', 'second words'])
+    app.unmount()
+  })
+
+  it('keeps the pane it was typed in when a late steer answer arrives', async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({ instances: [row('alpha', 'old'), row('beta', 'new')] })
+    applyDagEvent({
+      payload: {
+        nodes: [
+          { depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' },
+          { depends_on: [], id: 'read', instance: 'new', subagent: 'beta' }
+        ],
+        run_id: 'run-1'
+      },
+      type: 'dag.run_started'
+    })
+    updateNode('write', 'old', 'alpha', 'running')
+    updateNode('read', 'new', 'beta', 'running')
+    const app = mount('injected', 'run-1/write', { holdSteer: true })
+    await delay(150)
+
+    await app.type('first words')
+    await app.type('\r')
+    await delay(100)
+
+    // Leave the pane and open the sibling node while the answer is in flight.
+    await app.type('\t')
+    await app.type('h')
+    await delay(80)
+    await app.type('j')
+    await app.type('\r')
+    await delay(200)
+    app.releaseSteer('reject')
+    await delay(150)
+
+    await app.type('second words')
+    await app.type('\r')
+    await delay(100)
+
+    // The next submit goes to the pane on screen, not to the one the stale
+    // answer tried to reopen.
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers.at(-1)?.params, app.screen()).toEqual({
+      agent: 'beta',
+      handle: 'new',
+      session_key: 's1',
+      text: 'second words'
+    })
+    app.unmount()
+  })
+
+  it('keeps the words when the fallback send is refused', async () => {
+    seed('running')
+    const sent: unknown[] = []
+    bindDirectSender(async (...args) => {
+      sent.push(args)
+      throw new Error('turn already in progress')
+    })
+    const app = mount('no_turn')
+    await delay(150)
+
+    await app.type('carry on')
+    await app.type('\r')
+    await delay(150)
+
+    expect(sent).toHaveLength(1)
+    expect(app.screen()).toContain('send failed: turn already in progress')
+
+    // The refused words are back in the composer, addressed to the same
+    // instance, so Enter offers them again.
+    await app.type('\r')
+    await delay(150)
+
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers).toHaveLength(2)
+    expect(steers[1]?.params).toEqual({ agent: 'Coder', handle: 'h1', session_key: 's1', text: 'carry on' })
+    app.unmount()
+  })
+
+  it('keeps the draft when the steer answer is not one the contract defines', async () => {
+    seed('running')
+    const sent: unknown[] = []
+    bindDirectSender(async (...args) => {
+      sent.push(args)
+    })
+    const app = mount('unknown')
+    await delay(150)
+
+    await app.type('carry on')
+    await app.type('\r')
+    await delay(150)
+
+    // An answer outside injected/no_turn/unsupported is not a send.
+    expect(sent).toEqual([])
+    expect(app.screen()).toContain('unexpected answer')
+
+    await app.type('\r')
+    await delay(100)
+
+    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+    expect(steers).toHaveLength(2)
+    expect(steers[1]?.params).toEqual({ agent: 'Coder', handle: 'h1', session_key: 's1', text: 'carry on' })
+    app.unmount()
+  })
+
+  it('does not call the fallback send sent before it lands', async () => {
+    seed('running')
+    let releaseSend: null | (() => void) = null
+    bindDirectSender(
+      async () =>
+        await new Promise<void>(resolve => {
+          releaseSend = resolve
+        })
+    )
+    const app = mount('no_turn')
+    await delay(150)
+
+    await app.type('carry on')
+    await app.type('\r')
+    await delay(200)
+
+    expect(app.screen()).not.toContain('no turn to steer')
+    releaseSend?.()
+    await delay(100)
+    expect(app.screen()).toContain('no turn to steer — sent to Coder/h1')
     app.unmount()
   })
 
