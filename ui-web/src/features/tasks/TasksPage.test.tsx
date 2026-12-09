@@ -687,6 +687,26 @@ describe('a task pane', () => {
         expect(visible()).toHaveLength(5)
         expect(document.querySelector('.tkless')).toBeNull()
       })
+
+      it('keeps a folding strip out of the tab order until its fold finishes', async () => {
+        render(<TaskPane task={manyFiles(40)} />)
+        act(() => { (document.querySelector('.tkfold') as HTMLElement).click() })
+        const strip = document.querySelector('.tkstrip') as HTMLElement
+        const settle: Array<() => void> = []
+        strip.getAnimations = (() => {
+          let done!: () => void
+          const finished = new Promise<void>((resolve) => { done = resolve })
+          settle.push(done)
+          return [{ transitionProperty: 'max-height', finished }] as unknown as Animation[]
+        }) as Element['getAnimations']
+        expect(strip.hasAttribute('inert')).toBe(false)
+
+        act(() => { (document.querySelector('.tkchips .tkless') as HTMLElement).click() })
+        expect(strip.hasAttribute('inert'), 'the folding strip leaves the tab order').toBe(true)
+
+        await act(async () => { settle[0]!() })
+        expect(strip.hasAttribute('inert')).toBe(false)
+      })
     })
 
     it('draws no chip strip for a task that left nothing behind', () => {

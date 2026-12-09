@@ -522,6 +522,7 @@ describe('the model picker, closing', () => {
     install()
     mount()
     openIt()
+    expect(pick()!.hasAttribute('inert')).toBe(false)
     const settle: Array<() => void> = []
     ;(pick() as HTMLElement).getAnimations = (() => {
       let done!: () => void
@@ -535,10 +536,13 @@ describe('the model picker, closing', () => {
 
     act(() => store.close())
     expect(pick(), 'the closed picker waits for its exit').not.toBeNull()
+    expect(pick()!.hasAttribute('inert'), 'the exiting picker leaves the tab order').toBe(true)
     expect(settle).toHaveLength(1)
 
     openIt()
+    expect(pick()!.hasAttribute('inert')).toBe(false)
     act(() => store.close())
+    expect(pick()!.hasAttribute('inert')).toBe(true)
     expect(settle).toHaveLength(2)
 
     await act(async () => { settle[0]!() })
