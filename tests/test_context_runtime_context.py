@@ -21,8 +21,8 @@ from raven.config.raven import ContextCompactionConfig, ContextConfig, ContextHi
 from raven.context_engine import ContextAssembler, TurnContext, headroom
 from raven.context_engine.history.compacting import CompactingHistoryBuilder
 from raven.context_engine.history_trimmer import HistoryTrimmer
+from raven.context_engine.prompt_baseline import PROMPT_BASELINE_FIELD, latest_prompt_refresh
 from raven.context_engine.runtime_context import (
-    AGENT_ROSTER_FIELD,
     AGENT_ROSTER_NOTICE_KEY,
     PROVIDER_MESSAGE_KEYS,
     RUNTIME_CONTEXT_FIELD,
@@ -180,7 +180,7 @@ class TestAgentRosterNotices:
                 content = f"{i} " + "A separate discussion of the delivery schedule. " * 40
                 session.record({"role": role, "content": content})
         compacted = await _turn(engine, session, "compact the larger history")
-        assert compacted[-1][AGENT_ROSTER_FIELD]["refresh"] is True
+        assert compacted[-1][PROMPT_BASELINE_FIELD]["refresh"]
         assert compacted[0]["content"] == first[0]["content"]
         _save(session, [compacted[-1], {"role": "assistant", "content": "after compaction"}])
         manager.save(session)
@@ -214,6 +214,33 @@ class TestAgentRosterNotices:
         restored = await _turn(engine, session, "restored")
         assert restored[0]["content"] == first[0]["content"]
         assert "earlier roster changes no longer apply." in restored[-1]["content"].lower()
+
+    async def test_an_old_roster_baseline_and_compaction_are_still_read(self, tmp_path: Path) -> None:
+        scribe = AgentMeta("Scribe", "", False, False, owns="owns decks.")
+        roster = [scribe]
+        session = SessionManager(tmp_path / "sessions").get_or_create("cli:x")
+        session.record(
+            {
+                "role": "user",
+                "content": "older turn",
+                "_agent_roster": {"log_id": session.log_id, "agents": {"Scout": ["owns research.", "old"]}},
+            }
+        )
+        engine = _roster_engine(tmp_path, roster)
+        before = await _turn(engine, session, "before compaction")
+        assert "`Scout` owns research." in before[0]["content"]
+        assert '"added": ["Scribe"]' in before[-1]["content"]
+
+        session.record(
+            {
+                "role": "user",
+                "content": "compacted turn",
+                "_agent_roster": {"log_id": session.log_id, "refresh": True},
+            }
+        )
+        assert latest_prompt_refresh(session.messages, session.log_id) is not None
+        after = await _turn(engine, session, "after compaction")
+        assert "`Scribe` owns decks." in after[0]["content"]
 
 
 def _user_contents(messages: list[dict[str, Any]]) -> list[Any]:

@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from raven.config.agent_names import GENERIC_AGENT
+from raven.context_engine.prompt_baseline import AGENT_ROSTER_SOURCE, saved_prompt_snapshot
 from raven.context_engine.runtime_context import (
-    AGENT_ROSTER_FIELD,
     AGENT_ROSTER_NOTICE_KEY,
     agent_roster_notice,
     told_notices,
@@ -26,23 +26,16 @@ _Roster = dict[str, tuple[str, str]]
 
 
 def _saved_roster(ctx: AssemblyContext) -> tuple[_Roster | None, bool]:
-    """Read the last baseline and any compaction since it from the session log."""
     log_id = ctx.session_revision.log_id if ctx.session_revision is not None else None
-    refresh = False
-    for message in reversed(ctx.session_messages):
-        state = message.get(AGENT_ROSTER_FIELD)
-        if message.get("role") != "user" or not isinstance(state, dict) or state.get("log_id") != log_id:
-            continue
-        refresh = refresh or state.get("refresh") is True
-        agents = state.get("agents")
-        if isinstance(agents, dict) and all(
-            isinstance(name, str)
-            and isinstance(row, (list, tuple))
-            and len(row) == 2
-            and all(isinstance(value, str) for value in row)
-            for name, row in agents.items()
-        ):
-            return {name: (row[0], row[1]) for name, row in agents.items()}, refresh
+    agents, refresh = saved_prompt_snapshot(ctx.session_messages, log_id, AGENT_ROSTER_SOURCE)
+    if isinstance(agents, dict) and all(
+        isinstance(name, str)
+        and isinstance(row, (list, tuple))
+        and len(row) == 2
+        and all(isinstance(value, str) for value in row)
+        for name, row in agents.items()
+    ):
+        return {name: (row[0], row[1]) for name, row in agents.items()}, refresh
     return None, refresh
 
 
@@ -132,18 +125,17 @@ class IdentitySegmentBuilder:
         dispatch = render.live_dispatch_tools(self._get_tool_definitions)
         baseline, refresh = _saved_roster(ctx)
         live = self._live_roster() if dispatch else None
-        meta: dict[str, Any] = {}
+        snapshots = {}
+        notice = None
         if live is not None and (baseline is None or refresh):
             baseline = live
-            meta[AGENT_ROSTER_FIELD] = baseline
+            snapshots[AGENT_ROSTER_SOURCE] = baseline
         if dispatch and baseline is not None:
             notice = (
                 _roster_notice(baseline, live)
                 if live is not None
                 else told_notices(ctx.session_messages).get(AGENT_ROSTER_NOTICE_KEY)
             )
-            if notice:
-                meta["agent_roster_notice"] = notice
         text = render.identity_text(
             self._workspace,
             specialists=[(name, owns) for name, (owns, _) in (baseline or {}).items() if owns],
@@ -151,4 +143,8 @@ class IdentitySegmentBuilder:
             has_memory_backend=self._has_memory_backend,
             board_shown=render.board_on_page(self._task_board, ctx.channel, ctx.surface),
         )
-        return Segment(text=text + _task_block(ctx), meta=meta)
+        return Segment(
+            text=text + _task_block(ctx),
+            runtime_notices=(notice,) if notice else (),
+            prompt_snapshots=snapshots,
+        )

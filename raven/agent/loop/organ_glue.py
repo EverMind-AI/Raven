@@ -157,12 +157,14 @@ class OrganGlueMixin:
         two from disagreeing after a release, a restart, a ``/clear`` or a log id
         that moved while the log kept its turns.
         """
-        from raven.context_engine.runtime_context import told_notices  # deferred -- see module note
+        from raven.context_engine.prompt_baseline import latest_prompt_refresh  # deferred -- see module note
+        from raven.context_engine.runtime_context import told_notices
 
         told = told_notices(messages)
         self.tools.bind_session_revision(
             session_key,
             log_id,
+            prompt_refresh=latest_prompt_refresh(messages, log_id),
             told_tools=[name for kind, name in told if kind == "tool"],
             told_servers=[name for kind, name in told if kind == "mcp"],
         )
@@ -220,13 +222,15 @@ class OrganGlueMixin:
         """
         from raven.context_engine import TurnContext  # deferred — see module note
         from raven.context_engine.history.markers import HISTORY_COMPACTED_META
+        from raven.context_engine.prompt_baseline import record_prompt_baseline
 
         # The session log this turn reads. ``/clear`` mints a new log id on the
         # same key; a frozen array captured under the old one is dropped and
         # recaptured here, before the engine budgets with it.
         session_messages = self._context_messages_for_session(session)
         revision = session.revision if isinstance(session, Session) else None
-        self._bind_session_log(session_key, revision.log_id if revision is not None else None, session_messages)
+        log_id = revision.log_id if revision is not None else None
+        self._bind_session_log(session_key, log_id, session_messages)
 
         # Reset the metadata stash BEFORE calling the engine. If
         # ``engine.assemble`` raises partway, the next caller falls back to
@@ -248,13 +252,13 @@ class OrganGlueMixin:
                 chat_id=chat_id,
                 surface=surface,
                 selected_skills=selected_skills,
-                session_revision=session.revision if isinstance(session, Session) else None,
+                session_revision=revision,
             ),
         )
-        if assembled.metadata.get(HISTORY_COMPACTED_META):
-            # Mark, not invalidate: this turn's array is the one its notices and
-            # system-prompt derivations were built from. The next assembly
-            # cashes the mark, so the array, notices and text all move together.
+        messages = assembled.messages
+        if assembled.metadata.get(HISTORY_COMPACTED_META) and (
+            not messages or not record_prompt_baseline(messages[-1], log_id, compacted=True)
+        ):
             self.tools.schedule_definitions_refresh(session_key)
         # Stash the engine's injected_skill_ids so the after-turn
         # feedback dispatcher can read the source-qualified ids the
@@ -271,7 +275,6 @@ class OrganGlueMixin:
         # from it, and the model reads them all as one block.
         meta_parts = assembled.metadata.get("window_parts") if assembled.metadata else None
         self._last_window_parts = dict(meta_parts) if meta_parts else {}
-        messages = assembled.messages
         self._inject_recovery_block(session_key, messages)
         return messages
 

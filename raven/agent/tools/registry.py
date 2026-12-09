@@ -78,10 +78,6 @@ class _SessionDefinitions:
     #: fallback; each read re-renders the live one, the way the live view always
     #: has. A frozen enum here would hide an agent table a playbook just bound.
     dynamic: frozenset[str]
-    log_id: str | None
-
-
-_MISSING = object()
 
 
 def admit_tool(tool: Tool) -> ToolSpec:
@@ -430,15 +426,13 @@ class ToolRegistry:
         # The session whose array this task serves. Set by ``session_scope_for``
         # and unset outside a turn (a sub-agent, a bare test), which is what keeps the live view there.
         self._definition_session: ContextVar[str | None] = ContextVar("tool_registry_definition_session", default=None)
-        # The frozen array per session, and the log id it was captured under.
+        # The frozen array per session, and its log id and prompt refresh.
         # Dropped only by a release, an explicit invalidation, or a log id
         # change -- never evicted to make room for another session: that would
         # silently recapture an active session's array on its next turn.
         self._session_definitions: dict[str, _SessionDefinitions] = {}
-        self._session_log_ids: dict[str, str | None] = {}
-        # Sessions whose next assembly recaptures. A compaction marks its
-        # session here instead of dropping the array mid-turn: the notices and
-        # system-prompt derivations for that turn were already built from it.
+        self._session_prompt_revisions: dict[str, tuple[str | None, str | None]] = {}
+        # Fallback for an assembly without a user row to record a refresh on.
         self._definitions_refresh_pending: set[str] = set()
         # The availability switches as they stood when this session's array was
         # captured. A name in here that is no longer withheld, while the array
@@ -776,7 +770,7 @@ class ToolRegistry:
         """
         self._session_tools.pop(session_key, None)
         self._forget_session_log(session_key)
-        self._session_log_ids.pop(session_key, None)
+        self._session_prompt_revisions.pop(session_key, None)
         self._definitions_refresh_pending.discard(session_key)
 
     def _forget_session_log(self, session_key: str) -> None:
@@ -1128,14 +1122,13 @@ class ToolRegistry:
             entries=entries,
             origins=origins,
             dynamic=frozenset(dynamic),
-            log_id=self._session_log_ids.get(session_key),
         )
 
     def invalidate_session_definitions(self, session_key: str) -> None:
         """Drop the frozen array; the next read captures a fresh one.
 
-        Called by :meth:`bind_session_revision` when it cashes a context
-        compaction marked by the previous turn. Costs one rebuilt prefix, which
+        Called by :meth:`bind_session_revision` when it reads a new prompt
+        refresh from the session log. Costs one rebuilt prefix, which
         the caller has already paid for by rebuilding the history. What the
         model has been told is not touched: the compaction retells its notes,
         and the standing sets are read from the log at the same bind.
@@ -1146,12 +1139,8 @@ class ToolRegistry:
     def schedule_definitions_refresh(self, session_key: str) -> None:
         """Mark the array for recapture at the session's next assembly.
 
-        A compaction turn cannot switch arrays coherently: the assembler has
-        already read the tool definitions into its notices and system-prompt
-        derivations, and only the history half is being rebuilt. Marking
-        instead of invalidating keeps that turn on one array; the next
-        assembly's :meth:`bind_session_revision` does the recapture, so the
-        array, the notices and the system-prompt text move together.
+        Used when an assembly reports compaction without a user row for the
+        shared prompt refresh record. The compaction turn keeps its array.
         """
         self._definitions_refresh_pending.add(session_key)
 
@@ -1160,6 +1149,7 @@ class ToolRegistry:
         session_key: str,
         log_id: str | None,
         *,
+        prompt_refresh: str | None = None,
         told_tools: Iterable[str] = (),
         told_servers: Iterable[str] = (),
     ) -> None:
@@ -1167,9 +1157,7 @@ class ToolRegistry:
 
         ``/clear`` mints a new ``log_id`` on the same session key; a snapshot
         taken under the old log is reset with it, while a turn that reads the
-        same log keeps the array it already has. A refresh scheduled by the
-        previous turn's compaction is cashed here, at the start of the next
-        assembly.
+        same log recaptures when the shared prompt refresh changes.
 
         ``told_tools`` and ``told_servers`` are the subjects of the standing
         notes the log this turn replays still holds (``told_notices`` over its
@@ -1179,13 +1167,14 @@ class ToolRegistry:
         release, or a log id that moved while the log kept its turns speaks for
         exactly what those turns hold.
         """
-        known = self._session_log_ids.get(session_key, _MISSING)
-        if known is not _MISSING and known != log_id:
+        known = self._session_prompt_revisions.get(session_key)
+        pending = session_key in self._definitions_refresh_pending
+        self._definitions_refresh_pending.discard(session_key)
+        if known is not None and known[0] != log_id:
             self._forget_session_log(session_key)
-        if session_key in self._definitions_refresh_pending:
-            self._definitions_refresh_pending.discard(session_key)
+        elif pending or (known is not None and known[1] != prompt_refresh):
             self.invalidate_session_definitions(session_key)
-        self._session_log_ids[session_key] = log_id
+        self._session_prompt_revisions[session_key] = (log_id, prompt_refresh)
         self._session_notified_tools[session_key] = set(told_tools)
         self._session_notified_mcp[session_key] = set(told_servers)
 

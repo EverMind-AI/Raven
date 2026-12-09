@@ -42,7 +42,6 @@ allowlist of keys). ``_save_turn`` pops it, so it never reaches the session.
 RUNTIME_CONTEXT_FIELD = "runtime_context"
 """The same lines as the session entry stores them, beside the user's words."""
 
-AGENT_ROSTER_FIELD = "_agent_roster"
 AGENT_ROSTER_NOTICE_KEY = ("agent", "roster")
 
 

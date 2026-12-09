@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from raven.agent.loop.main import AgentLoop
+from raven.config.schema import ThirdPartyCliSubagentConfig
 from raven.context_engine.history.markers import HISTORY_COMPACTED_META
 from raven.contracts.assembled import AssembledContext
 from raven.contracts.tool import Tool
@@ -177,7 +178,7 @@ def test_a_live_switch_does_not_move_the_array_and_the_next_turn_says_why(tmp_pa
     assert "Tool 'grep': currently unavailable" in _text(provider.messages[1][-1])
 
 
-def test_a_compaction_schedules_the_next_turns_refresh(tmp_path: Path, monkeypatch) -> None:
+def test_a_compaction_refreshes_the_tool_and_agent_baselines_together(tmp_path: Path, monkeypatch) -> None:
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({"tools": {}}), encoding="utf-8")
     monkeypatch.setattr("raven.home._current_config_path", cfg)
@@ -186,8 +187,11 @@ def test_a_compaction_schedules_the_next_turns_refresh(tmp_path: Path, monkeypat
 
     asyncio.run(loop.run_turn(_request(), _nowhere, lambda: [], stream=False))
     loop.tools.register(_LateTool())
+    loop.apply_agents([ThirdPartyCliSubagentConfig(name="Scribe", command="unused", owns="owns decks.")])
     asyncio.run(loop.run_turn(_request(), _nowhere, lambda: [], stream=False))
     assert "late_tool" not in _names(provider.tools[1]), "an ordinary turn keeps the captured array"
+    assert "`Scribe` owns decks." not in _text(provider.messages[1][0])
+    assert '"added": ["Scribe"]' in _text(provider.messages[1][-1])
 
     real = loop.harness.memory.assemble
     compacting = {"on": True}
@@ -204,9 +208,11 @@ def test_a_compaction_schedules_the_next_turns_refresh(tmp_path: Path, monkeypat
     assert "late_tool" not in _names(provider.tools[2]), (
         "the compaction turn stays coherent: array, notices and system prompt are the same snapshot"
     )
+    assert "`Scribe` owns decks." not in _text(provider.messages[2][0])
 
     asyncio.run(loop.run_turn(_request(), _nowhere, lambda: [], stream=False))
     assert "late_tool" in _names(provider.tools[3]), "the next assembly recaptures the array"
+    assert "`Scribe` owns decks." in _text(provider.messages[3][0])
 
 
 def test_deleting_a_session_releases_its_frozen_array(tmp_path: Path) -> None:
