@@ -2126,17 +2126,20 @@ def test_a_rotor_over_two_daemons_is_sized_by_the_id_not_either_probe(monkeypatc
 
     Both endpoints are direct local routes for the same id, so the section
     states a route -- but the rotor names no address, because rotation may
-    answer from either daemon. A report one of them gave is therefore not this
-    request's window; the id-keyed figure sizes the turn, the same whichever
-    endpoint answers.
+    answer from either daemon. One of the two endpoints is the daemon the probe
+    answered, so a cached figure really is available for this very section;
+    it still must not size the turn, since the next request may go to the other
+    one. The id-keyed figure answers instead, and the first endpoint's address
+    does not stand for the group.
     """
     import asyncio
 
     from raven.config.schema import Config
     from raven.providers.binding import ModelBinding
-    from raven.providers.factory import make_provider
+    from raven.providers.factory import make_provider, request_route
 
     hits = _serve_ollama(monkeypatch, 8192)
+    probed = os.environ["OLLAMA_API_BASE"]
     model = "ollama/raven-rotor-window-model"
     # The build exports a local section's key; pin the name so the run does not
     # inherit this test's synthetic one.
@@ -2146,6 +2149,7 @@ def test_a_rotor_over_two_daemons_is_sized_by_the_id_not_either_probe(monkeypatc
     # mistaken for this section's.
     assert rates.resolve_context_window("ollama_chat/raven-rotor-window-model", allow_fetch=True) == 8192
     assert hits == ["/api/show"]
+    assert rates._endpoint_memo(model) == (8192, None), "the first endpoint's address has a figure"
 
     config = Config.model_validate(
         {
@@ -2154,13 +2158,14 @@ def test_a_rotor_over_two_daemons_is_sized_by_the_id_not_either_probe(monkeypatc
                 "ollama_chat": {
                     "models": [model],
                     "endpoints": [
-                        {"label": "one", "apiBase": "http://127.0.0.1:11435", "apiKey": "fake-one"},
+                        {"label": "one", "apiBase": probed, "apiKey": "fake-one"},
                         {"label": "two", "apiBase": "http://127.0.0.1:11436", "apiKey": "fake-two"},
                     ],
                 }
             },
         }
     )
+    assert request_route(config, model) is None, "two servers, so no single address cold"
     provider = make_provider(config)
     assert provider.wire_route(model) is not None, "two instances of one route"
 
@@ -2225,6 +2230,63 @@ def test_a_rotor_over_one_daemon_keeps_the_identity_its_cold_route_states(monkey
     assert asyncio.run(binding.ensure_context_window()) == 8192
     assert binding.__dict__.get("_context_window") == 8192, "the same daemon's figure sizes the turn"
     assert hits == ["/api/show"], "the rotor asked no daemon"
+
+
+def test_one_daemon_written_two_ways_is_one_address_before_and_after_the_build(monkeypatch):
+    """A trailing slash does not make a second server of one Ollama instance.
+
+    Both endpoints send to the address the probe answered, one written with the
+    trailing slash LiteLLM itself strips. The cold declaration and the built
+    rotor have to reach the same verdict the window memo's lookup already does,
+    or a fixed configuration would drop its known 8,192 and stay on the
+    placeholder. The address the request carries is not rewritten: the
+    declaration reports an endpoint's own spelling, and nothing here adds a
+    probe.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.binding import ModelBinding
+    from raven.providers.endpoints import address_identity
+    from raven.providers.factory import make_provider, request_route
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-two-spellings-model"
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    assert rates.resolve_context_window("ollama_chat/raven-two-spellings-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+            "providers": {
+                "ollama_chat": {
+                    "models": [model],
+                    "endpoints": [
+                        {"label": "bare", "apiBase": base, "apiKey": "spelled-one"},
+                        {"label": "slashed", "apiBase": f"{base}/", "apiKey": "spelled-two"},
+                    ],
+                }
+            },
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None
+    assert cold.gateway.is_local and not cold.gateway.is_gateway
+    assert cold.api_base in (base, f"{base}/"), "a real endpoint spelling, not the normalised one"
+    assert address_identity(cold.api_base) == address_identity(base), "cold: one server"
+
+    provider = make_provider(config)
+    built_base = provider.window_api_base(model)
+    assert built_base is not None, "built: the group is one server"
+    assert address_identity(built_base) == address_identity(base)
+
+    binding = ModelBinding(provider=provider, model=model)
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "the daemon's figure sizes the turn"
+    assert hits == ["/api/show"], "neither read asks a daemon"
 
 
 def test_a_window_read_leaves_the_router_alone(monkeypatch):
@@ -2392,3 +2454,67 @@ def test_a_routing_wrapper_keeps_the_fallback_daemons_window_for_its_own_models(
     assert asyncio.run(routed_binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
     assert "_context_window" not in routed_binding.__dict__, "a routed endpoint is not that daemon"
     assert rates._endpoint_memo(model) == (8192, None), "the daemon's answer exists and was not read here"
+
+
+def test_a_routing_hit_on_a_gateway_does_not_read_that_models_daemon_window(monkeypatch):
+    """The same model, the same learned figure, and only the serving provider differs.
+
+    With the routing table naming another model, the Ollama model is served by
+    the fallback and keeps the 8,192 its daemon reported. Name that very model
+    in the table -- pointing at a custom gateway at the same address -- and the
+    request now goes through a gateway, which re-files the id under its own row;
+    the daemon's figure is no longer this request's window even though the memo
+    still holds it for that id and the address compares equal. So 200,000 is the
+    discriminator here, not a missing entry.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.core.provider_stack import build_model_routing
+    from raven.providers.binding import ModelBinding
+    from raven.providers.resolving_provider import ResolvingProvider
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-knn-same-model"
+    other = "openai/raven-knn-other-model"
+
+    def routed_config(routed_model: str):
+        return Config.model_validate(
+            {
+                "agents": {"defaults": {"model": model, "provider": "ollama_chat"}},
+                "providers": {"ollama_chat": {"apiBase": base, "models": [model]}},
+                "routing": {
+                    "enabled": True,
+                    "backend": "knn",
+                    "models": [
+                        {"model": routed_model, "apiBase": base, "apiKey": "sk-same-address"}
+                    ],
+                },
+            }
+        )
+
+    assert rates.resolve_context_window("ollama_chat/raven-knn-same-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
+    assert rates._endpoint_memo(model) == (8192, None), "the figure exists for this very id"
+
+    # Not named by the table: the request goes to the Ollama daemon itself.
+    fallback_config = routed_config(other)
+    _, fallback_provider = build_model_routing(
+        fallback_config, ResolvingProvider(fallback_config)
+    )
+    fallback_binding = ModelBinding(fallback_provider, model)
+    assert asyncio.run(fallback_binding.ensure_context_window()) == 8192
+    assert hits == ["/api/show"], "the fallback's read asked no daemon"
+
+    # Named by the table: the same id is now served by a custom gateway at that
+    # same address, so a request never reaches the daemon as this model.
+    hit_config = routed_config(model)
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", lambda: {})
+    _, hit_provider = build_model_routing(hit_config, ResolvingProvider(hit_config))
+    hit_binding = ModelBinding(hit_provider, model)
+
+    assert asyncio.run(hit_binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in hit_binding.__dict__, "a gateway is not that daemon"
+    assert rates._endpoint_memo(model) == (8192, None), "the answer is still on hand and still unused"
+    assert hits == ["/api/show"], "neither read asked a daemon"
