@@ -183,36 +183,39 @@ def _prepare_python(runtime: Path, host_purelib: Optional[str]) -> Path:
     cpython = runtime / "cpython"
     venv = runtime / "venv"
     py = venv / "bin" / "python"
-    if py.exists():
-        return py
+    if not py.exists():
+        runtime.mkdir(parents=True, exist_ok=True)
+        os.chmod(runtime.parent, 0o755)
+        os.chmod(runtime, 0o755)
+        binary = f"python{sys.version_info.major}.{sys.version_info.minor}"
+        base_py = Path(sys.base_prefix) / "bin" / binary
+        probe = subprocess.run(PrivSep().wrap([str(base_py), "-V"]), capture_output=True)
+        if probe.returncode:
+            base_py = cpython / "bin" / binary
+            if not base_py.is_file():
+                if cpython.exists():
+                    cpython.rename(Path(tempfile.mkdtemp(dir=runtime)) / "incomplete")
+                with tempfile.TemporaryDirectory(dir=runtime) as tmp:
+                    staged = Path(tmp) / "cpython"
+                    shutil.copytree(Path(sys.base_prefix), staged, symlinks=True)
+                    staged.rename(cpython)
+        subprocess.run([str(base_py), "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True)
+        _make_world_readable(runtime)
 
-    runtime.mkdir(parents=True, exist_ok=True)
-    os.chmod(runtime.parent, 0o755)
-    os.chmod(runtime, 0o755)
-    binary = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    base_py = Path(sys.base_prefix) / "bin" / binary
-    probe = subprocess.run(PrivSep().wrap([str(base_py), "-V"]), capture_output=True)
+    project_venv = runtime.parent.parent / ".venv"
+    project_site = Path(sysconfig.get_path("purelib", vars={"base": str(project_venv)}))
+    purelib = host_purelib or str(project_site if project_site.is_dir() else sysconfig.get_path("purelib"))
+    site_dir = Path(sysconfig.get_path("purelib", vars={"base": str(venv)}))
+    link = site_dir / "_caho_host_site.pth"
+    expected = f"import site; site.addsitedir({purelib!r})\n"
+    if not link.exists() or link.read_text() != expected:
+        with tempfile.NamedTemporaryFile("w", dir=site_dir, delete=False) as tmp:
+            tmp.write(expected)
+        os.chmod(tmp.name, 0o644)
+        os.replace(tmp.name, link)
+    probe = subprocess.run(PrivSep().wrap([str(py), "-c", "from pydantic import ValidationError"]), capture_output=True)
     if probe.returncode:
-        base_py = cpython / "bin" / binary
-        if not base_py.is_file():
-            if cpython.exists():
-                cpython.rename(Path(tempfile.mkdtemp(dir=runtime)) / "incomplete")
-            with tempfile.TemporaryDirectory(dir=runtime) as tmp:
-                staged = Path(tmp) / "cpython"
-                shutil.copytree(Path(sys.base_prefix), staged, symlinks=True)
-                staged.rename(cpython)
-    subprocess.run([str(base_py), "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True)
-
-    purelib = host_purelib or sysconfig.get_paths()["purelib"]
-    venv_site = Path(
-        subprocess.check_output(
-            [str(py), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], text=True
-        ).strip()
-    )
-    (venv_site / "_caho_host_site.pth").write_text(
-        f"import site; site.addsitedir({purelib!r})\n", encoding="utf-8"
-    )
-    _make_world_readable(runtime)
+        raise SealError("The isolated Raven-Code editor cannot import pydantic. Check the worker's Raven environment.")
     return py
 
 

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -219,3 +220,22 @@ def test_incomplete_download_can_be_retried(tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError):
         harness_setup.prepare(tmp_path)
     assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() != 0, reason="Needs Linux editor UID")
+def test_cached_editor_runtime_repairs_a_stale_package_path():
+    import sysconfig
+    import tempfile
+
+    import pydantic
+    from caho.runtime.privsep import PrivSep, ensure_sandbox_python
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as root:
+        os.chmod(root, 0o755)
+        dependencies = str(Path(pydantic.__file__).parents[1])
+        python = ensure_sandbox_python(Path(root), host_purelib=dependencies)
+        site_dir = Path(sysconfig.get_path("purelib", vars={"base": str(python.parent.parent)}))
+        link = site_dir / "_caho_host_site.pth"
+        link.write_text("/expired-build-environment\n")
+        assert ensure_sandbox_python(Path(root), host_purelib=dependencies) == python
+        subprocess.run(PrivSep().wrap([str(python), "-c", "from pydantic import ValidationError"]), check=True)
