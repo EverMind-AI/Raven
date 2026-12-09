@@ -99,6 +99,28 @@ describe('the menu writer', () => {
     expect(menu.hasAttribute('inert')).toBe(true)
   })
 
+  /* A pointer menu grows out of the point it was raised at. An anchored menu
+     has no such point, and the shared host must not carry the previous one. */
+  it('does not carry a pointer origin into an anchored open', () => {
+    document.body.innerHTML = '<div id="menu"></div><button id="trigger">More</button>'
+    const menu = document.getElementById('menu')!
+    const trigger = document.getElementById('trigger')!
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(new DOMRect(120, 100, 80, 55))
+    Object.defineProperties(menu, { offsetWidth: { value: 80 }, offsetHeight: { value: 55 } })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 })
+
+    show(190, 140, [{ label: 'Pick', fn: () => {} }])
+    expect(menu.style.getPropertyValue('--menu-origin')).not.toBe('')
+    expect(menu.style.getPropertyValue('--menu-dx')).not.toBe('')
+    expect(menu.style.getPropertyValue('--menu-dy')).not.toBe('')
+
+    showAnchored(trigger, [{ label: 'Pick', fn: () => {} }])
+    expect(menu.style.getPropertyValue('--menu-origin')).toBe('')
+    expect(menu.style.getPropertyValue('--menu-dx')).toBe('')
+    expect(menu.style.getPropertyValue('--menu-dy')).toBe('')
+  })
+
   it('closes the menu that owns an action if the standing host is replaced', () => {
     document.body.innerHTML = '<div id="menu"></div>'
     const first = document.getElementById('menu')!

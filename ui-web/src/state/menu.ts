@@ -94,6 +94,12 @@ export function showAnchored(trigger: HTMLElement, items: Array<MenuItem | '-'>,
   if (!menu) return
   close()
   menu.removeAttribute('inert')
+  /* `show` writes its entrance origin and offset onto this shared host. An
+     anchored open has no pointer, so the previous menu's values are dropped
+     and the stylesheet's anchored defaults apply. */
+  menu.style.removeProperty('--menu-origin')
+  menu.style.removeProperty('--menu-dx')
+  menu.style.removeProperty('--menu-dy')
   menu.dataset.open = 'true'
   trigger.setAttribute('aria-expanded', 'true')
   set({ host: menu, items, trigger })
