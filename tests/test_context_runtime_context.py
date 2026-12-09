@@ -114,9 +114,7 @@ async def _turn(engine: ContextAssembler, session: Any, text: str) -> list[dict[
     return assembled.messages
 
 
-def _roster_engine(
-    workspace: Path, roster: list[AgentMeta], list_subagents: Any = None
-) -> ContextAssembler:
+def _roster_engine(workspace: Path, roster: list[AgentMeta], list_subagents: Any = None) -> ContextAssembler:
     config = ContextConfig(
         history=ContextHistoryConfig(compacting=ContextCompactionConfig(summary=ContextSummaryConfig(mode="off")))
     )
@@ -301,13 +299,11 @@ class TestAgentRosterNotices:
         boom["on"] = True
         failed_again = await _turn(engine(), session, "roster read fails again")
         assert "`Analyst` owns analysis." in failed_again[0]["content"]
-        assert any(
-            '"added": ["Scribe"]' in str(message.get("content")) for message in failed_again[1:-1]
-        ), "the current baseline's notice still reaches the model through history"
+        assert any('"added": ["Scribe"]' in str(message.get("content")) for message in failed_again[1:-1]), (
+            "the current baseline's notice still reaches the model through history"
+        )
 
-    async def test_a_compaction_whose_turn_row_is_not_saved_still_refreshes_delegation(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_a_compaction_whose_turn_row_is_not_saved_still_refreshes_delegation(self, tmp_path: Path) -> None:
         scribe = AgentMeta("Scribe", "", False, False, owns="owns decks.")
         analyst = AgentMeta("Analyst", "", False, False, owns="owns analysis.")
         roster = [scribe]

@@ -147,9 +147,7 @@ class OrganGlueMixin:
         """The candidate message view, asked of the Memory role that owns it."""
         return self.harness.memory.candidate_messages(session)
 
-    def _durable_prompt_generation(
-        self, session_key: str, revision: Any, message_count: int
-    ) -> int | None:
+    def _durable_prompt_generation(self, session_key: str, revision: Any, message_count: int) -> int | None:
         """The compaction generation the history strategy has committed, if it answers."""
         for builder in getattr(self.context_engine, "_builders", ()):
             fn = getattr(builder, "prompt_generation", None)

@@ -50,9 +50,7 @@ def _saved_roster(
     ctx: AssemblyContext,
 ) -> tuple[_Roster | None, bool, int | None, int | None]:
     log_id = ctx.session_revision.log_id if ctx.session_revision is not None else None
-    agents, refresh, index = saved_prompt_snapshot_with_index(
-        ctx.session_messages, log_id, AGENT_ROSTER_SOURCE
-    )
+    agents, refresh, index = saved_prompt_snapshot_with_index(ctx.session_messages, log_id, AGENT_ROSTER_SOURCE)
     roster, generation = _parse_saved_roster(agents)
     return roster, refresh, generation, index
 
@@ -131,9 +129,7 @@ class IdentitySegmentBuilder:
         if self._prompt_generation is None or ctx.session_revision is None:
             return None
         try:
-            value = self._prompt_generation(
-                ctx.session_key, ctx.session_revision, len(ctx.session_messages)
-            )
+            value = self._prompt_generation(ctx.session_key, ctx.session_revision, len(ctx.session_messages))
         except Exception:
             return None
         return value if isinstance(value, int) and not isinstance(value, bool) else None
