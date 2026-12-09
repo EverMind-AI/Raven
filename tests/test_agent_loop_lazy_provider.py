@@ -97,13 +97,16 @@ class _SwitchingRouteProvider(_AnswerProvider):
     def __init__(self) -> None:
         super().__init__()
         self.gateway_name = "openrouter"
+        self.unknown = False
         self.asked = 0
 
-    def wire_route(self, model: str) -> "tuple[str, Any | None]":
+    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
         from raven.providers.registry import find_gateway
         from raven.providers.wire import wire_model
 
         self.asked += 1
+        if self.unknown:
+            return None
         gateway = find_gateway(self.gateway_name) if self.gateway_name else None
         if gateway is None:
             return model, None
@@ -1125,6 +1128,266 @@ def test_a_hot_route_change_is_not_sized_by_the_previous_row(monkeypatch) -> Non
     assert asyncio.run(binding.ensure_context_window()) == 1_000_000
     assert binding.__dict__.get("_context_window") == 1_000_000
     assert binding.__dict__.get("_context_window_route") == ("minimax/MiniMax-M3.1-Flash", "")
+
+
+def test_a_cold_and_a_built_direct_native_route_keep_one_metadata_id(monkeypatch) -> None:
+    """A direct native client posts a stripped id; its window keeps the vendor.
+
+    DeepSeek's ordinary route builds an ``OpenAIResponsesProvider`` and sends
+    ``deepseek-v4-pro`` in the body. The catalogue files the routing id, so the
+    window lookup must keep that identity in both states: using the body id
+    would lose the cold answer the moment the provider is built.
+    """
+    from raven.config.schema import Config
+    from raven.providers import rates
+    from raven.providers.factory import make_provider, request_route
+    from raven.providers.openai_responses_provider import OpenAIResponsesProvider
+
+    model = "deepseek/deepseek-v4-pro"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model}},
+            "providers": {"deepseek": {"apiKey": "sk-deepseek-test", "models": [model]}},
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is None, "a direct section, stated cold"
+
+    built = make_provider(config, model)
+    assert isinstance(built, OpenAIResponsesProvider)
+    assert built.wire_model_id(model) == "deepseek-v4-pro", "the request body keeps the stripped id"
+    hot = built.wire_route(model)
+    assert hot is not None and hot[1] is None
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"deepseek/deepseek-v4-pro": {"context_length": 65_536}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    lazy = LazyProvider(
+        lambda: built,
+        default_model=model,
+        generation=GenerationSettings(),
+        route=cold,
+    )
+    binding = ModelBinding(lazy, model)
+
+    assert asyncio.run(binding.ensure_context_window()) == 65_536
+    cold_key = binding.__dict__.get("_context_window_route")
+    assert cold_key == ("deepseek/deepseek-v4-pro", ""), "the cold answer names the catalog row it used"
+
+    lazy._built()
+    hot_window, hot_retain, hot_key = rates.resolve_binding_context_window(model, built)
+    assert (hot_window, hot_retain) == (65_536, True)
+    assert hot_key == cold_key, "the built client must ask the row the cold declaration asked"
+
+
+def test_a_cold_key_list_matches_the_rotor_it_builds(monkeypatch) -> None:
+    """The cold route is judged per endpoint, not by the first listed key."""
+    from raven.config.schema import Config
+    from raven.providers.endpoint_rotor import EndpointRotorProvider
+    from raven.providers.factory import make_provider, request_route
+
+    # The build exports section keys into the environment; pin the names so the
+    # test does not hand the rest of the run a synthetic credential.
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    model = "gemini/gemini-2.5-pro"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model}},
+            "providers": {"gemini": {"apiKeyList": ["AIza-one", "AIza-two"]}},
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is None
+
+    built = make_provider(config, model)
+    assert isinstance(built, EndpointRotorProvider)
+    route = built.wire_route(model)
+    assert route is not None and route[1] is None
+
+
+def test_a_mixed_key_list_has_no_route_before_the_build(monkeypatch) -> None:
+    """One OpenRouter key and one direct key make the section route two ways.
+
+    Reading the first key would report a direct route and let its window be
+    retained, while the rotor may send the next request through OpenRouter.
+    """
+    from raven.config.schema import Config
+    from raven.providers.endpoint_rotor import EndpointRotorProvider
+    from raven.providers.factory import make_provider, request_route
+
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    model = "gemini/gemini-2.5-pro"
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model}},
+            "providers": {"gemini": {"apiKeyList": ["AIza-direct", "sk-or-gateway"]}},
+        }
+    )
+    assert request_route(config, model) is None, "the endpoints disagree"
+
+    built = make_provider(config, model)
+    assert isinstance(built, EndpointRotorProvider)
+    assert built.wire_route(model) is None, "built, the rotor agrees with the cold answer"
+
+
+def test_a_cold_endpoints_list_matches_the_native_rotor_it_builds() -> None:
+    """A per-endpoint key list is judged by the same rule as its rotor.
+
+    DeepSeek's native Responses client takes the per-endpoint keys without
+    exporting any of them, so this exercises the factory's endpoint list end
+    to end: agreeing keys state one direct route, and a mixed list states none.
+    """
+    from raven.config.schema import Config
+    from raven.providers.endpoint_rotor import EndpointRotorProvider
+    from raven.providers.factory import make_provider, request_route
+
+    model = "deepseek/deepseek-v4-pro"
+    homogeneous = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model}},
+            "providers": {
+                "deepseek": {
+                    "endpoints": [
+                        {"label": "one", "apiKey": "sk-deepseek-one"},
+                        {"label": "two", "apiKey": "sk-deepseek-two"},
+                    ]
+                }
+            },
+        }
+    )
+    cold = request_route(homogeneous, model)
+    assert cold is not None and cold.gateway is None
+    built = make_provider(homogeneous, model)
+    assert isinstance(built, EndpointRotorProvider)
+    hot = built.wire_route(model)
+    assert hot is not None and hot[1] is None
+
+    mixed = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": model}},
+            "providers": {
+                "deepseek": {
+                    "endpoints": [
+                        {"label": "direct", "apiKey": "sk-deepseek-one"},
+                        {"label": "gateway", "apiKey": "sk-or-gateway"},
+                    ]
+                }
+            },
+        }
+    )
+    assert request_route(mixed, model) is None
+    mixed_built = make_provider(mixed, model)
+    assert isinstance(mixed_built, EndpointRotorProvider)
+    assert mixed_built.wire_route(model) is None
+
+
+def test_a_route_that_becomes_unknown_drops_the_retained_window(tmp_path: Path, monkeypatch) -> None:
+    """Sync reads and the out-of-turn fallbacks must not keep an unusable row.
+
+    The route is retained first, then the provider can no longer name one. The
+    turn preparation copies ``binding.context_window`` down to the engine and
+    the consolidator, so those must see the fallback, not the old row.
+    """
+    from raven.providers import rates
+
+    # A bare id keeps the two lookups apart: the gateway row is filed under
+    # ``model`` and is found by the openrouter/ id, while an unknown route has
+    # no vendor half at all and so no catalogue row to fall back to.
+    model = "model"
+    provider = _SwitchingRouteProvider()
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"model": {"context_length": 65_536}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    agent = _make_loop(tmp_path, provider, model=model)
+    seen: list[int] = []
+    real_set_window = agent.context_engine.set_context_window
+
+    def set_window(tokens: int) -> None:
+        seen.append(tokens)
+        real_set_window(tokens)
+
+    monkeypatch.setattr(agent.context_engine, "set_context_window", set_window)
+
+    assert asyncio.run(agent._ensure_binding_window(agent.default_binding)) == 65_536
+    assert agent.default_binding.__dict__.get("_context_window_route") == ("openrouter/model", "openrouter")
+    assert seen == [65_536]
+    assert agent.memory_consolidator.context_window_tokens == 65_536
+
+    provider.unknown = True
+
+    assert asyncio.run(agent._ensure_binding_window(agent.default_binding)) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in agent.default_binding.__dict__
+    assert "_context_window_route" not in agent.default_binding.__dict__
+    assert agent.default_binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert seen == [65_536, rates.DEFAULT_CONTEXT_WINDOW_TOKENS]
+    assert agent.memory_consolidator.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+
+
+def test_a_route_query_failure_drops_the_retained_window(tmp_path: Path, monkeypatch) -> None:
+    """A worker that raises cannot confirm the route it retained the row under.
+
+    The retained number must not outlive that failure in the synchronous read
+    or in the fallbacks a turn preparation copies down from it.
+    """
+    from raven.providers import rates
+
+    model = "model"
+    provider = _SwitchingRouteProvider()
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"model": {"context_length": 65_536}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    agent = _make_loop(tmp_path, provider, model=model)
+    seen: list[int] = []
+    real_set_window = agent.context_engine.set_context_window
+
+    def set_window(tokens: int) -> None:
+        seen.append(tokens)
+        real_set_window(tokens)
+
+    monkeypatch.setattr(agent.context_engine, "set_context_window", set_window)
+
+    assert asyncio.run(agent._ensure_binding_window(agent.default_binding)) == 65_536
+    assert agent.default_binding.__dict__.get("_context_window") == 65_536
+
+    def raise_route(_model: str):
+        raise RuntimeError("the route query failed")
+
+    monkeypatch.setattr(provider, "wire_route", raise_route)
+
+    assert asyncio.run(agent._ensure_binding_window(agent.default_binding)) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in agent.default_binding.__dict__
+    assert "_context_window_route" not in agent.default_binding.__dict__
+    assert agent.default_binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert seen == [65_536, rates.DEFAULT_CONTEXT_WINDOW_TOKENS]
+    assert agent.memory_consolidator.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
 def test_a_ready_litellm_beats_a_stale_catalogue_row(monkeypatch) -> None:
