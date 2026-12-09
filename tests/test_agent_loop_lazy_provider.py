@@ -26,13 +26,14 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from raven.agent.loop import AgentLoop
 from raven.agent.loop.bundles import EngineWiring, HostWiring, ToolWiring, TurnPolicy
 from raven.contracts.llm_provider import LLMResponse
 from raven.providers.base import GenerationSettings, LLMProvider
 from raven.providers.binding import ModelBinding, active_binding
-from raven.providers.lazy import LazyProvider
+from raven.providers.lazy import LazyProvider, RequestRoute
 from raven.spine import ChatType, Origin, Source, TurnRequest
 
 
@@ -58,7 +59,7 @@ class _AnswerProvider(_StubProvider):
         return LLMResponse(content="done", finish_reason="stop")
 
 
-class _RoutedProvider(_StubProvider):
+class _RoutedProvider(_AnswerProvider):
     """A provider whose wire id is the one its gateway or driver sends.
 
     Delegates to ``providers.wire`` rather than re-spelling the rule: the test
@@ -66,6 +67,7 @@ class _RoutedProvider(_StubProvider):
     """
 
     def __init__(self, *, gateway: str | None = None, client_provider: str | None = None) -> None:
+        super().__init__()
         self._gateway = gateway
         self._client_provider = client_provider
 
@@ -76,6 +78,12 @@ class _RoutedProvider(_StubProvider):
         if self._gateway is not None:
             return wire_model(model, gateway=find_gateway(self._gateway))
         return wire_model(model, client_provider=self._client_provider)
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None]":
+        from raven.providers.registry import find_gateway
+
+        gateway = find_gateway(self._gateway) if self._gateway is not None else None
+        return self.wire_model_id(model), gateway
 
 
 class _NonOwningEngine:
@@ -101,13 +109,18 @@ def _drain() -> list:
     return []
 
 
-def _make_lazy(factory=None) -> LazyProvider:
+def _make_lazy(factory=None, *, default_model: str = "stub") -> LazyProvider:
     if factory is None:
 
         def factory():
             raise AssertionError("the factory must not run during AgentLoop construction")
 
-    return LazyProvider(factory, default_model="stub", generation=GenerationSettings())
+    return LazyProvider(
+        factory,
+        default_model=default_model,
+        generation=GenerationSettings(),
+        route=RequestRoute(gateway=None),
+    )
 
 
 def _make_loop(tmp_path: Path, provider, *, model: str = "stub", hooks=None, engine=None) -> AgentLoop:
@@ -630,7 +643,176 @@ def test_a_pre_turn_read_does_not_freeze_the_route_dependent_window(monkeypatch)
     assert "_context_window" not in binding.__dict__
 
     assert asyncio.run(binding.ensure_context_window()) == 1_048_576
-    assert binding.context_window == 1_048_576
+    assert binding.__dict__.get("_context_window") == 1_048_576
+
+
+def test_a_cold_default_binding_sizes_the_first_turn_by_the_gateway_route(tmp_path: Path, monkeypatch) -> None:
+    """An explicit OpenRouter section outranks the model's direct-looking prefix.
+
+    The binding is cold: the lazy provider has not been built when the first
+    turn's budget and trimmer read the window. They must use OpenRouter's own
+    row, not the vendor figure the stored ``minimax/...`` name would answer.
+    """
+    from raven.config.schema import Config
+    from raven.providers import rates
+    from raven.providers.factory import request_route
+
+    config = Config.model_validate(
+        {
+            "agents": {"defaults": {"model": "minimax/MiniMax-M3.1-Flash", "provider": "openrouter"}},
+            "providers": {"openrouter": {"apiKey": "sk-or-test", "models": ["minimax/MiniMax-M3.1-Flash"]}},
+        }
+    )
+    route = request_route(config, "minimax/MiniMax-M3.1-Flash")
+    assert route is not None and route.gateway is not None
+    assert route.gateway.name == "openrouter"
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    answer = _RoutedProvider(gateway="openrouter")
+    seen: list[tuple[str, int]] = []
+
+    def factory():
+        seen.append(("built", 0))
+        return answer
+
+    lazy = LazyProvider(
+        factory,
+        default_model="minimax/MiniMax-M3.1-Flash",
+        generation=GenerationSettings(),
+        route=route,
+    )
+    agent = _make_loop(tmp_path, lazy, model="minimax/MiniMax-M3.1-Flash")
+    agent._start_executor = _noop_async
+    agent._connect_mcp = _noop_async
+    assert "_context_window" not in agent.default_binding.__dict__
+    _seed_history(agent)
+
+    trimmer = _history_trimmer(agent)
+    real_budget = agent.harness.memory.token_budget
+    real_trim = type(trimmer).trim
+
+    def token_budget(selected_skills=None):
+        budget = real_budget(selected_skills)
+        seen.append(("budget", budget.context_length))
+        return budget
+
+    def trim(self, *args, **kwargs):
+        if self is trimmer:
+            seen.append(("trim", self.context_window_tokens))
+        return real_trim(self, *args, **kwargs)
+
+    monkeypatch.setattr(agent.harness.memory, "token_budget", token_budget)
+    monkeypatch.setattr(type(trimmer), "trim", trim)
+
+    result = asyncio.run(agent.run_turn(_req(), _Emit(), _drain, stream=False))
+
+    assert result is not None
+    assert answer.calls == 1
+    windows = {value for kind, value in seen if kind in ("budget", "trim")}
+    assert windows == {1_048_576}, seen
+    assert ("built", 0) in seen, "the turn's model call builds the provider"
+    first_consumer = min(i for i, entry in enumerate(seen) if entry[0] in ("budget", "trim"))
+    assert first_consumer < seen.index(("built", 0)), "the window must be sized before the build"
+    assert agent.default_binding.__dict__.get("_context_window") == 1_048_576
+    assert agent.default_binding.__dict__.get("_context_window") != 1_000_000
+    assert agent.default_binding.context_window == 1_048_576
+    assert rates.documented_context_window("minimax/MiniMax-M3.1-Flash") == 1_000_000
+
+
+def test_a_cold_direct_section_keeps_the_documented_window(monkeypatch) -> None:
+    """A direct section is a route it can state before the build.
+
+    The documented figure answers without the initialisation wait, and it is
+    the answer the binding keeps.
+    """
+    from raven.providers import rates
+
+    called: list[None] = []
+
+    def factory():
+        raise AssertionError("resolving the window must not build the provider")
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: called.append(None))
+
+    lazy = LazyProvider(
+        factory,
+        default_model="minimax/MiniMax-M3.1-Flash",
+        generation=GenerationSettings(),
+        route=RequestRoute(gateway=None),
+    )
+    binding = ModelBinding(lazy, "minimax/MiniMax-M3.1-Flash")
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_000_000
+    assert called == []
+    assert binding.__dict__.get("_context_window") == 1_000_000
+    assert binding.context_window == 1_000_000
+
+
+def test_a_configured_window_outranks_a_cold_gateway_route(monkeypatch) -> None:
+    """An explicit number answers immediately, whatever the route is."""
+    from raven.providers import rates
+    from raven.providers.registry import find_gateway
+
+    def factory():
+        raise AssertionError("a configured window must not build the provider")
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(
+        rates, "ensure_litellm_ready", lambda: (_ for _ in ()).throw(AssertionError("waited for LiteLLM"))
+    )
+
+    lazy = LazyProvider(
+        factory,
+        default_model="minimax/MiniMax-M3.1-Flash",
+        generation=GenerationSettings(),
+        route=RequestRoute(gateway=find_gateway("openrouter")),
+    )
+    binding = ModelBinding(lazy, "minimax/MiniMax-M3.1-Flash", configured_window=8_192)
+
+    assert asyncio.run(binding.ensure_context_window()) == 8_192
+    assert binding.context_window == 8_192
+
+
+def test_a_cold_route_that_is_not_known_is_not_retained(monkeypatch) -> None:
+    """Only a build can name this route, so the first answer is provisional.
+
+    The offline row still sizes the operation; it is not written to the
+    binding. Once the provider exists and names its wire, the same answer is
+    authoritative and is kept.
+    """
+    from raven.providers import rates
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_cache_only_openrouter_models",
+        lambda: {"vendor/model": {"context_length": 65_536}},
+    )
+
+    inner = _AnswerProvider()
+    lazy = LazyProvider(lambda: inner, default_model="vendor/model", generation=GenerationSettings())
+    binding = ModelBinding(lazy, "vendor/model")
+
+    assert asyncio.run(binding.ensure_context_window()) == 65_536
+    assert "_context_window" not in binding.__dict__
+
+    lazy._built()
+
+    assert asyncio.run(binding.ensure_context_window()) == 65_536
+    assert binding.__dict__.get("_context_window") == 65_536
 
 
 def test_a_ready_litellm_beats_a_stale_catalogue_row(monkeypatch) -> None:
@@ -705,7 +887,7 @@ def test_the_first_real_turn_resolves_before_calling_the_model(tmp_path: Path, m
     )
 
     answer = _AnswerProvider()
-    lazy = LazyProvider(lambda: answer, default_model="minimax-cn-api/MiniMax-M2.5", generation=GenerationSettings())
+    lazy = _make_lazy(factory=lambda: answer, default_model="minimax-cn-api/MiniMax-M2.5")
     agent = _make_loop(tmp_path, lazy, model="minimax-cn-api/MiniMax-M2.5")
 
     async def noop(**kwargs) -> None:
@@ -749,7 +931,7 @@ def test_first_turn_trimming_uses_the_resolved_window_not_the_old_catalog(tmp_pa
     monkeypatch.setattr(rates, "resolve_context_window", resolve)
 
     answer = _AnswerProvider()
-    lazy = LazyProvider(lambda: answer, default_model="minimax-cn-api/MiniMax-M2.5", generation=GenerationSettings())
+    lazy = _make_lazy(factory=lambda: answer, default_model="minimax-cn-api/MiniMax-M2.5")
     agent = _make_loop(tmp_path, lazy, model="minimax-cn-api/MiniMax-M2.5")
 
     async def noop(**kwargs) -> None:
@@ -796,7 +978,7 @@ def test_a_provisional_miss_is_reasked_at_the_next_prompt_turn(tmp_path: Path, m
     monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: state["window"])
 
     answer = _AnswerProvider()
-    lazy = LazyProvider(lambda: answer, default_model="vendor/model", generation=GenerationSettings())
+    lazy = _make_lazy(factory=lambda: answer, default_model="vendor/model")
     agent = _make_loop(tmp_path, lazy, model="vendor/model")
     agent._start_executor = _noop_async
     agent._connect_mcp = _noop_async
