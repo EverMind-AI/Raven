@@ -402,11 +402,16 @@ def _stated_address(
     normalised spelling: it is what the request carries. No endpoint is
     contacted here.
 
-    ``overrides`` is the section's ``model_overrides``. A matched entry may
-    replace the ``model`` field, and the built adapter then asks one model while
-    the memo holds the probed id's figure; the builders pick their winner
-    differently, so this read does not guess the final id and states no address
-    instead (see ``providers.base.override_may_change_model``).
+    ``overrides`` is the section's ``model_overrides``. A matched entry can
+    replace the routed ``model``, add ``custom_llm_provider``, move
+    ``base_url``/``api_base`` or carry anything else that is not a proven
+    generation parameter, so the built request could ask another model, another
+    address or another driver while the memo holds this one's figure. The final
+    parameters are the builder's to decide and the three builders pick their
+    winner differently, so this read does not compute them; a matching entry
+    that is not fully neutral states no address instead (see
+    ``providers.base.override_may_change_identity``). The id asked is the wire
+    id, because that is the id the reachable builder matches against.
     """
     from raven.providers.endpoints import wire_address_identity
     from raven.providers.protocol import effective_protocol
@@ -424,13 +429,10 @@ def _stated_address(
     identities = {wire_address_identity(address, gateway, protocol) for address in addresses}
     if None in identities or len(identities) != 1 or not next(iter(identities)):
         return None
-    from raven.providers.base import override_may_change_model
+    from raven.providers.base import override_may_change_identity
     from raven.providers.wire import wire_model
 
-    if override_may_change_model(overrides, model):
-        return None
-    wire_id = wire_model(model, gateway=gateway)
-    if wire_id != model and override_may_change_model(overrides, wire_id):
+    if override_may_change_identity(overrides, wire_model(model, gateway=gateway)):
         return None
     stated = next((address for address in addresses if isinstance(address, str) and address.strip()), None)
     return stated

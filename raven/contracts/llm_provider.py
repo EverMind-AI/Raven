@@ -421,18 +421,20 @@ class LLMProvider(ABC):
     def window_api_base(self, model: str) -> str | None:
         """The one address this provider's request for ``model`` carries, if it can say.
 
-        A window a local daemon reported is a fact about one address, so a
-        sizing read may use that answer only when the request reaches the same
-        one. This is that address, answered from what the provider holds now:
-        no build, no refresh, no network. A built adapter answers with its own
-        field; a wrapper carries none of its own and answers ``None`` unless it
-        overrides this with the address of the adapter it would pick, and a
-        caller must then keep the id-keyed answer instead of guessing. The
-        answer also depends on the driver that sends the request: only the
-        Ollama chat wire dials the instance the window memo's probe did, so an
-        adapter whose spec or transport is anything else -- a gateway, another
-        local deployment, a native client -- answers ``None`` (see
-        ``providers.endpoints.wire_address_identity``).
+        A window a local daemon reported is a fact about one address and one
+        model id, so a sizing read may use that answer only when the request
+        reaches the same daemon asking the same model. This is that address,
+        answered from what the provider holds now: no build, no refresh, no
+        network. A built adapter answers with its own field; a wrapper carries
+        none of its own and answers ``None`` unless it overrides this with the
+        address of the adapter it would pick, and a caller must then keep the
+        id-keyed answer instead of guessing. The answer also depends on the
+        driver that sends the request (only the Ollama chat wire dials the
+        instance the window memo's probe did, see
+        ``providers.endpoints.wire_address_identity``) and on the request's
+        final parameters: a matched ``model_overrides`` entry that is not proven
+        to keep the id, address and driver answers ``None`` rather than let
+        another request's figure size this turn.
         """
         base = getattr(self, "api_base", None)
         return base if isinstance(base, str) and base.strip() else None

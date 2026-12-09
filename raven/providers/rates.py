@@ -1412,17 +1412,20 @@ def resolve_binding_context_window(
     another local deployment rewrites the wire id's prefix, so a section that
     serves an ``ollama/<model>`` id through ``hosted_vllm`` is not that
     daemon's request, and a native Responses or Messages client is its own
-    driver. A section whose endpoints carry different addresses names none, a
-    gateway re-files the id under another vendor, a route built for another
-    driver names none, and a route not known before the build has no id whose
-    daemon this could be; all of those keep the id-keyed tiers -- the static
-    table and the catalogue -- which are the same for every endpoint of the
-    model. The address is not read from the request path: the provider answers
-    it statically, without building, refreshing or asking anything, so this
-    worker still leaves the adapters it does not own alone. A request path that
-    adopts a gateway edit after this read can therefore still be sized by the
-    previous route's row for one turn; the next turn resolves against the
-    adopted one.
+    driver. A matching ``model_overrides`` entry that is not a proven
+    request-body parameter does not decide it either: the provider then names
+    no address, because the request could ask another model, address or driver
+    (``LLMProvider.window_api_base``). A section whose endpoints carry different
+    addresses names none, a gateway re-files the id under another vendor, a
+    route built for another driver names none, and a route not known before the
+    build has no id whose daemon this could be; all of those keep the id-keyed
+    tiers -- the static table and the catalogue -- which are the same for every
+    endpoint of the model. The address is not read from the request path: the
+    provider answers it statically, without building, refreshing or asking
+    anything, so this worker still leaves the adapters it does not own alone. A
+    request path that adopts a gateway edit after this read can therefore still
+    be sized by the previous route's row for one turn; the next turn resolves
+    against the adopted one.
 
     A relay is a host this process does not own, and the memo a host holds is
     keyed by its own daemons: the client cannot confirm that its section's
