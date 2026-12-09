@@ -11,8 +11,10 @@ indistinguishable from a developer who simply never ran the build.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import re
+import secrets
 import subprocess
 import sys
 from contextlib import suppress
@@ -284,6 +286,33 @@ class TestAttaching:
                     pass
                 async with session.post(server.make_url("/auth/exchange"), json={"nonce": nonce}) as again:
                     assert again.status != 200
+        finally:
+            await server.close()
+
+    async def test_a_dev_link_is_minted_by_the_recorded_gateway(self, home: Path) -> None:
+        import aiohttp
+
+        from raven.rpc.transports.ws import dev_proof_key
+
+        server = await _live_gateway(home)
+        try:
+            target = serve_commands._read_serve_state()
+            assert target is not None
+            port, token, _, boot = target
+            instance = "a" * 32
+            assert await serve_commands._attach(port, token, "stale-boot", dev_instance=instance) is None
+            url = await serve_commands._attach(port, token, boot, dev_instance=instance)
+            assert url is not None
+            assert url.startswith(f"http://127.0.0.1:{port}/auth#")
+            proof = hmac.digest(dev_proof_key(token), f"x:{instance}".encode(), "sha256").hex()
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    server.make_url("/auth/exchange"),
+                    json={"nonce": url.split("#", 1)[1]},
+                    headers={"X-Raven-Dev-Exchange": proof},
+                ) as exchanged:
+                    assert exchanged.status == 200
+                    assert exchanged.cookies
         finally:
             await server.close()
 
@@ -926,14 +955,68 @@ class TestTheWebDevCommand:
         assert ran == [["/usr/bin/npm", "run", "dev"]]
 
     def test_print_url_mints_a_dev_link_without_starting_vite(
-        self, home: Path, a_source_tree: Path, ran: list[list[str]], capsys, monkeypatch
+        self, home: Path, a_source_tree: Path, ran: list[list[str]], monkeypatch
+    ) -> None:
+        from typer.testing import CliRunner
+
+        monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
+        app = typer.Typer()
+        serve_commands.register(app)
+
+        result = CliRunner().invoke(app, ["web-dev", "--print-url"])
+
+        assert result.exit_code == 0
+        assert result.stdout == "http://127.0.0.1:5173/auth#dev-nonce\n"
+        assert ran == []
+
+    @pytest.mark.parametrize(
+        "status, valid_instance, valid_proof",
+        [(204, True, True), (200, True, True), (204, False, True), (204, True, False)],
+    )
+    async def test_the_dev_probe_requires_a_signed_instance(
+        self, status, valid_instance, valid_proof, monkeypatch
+    ) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        key = secrets.token_bytes(32)
+        instance = "a" * (32 if valid_instance else 31)
+
+        async def proof(request: web.Request) -> web.Response:
+            challenge = request.query_string
+            assert re.fullmatch(r"[0-9a-f]{32}", challenge)
+            signature = hmac.digest(key, f"v:{instance}:{challenge}".encode(), "sha256").hex()
+            return web.Response(
+                status=status,
+                headers={"X-Raven-Dev-Instance": instance, "X-Raven-Dev-Proof": signature if valid_proof else ""},
+            )
+
+        app = web.Application()
+        app.router.add_get("/__raven_dev_proof", proof)
+        async with TestServer(app) as server:
+            monkeypatch.setattr(serve_commands, "_WEB_DEV_ORIGIN", str(server.make_url("/")).rstrip("/"))
+            verified = await serve_commands._verify_web_dev(key)
+            assert verified == (instance if status == 204 and valid_instance and valid_proof else None)
+
+    @pytest.mark.parametrize("refused", [False, True])
+    def test_print_url_reports_a_failed_nonce_request(
+        self, a_source_tree: Path, capsys, monkeypatch, refused: bool
     ) -> None:
         monkeypatch.setattr(serve_commands, "_read_serve_state", lambda: (18792, "t", 4321, "boot"))
 
-        serve_commands._web_dev(print_url=True)
+        async def mint(*_args, **_kwargs):
+            if refused:
+                raise PermissionError("the gateway refused the recorded token")
+            return None
 
-        assert capsys.readouterr().out == "http://127.0.0.1:5173/auth#dev-nonce\n"
-        assert ran == []
+        monkeypatch.setattr(serve_commands, "_attach", mint)
+        with pytest.raises(typer.Exit) as exit_info:
+            serve_commands._web_dev(print_url=True)
+
+        assert exit_info.value.exit_code == 1
+        output = capsys.readouterr()
+        assert output.out == ""
+        assert ("refused the recorded token" if refused else "did not answer") in output.err
 
     def test_print_url_does_not_mint_a_link_for_an_unverified_listener(
         self, home: Path, a_source_tree: Path, capsys, monkeypatch

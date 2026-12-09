@@ -468,25 +468,32 @@ def test_the_teardown_filter_drops_only_what_it_owns() -> None:
 
 def test_the_sweep_installs_the_teardown_filter_for_the_pending_task_complaint() -> None:
     """The filter is only reachable once the sweep gives up on a task."""
+    import gc
+
     from raven.utils import asyncio_runner
 
+    release = asyncio.Event()
+
     async def deaf() -> None:
-        while True:
+        while not release.is_set():
             try:
-                await asyncio.Event().wait()
+                await release.wait()
             except asyncio.CancelledError:
                 continue
 
     loop = asyncio.new_event_loop()
+    # Held: a task nothing references can be collected before the sweep sees it.
+    task = loop.create_task(deaf())
     try:
-        # Held: a task nothing references can be collected before the sweep sees it.
-        task = loop.create_task(deaf())
         loop.run_until_complete(asyncio.sleep(0))
-        assert not task.done()
+        gc.collect()
         assert loop.get_exception_handler() is None
         asyncio_runner._sweep(loop, timeout=0.05)
+        assert not task.done()
         assert loop.get_exception_handler() is asyncio_runner._drop_destroyed_pending
     finally:
+        release.set()
+        loop.run_until_complete(task)
         loop.close()
 
 
