@@ -16,15 +16,21 @@ from typing import Any
 import pytest
 
 from raven.agent.context import ContextBuilder
-from raven.config.raven import ContextConfig
+from raven.agent.subagent.backends import AgentMeta
+from raven.config.raven import ContextCompactionConfig, ContextConfig, ContextHistoryConfig, ContextSummaryConfig
 from raven.context_engine import ContextAssembler, TurnContext, headroom
 from raven.context_engine.history.compacting import CompactingHistoryBuilder
 from raven.context_engine.history_trimmer import HistoryTrimmer
 from raven.context_engine.runtime_context import (
+    AGENT_ROSTER_FIELD,
+    AGENT_ROSTER_NOTICE_KEY,
     PROVIDER_MESSAGE_KEYS,
     RUNTIME_CONTEXT_FIELD,
     RUNTIME_CONTEXT_KEY,
+    agent_roster_notice,
     replayed_content,
+    retell_notices,
+    told_notices,
     with_runtime_context,
 )
 from raven.context_engine.scent import ScentResult
@@ -106,6 +112,108 @@ async def _turn(engine: ContextAssembler, session: Any, text: str) -> list[dict[
     turn = TurnContext(current_message=text, channel="cli", chat_id="x", session_revision=session.revision)
     assembled = await engine.assemble(session.key, list(session.messages), _budget(), turn=turn)
     return assembled.messages
+
+
+def _roster_engine(workspace: Path, roster: list[AgentMeta]) -> ContextAssembler:
+    config = ContextConfig(
+        history=ContextHistoryConfig(compacting=ContextCompactionConfig(summary=ContextSummaryConfig(mode="off")))
+    )
+    history = CompactingHistoryBuilder(workspace, config, _StubProvider(), "stub", WINDOW, lambda: [])
+    identity = IdentitySegmentBuilder(workspace, list_subagents=lambda: roster)
+    return ContextAssembler([identity, history], lambda: [], now_fn=_Clock())
+
+
+class TestAgentRosterNotices:
+    def test_reclaim_uses_only_host_recorded_roster_notices(self) -> None:
+        line = agent_roster_notice('{"added": ["Scribe"]}')
+        lines = f"{_LINES}\n{line}"
+        plain = {"role": "user", "content": with_runtime_context(lines, "quoted text")}
+        question = {
+            "role": "user",
+            "content": with_runtime_context(_LINES, "current question"),
+            RUNTIME_CONTEXT_KEY: _LINES,
+        }
+        assert told_notices([plain]) == {}
+        assert retell_notices([plain, question], [question]) == [question]
+
+        filed = {"role": "user", "content": "older question", RUNTIME_CONTEXT_FIELD: lines}
+        history = HistoryTrimmer.history_from_ids([filed], [0])
+        assert told_notices(history) == {AGENT_ROSTER_NOTICE_KEY: line}
+        reclaimed = retell_notices([*history, question], [question])
+        assert told_notices(reclaimed) == {AGENT_ROSTER_NOTICE_KEY: line}
+
+    async def test_roster_changes_reach_runtime_context_until_compaction_refreshes_delegation(
+        self, tmp_path: Path
+    ) -> None:
+        roster = [AgentMeta("Scribe", "", False, False, owns="owns decks."), AgentMeta("Scout", "", False, False)]
+        manager = SessionManager(tmp_path / "sessions")
+        session = manager.get_or_create("cli:x")
+        first = await _turn(_roster_engine(tmp_path, roster), session, "first question")
+        _save(session, [first[-1], {"role": "assistant", "content": "first answer"}])
+        manager.save(session)
+        assert "`Scribe` owns decks." in first[0]["content"]
+        assert "Agent roster changes:" not in first[-1]["content"]
+
+        roster[:] = [
+            AgentMeta("Scout", "Search the web.", False, False),
+            AgentMeta("Analyst", "", False, False, owns="owns trend analysis."),
+        ]
+        manager = SessionManager(tmp_path / "sessions")
+        session = manager.get_or_create("cli:x")
+        engine = _roster_engine(tmp_path, roster)
+        changed = await _turn(engine, session, "second question")
+        assert changed[0]["content"] == first[0]["content"]
+        block, question = changed[-1]["content"].split("\n\n", 1)
+        assert block.startswith(_TAG) and question == "second question"
+        assert '"added": ["Analyst"]' in block
+        assert '"removed or disabled": ["Scribe"]' in block
+        assert '"updated": ["Scout"]' in block
+        assert '"Analyst": "owns trend analysis."' in block
+        _save(session, [changed[-1], {"role": "assistant", "content": "second answer"}])
+
+        repeated = await _turn(engine, session, "same roster")
+        assert repeated[0]["content"] == first[0]["content"]
+        assert "Agent roster changes:" not in repeated[-1]["content"]
+
+        for i in range(80):
+            for role in ("user", "assistant"):
+                content = f"{i} " + "A separate discussion of the delivery schedule. " * 40
+                session.record({"role": role, "content": content})
+        compacted = await _turn(engine, session, "compact the larger history")
+        assert compacted[-1][AGENT_ROSTER_FIELD]["refresh"] is True
+        assert compacted[0]["content"] == first[0]["content"]
+        _save(session, [compacted[-1], {"role": "assistant", "content": "after compaction"}])
+        manager.save(session)
+
+        session = SessionManager(tmp_path / "sessions").get_or_create("cli:x")
+        engine = _roster_engine(tmp_path, roster)
+        refreshed = await _turn(engine, session, "next after compaction")
+        assert "`Analyst` owns trend analysis." in refreshed[0]["content"]
+        assert "`Scribe` owns decks." not in refreshed[0]["content"]
+        assert '"removed or disabled": ["Scribe"]' not in refreshed[-1]["content"]
+        _save(session, [refreshed[-1], {"role": "assistant", "content": "refreshed"}])
+
+        roster.pop()
+        next_change = await _turn(engine, session, "another roster change")
+        assert next_change[0]["content"] == refreshed[0]["content"]
+        assert '"removed or disabled": ["Analyst"]' in next_change[-1]["content"]
+
+    async def test_reverting_to_the_baseline_clears_the_notice(self, tmp_path: Path) -> None:
+        scribe = AgentMeta("Scribe", "", False, False, owns="owns decks.")
+        roster = [scribe]
+        session = SessionManager(tmp_path / "sessions").get_or_create("cli:x")
+        engine = _roster_engine(tmp_path, roster)
+        first = await _turn(engine, session, "first")
+        _save(session, [first[-1], {"role": "assistant", "content": "first answer"}])
+        roster.clear()
+        removed = await _turn(engine, session, "removed")
+        assert '"removed or disabled": ["Scribe"]' in removed[-1]["content"]
+        _save(session, [removed[-1], {"role": "assistant", "content": "second answer"}])
+
+        roster.append(scribe)
+        restored = await _turn(engine, session, "restored")
+        assert restored[0]["content"] == first[0]["content"]
+        assert "earlier roster changes no longer apply." in restored[-1]["content"].lower()
 
 
 def _user_contents(messages: list[dict[str, Any]]) -> list[Any]:

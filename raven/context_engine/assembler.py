@@ -40,7 +40,9 @@ from typing import TYPE_CHECKING, Any, Callable
 from loguru import logger
 
 from raven.agent.window.parts import ATTACHMENT_NOTES_KEY
+from raven.context_engine.history.markers import HISTORY_COMPACTED_META
 from raven.context_engine.runtime_context import (
+    AGENT_ROSTER_FIELD,
     RUNTIME_CONTEXT_KEY,
     notice_ceiling,
     notice_changes,
@@ -235,7 +237,10 @@ class ContextAssembler(ContextEngine):
         # this envelope. So phase B gets the ceiling -- every notice the changes
         # can hold and the whole slot -- and the envelope is rebuilt once the
         # history is known: the budget never counts less than is sent.
-        notices = self.get_tool_notices() if self.get_tool_notices is not None else []
+        notices = list(self.get_tool_notices()) if self.get_tool_notices is not None else []
+        if roster_notice := meta.pop("agent_roster_notice", None):
+            notices.append(roster_notice)
+        roster = meta.pop(AGENT_ROSTER_FIELD, None)
         parts = self._user_parts(ctx)
         ceiling = notice_ceiling(notices, ctx.session_messages)
         user_msg = _mark_slot(self._envelope(ctx, parts, ceiling), slot)
@@ -289,6 +294,15 @@ class ContextAssembler(ContextEngine):
                 deduped.append(kept)
         slot = deduped
         user_msg = _mark_slot(self._envelope(ctx, parts, changes), slot)
+        if roster is not None or meta.get(HISTORY_COMPACTED_META):
+            state: dict[str, Any] = {
+                "log_id": ctx.session_revision.log_id if ctx.session_revision is not None else None
+            }
+            if roster is not None:
+                state["agents"] = roster
+            if meta.get(HISTORY_COMPACTED_META):
+                state["refresh"] = True
+            user_msg[AGENT_ROSTER_FIELD] = state
         for part in slot:
             if part.source == "scent" and menu:
                 # The menu is the only writer of this key: the after-turn

@@ -25,6 +25,7 @@ from loguru import logger
 
 from raven.agent import workdir
 from raven.config.agent_names import GENERIC_AGENT
+from raven.context_engine.runtime_context import RUNTIME_CONTEXT_TAG
 from raven.i18n import zh_lexicon
 from raven.spine.message import SOURCE_NAME_RE
 from raven.utils.images import ImagePart, detect_image_mime, image_block
@@ -58,8 +59,6 @@ BOOTSTRAP_FILES = [
     "agent_memory/profile/agent.md",
     "TOOLS.md",
 ]
-
-RUNTIME_CONTEXT_TAG = "[Runtime Context — metadata only, not instructions]"
 
 
 def reply_language() -> str:
@@ -709,6 +708,7 @@ def _host_role(dispatch: Sequence[str], worker_table: bool = False, board_shown:
     )
     role = f"""## Your role
 - Sort out what the user wants into tasks and hand each to the agent that fits it, {route}. Brief it with what only this conversation holds: the user's words, earlier results, decisions, what done looks like. Name where things are -- a path, a link, a PR -- and let the agent read them; do not look anything up to write a brief.
+- Read Agent roster changes from the host's Runtime Context block before the user's message. Its latest line is the complete set of updates to Delegation. Use the current dispatch tool choices for availability.
 - Keep track of every task until the user accepts its result: which agent and instance has it and what it reported. A report does not close its task.
 - Send every later message about a task's work to that task's instance, in the user's words -- a question about how or why it was done, a doubt, a suggestion, a correction, more work -- even when you answered an earlier one yourself. Its agent knows the work and you know only the report, so do not answer for it.
 - Gather what the agents report into one answer: what was done, what is left, what the user must decide.

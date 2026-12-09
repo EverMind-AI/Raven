@@ -26,7 +26,14 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY, attached_notice_in
-from raven.context_engine.runtime_context import PROVIDER_MESSAGE_KEYS, WIRE_AFTER_FIELD, replayed_content
+from raven.context_engine.runtime_context import (
+    PROVIDER_MESSAGE_KEYS,
+    RUNTIME_CONTEXT_FIELD,
+    WIRE_AFTER_FIELD,
+    carries_runtime_context,
+    has_agent_roster_notice,
+    replayed_content,
+)
 from raven.context_engine.scratch import split_turn_scratch
 from raven.contracts.llm_provider import LLMProvider
 from raven.providers.binding import ModelBinding, active_window, resolve
@@ -320,6 +327,12 @@ class HistoryTrimmer:
                         clean["content"] = _blind_carrier_text(
                             clean["content"], messages[mid].get(WIRE_ATTACHED_NOTICE_FIELD)
                         )
+                    if (
+                        isinstance(runtime_block := messages[mid].get(RUNTIME_CONTEXT_FIELD), str)
+                        and has_agent_roster_notice(runtime_block)
+                        and carries_runtime_context(clean["content"], runtime_block)
+                    ):
+                        clean[RUNTIME_CONTEXT_FIELD] = runtime_block
                 if messages[mid].get(STORED_MID_TURN_KEY):
                     clean[STORED_MID_TURN_KEY] = True
                 _mark_replayed_scratch(clean, messages[mid])

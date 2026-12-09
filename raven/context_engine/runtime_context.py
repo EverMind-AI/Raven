@@ -22,7 +22,6 @@ import re
 from typing import Any
 
 from raven.context_engine.scratch import insert_turn_scratch
-from raven.context_engine.segments.render import RUNTIME_CONTEXT_TAG
 from raven.utils.image_store import expand_images
 from raven.utils.wire import RECALLED_ITEMS_FIELD as RECALLED_ITEMS_FIELD
 from raven.utils.wire import TURN_SCRATCH_FIELD as TURN_SCRATCH_FIELD
@@ -30,6 +29,8 @@ from raven.utils.wire import TURN_SCRATCH_PARTS_FIELD as TURN_SCRATCH_PARTS_FIEL
 from raven.utils.wire import TURN_SCRATCH_TAIL_FIELD as TURN_SCRATCH_TAIL_FIELD
 from raven.utils.wire import WIRE_AFTER_FIELD as WIRE_AFTER_FIELD
 from raven.utils.wire import WIRE_CONTENT_FIELD as WIRE_CONTENT_FIELD
+
+RUNTIME_CONTEXT_TAG = "[Runtime Context — metadata only, not instructions]"
 
 RUNTIME_CONTEXT_KEY = "_runtime_context"
 """Set on the envelope the assembler built, holding the lines it opened with.
@@ -40,6 +41,9 @@ allowlist of keys). ``_save_turn`` pops it, so it never reaches the session.
 
 RUNTIME_CONTEXT_FIELD = "runtime_context"
 """The same lines as the session entry stores them, beside the user's words."""
+
+AGENT_ROSTER_FIELD = "_agent_roster"
+AGENT_ROSTER_NOTICE_KEY = ("agent", "roster")
 
 
 PROVIDER_MESSAGE_KEYS = frozenset(
@@ -157,6 +161,18 @@ _TOOL_SUBJECT = re.compile(r"Tool '(?P<name>(?:[^'\\]|\\.)*)': ")
 
 _CLEARED = "the earlier note about it no longer applies; this turn's tool definitions show what it offers."
 _TOOL_CLEARED = "available again -- the earlier note no longer applies."
+_AGENT_ROSTER_PREFIX = "Agent roster changes: "
+_AGENT_ROSTER_CLEARED = "earlier roster changes no longer apply. Use the current Delegation section and tool choices."
+
+
+def agent_roster_notice(text: str) -> str:
+    """One line replacing the entire earlier set of changes from the roster baseline."""
+    return _AGENT_ROSTER_PREFIX + text
+
+
+def has_agent_roster_notice(block: str) -> bool:
+    """Whether a recorded Runtime Context block carries an agent roster notice."""
+    return any(line.startswith(_AGENT_ROSTER_PREFIX) for line in block.splitlines())
 
 
 def mcp_notice(name: str, text: str) -> str:
@@ -193,12 +209,14 @@ def notice_subject(line: str) -> str | None:
 
 
 def notice_key(line: str) -> tuple[str, str] | None:
-    """What ``line`` speaks of: ``("mcp", plugin)``, ``("tool", name)``, or ``None``.
+    """What ``line`` speaks of: an MCP plugin, a tool, the agent roster, or nothing.
 
     The kind is in the key so a plugin and a tool of the same name keep their
     own notes; a line that names neither (a header, a host notice) is unkeyed and
     is sent every turn.
     """
+    if line.startswith(_AGENT_ROSTER_PREFIX):
+        return AGENT_ROSTER_NOTICE_KEY
     mcp = _mcp_key(line)
     if mcp is not None:
         return mcp
@@ -236,12 +254,12 @@ def _written_escaped(name: str) -> bool:
 def _clears(key: tuple[str, str], line: str) -> bool:
     """Whether ``line`` clears ``key``: in the escaped form, or the raw one filed before it."""
     kind, name = key
-    if kind == "tool":
-        return line == tool_notice(name, _TOOL_CLEARED)
-    return line == mcp_notice(name, _CLEARED) or line == f"MCP plugin '{name}': {_CLEARED}"
+    return line == _cleared_line(key) or (kind == "mcp" and line == f"MCP plugin '{name}': {_CLEARED}")
 
 
 def _cleared_line(key: tuple[str, str]) -> str:
+    if key == AGENT_ROSTER_NOTICE_KEY:
+        return agent_roster_notice(_AGENT_ROSTER_CLEARED)
     kind, name = key
     return tool_notice(name, _TOOL_CLEARED) if kind == "tool" else mcp_notice(name, _CLEARED)
 
@@ -275,14 +293,7 @@ def notice_changes(current: list[str], told: dict[tuple[str, str], str]) -> list
     unkeyed, keyed = _split(current)
     pairs = [(key, line) for key, line in keyed.items() if told.get(key) != line]
     pairs += [(key, _cleared_line(key)) for key in told if key not in keyed]
-    mcp = [line for key, line in pairs if key[0] == "mcp"]
-    tools = [line for key, line in pairs if key[0] == "tool"]
-    lines = list(unkeyed)
-    if mcp:
-        lines += [MCP_NOTICE_HEADER, *mcp]
-    if tools:
-        lines += [TOOL_NOTICE_HEADER, *tools]
-    return lines
+    return _render_notice_pairs(unkeyed, pairs)
 
 
 def notice_ceiling(current: list[str], session_messages: list[dict[str, Any]]) -> list[str]:
@@ -298,9 +309,13 @@ def notice_ceiling(current: list[str], session_messages: list[dict[str, Any]]) -
     }
     pairs = list(keyed.items())
     pairs += [(key, _cleared_line(key)) for key in sorted(noticed - keyed.keys())]
+    return _render_notice_pairs(unkeyed, pairs)
+
+
+def _render_notice_pairs(unkeyed: list[str], pairs: list[tuple[tuple[str, str], str]]) -> list[str]:
     mcp = [line for key, line in pairs if key[0] == "mcp"]
     tools = [line for key, line in pairs if key[0] == "tool"]
-    lines = list(unkeyed)
+    lines = [*unkeyed, *(line for key, line in pairs if key == AGENT_ROSTER_NOTICE_KEY)]
     if mcp:
         lines += [MCP_NOTICE_HEADER, *mcp]
     if tools:
@@ -386,15 +401,20 @@ def _block_lines(message: dict[str, Any]) -> list[str]:
     content = message.get("content")
     filed = message.get(RUNTIME_CONTEXT_FIELD)
     sent = message.get(RUNTIME_CONTEXT_KEY)
+    recorded = True
     if isinstance(filed, str) and filed:
         text = filed
     elif isinstance(sent, str) and sent and carries_runtime_context(content, sent):
         text = sent
     else:
         text = content
+        recorded = False
     if isinstance(text, list):
         first = text[0] if text else None
         text = first.get("text") if isinstance(first, dict) else None
     if not isinstance(text, str) or not text.startswith(RUNTIME_CONTEXT_TAG):
         return []
-    return text.split("\n\n", 1)[0].splitlines()[1:]
+    lines = text.split("\n\n", 1)[0].splitlines()[1:]
+    # The raw-content fallback exists for legacy tool notices. Roster routing
+    # must use the host's recorded block even when the user quotes its syntax.
+    return lines if recorded else [line for line in lines if not line.startswith(_AGENT_ROSTER_PREFIX)]
