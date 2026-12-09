@@ -427,7 +427,11 @@ class LLMProvider(ABC):
         no build, no refresh, no network. A built adapter answers with its own
         field; a wrapper carries none of its own and answers ``None`` unless it
         overrides this with the address of the adapter it would pick, and a
-        caller must then keep the id-keyed answer instead of guessing.
+        caller must then keep the id-keyed answer instead of guessing. The
+        answer also depends on the wire that dials it: a base whose path that
+        wire keeps names a request the probe never made, so an adapter that
+        cannot confirm its base as the probed instance answers ``None`` (see
+        ``providers.endpoints.wire_address_identity``).
         """
         base = getattr(self, "api_base", None)
         return base if isinstance(base, str) and base.strip() else None

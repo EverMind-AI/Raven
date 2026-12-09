@@ -73,6 +73,10 @@ def address_identity(api_base: str | None) -> str:
     ``rates._endpoint_base``), which is why a comparison made here and a lookup
     made there cannot disagree.
 
+    It is, in full, the Ollama chat driver's rule: the memo's probe travels that
+    driver. A wire that keeps the path it was configured with asks
+    ``wire_address_identity`` instead, which answers for that wire alone.
+
     Nothing is contacted, and nothing is resolved against the environment: an
     absent address answers ``""``, which callers must read as "no address
     stated" rather than as a server.
@@ -82,6 +86,32 @@ def address_identity(api_base: str | None) -> str:
         if base.endswith(suffix):
             return base[: -len(suffix)]
     return base
+
+
+def wire_address_identity(api_base: str | None, protocol: str) -> str | None:
+    """How a request on ``protocol``'s wire spells ``api_base``, or ``None``.
+
+    ``address_identity`` drops the ``/api/...`` paths because LiteLLM's Ollama
+    driver drops them itself before dialling: on that wire two such spellings
+    reach the same daemon, and it is the spelling the window memo files under.
+    A native Responses or Messages client appends its own path to the base
+    exactly as written, so the same suffix there is a different request path,
+    and the memo's figure for the probed daemon says nothing about it. This
+    answers ``None`` for those -- "this base cannot be confirmed as the probed
+    instance" -- and the caller keeps the id-keyed window rather than take
+    another instance's figure.
+
+    A trailing slash is one address on every wire, since each client strips it
+    before joining its own path, and an absent address answers ``""``, which
+    callers read as "no address stated".
+    """
+    base = (api_base or "").strip().rstrip("/")
+    if not base:
+        return ""
+    identity = address_identity(base)
+    if protocol == "chat":
+        return identity
+    return identity if identity == base else None
 
 
 @dataclass(frozen=True)

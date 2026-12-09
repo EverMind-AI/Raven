@@ -103,9 +103,14 @@ def _endpoint_base(api_base: str | None = None) -> str:
     is handed no address -- not "unknown". Both spellings of one address answer
     as one, by ``providers.endpoints.address_identity``: the trailing slash and
     the ``/api/...`` path suffix are dropped, the way LiteLLM's own
-    ``get_server_api_base`` drops them. Callers deciding whether two endpoints
-    reach this server ask that same rule, so a comparison and a lookup here
-    cannot disagree about what "the same address" means.
+    ``get_server_api_base`` drops them.
+
+    That is the rule of the driver the probe travels, and of a caller deciding
+    whether two addresses reach this server over that same driver
+    (``providers.endpoints.wire_address_identity``). A native wire keeps the
+    paths it is written with, and the providers answer no address for one this
+    key would rewrite, so an address arriving here is one its wire confirmed;
+    the lookup cannot answer for a path the probe never dialled.
     """
     from raven.providers.endpoints import address_identity
 

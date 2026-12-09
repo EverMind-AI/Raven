@@ -878,6 +878,25 @@ class LLMProvider(_LLMProviderPaper):
         """
         return {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
 
+    def window_api_base(self, model: str) -> str | None:
+        """The base this adapter's request carries, if the wire can confirm it.
+
+        What a base can confirm depends on the wire carrying it. The Ollama
+        driver drops the ``/api/...`` path a base is written with, so over chat
+        it is the same daemon the window memo's probe dialled; a native
+        transport appends its own path to the base exactly as written, so the
+        same suffix there is a request path the probe never reached. Answering
+        ``None`` for that keeps the id-keyed window rather than take the
+        daemon's figure (see ``providers.endpoints.wire_address_identity``).
+        """
+        from raven.providers.endpoints import wire_address_identity
+
+        base = getattr(self, "api_base", None)
+        if not isinstance(base, str) or not base.strip():
+            return None
+        wire = str(getattr(self, "api_protocol", "") or "chat")
+        return base if wire_address_identity(base, wire) is not None else None
+
     def _provider_fence(self, model: str | None) -> Any:
         """The backend pin a request will carry, from the two places a config puts it.
 
