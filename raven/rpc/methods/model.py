@@ -1097,7 +1097,7 @@ async def model_check_key(params: dict) -> dict:
         section_override=override,
     )
     if probe.get("ok"):
-        _, served = _served_rows(slug, probe)
+        _, served = _served_rows(slug, probe, include_windows=False)
         await _remember_served(slug, served)
     http_status = probe.get("http_status")
     models_count = probe.get("models_count")
@@ -1112,7 +1112,9 @@ async def model_check_key(params: dict) -> dict:
     }
 
 
-def _served_rows(slug: str, probe: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+def _served_rows(
+    slug: str, probe: dict[str, Any], *, include_windows: bool = True
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """What ``slug`` can serve, as the picker's rows, from one probe's answer.
 
     The second half is what the vendor itself said about the ids it listed --
@@ -1124,6 +1126,10 @@ def _served_rows(slug: str, probe: dict[str, Any]) -> tuple[dict[str, dict[str, 
     alone), keyed by identity so the two spellings of one model are one row.
     Shared by the catalogue read and the connect's check, which ask the vendor
     the same question.
+
+    ``include_windows=False`` is for the caller that keeps only the second
+    half: a window badge is a display fact, and resolving one per offered id
+    is work (and a possible local relay round trip) no connect check reads.
     """
     from raven.config.loader import load_config
     from raven.providers.catalog import describe
@@ -1198,7 +1204,7 @@ def _served_rows(slug: str, probe: dict[str, Any]) -> tuple[dict[str, dict[str, 
             entry["input_modalities"] = list(row.input_modalities)
         if row.output_modalities:
             entry["output_modalities"] = list(row.output_modalities)
-        if declared_protocols is not None:
+        if include_windows and declared_protocols is not None:
             if window := _shown_window(
                 slug, stored, section, overrides=overrides, routing=routing, protocols=declared_protocols
             ):

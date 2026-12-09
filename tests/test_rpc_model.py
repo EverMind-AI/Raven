@@ -466,6 +466,30 @@ async def test_check_key_remembers_what_a_valid_key_serves(fake_home: Path, monk
     assert not config.exists() or "sk-or-good" not in config.read_text()
 
 
+async def test_check_key_does_not_resolve_a_display_window(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check keeps the served facts and leaves the picker's window badges to the catalogue read."""
+    from raven.providers.served_models import recall
+
+    seen: dict = {}
+    monkeypatch.setattr(
+        "raven.config.update_providers.test_provider",
+        _probe_answering(
+            {"ok": True, "status": "valid", "http_status": 200, "models_count": 1, "model_ids": ["zz-live-only-model"]},
+            seen,
+        ),
+    )
+
+    def refused_window(*_args, **_kwargs):
+        raise AssertionError("model.check_key resolved a display window")
+
+    monkeypatch.setattr("raven.rpc.methods.model._shown_window", refused_window)
+
+    result = await model_check_key({"slug": "openrouter", "api_key": "sk-or-good"})
+
+    assert result["status"] == "valid"
+    assert [m for m in recall("openrouter") if "zz-live-only-model" in m]
+
+
 async def test_check_key_sends_only_the_fields_the_form_holds(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A local deployment is reached by address: no key is laid over the section."""
     seen: dict = {}
