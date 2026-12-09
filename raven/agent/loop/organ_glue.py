@@ -179,9 +179,11 @@ class OrganGlueMixin:
         A compaction whose turn row was never filed leaves no refresh in the
         log, but the checkpoint store already stands behind it. When the
         durable generation is ahead of the generation the last refresh record
-        was filed against, the bind therefore speaks for the durable
-        generation, so the array recaptures here just as the roster baseline
-        does in the identity segment.
+        was filed against, the bind therefore marks the array for recapture
+        here, just as the roster baseline recaptures in the identity segment.
+        The mark is the pending-refresh flag rather than a synthetic refresh
+        id: the stored revision stays the refresh the log actually holds, so
+        the next bind does not flip back to it and recapture a second time.
         """
         from raven.context_engine.prompt_baseline import (  # deferred -- see module note
             latest_prompt_generation,
@@ -195,7 +197,7 @@ class OrganGlueMixin:
             durable = self._durable_prompt_generation(session_key, revision, len(messages))
             recorded = latest_prompt_generation(messages, log_id)
             if durable is not None and durable > (recorded or 0):
-                prompt_refresh = f"durable:{durable}"
+                self.tools.schedule_definitions_refresh(session_key)
         self.tools.bind_session_revision(
             session_key,
             log_id,

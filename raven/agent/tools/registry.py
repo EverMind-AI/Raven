@@ -1140,7 +1140,9 @@ class ToolRegistry:
         """Mark the array for recapture at the session's next assembly.
 
         Used when an assembly reports compaction without a user row for the
-        shared prompt refresh record. The compaction turn keeps its array.
+        shared prompt refresh record, or when a bind recovers a committed
+        compaction whose turn row was never filed. The compaction turn keeps
+        its array; a recovering bind consumes the mark at that assembly.
         """
         self._definitions_refresh_pending.add(session_key)
 
