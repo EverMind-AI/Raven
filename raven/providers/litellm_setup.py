@@ -104,10 +104,11 @@ _DEEPSEEK_FLASH_ROW = {
     "source": "https://api-docs.deepseek.com/quick_start/pricing (peak-hour rates)",
 }
 #: MiniMax documents five effort words for Flash and defaults to ``max``. The
-#: pinned LiteLLM has no row for the model, so without this the picker offers it
-#: and hides every effort choice. The row states no price or window: the
-#: generated registry already carries those, and a second copy here would answer
-#: the CN route with the global price.
+#: installed LiteLLM row already carries these levels, but Raven keeps its own
+#: row so the declaration and its minimal-flag check do not depend on that row
+#: surviving an upgrade. The row states no price or window: the generated
+#: registry already carries those, and a second copy here would answer the CN
+#: route with the global price.
 _MINIMAX_FLASH_ROW = {
     "litellm_provider": "minimax",
     "mode": "chat",
