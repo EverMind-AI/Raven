@@ -477,8 +477,10 @@ def test_the_sweep_installs_the_teardown_filter_for_the_pending_task_complaint()
 
     loop = asyncio.new_event_loop()
     try:
-        loop.create_task(deaf())
+        # Held: a task nothing references can be collected before the sweep sees it.
+        task = loop.create_task(deaf())
         loop.run_until_complete(asyncio.sleep(0))
+        assert not task.done()
         assert loop.get_exception_handler() is None
         asyncio_runner._sweep(loop, timeout=0.05)
         assert loop.get_exception_handler() is asyncio_runner._drop_destroyed_pending
