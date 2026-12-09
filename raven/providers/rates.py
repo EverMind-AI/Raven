@@ -1239,6 +1239,13 @@ def resolve_binding_context_window(
     ``None`` for a route not known before the build, so such an answer is never
     remembered.
 
+    The catalog key is not the request body id. A native transport posts the id
+    with the section's own prefix stripped, while a direct route's cold
+    declaration reports the stored id and a gateway files its row under the
+    gateway spelling. ``metadata`` therefore keeps the stored id for a direct
+    route, so both states name the same row; the body id is still what
+    ``wire_route`` reported and is not used as a catalog key.
+
     A route that is not known before the build resolves from the stored id for
     this operation only: it is not the vendor's confirmed figure, so the answer
     is not retained. The same is true of a relay fault (the host refused this
@@ -1250,7 +1257,7 @@ def resolve_binding_context_window(
     settled = route is not None
     if settled:
         routed, gateway = route
-        metadata = _metadata_model(model, gateway) if gateway is not None else routed
+        metadata = _metadata_model(model, gateway) if gateway is not None else model
         key = _route_key(metadata, gateway)
     else:
         routed = metadata = model
@@ -1290,8 +1297,11 @@ def resolve_binding_context_window(
     if settled and gateway is None:
         # The direct ladder, as every caller of ``resolve_context_window``
         # knows it: the documented tier is already settled above, and the
-        # table and catalogue follow.
-        window = resolve_context_window(routed, allow_fetch=False)
+        # table and catalogue follow. Asked under the stored id -- the id the
+        # cold declaration reports -- because the catalogue and the table file
+        # a vendor-qualified id, while ``routed`` may be the prefix-stripped
+        # body id a native transport posts.
+        window = resolve_context_window(metadata, allow_fetch=False)
     else:
         # A gateway's id is not the vendor's, and an unsettled route has none:
         # neither may read the documented table for the stored name.
