@@ -220,8 +220,11 @@ class DefaultMemory:
         if not (cfg.enabled and state.last_context_used):
             return ShrinkResult(messages, False)
         limit = self._window()
+        # The reserve follows the window in force: the prompt was trimmed for
+        # that window, and a fallback or a before_llm_call model must not spend
+        # another model's learned room against it.
         reserved = compaction.reserved_tokens(
-            cfg.reserved_tokens, self._reply_headroom(model or self._effective_model(), limit)
+            cfg.reserved_tokens, self._reply_headroom(self._effective_model(), limit)
         )
         if not compaction.should_compact(state.last_context_used, limit, reserved, cfg.trigger_ratio):
             return ShrinkResult(messages, False)
@@ -365,7 +368,18 @@ class DefaultMemory:
     def _learn_from_overflow(
         self, messages: list[dict[str, Any]], model: str | None, window: int, refused_output_limit: int | None
     ) -> None:
-        wire = self._wire_model(model or self._effective_model())
+        window_model = self._effective_model()
+        wire = self._wire_model(model or window_model)
+        if wire != self._wire_model(window_model):
+            # The sample was measured against the window in force, not the
+            # window of the model the call named; filing it under the latter
+            # would teach a model a room this request never measured.
+            logger.info(
+                "Context overflow on {}: no learning; the window in force belongs to {}",
+                wire,
+                window_model,
+            )
+            return
         cfg = self._headroom() if self._headroom is not None else None
         step = cfg.overflow_backoff_tokens if cfg is not None else headroom.DEFAULT_OVERFLOW_BACKOFF_TOKENS
         prompt = estimate_prompt_tokens(messages, self._tool_definitions())

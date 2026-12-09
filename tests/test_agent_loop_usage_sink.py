@@ -30,7 +30,7 @@ from raven.agent.loop.recovery import RecoveryLimits
 from raven.config.loader import load_config
 from raven.config.raven import ContextConfig
 from raven.contracts.llm_provider import ToolCallRequest
-from raven.contracts.token_strategy import UsageSnapshot
+from raven.contracts.token_strategy import TokenStrategy, UsageSnapshot
 from raven.contracts.tool import Tool
 from raven.providers import rates, usage_record
 from raven.providers.base import ErrorClassification, LLMProvider, LLMResponse
@@ -1697,7 +1697,9 @@ def _capture_acompletion(
     return seen
 
 
-def _routed_gateway_loop(workspace: Path, monkeypatch, base: str) -> tuple[AgentLoop, _ChainRouter]:
+def _routed_gateway_loop(
+    workspace: Path, monkeypatch, base: str, *, strategies: StrategyRegistry | None = None
+) -> tuple[AgentLoop, _ChainRouter]:
     """A gateway-shaped loop: the production resolver, plus this test's router.
 
     ``make_resolving_provider`` is what ``raven gateway`` builds, and the router
@@ -1722,7 +1724,10 @@ def _routed_gateway_loop(workspace: Path, monkeypatch, base: str) -> tuple[Agent
     )
     provider = make_resolving_provider(config, allow_unconfigured=True)
     router = _ChainRouter()
-    loop = AgentLoop(provider=provider, workspace=workspace, model=_ROUTE_DEFAULT_MODEL, router=router)
+    kwargs: dict = {}
+    if strategies is not None:
+        kwargs["engine"] = EngineWiring(strategies=strategies)
+    loop = AgentLoop(provider=provider, workspace=workspace, model=_ROUTE_DEFAULT_MODEL, router=router, **kwargs)
     _stub_turn_edges(loop)
     monkeypatch.setattr(loop, "_supports_vision", lambda model=None: False)
     return loop, router
@@ -2228,6 +2233,28 @@ async def test_an_explicit_pin_still_states_its_budget_through_a_chain(workspace
     assert sink["context_max"] == 50_000, "the pin is the budget the prompt was cut to"
 
 
+class _HeldWindowLog(TokenStrategy):
+    """Records the window in force and the reply reserve at every provider call."""
+
+    name = "held_window_log"
+
+    def __init__(self) -> None:
+        self.loop: AgentLoop | None = None
+        self.calls: list[tuple[str, str | None, int, int]] = []
+
+    async def before_llm_call(self, messages, tools, model):
+        loop = self.loop
+        if loop is not None:
+            budget = loop.harness.memory.token_budget()
+            self.calls.append(
+                (model, loop.context_window_model, loop.context_window_tokens, budget.reserved_output)
+            )
+        return messages, tools, model
+
+    async def after_llm_call(self, response, usage) -> None:
+        return None
+
+
 # --------------------------------------------------------------------------- #
 # a streamed fallback answers a prompt the previous model sized               #
 # --------------------------------------------------------------------------- #
@@ -2308,9 +2335,22 @@ async def test_a_streamed_fallback_does_not_report_a_window_it_never_trimmed_for
     monkeypatch.setattr(rates, "resolve_binding_context_window", window_for)
 
     provider = _StreamFallbackProvider(_WIDE_MODEL, refuses=_WIDE_MODEL)
+    wide_wire = provider.wire_model_id(_WIDE_MODEL)
+    narrow_wire = provider.wire_model_id(_NARROW_MODEL)
+    headroom.learn_from_overflow(wide_wire, window=_WIDE_WINDOW, prompt_tokens=_WIDE_WINDOW - 10_000)
+    wide_room = headroom.reply_headroom(wide_wire, window=_WIDE_WINDOW)
+    assert wide_room > headroom.reply_headroom(narrow_wire, window=_NARROW_WINDOW)
+    recorder = _HeldWindowLog()
     router = _ChainRouter()
     router.chain = [_NARROW_MODEL]
-    loop = AgentLoop(provider=provider, workspace=workspace, model=_WIDE_MODEL, router=router)
+    loop = AgentLoop(
+        provider=provider,
+        workspace=workspace,
+        model=_WIDE_MODEL,
+        router=router,
+        engine=EngineWiring(strategies=StrategyRegistry([recorder])),
+    )
+    recorder.loop = loop
     _stub_turn_edges(loop)
     monkeypatch.setattr(loop, "_supports_vision", lambda model=None: False)
     markers = _seed_history(loop, 60, 1600)
@@ -2329,6 +2369,11 @@ async def test_a_streamed_fallback_does_not_report_a_window_it_never_trimmed_for
     assert sink["context_used"] == 1240, "the reading is this call's"
     assert sink["context_max"] == 0, "a window the request was never trimmed to is not a denominator"
     assert sink["context_percent"] == 0
+    assert [entry[0] for entry in recorder.calls] == [_WIDE_MODEL, _NARROW_MODEL]
+    assert all(entry[1] == _WIDE_MODEL for entry in recorder.calls), "the window stays the assembled model's"
+    assert all(entry[2] == _WIDE_WINDOW for entry in recorder.calls)
+    assert all(entry[3] == wide_room for entry in recorder.calls), "the reserve is the held window's"
+    assert headroom.required_headroom(narrow_wire) == 0, "the fallback's key was not taught"
     headroom.reset()
 
 
@@ -2368,3 +2413,75 @@ async def test_an_explicit_pin_still_sizes_a_streamed_fallback(workspace, monkey
     assert models[:2] == [_WIDE_MODEL, _NARROW_MODEL]
     assert sink["context_max"] == 50_000, "the pin sizes both models, so it is attributable"
     assert sink["context_used"] == 1240
+
+
+# --------------------------------------------------------------------------- #
+# a before_llm_call model moves the call; the window stays with the prompt    #
+# --------------------------------------------------------------------------- #
+
+
+class _SwitchModel(TokenStrategy):
+    """A before_llm_call strategy that routes every call to one model."""
+
+    name = "switch_model"
+
+    def __init__(self, model: str) -> None:
+        self._model = model
+
+    async def before_llm_call(self, messages, tools, model):
+        return messages, tools, self._model
+
+    async def after_llm_call(self, response, usage) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_before_llm_call_model_does_not_learn_against_the_held_window(workspace, monkeypatch):
+    """The send follows the strategy's model; the reserve and the learning stay the window's.
+
+    The router picks the roomy model, so assembly resolves and holds its window.
+    A before_llm_call strategy then sends the request to the other model, whose
+    own learned room is larger. The prompt was still trimmed for the held
+    window, so the reserve read here is the held model's, not the call model's,
+    and the overflow the other model reports is measured against that window:
+    it must not be filed under the other model's key.
+    """
+    import os
+
+    from raven.context_engine import headroom
+
+    headroom.reset()
+    _serve_ollama_window(monkeypatch, _ROOMY_WINDOW)
+    base = os.environ["OLLAMA_API_BASE"]
+
+    policy_model = _ROUTE_OTHER_MODEL
+    switch = _SwitchModel(policy_model)
+    recorder = _HeldWindowLog()
+    loop, router = _routed_gateway_loop(
+        workspace, monkeypatch, base, strategies=StrategyRegistry([switch, recorder])
+    )
+    recorder.loop = loop
+    router.answer = _ROUTE_PICKED_MODEL
+    seen = _capture_acompletion(monkeypatch, fail_first=1)
+    sink: dict = {}
+
+    held_wire = loop.provider.wire_model_id(_ROUTE_PICKED_MODEL)
+    policy_wire = loop.provider.wire_model_id(policy_model)
+    headroom.learn_from_overflow(policy_wire, window=_ROOMY_WINDOW, prompt_tokens=_ROOMY_WINDOW - 10_000)
+    policy_room = headroom.required_headroom(policy_wire)
+    assert policy_room > 4096
+
+    try:
+        await _spine_turn(loop, sink)
+    except AnswerlessTurnError:
+        pass
+
+    assert all(call["model"] == policy_wire for call in seen), "the send follows the strategy's model"
+    assert headroom.required_headroom(policy_wire) == policy_room, "a mismatched sample is not filed"
+    assert headroom.required_headroom(held_wire) == 0
+    assert recorder.calls, "the turn reached the provider"
+    assert all(entry[0] == policy_model for entry in recorder.calls)
+    assert all(entry[1] == _ROUTE_PICKED_MODEL for entry in recorder.calls), "the window stays the held model's"
+    assert all(entry[2] == _ROOMY_WINDOW for entry in recorder.calls)
+    assert all(entry[3] == 4096 for entry in recorder.calls), "the reserve is the held window's, not the call model's"
+    headroom.reset()
