@@ -90,6 +90,7 @@ class TestTheReading:
         i18n.set_language("en")
 
         assert render.reply_language() == ""
+        assert render._language_directive() == ""
 
     def test_a_language_changed_while_serving_is_picked_up(self) -> None:
         """The console switches it through `i18n.set_language` on a live
@@ -106,6 +107,7 @@ class TestTheReading:
         i18n.set_language("zh")
 
         assert CHINESE in render._language_directive()
+        assert zh_lexicon.REPLY_WRITING_GUIDANCE in render._language_directive()
         assert CHINESE in render.dispatch_language_line("t")
 
 

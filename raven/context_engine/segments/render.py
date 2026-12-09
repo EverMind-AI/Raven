@@ -117,11 +117,14 @@ def dispatch_language_line(task: str) -> str:
 
 
 def _language_directive() -> str:
-    """The reply-language line for the system prompt."""
+    """Reply language and writing guidance for the system prompt."""
     name = reply_language()
     if not name:
         return ""
-    return f"\nAlways respond in {name}, unless the user explicitly writes in another language.\n"
+    return (
+        f"\nAlways respond in {name}, unless the user explicitly writes in another language.\n"
+        f"{zh_lexicon.REPLY_WRITING_GUIDANCE}\n"
+    )
 
 
 DISPATCH_TOOLS = ("spawn", "run_subagent_dag")
