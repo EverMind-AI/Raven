@@ -336,10 +336,25 @@ class CallCost:
         )
 
 
+def _fold_words(content: Any) -> str:
+    """The words a folded row carries, through plain text or a block list.
+
+    A cache breakpoint hangs on the row as a block wrapper, so two folds of
+    the same run can differ in shape; the words are what have to agree.
+    """
+    if not isinstance(content, list):
+        return str(content or "")
+    return "".join(
+        str(part.get("text") or "") for part in content if isinstance(part, dict) and part.get("type") == "text"
+    )
+
+
 def reuse_prefix(
     keys: Sequence[MessageKey],
     fresh: Sequence[dict[str, Any]],
     record: "RequestRecord | None",
+    *,
+    folded_rows: frozenset[int] = frozenset(),
 ) -> ReusedPrefix:
     """Take the recorded bytes while the recorded request agrees on position.
 
@@ -357,6 +372,14 @@ def reuse_prefix(
     the first position it cannot take: a later match after a fresh row would no
     longer be a prefix, and taking it would put recorded bytes under a position
     the current history fills with something else.
+
+    A row in ``folded_rows`` stands for a run of mid-turn arrivals folded under
+    one header, and its key names only the run's first arrival -- so there the
+    key agreeing is not the run agreeing. A cut that retires through the first
+    arrival of a run leaves the fresh fold shorter than the recorded one, and
+    taking the recorded bytes would carry words outside the span the summary
+    retires. Those rows are taken only when the recorded fold carries exactly
+    the fresh run's words, and reuse stops when it carries more or less.
     """
     usable = record if record is not None and record.usable else None
     seen: set[MessageKey] = set()
@@ -375,6 +398,10 @@ def reuse_prefix(
             and index < len(usable.keys)
             and usable.keys[index] == key
             and (not replayed_row or _same_replayed_row(usable.messages[index], message))
+            and (
+                index not in folded_rows
+                or _fold_words(usable.messages[index].get("content")) == _fold_words(message.get("content"))
+            )
         )
         if same:
             out.append(usable.messages[index])
@@ -511,15 +538,18 @@ class CheckpointWriter:
         tool_defs: Sequence[dict[str, Any]],
         folded_messages: int,
         folded_tokens: int,
+        folded_rows: frozenset[int] = frozenset(),
     ) -> CompactionCheckpoint:
         """One summary, or the fold that stands in when there is none.
 
         ``provider`` and ``model`` are the turn's own; ``summary.model``, when
-        set, replaces the model and keeps the provider.
+        set, replaces the model and keeps the provider. ``folded_rows`` are the
+        positions in ``fresh`` that stand for a folded run of mid-turn
+        arrivals; see :func:`reuse_prefix`.
         """
         summary_model = self.summary_model(model)
         record = self.reusable_record(record, model)
-        prefix = reuse_prefix(keys, fresh, record)
+        prefix = reuse_prefix(keys, fresh, record, folded_rows=folded_rows)
         reply, prefix, cost, failure = await self._ask(provider, summary_model, prefix, tool_defs)
         if reply is None:
             logger.info(

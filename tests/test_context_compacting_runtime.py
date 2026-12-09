@@ -1560,11 +1560,12 @@ class TestRecoveryScaffolding:
             user_message={"role": "user", "content": "what now"},
             tool_defs=[],
         )
-        keys, fresh = builder._summary_input(
+        keys, fresh, folded_rows = builder._summary_input(
             prefix, session, MessageLedger(session), None, None, frozenset(), through=1
         )
 
         assert len(keys) == len(fresh) == 5
+        assert folded_rows == frozenset()
         assert [m["content"] for m in fresh[1:]] == [
             session[0]["content"],
             "(empty)",
@@ -1593,7 +1594,7 @@ class TestRecoveryScaffolding:
             tool_defs=[],
         )
         checkpoint = {"role": "user", "content": "[the retired span]"}
-        keys, fresh = builder._summary_input(
+        keys, fresh, folded_rows = builder._summary_input(
             prefix,
             session,
             MessageLedger(session),
@@ -1609,6 +1610,7 @@ class TestRecoveryScaffolding:
             "continue",
             checkpoint["content"],
         ]
+        assert folded_rows == frozenset()
         assert fresh[4] == checkpoint
         assert keys[4]
         assert len(keys) == len(fresh)
