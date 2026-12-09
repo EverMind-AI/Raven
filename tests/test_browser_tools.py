@@ -307,6 +307,32 @@ async def test_a_busy_browser_is_a_retryable_error_rather_than_a_crash() -> None
 
     assert out.ok is False and out.retryable is True
     assert "tab limit reached" in out.model_text
+    assert "before the action" in out.model_text
+
+
+async def test_a_page_busy_after_an_act_is_not_retryable_and_says_so() -> None:
+    """A busy popup settle follows a click that already happened.
+
+    The action is not something the model can safely send again, so the tool
+    must not hand back the generic retry hint: it says the action ran and
+    names the read that shows the result.
+    """
+    from raven.browser.driver import BrowserBusyAfterActError
+
+    b = get_browser()
+    _running(b, [_FakePage("https://a.test", "A")])
+
+    async def busy(*a: Any, **kw: Any) -> dict[str, Any]:
+        raise BrowserBusyAfterActError("the browser page is busy: waited 45s for the page lock")
+
+    b.click = busy  # type: ignore[method-assign]
+
+    out = await BrowserClickTool().execute(ref="ref_1")
+
+    assert out.ok is False
+    assert out.retryable is False
+    assert "already ran" in out.model_text
+    assert "Do not repeat" in out.model_text
 
 
 def test_a_call_renders_itself_for_the_transcript() -> None:

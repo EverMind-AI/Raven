@@ -235,13 +235,23 @@ class _BrowserTool(Tool):
 
     async def _guard(self, coro):
         from raven.browser import BrowserBusyError, BrowserUnavailableError
+        from raven.browser.driver import BrowserBusyAfterActError
 
         try:
             return await coro
+        except BrowserBusyAfterActError as exc:
+            return ToolResult(
+                model_text=(
+                    f"Error: the action already ran; the tab it opened is held by another call ({exc}). "
+                    "Do not repeat the action; read the page instead."
+                ),
+                ok=False,
+                retryable=False,
+            )
         except BrowserUnavailableError as exc:
             return ToolResult(model_text=f"Error: the browser is unavailable: {exc}", ok=False, retryable=False)
         except BrowserBusyError as exc:
-            return ToolResult(model_text=f"Error: {exc}", ok=False)
+            return ToolResult(model_text=f"Error: the browser was busy before the action; {exc}", ok=False)
 
 
 class _ActingTool(_BrowserTool):

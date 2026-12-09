@@ -1199,6 +1199,7 @@ async def test_a_caller_that_waits_too_long_is_told_the_page_is_busy(monkeypatch
     finally:
         lock.release()
 
+    assert type(caught.value) is BrowserBusyError
     assert str(caught.value) == "the browser page is busy: waited 0.05s for the page lock"
 
 
@@ -1278,7 +1279,80 @@ async def test_the_wait_for_the_page_lock_is_written_down(monkeypatch: pytest.Mo
     finally:
         logger.remove(sink)
 
-    assert any("waited " in line and "s for the page lock and held it for " in line for line in lines), lines
+    assert any(
+        line.startswith("browser: waited ")
+        and "s for the page lock and held it for " in line
+        and line.endswith("(tab 0)")
+        for line in lines
+    ), lines
+
+
+class _ScriptedClock:
+    """A monotonic clock the test advances by hand, one call at a time."""
+
+    def __init__(self, *values: float) -> None:
+        self._values = list(values)
+
+    def monotonic(self) -> float:
+        return self._values.pop(0)
+
+
+async def test_the_completed_wait_logs_the_two_durations_from_one_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait and the hold are one clock's two readings, not wall time.
+
+    Pinning both numbers here keeps the log honest about which side was slow;
+    a test that sleeps cannot tell a formatting change from a scheduling
+    delay.
+    """
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        clock = _ScriptedClock(100.0, 100.4, 102.9)
+        monkeypatch.setattr(driver_module, "time", SimpleNamespace(monotonic=clock.monotonic))
+        monkeypatch.setattr(driver_module, "LOCK_WAIT_LOG_S", 0.0)
+        async with driver_module._locked(asyncio.Lock(), tab=3):
+            pass
+    finally:
+        logger.remove(sink)
+
+    assert "browser: waited 0.4s for the page lock and held it for 2.5s (tab 3)" in lines, lines
+
+
+async def test_the_abandoned_wait_logs_its_duration_from_the_same_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timed-out queue is a failure, so its wait is always worth a line.
+
+    The elapsed value comes from the clock the bound was measured with; the
+    exception keeps the configured bound in its sentence, not the elapsed one.
+    """
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    lock = asyncio.Lock()
+    await lock.acquire()
+    try:
+        clock = _ScriptedClock(200.0, 200.3)
+        monkeypatch.setattr(driver_module, "time", SimpleNamespace(monotonic=clock.monotonic))
+        monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.01)
+
+        async def wait() -> None:
+            async with driver_module._locked(lock, tab=2):
+                pass
+
+        with pytest.raises(driver_module.BrowserBusyError) as caught:
+            await asyncio.wait_for(wait(), timeout=1.0)
+    finally:
+        lock.release()
+        logger.remove(sink)
+
+    assert "browser: waited 0.3s for the page lock and gave up (tab 2)" in lines, lines
+    assert str(caught.value) == "the browser page is busy: waited 0.01s for the page lock"
 
 
 async def test_a_caller_that_waits_for_the_page_lock_then_completes() -> None:
@@ -1342,18 +1416,52 @@ async def test_the_abandoned_wait_is_written_down(monkeypatch: pytest.MonkeyPatc
         logger.remove(sink)
 
     assert any(
-        line.startswith("browser: waited ") and "for the page lock and gave up" in line for line in lines
+        line.startswith("browser: waited ")
+        and "for the page lock and gave up" in line
+        and line.endswith("(tab 0)")
+        for line in lines
     ), lines
 
 
-def test_the_lock_wait_bound_stays_below_the_tool_ceiling() -> None:
-    """The queue must answer before the tool's ceiling cancels the call.
+async def test_a_busy_popup_after_an_act_is_told_apart_from_a_busy_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second lock is taken after the action, so the error says so.
 
-    A bound at or above the ceiling would hand the caller back to the
-    undifferentiated timeout this change exists to replace.
+    A first acquisition can fail with nothing run; a popup settle cannot.
+    The distinct type is what lets the tool stop a retry that would repeat
+    the click, key or submit.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    lock = driver_module._act_lock(page)
+
+    await lock.acquire()
+    try:
+        with pytest.raises(driver_module.BrowserBusyAfterActError) as caught:
+            await asyncio.wait_for(b._landed_state(page), timeout=1.0)
+    finally:
+        lock.release()
+
+    assert isinstance(caught.value, driver_module.BrowserBusyError)
+    assert str(caught.value) == "the browser page is busy: waited 0.05s for the page lock"
+
+
+def test_the_lock_wait_bound_is_one_acquisition_below_the_tool_ceiling() -> None:
+    """45 s bounds one acquisition, not the whole call.
+
+    A popup settle takes a second lock after the opener's, so a call can
+    queue twice plus its work; the tool's 90 s ceiling still applies. The
+    per-wait bound must stay 45 s and below that ceiling, or a single queue
+    ends as the generic timeout this bound exists to replace.
     """
     from raven.agent.tools.browser import BrowserNavigateTool
 
+    assert driver_module.LOCK_WAIT_TIMEOUT_S == 45.0
+    assert driver_module.LOCK_WAIT_LOG_S == 1.0
+    assert BrowserNavigateTool.timeout_seconds == 90.0
     assert driver_module.LOCK_WAIT_TIMEOUT_S < BrowserNavigateTool.timeout_seconds
 
 

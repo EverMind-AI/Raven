@@ -130,14 +130,16 @@ DEFAULT_VIEWPORT = (1280, 800)
 NAV_TIMEOUT_MS = 30_000
 ACT_TIMEOUT_MS = 10_000
 LOCK_WAIT_TIMEOUT_S = 45.0
-"""How long a caller waits for a page's act lock before the wait is the failure.
+"""How long one acquisition of a page's act lock may wait.
 
-One page's lock serialises every navigation and every action on it, so a
-caller's wait is queue time and the tool's ceiling counts it together with the
-work. A caller that waited out its share of the ceiling was cancelled with
-nothing said while the holder carried on, so the wait is bounded below the
-ceiling: a queued caller is told the page is busy, which is what it was waiting
-for."""
+The page's lock serialises its navigation and the acts that take it, so a
+caller's wait is queue time, and the tool's ceiling counts it together with the
+work. A caller that queued for its whole share of the ceiling was cancelled
+under the same generic timeout as a page that was slow to act, so one
+acquisition is bounded here and a queued caller is told the page is busy while
+the holder carries on. It is not a bound on the call: a popup settle takes a
+second lock after the opener's, may wait this long again, and the tool's own
+ceiling still applies to the whole call."""
 LOCK_WAIT_LOG_S = 1.0
 """The shortest completed wait worth writing down.
 
@@ -169,20 +171,42 @@ class BrowserUnavailableError(RuntimeError):
 
 
 class BrowserBusyError(RuntimeError):
-    """The browser is busy: no tab to give, or the page held by another call."""
+    """The browser is busy before an action: no tab to give, or a page held.
+
+    A first acquisition of a page's act lock ends here, before that page's
+    work starts. A busy second acquisition after an act is
+    :class:`BrowserBusyAfterActError`, so a tool can tell "not started" from
+    "started and must not be repeated".
+    """
+
+
+class BrowserBusyAfterActError(BrowserBusyError):
+    """The action ran; the page it opened is still held by another call.
+
+    ``click``, ``type`` and ``press`` settle the page they land on after the
+    action, and a popup is settled under its own act lock. When that second
+    lock outlasts its wait the action is already done: repeating it would
+    repeat the click, the key or the submit. The tool reports this as
+    non-retryable and says the action ran.
+    """
 
 
 @asynccontextmanager
-async def _locked(lock: asyncio.Lock) -> AsyncIterator[None]:
+async def _locked(lock: asyncio.Lock, *, tab: int | None = None) -> AsyncIterator[None]:
     """A page's act lock, with the queue time accounted for.
 
-    Navigation and several actions take the page's lock, so a
+    Navigation and the acts that take the page's lock wait here, so a
     caller's wait is queue time and not execution time -- and the tool's
-    ceiling counts the two together. A caller that waited out its share of
-    that ceiling was cancelled without a word while the holder carried on, so
-    the wait is bounded here instead: past the bound the caller is told the
-    page is busy, which is the truth, and the work it never got to do is named
-    as somebody else's.
+    ceiling counts the two together. A caller that queued through its whole
+    share of the ceiling used to end as the same generic timeout as a slow
+    page, so one acquisition is bounded: past the bound the caller is told the
+    page is busy and the holder carries on. A call that settles a popup takes
+    a second lock and may wait again; the caller's ceiling still bounds the
+    whole call.
+
+    ``tab`` is the page's position in the tab strip when the wait began. It
+    is local, carries no page content, credential, session or owner identity,
+    and is logged only to tell one page's queue from another.
     """
     started = time.monotonic()
     try:
@@ -191,7 +215,11 @@ async def _locked(lock: asyncio.Lock) -> AsyncIterator[None]:
     except TimeoutError:
         # The acquire was cancelled, so the lock was never taken: the holder
         # still has it, and the next caller queues behind them.
-        logger.info("browser: waited {:.1f}s for the page lock and gave up", time.monotonic() - started)
+        logger.info(
+            "browser: waited {:.1f}s for the page lock and gave up{}",
+            time.monotonic() - started,
+            f" (tab {tab})" if tab is not None else "",
+        )
         raise BrowserBusyError(f"the browser page is busy: waited {LOCK_WAIT_TIMEOUT_S:g}s for the page lock") from None
     waited = time.monotonic() - started
     try:
@@ -201,9 +229,10 @@ async def _locked(lock: asyncio.Lock) -> AsyncIterator[None]:
         lock.release()
         if waited >= LOCK_WAIT_LOG_S:
             logger.info(
-                "browser: waited {:.1f}s for the page lock and held it for {:.1f}s",
+                "browser: waited {:.1f}s for the page lock and held it for {:.1f}s{}",
                 waited,
                 held,
+                f" (tab {tab})" if tab is not None else "",
             )
 
 
@@ -966,7 +995,7 @@ class Browser:
         except NavigationRefusedError as exc:
             return await self._state(error=str(exc))
         page = await self._page_for(owner)
-        async with _locked(_act_lock(page)):
+        async with _locked(_act_lock(page), tab=self._index_of(page)):
             try:
                 await page.goto(target, timeout=NAV_TIMEOUT_MS, wait_until="domcontentloaded")
             except Exception as exc:
@@ -975,7 +1004,7 @@ class Browser:
 
     async def go(self, direction: str, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _locked(_act_lock(page)):
+        async with _locked(_act_lock(page), tab=self._index_of(page)):
             try:
                 if direction == "back":
                     await page.go_back(timeout=NAV_TIMEOUT_MS)
@@ -1190,7 +1219,7 @@ class Browser:
         owner: str | None = None,
     ) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _locked(_act_lock(page)):
+        async with _locked(_act_lock(page), tab=self._index_of(page)):
             try:
                 if ref:
                     loc = self._locate(page, ref)
@@ -1246,14 +1275,24 @@ class Browser:
         return await self._state(page=page)
 
     async def _landed_state(self, page: Any) -> dict[str, Any]:
-        async with _locked(_act_lock(page)):
-            return await self._settled_state(page)
+        """Settle the page an action landed on, under that page's lock.
+
+        The lock is taken only after the opener's has been released. A wait
+        that times out here is after the action completed, so it is raised as
+        :class:`BrowserBusyAfterActError` rather than as the pre-action busy
+        error.
+        """
+        try:
+            async with _locked(_act_lock(page), tab=self._index_of(page)):
+                return await self._settled_state(page)
+        except BrowserBusyError as exc:
+            raise BrowserBusyAfterActError(str(exc)) from None
 
     async def type_text(
         self, text: str, ref: str | None = None, submit: bool = False, *, owner: str | None = None
     ) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _locked(_act_lock(page)):
+        async with _locked(_act_lock(page), tab=self._index_of(page)):
             try:
                 if ref:
                     await self._locate(page, ref).fill(text, timeout=ACT_TIMEOUT_MS)
@@ -1272,7 +1311,7 @@ class Browser:
 
     async def press(self, key: str, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _locked(_act_lock(page)):
+        async with _locked(_act_lock(page), tab=self._index_of(page)):
             try:
                 await page.keyboard.press(key)
                 landed = await self._landed(page, owner)
@@ -1284,7 +1323,7 @@ class Browser:
 
     async def scroll(self, dx: int = 0, dy: int = 0, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _locked(_act_lock(page)):
+        async with _locked(_act_lock(page), tab=self._index_of(page)):
             try:
                 await page.mouse.wheel(dx, dy)
             except Exception as exc:
