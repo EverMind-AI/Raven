@@ -885,7 +885,7 @@ TWIN_LEADS_ADDED: frozenset[str] = frozenset(
 )
 #: Definitions in both whose bodies the twin changed.
 TWIN_LEADS_CHANGED: frozenset[str] = frozenset(
-    {"_norm", "build_trail"}  # the tracking drop, and the refused pages
+    {"_norm", "_match_form", "build_trail"}  # the tracking drop, slash-bounded prefix match, and the refused pages
     | {"ResearchTrail._page_split", "ResearchTrail.counters", "ResearchTrail.render"}
     | {"_UNREVIEWED_OUTCOMES"}  # a turn that ends on a review-talk bounce shipped unreviewed
 )
@@ -1440,3 +1440,91 @@ def test_a_genuinely_truncated_path_still_matches_its_one_opened_page():
     t = build_trail(rows, "see https://ex.example/reports/2026-industry for it")
 
     assert t.cited_not_opened == []
+
+
+def test_ellipsis_truncated_url_matching_surfaced_prefix_is_not_flagged_never_surfaced():
+    rows = [
+        {
+            "op": "search",
+            "query": "sparse attention",
+            "urls": ["http:///go/v1/abc1234567890longtoken", "https://example.org/paper/1"],
+        }
+    ]
+    t = build_trail(
+        rows,
+        "Limitations: Firecrawl returned redirect stubs like `http:///go/v1/...` and https://example.org/paper/\u2026.",
+    )
+
+    assert t.cited_never_surfaced == []
+
+
+def test_ellipsis_truncated_fabricated_url_is_still_flagged_never_surfaced():
+    rows = [
+        {
+            "op": "search",
+            "query": "sparse attention",
+            "urls": ["http:///go/v1/abc1234567890longtoken"],
+        }
+    ]
+    t = build_trail(
+        rows,
+        "See `https://invented.example/papers/...` and `http:///other/v2/\u2026`.",
+    )
+
+    assert t.cited_never_surfaced == ["https://invented.example/papers/", "http:///other/v2/"]
+
+
+@pytest.mark.parametrize("op", ["search", "fetch", "earlier"])
+@pytest.mark.parametrize("path", ["/researching/42", "/research/42", "/research"])
+@pytest.mark.parametrize("slash", ["", "/"])
+@pytest.mark.parametrize("ellipsis", ["...", "\u2026"])
+def test_long_ellipsis_path_requires_a_segment_boundary(op, path, slash, ellipsis):
+    url = f"https://example.org{path}"
+    rows = [{"op": "search", "urls": [url]}] if op == "search" else [{"op": "fetch", "url": url, "ok": True}]
+    trail = build_trail(
+        rows if op != "earlier" else [],
+        f"See https://example.org/research{slash}{ellipsis}",
+        opened_earlier=[url] if op == "earlier" else None,
+    )
+    sibling = path.startswith("/researching")
+    assert bool(trail.cited_never_surfaced) == sibling
+    assert bool(trail.cited_not_opened) == (sibling or op == "search")
+
+
+def test_ellipsis_truncated_trailing_slash_does_not_match_sibling_prefix():
+    rows = [
+        {
+            "op": "search",
+            "query": "paperclips",
+            "urls": ["https://example.org/paperclips/42"],
+        }
+    ]
+    t = build_trail(
+        rows,
+        "See `https://example.org/paper/...` and https://example.org/paper/\u2026.",
+    )
+
+    assert t.cited_never_surfaced == ["https://example.org/paper/"]
+    assert "appear nowhere in this run" in t.render()
+
+
+@pytest.mark.parametrize(
+    "citation",
+    [
+        "https://example.org/...",
+        "https://ex...",
+        "https://example.org/a...",
+    ],
+)
+def test_ellipsis_bare_host_cross_host_and_short_stub_are_flagged_never_surfaced(citation):
+    rows = [
+        {
+            "op": "search",
+            "query": "example",
+            "urls": ["https://example.org/about/details"],
+        }
+    ]
+    t = build_trail(rows, f"See {citation} for details.")
+
+    assert len(t.cited_never_surfaced) == 1
+    assert "appear nowhere in this run" in t.render()

@@ -149,6 +149,7 @@ def _runtime_origin(origin: "Origin | None") -> str | None:
 _REASONING_MS_KEY = "_reasoning_ms"
 _TOOL_DURATION_MS_KEY = "_duration_ms"
 _TOOL_METADATA_KEY = "_metadata"
+_TOOL_OK_KEY = "_tool_ok"
 
 # The in-flight spellings a tool result uses to say it changed a file;
 # ``_save_turn`` renames them. A consumer outside this package asks

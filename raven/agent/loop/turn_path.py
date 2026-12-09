@@ -34,6 +34,7 @@ from raven.agent.loop._shared import (
     _TOOL_FILE_REMOVED_KEY,
     _TOOL_FILE_WRITTEN_KEY,
     _TOOL_METADATA_KEY,
+    _TOOL_OK_KEY,
     _TOOL_PREVIEW_MAX_CHARS,
     _WALL_CLOCK_STATIC_FALLBACK,
     POST_TOOL_NUDGE,
@@ -2835,6 +2836,8 @@ class TurnPathMixin:
                                 else "Skipped because the deadline for this phase was reached."
                             )
                             messages = self.context.add_tool_result(messages, skipped.id, skipped.name, reason)
+                            if messages:
+                                messages[-1][_TOOL_OK_KEY] = False
                         if report_requested:
                             stopped_by = "report_now"
                         break
@@ -3116,6 +3119,8 @@ class TurnPathMixin:
                         # transcript had to either invent a number or say nothing
                         # about a call that took two minutes.
                         messages[-1][_TOOL_DURATION_MS_KEY] = duration_ms
+                        if call_failed(result):
+                            messages[-1][_TOOL_OK_KEY] = False
                         if tool_metadata:
                             messages[-1][_TOOL_METADATA_KEY] = tool_metadata
                     if (tool_diff := getattr(result, "diff", None)) and messages:
@@ -4900,6 +4905,8 @@ class TurnPathMixin:
                 # too, but there is no reply for a hook to modify or append to.
                 outbound_content=None if silent else final_content,
                 session_history=session.messages[: _turn_start()],
+                messages=live["log"].messages(),
+                turn_base=turn_start_idx,
                 metadata=turn_hook_meta,
             )
             _send_decision = await self.hooks.after_send(_send_ctx)
@@ -5683,6 +5690,7 @@ class TurnPathMixin:
                 entry["file_written"] = tool_written
             if tool_metadata := entry.pop(_TOOL_METADATA_KEY, None):
                 entry["metadata"] = tool_metadata
+            entry.pop(_TOOL_OK_KEY, None)
             # Provenance of pictures is turn-only; the pictures are filed below.
             entry.pop(IMAGE_SOURCES_KEY, None)
             attached_notice = entry.pop(ATTACHED_NOTICE_KEY, None)
