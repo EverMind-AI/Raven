@@ -689,6 +689,37 @@ class TestPrefixReuse:
         assert projected == ["a newly appended question"]
         assert len(provider.sent) == 1
 
+    async def test_a_warm_builder_rebuilds_a_window_file_that_became_unreadable(
+        self, tmp_path: Path
+    ) -> None:
+        from raven.session import history_window as window_store
+        from raven.session.manager import SessionManager
+
+        manager = SessionManager(tmp_path)
+        session = manager.get_or_create("cli:s1")
+        session.messages = _session(UNDER)
+        manager.save(session)
+        provider = _RecordingProvider()
+        builder = _builder(tmp_path, provider, load_history_window=manager.load_history_window)
+        await builder.build(_ctx(session.messages, session_key=session.key, revision=session.revision))
+        payload = builder.capture_history_window(session.key, session.revision, session.messages)
+        assert payload is not None
+        manager.save_history_window(session, payload, revision=session.revision, message_count=len(session.messages))
+        path = manager.session_dir(session.key) / window_store.HISTORY_WINDOW_FILENAME
+        assert path.is_file()
+
+        path.write_bytes(b"not a sqlite database")
+        # The builder already holds the window, so the next build skips the
+        # loader; only the write path can still notice the broken file.
+        session.add_message("user", "follow-up question")
+        manager.save(session)
+        await builder.build(_ctx(session.messages, session_key=session.key, revision=session.revision))
+        payload = builder.capture_history_window(session.key, session.revision, session.messages)
+        assert payload is not None
+        manager.save_history_window(session, payload, revision=session.revision, message_count=len(session.messages))
+
+        assert manager.load_history_window(session.key, session.revision, len(session.messages)) is not None
+
     async def test_a_cut_inside_an_arrival_run_does_not_replay_the_retained_arrival(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
