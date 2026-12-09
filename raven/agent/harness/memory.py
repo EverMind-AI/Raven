@@ -103,8 +103,9 @@ class DefaultMemory:
         that model's, or the room one model learned to need is spent on another.
         Without a held window -- a turn that never routed one away, and anything
         outside a turn -- this is the binding's own model, as before. Selection
-        is untouched: ``self._model`` still answers the auxiliary calls, so a
-        summariser keeps the session's own model.
+        is untouched: ``self._model`` answers a caller that names no model,
+        while the history shrink path hands the summariser this turn's model,
+        so a summary follows that model when one is given.
         """
         held = self._context_model() if self._context_model is not None else None
         return held or self._model()
