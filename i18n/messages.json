@@ -11937,6 +11937,142 @@
       "en": "Importing {name}…",
       "zh": "正在导入 {name}…"
     },
+    "gui.harness.title": {
+      "en": "Harness workbench",
+      "zh": "Harness 工坊"
+    },
+    "gui.harness.generate": {
+      "en": "Generate a harness",
+      "zh": "生成 Harness"
+    },
+    "gui.harness.dataset": {
+      "en": "AppWorld training list (.txt)",
+      "zh": "AppWorld 训练题清单（.txt）"
+    },
+    "gui.harness.configure": {
+      "en": "Model provider settings",
+      "zh": "模型服务商设置"
+    },
+    "gui.harness.dataset_hint": {
+      "en": "Leave empty to use the AppWorld training set on this machine. To select specific tasks, upload one training ID per line.",
+      "zh": "留空即可使用本机的 AppWorld 训练集。要指定题目，可以上传每行一个训练题号的清单。"
+    },
+    "gui.harness.template": {
+      "en": "Base harness",
+      "zh": "基础 Harness"
+    },
+    "gui.harness.model": {
+      "en": "Model combination",
+      "zh": "模型组合"
+    },
+    "gui.harness.preset": {
+      "en": "Evaluation",
+      "zh": "评测档位"
+    },
+    "gui.harness.smoke": {
+      "en": "Quick trial",
+      "zh": "快速试跑"
+    },
+    "gui.harness.standard": {
+      "en": "Standard evaluation",
+      "zh": "标准评测"
+    },
+    "gui.harness.plan": {
+      "en": "Up to {count} training tasks, {rounds} rounds and {dev} held-out tasks. Uses your model account.",
+      "zh": "最多 {count} 道训练题、{rounds} 轮、{dev} 道留出题。使用已配置的模型账户。"
+    },
+    "gui.harness.start": {
+      "en": "Start generation",
+      "zh": "开始生成"
+    },
+    "gui.harness.runs": {
+      "en": "Runs",
+      "zh": "运行记录"
+    },
+    "gui.harness.empty": {
+      "en": "Your generated harnesses will appear here.",
+      "zh": "生成的 Harness 将出现在这里。"
+    },
+    "gui.harness.badfile": {
+      "en": "Choose a nonempty text file under 64 KiB.",
+      "zh": "请选择非空且小于 64 KiB 的文本文件。"
+    },
+    "gui.harness.preparing": {
+      "en": "Preparing",
+      "zh": "准备中"
+    },
+    "gui.harness.baseline": {
+      "en": "Evaluating baseline",
+      "zh": "评测原版"
+    },
+    "gui.harness.analyzing": {
+      "en": "Analyzing failures",
+      "zh": "分析失败题"
+    },
+    "gui.harness.editing": {
+      "en": "Editing candidate",
+      "zh": "编辑候选版本"
+    },
+    "gui.harness.evaluating": {
+      "en": "Evaluating candidates",
+      "zh": "评测候选版本"
+    },
+    "gui.harness.heldout": {
+      "en": "Evaluating held-out tasks",
+      "zh": "评测留出题"
+    },
+    "gui.harness.trying": {
+      "en": "Trying package",
+      "zh": "正在试用"
+    },
+    "gui.harness.done": {
+      "en": "Finished",
+      "zh": "已完成"
+    },
+    "gui.harness.failed": {
+      "en": "Failed",
+      "zh": "运行失败"
+    },
+    "gui.harness.retained": {
+      "en": "Baseline retained",
+      "zh": "本次保留原版"
+    },
+    "gui.harness.promoted": {
+      "en": "Candidate promoted",
+      "zh": "候选版本已晋级"
+    },
+    "gui.harness.baseline_score": {
+      "en": "Baseline training score",
+      "zh": "原版训练成绩"
+    },
+    "gui.harness.final_score": {
+      "en": "Selected training score",
+      "zh": "选中版本训练成绩"
+    },
+    "gui.harness.baseline_valid": {
+      "en": "Valid baseline trials",
+      "zh": "有效基线测次"
+    },
+    "gui.harness.heldout_score": {
+      "en": "Held-out score",
+      "zh": "留出集成绩"
+    },
+    "gui.harness.download": {
+      "en": "Download harness",
+      "zh": "下载 Harness"
+    },
+    "gui.harness.try": {
+      "en": "Try one task",
+      "zh": "运行一道题"
+    },
+    "gui.harness.passed": {
+      "en": "Task passed",
+      "zh": "任务通过"
+    },
+    "gui.harness.missed": {
+      "en": "Task failed",
+      "zh": "任务未通过"
+    },
     "gui.page.knowledge": {
       "en": "Knowledge",
       "zh": "知识库"

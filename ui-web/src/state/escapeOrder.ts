@@ -79,6 +79,7 @@ const CLOSERS: Record<PageId, () => void> = {
   knowledgePage: () => page.show(null),
   memoryPage: () => page.show(null),
   tasksBoardPage: () => page.show(null),
+  harnessPage: () => page.show(null),
 }
 
 /* A settings section can raise the shared detail drawer. Escape dismisses

@@ -408,7 +408,8 @@ describe('the task board button', () => {
     expect(ids.indexOf('boardsBtn')).toBe(ids.indexOf('memoryBtn') + 1)
     expect(ids.indexOf('navMoreBtn')).toBe(ids.indexOf('boardsBtn') + 1)
     expect(ids.indexOf('knowledgeBtn')).toBe(ids.indexOf('navMoreBtn') + 1)
-    expect(ids.indexOf('importedBtn')).toBe(ids.indexOf('knowledgeBtn') + 1)
+    expect(ids.indexOf('harnessBtn')).toBe(ids.indexOf('knowledgeBtn') + 1)
+    expect(ids.indexOf('importedBtn')).toBe(ids.indexOf('harnessBtn') + 1)
   })
 
   it('asks for the count once the rail mounts, before the page is ever opened', async () => {

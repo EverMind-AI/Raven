@@ -228,8 +228,8 @@ class GsmeArchive:
     pairing record and, failing that, measured and rejected by the gate.
     """
 
-    def __init__(self, path: str | Path):
-        self._path = Path(path)
+    def __init__(self, path: str | Path | None = None):
+        self._path = Path(path) if path is not None else None
         self._cells: dict[str, CellElite] = {}
         self._node_meta: dict[str, dict[str, list[str]]] = {}
         self._pairings: dict[str, dict[str, str]] = {}
@@ -260,20 +260,13 @@ class GsmeArchive:
         changed, deleted = _touched_paths(cand)
 
         if outcome.promoted:
-            pmeta = self._node_meta.get(parent_id, {})
-            self._node_meta[node.node_id] = {
-                "cells": sorted(set(pmeta.get("cells", [])) | {key}),
-                "files": sorted(set(pmeta.get("files", [])) | set(changed) | set(deleted)),
-            }
+            self.record_promotion(parent_id, node.node_id, key, (*changed, *deleted))
 
         # Navigation bar (paper Alg. 1): full-train confirm beat VANILLA. A
         # screen-pruned or vanilla-losing candidate never enters the archive.
         if not outcome.confirm_evals or outcome.score <= vanilla_train_mean:
             return
-        prev = self._cells.get(key)
-        if prev is not None and prev.score >= outcome.score:
-            return
-        self._cells[key] = CellElite(
+        self.offer(CellElite(
             cell=key,
             node_id=node.node_id,
             git_commit_sha=node.git_commit_sha,
@@ -286,23 +279,40 @@ class GsmeArchive:
             deletions=deleted,
             focused_task_ids=tuple(getattr(cand, "focused_task_ids", None) or ()),
             summary=str(getattr(cand, "summary", "") or "")[:300],
-        )
+        ))
+
+    def record_promotion(self, parent_id: str, node_id: str, cell: str, paths: tuple[str, ...]) -> None:
+        """Extend a lineage after the host algorithm accepts a candidate."""
+        meta = self._node_meta.get(parent_id, {})
+        self._node_meta[node_id] = {
+            "cells": sorted(set(meta.get("cells", [])) | {cell}),
+            "files": sorted(set(meta.get("files", [])) | set(paths)),
+        }
+
+    def offer(self, elite: CellElite) -> bool:
+        """Keep the best already-qualified mechanism in each cell."""
+        previous = self._cells.get(elite.cell)
+        if previous is not None and previous.score >= elite.score:
+            return False
+        self._cells[elite.cell] = elite
+        return True
 
     def record_pairing(self, parent_id: str, elite_node_id: str, status: str) -> None:
         self._pairings.setdefault(parent_id, {})[elite_node_id] = status
 
     # ---- recombination proposals -------------------------------------------
 
-    def eligible_elites(self, parent_id: str, *, limit: int = 1) -> list[CellElite]:
+    def eligible_elites(
+        self, parent_id: str, *, limit: int | None = 1, allow_file_overlap: bool = False,
+    ) -> list[CellElite]:
         """Elites worth stacking onto ``parent_id``, best score first.
 
         Excluded: cells already in the parent's lineage, the parent itself,
         pairings already attempted, and elites whose edit overlaps a file the
-        lineage already changed (byte-level stacking cannot merge same-file
-        edits, only replace — an overlapping "stack" would silently drop one
-        mechanism and measure a lie).
+        lineage already changed. Callers that reconcile same-file changes
+        themselves may opt in. Pass `limit=None` to enumerate all eligible elites.
         """
-        if limit <= 0:
+        if limit is not None and limit <= 0:
             return []
         meta = self._node_meta.get(parent_id, {})
         lineage_cells = set(meta.get("cells", []))
@@ -315,10 +325,10 @@ class GsmeArchive:
                 continue
             if elite.node_id == parent_id or elite.node_id in tried:
                 continue
-            if lineage_files & (set(elite.files) | set(elite.deletions)):
+            if not allow_file_overlap and lineage_files & (set(elite.files) | set(elite.deletions)):
                 continue
             out.append(elite)
-            if len(out) >= limit:
+            if limit is not None and len(out) >= limit:
                 break
         return out
 
@@ -345,18 +355,28 @@ class GsmeArchive:
 
     # ---- persistence ---------------------------------------------------------
 
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "cells": {k: e.to_dict() for k, e in self._cells.items()},
+            "node_meta": self._node_meta,
+            "pairings": self._pairings,
+        }
+
+    def restore(self, data: dict[str, Any]) -> None:
+        self._cells = {k: CellElite.from_dict(v) for k, v in (data.get("cells") or {}).items()}
+        self._node_meta = {
+            k: {"cells": list(v.get("cells", [])), "files": list(v.get("files", []))}
+            for k, v in (data.get("node_meta") or {}).items()
+        }
+        self._pairings = {k: dict(v) for k, v in (data.get("pairings") or {}).items()}
+
     def save(self) -> None:
         """Persist to ``path`` (best-effort, atomic tmp+rename)."""
+        if self._path is None:
+            return
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            payload = json.dumps(
-                {
-                    "cells": {k: e.to_dict() for k, e in self._cells.items()},
-                    "node_meta": self._node_meta,
-                    "pairings": self._pairings,
-                },
-                indent=2,
-            )
+            payload = json.dumps(self.snapshot(), indent=2)
             tmp = self._path.with_suffix(".json.tmp")
             tmp.write_text(payload)
             tmp.replace(self._path)
@@ -365,15 +385,9 @@ class GsmeArchive:
 
     def _load(self) -> None:
         try:
-            if not self._path.exists():
+            if self._path is None or not self._path.exists():
                 return
-            d = json.loads(self._path.read_text())
-            self._cells = {k: CellElite.from_dict(v) for k, v in (d.get("cells") or {}).items()}
-            self._node_meta = {
-                k: {"cells": list(v.get("cells", [])), "files": list(v.get("files", []))}
-                for k, v in (d.get("node_meta") or {}).items()
-            }
-            self._pairings = {k: dict(v) for k, v in (d.get("pairings") or {}).items()}
+            self.restore(json.loads(self._path.read_text()))
         except (OSError, ValueError, KeyError):
             self._cells, self._node_meta, self._pairings = {}, {}, {}
 

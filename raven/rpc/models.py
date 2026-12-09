@@ -7843,6 +7843,57 @@ class ImportedUploadResult(_Strict):
     imported_at: str = Field(..., description="When it was imported, ISO 8601 in UTC.")
 
 
+
+class HarnessListParams(_StrictParams):
+    pass
+
+
+class HarnessStartParams(_StrictParams):
+    model: Literal["deepseek", "mixed"]
+    mode: Literal["smoke", "standard"]
+    tasks: list[str]
+
+
+class HarnessTryParams(_StrictParams):
+    id: str
+
+
+class HarnessJobResult(_Strict):
+    id: str
+
+
+class HarnessTrial(_Strict):
+    task: str
+    passed: bool
+
+
+class HarnessRun(_Strict):
+    id: str
+    phase: str
+    model: str
+    mode: str
+    train: list[str]
+    dev: list[str]
+    created: float
+    finished: float | None = None
+    base: str | None = None
+    selected: str | None = None
+    baseline: float | None = None
+    valid: int | None = None
+    score: float | None = None
+    heldout: float | None = None
+    changed: list[str] | None = None
+    sha256: str | None = None
+    rounds: int | None = None
+    trial: HarnessTrial | None = None
+    error: str | None = None
+
+
+class HarnessListResult(_Strict):
+    setup: str
+    runs: list[HarnessRun]
+
+
 METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     # knowledge.* -- bases and their documents, served by the in-process engine
     "knowledge.status": (KnowledgeStatusParams, KnowledgeStatusResult),
@@ -7992,6 +8043,9 @@ METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "trajectory.changes": (TrajectoryChangesParams, TrajectoryChangesResult),
     "trajectory.detail": (TrajectoryDetailParams, TrajectoryDetailResult),
     "trajectory.block": (TrajectoryBlockParams, TrajectoryBlockResult),
+    "harness.list": (HarnessListParams, HarnessListResult),
+    "harness.start": (HarnessStartParams, HarnessJobResult),
+    "harness.try": (HarnessTryParams, HarnessJobResult),
     "trajectory.turns": (TrajectoryTurnsParams, TrajectoryTurnsResult),
     "trajectory.export": (TrajectoryExportParams, TrajectoryExportResult),
     "trajectory.export_status": (TrajectoryExportStatusParams, TrajectoryExportStatusResult),

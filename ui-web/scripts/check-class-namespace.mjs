@@ -198,6 +198,7 @@ const LEGACY_SHARED = {
 // A zero is a domain that is done, and it stays on the list: the entry is what
 // says the count was measured rather than forgotten.
 const LEGACY_LOCAL = {
+  harness: 0,
   /* Up from 24 for `.hot`, which BrowserPage.tsx sets with classList rather
      than in the markup: a class this check had never read, not a new one. The
      two rows below moved the same way -- `.drop` and `.halt` in composer,
@@ -331,6 +332,7 @@ const LEGACY_LOCAL = {
 // says why), so a row here is an upper bound on a debt where a row there is the
 // debt. A name in both places is counted once, by LEGACY_LOCAL.
 const LEGACY_EXPR = {
+  harness: 0,
   browser: 2,
   /* Zero, for the same reason the table above has it at zero: the domain
      was written after the rule, expressions included. */

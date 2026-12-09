@@ -1,0 +1,55 @@
+# SpreadsheetBench V1 Verified comparison arm B. Review before launching.
+repo_root: ../..
+# The workbook backend materializes H0 from this parent and the checked-out harness assets.
+# Expected H0 for this comparison: b0580bd4e60aa750540363bc3c35d04c0a1ba020.
+base_sha: c93d7cce73d5c3e0795e30b59490e39704244fbf
+work_dir: ../../work/spreadsheetbench_verified_compare/caho
+
+subject:
+  backend: spreadsheet
+  # Same deterministic 298/100 split and exclusions as arm A.
+  dataset: ../../datasets/spreadsheetbench/hf-KAKA22-SpreadsheetBench/spreadsheetbench_verified_400.tar.gz
+  metric: spreadsheet_cells
+  image: sha256:cf75fb4a1929abd8466f378fe1cc372a69d567759355b6f1ac2bb2a31e8ea393
+  runtime_config: ../../state/appworld_subject_deepseek_flash.json
+  conc: 4
+  task_timeout_s: 600
+
+meta_model:
+  provider: raven
+  model: tokrouter/gpt-6.2-sol
+  reasoning_effort: xhigh
+  max_tokens: 32768
+
+editor:
+  raven_code_dir: ../../agents/raven-code
+  model: tokrouter/gpt-6.2-sol
+  reasoning_effort: xhigh
+  k_candidates: 5
+  parallel_candidates: true
+  mechanism_slots: true
+  adaptive_slots: true
+  timeout_s: 1800
+  temperature: 0.2
+
+caho:
+  max_rounds: 15
+  repair_targets_per_round: 3
+  recombinations_per_round: 1
+  b_red: 8
+  n_adv_max: 149
+  beta_adv: 0.5
+  epsilon_clean: 0.0
+  l2a_mode: all
+  l2b_k_val: 1
+  periodic_k3_every: 5
+  periodic_k: 3
+
+isolation:
+  enabled: true
+  sandbox_uid: 65534
+  sandbox_gid: 65534
+  sealed_paths:
+    - ../../datasets/spreadsheetbench
+    - ../../state
+    - ../../work

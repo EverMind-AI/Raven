@@ -879,6 +879,21 @@ def build_app(
             raise web.HTTPUnauthorized(reason="missing or invalid session")
 
     add_files_routes(app, deliverables, guard=guard_delivery)
+    async def harness_download(request: web.Request) -> web.StreamResponse:
+        from raven.ops.harness_jobs import lookup, status
+
+        guard_delivery(request)
+        try:
+            directory = lookup(request.match_info["id"])
+        except ValueError:
+            raise web.HTTPNotFound() from None
+        if not (await asyncio.to_thread(status, directory)).get("sha256"):
+            raise web.HTTPNotFound()
+        return web.FileResponse(directory / "harness.tar.gz", headers={
+            "Content-Disposition": 'attachment; filename="raven-harness.tar.gz"', "Cache-Control": "no-store",
+        })
+
+    app.router.add_get("/harness/download/{id}", harness_download)
     _mount_trajectory_exports(app, guard_delivery)
     _mount_bug_report_sessions(app)
     _mount_imported(app)

@@ -1,0 +1,12 @@
+/* Workbench form and experiment history within the native module page. */
+.harness-workbench { display: grid; gap: 2rem; grid-template-columns: minmax(14rem, 1fr) minmax(16rem, 1.4fr); align-items: start; padding: 1rem 0; }
+.harness-workbench h3 { margin: 0 0 .8rem; }
+.harness-form, .harness-runs, .harness-result { display: grid; gap: .7rem; min-width: 0; }
+.harness-form label { display: grid; gap: .3rem; font-weight: 550; }
+.harness-form select, .harness-form input { font: inherit; padding: .45rem; max-width: 100%; }
+.harness-result { padding: 1rem; border: 1px solid var(--line); border-radius: .8rem; overflow-wrap: anywhere; }
+.harness-result p, .harness-result dl { margin: 0; }
+.harness-result dl { display: grid; grid-template-columns: 1fr auto; }
+.harness-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+@media (max-width: 760px) { .harness-workbench { grid-template-columns: 1fr; } }
+#harnessPage .wrap { max-width: none; }

@@ -730,7 +730,7 @@ def describe_changes(repo: Path) -> str:
     return summary
 
 
-def build_task(task: str, workspace: Path, *, resuming: bool) -> str:
+def build_task(task: str, workspace: Path, *, resuming: bool, sealed: bool = False) -> str:
     """Prefix the task with the facts about this run the agent cannot discover.
 
     On a resumed turn the history is already in context, so the preamble
@@ -747,13 +747,14 @@ def build_task(task: str, workspace: Path, *, resuming: bool) -> str:
             f"there are theirs and your edits change them for real."
         )
     )
+    access = "Work only in this directory." if sealed else "You can read and write anywhere on this host."
     # Task first, environment after. The order is not cosmetic: everos
     # extracts a memory from each turn by summarising the message, and with
     # the preamble leading it stored the runtime context instead of the work.
     return (
         f"{task}\n\n"
         f"---\n"
-        f"Environment: {where} You can read and write anywhere on this host. Nobody is watching "
+        f"Environment: {where} {access} Nobody is watching "
         f"this run - there is no channel to ask a question on, so where the task is ambiguous "
         f"choose the most defensible option and say which assumption you made. Your reply is the "
         f"whole report the caller receives."
@@ -950,7 +951,7 @@ def run_task(args: argparse.Namespace) -> int:
             child_result = Path(scratch.name) / "result.json"
             argv.extend(("--result-json", str(child_result)))
         proc = subprocess.run(
-            [*argv, "-m", build_task(task, workspace, resuming=resuming)],
+            [*argv, "-m", build_task(task, workspace, resuming=resuming, sealed=args.sealed)],
             cwd=str(workspace),
             timeout=args.timeout or None,
             capture_output=True,
@@ -1072,6 +1073,7 @@ def main() -> int:
         default=0,
         help="seconds; 0 (default) means no time limit and no tool-iteration cap",
     )
+    parser.add_argument("--sealed", action="store_true", help="describe an externally isolated workspace")
     parser.add_argument("--keep-going", action="store_true", help="exit 0 for task failures so a verifier can grade")
     parser.add_argument("--result-json", type=Path, help="write the one-turn result as JSON")
     parser.add_argument("--verbose", action="store_true", help="mirror diagnostics to stderr; never when spawned")

@@ -20,10 +20,22 @@ from __future__ import annotations
 
 import asyncio
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 CallFn = Callable[[list], str]
 
 _DEFAULT_SPEC = {"provider": "raven"}
+
+
+def resolve_host_model(model: str, providers: dict) -> str:
+    """TokRouter may be registered under its name or as Raven's custom endpoint."""
+    if not model.startswith("tokrouter/") or providers.get("tokrouter"):
+        return model
+    custom = providers.get("custom") or {}
+    endpoint = urlsplit(custom.get("api_base") or custom.get("apiBase") or "")
+    if endpoint.scheme == "https" and endpoint.hostname == "tokrouter.ai":
+        return "custom/" + model.split("/", 1)[1]
+    return model
 
 
 def _raven_default_model() -> str:
@@ -39,30 +51,61 @@ def make_raven_call_fn(
     api_key: Optional[str] = None,
     max_tokens: int = 8192,
     temperature: float = 0.0,
+    reasoning_effort: Optional[str] = None,
 ) -> CallFn:
     from raven.config.loader import load_config
+    from raven.providers.auth import MissingCredentialsError
+    from raven.providers.factory import make_provider
     from raven.providers.litellm_provider import LiteLLMProvider
+    from raven.providers.registry import split_model_id
 
-    defaults = load_config().agents.defaults
-    provider = LiteLLMProvider(
-        api_key=api_key,
-        api_base=api_base,
-        default_model=model or defaults.model,
-        # The user's per-model overrides apply here too: a model that needs a
-        # particular temperature needs it whichever code path calls it.
-        model_overrides=defaults.model_overrides,
-    )
+    cfg = load_config()
+    defaults = cfg.agents.defaults
+    target_model = model or defaults.model
+    if api_key is None and api_base is None:
+        target_model = resolve_host_model(target_model, cfg.providers.model_dump(exclude_unset=True))
+    eff_reasoning = reasoning_effort if reasoning_effort is not None else defaults.reasoning_effort
+
+    merged_overrides = dict(defaults.model_overrides or {})
+
+    provider = None
+    if api_key is None and api_base is None:
+        cfg_copy = cfg.model_copy(deep=True)
+        cfg_copy.agents.defaults.model = target_model
+        cfg_copy.agents.defaults.reasoning_effort = eff_reasoning
+        head = split_model_id(target_model)[0]
+        if head and cfg_copy.providers.get(head) is not None:
+            cfg_copy.agents.defaults.provider = head
+        cfg_copy.agents.defaults.model_overrides = merged_overrides
+        try:
+            provider = make_provider(cfg_copy, model=target_model)
+        except MissingCredentialsError:
+            provider = None
+    if provider is None:
+        provider = LiteLLMProvider(
+            api_key=api_key,
+            api_base=api_base,
+            default_model=target_model,
+            # The user's per-model overrides apply here too: a model that needs a
+            # particular temperature needs it whichever code path calls it.
+            model_overrides=merged_overrides,
+        )
 
     def call(messages: list) -> str:
         # Sync bridge: each call owns a private event loop, so this is safe
         # from the loop's worker threads (parallel taxonomy induction).
-        resp = asyncio.run(
-            provider.chat_with_retry(
-                messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
-            )
-        )
+        call_kwargs: dict = {
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if eff_reasoning is not None:
+            call_kwargs["reasoning_effort"] = eff_reasoning
+        resp = asyncio.run(provider.chat_with_retry(messages, **call_kwargs))
+        if getattr(resp, "finish_reason", None) == "error":
+            from raven.providers.call_record import scrub_credentials
+
+            detail = scrub_credentials(resp.content or "provider returned an error")
+            raise RuntimeError(f"{target_model}: {detail[:400]}")
         content = getattr(resp, "content", None)
         if not isinstance(content, str) or not content.strip():
             raise RuntimeError("raven provider returned empty content")

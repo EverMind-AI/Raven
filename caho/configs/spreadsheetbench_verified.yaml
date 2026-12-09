@@ -1,0 +1,49 @@
+repo_root: ../..
+base_sha: c93d7cce73d5c3e0795e30b59490e39704244fbf
+work_dir: ../../work/spreadsheetbench_verified_dsflash_gpt62
+
+subject:
+  backend: spreadsheet
+  dataset: ../../datasets/spreadsheetbench/hf-KAKA22-SpreadsheetBench/spreadsheetbench_verified_400.tar.gz
+  # Optional separate test archive in the same format.
+  # test_dataset: holdout.tar.gz
+  # Set both files to override the reproducible 75/25 split.
+  # train_task_file: train.txt
+  # test_task_file: test.txt
+  metric: spreadsheet_cells
+  image: caho-spreadsheet:verified
+  runtime_config: ../../state/appworld_subject_deepseek_flash.json
+  conc: 4
+  task_timeout_s: 600
+
+meta_model:
+  model: tokrouter/gpt-6.2-sol
+  reasoning_effort: xhigh
+  max_tokens: 32768
+
+editor:
+  raven_code_dir: ../../agents/raven-code
+  k_candidates: 5
+  parallel_candidates: true
+  mechanism_slots: true
+  adaptive_slots: true
+  timeout_s: 1800
+  temperature: 0.2
+
+caho:
+  max_rounds: 15
+  repair_targets_per_round: 3
+  recombinations_per_round: 1
+  b_red: 8
+  beta_adv: 0.5
+  l2a_mode: all
+  l2b_k_val: 1
+  periodic_k3_every: 5
+  periodic_k: 3
+
+isolation:
+  enabled: true
+  sealed_paths:
+    - ../../datasets/spreadsheetbench
+    - ../../state
+    - ../../work

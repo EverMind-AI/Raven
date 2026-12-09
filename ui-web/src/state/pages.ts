@@ -65,6 +65,7 @@ const DECLARED = [
   { id: 'knowledgePage', bodyId: 'knowledgeBody', navButtons: ['navMoreBtn'], escapeRank: 4, head: 'gui.page.knowledge', aria: 'gui.page.knowledge' },
   { id: 'memoryPage', bodyId: 'memoryBody', navButtons: ['memoryBtn'], escapeRank: 5, head: 'gui.page.memory', aria: 'gui.page.memory' },
   { id: 'tasksBoardPage', bodyId: 'tasksBoardBody', navButtons: ['boardsBtn'], escapeRank: 6, head: 'gui.page.tasks_board', aria: 'gui.page.tasks_board' },
+  { id: 'harnessPage', bodyId: 'harnessBody', navButtons: ['navMoreBtn'], escapeRank: 7, head: 'gui.harness.title', aria: 'gui.harness.title' },
 ] as const satisfies readonly ModulePage[]
 
 /** The module pages, keyed as their `<section>` ids. */

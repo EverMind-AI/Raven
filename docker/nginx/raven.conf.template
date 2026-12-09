@@ -58,6 +58,10 @@ server {
         proxy_pass http://127.0.0.1:${RAVEN_PAGE_PORT};
     }
 
+    location /harness/download/ {
+        proxy_pass http://127.0.0.1:${RAVEN_PAGE_PORT};
+    }
+
     # The knowledge document reader: a page of the file as a picture
     # (/knowledge/page), the region a chunk was cut from (/knowledge/crop),
     # and the file itself (/knowledge/file). All three are engine-served and

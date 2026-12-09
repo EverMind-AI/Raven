@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 264 methods, 157 component schemas.
+// 267 methods, 159 component schemas.
 
 /* eslint-disable */
 /**
@@ -3286,6 +3286,31 @@ export interface AgentPluginRow {
 export interface AgentPluginProblem {
   path: string;
   reason: string;
+}
+export interface HarnessRun {
+  id: string;
+  phase: string;
+  model: string;
+  mode: string;
+  train: string[];
+  dev: string[];
+  created: number;
+  finished?: number;
+  base?: string;
+  selected?: string;
+  baseline?: number;
+  valid?: number;
+  score?: number;
+  heldout?: number;
+  changed?: string[];
+  sha256?: string;
+  rounds?: number;
+  trial?: HarnessTrial;
+  error?: string;
+}
+export interface HarnessTrial {
+  task: string;
+  passed: boolean;
 }
 export interface SessionListParams {
   /**
@@ -7288,6 +7313,25 @@ export interface ImportedUploadResult {
    */
   imported_at: string;
 }
+export interface HarnessListParams {}
+export interface HarnessListResult {
+  setup: string;
+  runs: HarnessRun[];
+}
+export interface HarnessStartParams {
+  model: 'deepseek' | 'mixed';
+  mode: 'smoke' | 'standard';
+  tasks: string[];
+}
+export interface HarnessStartResult {
+  id: string;
+}
+export interface HarnessTryParams {
+  id: string;
+}
+export interface HarnessTryResult {
+  id: string;
+}
 
 // ---------------------------------------------------------------------------
 // Method map -- generated from the contract's method list.
@@ -7559,6 +7603,9 @@ export interface RpcMethods {
   'bugreport.retry_upload': { params: BugreportRetryUploadParams; result: BugreportRetryUploadResult };
   'bugreport.cancel': { params: BugreportCancelParams; result: BugreportCancelResult };
   'imported.upload': { params: ImportedUploadParams; result: ImportedUploadResult };
+  'harness.list': { params: HarnessListParams; result: HarnessListResult };
+  'harness.start': { params: HarnessStartParams; result: HarnessStartResult };
+  'harness.try': { params: HarnessTryParams; result: HarnessTryResult };
 }
 
 /** The literal union of callable method names. */
@@ -7631,6 +7678,9 @@ export const RPC_METHODS = [
   "fs.read",
   "fs.reveal",
   "fs.upload",
+  "harness.list",
+  "harness.start",
+  "harness.try",
   "image.attach",
   "import.run",
   "import.scan",

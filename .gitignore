@@ -165,3 +165,9 @@ docs-site/site/
 # agent's workspace, and the bytes are the turn's, not the repository's. A
 # `git add -A` next to a live workspace would otherwise commit them.
 tool-output/
+
+# Local harness environments and private execution records
+/.caho_sandbox/
+/.harness-runs/
+/appworld_env
+/state/appworld_subject*.json

@@ -28,6 +28,7 @@ from raven.rpc.methods.confirm import register_confirm_methods
 from raven.rpc.methods.console import register_console_methods
 from raven.rpc.methods.dag import register_dag_methods
 from raven.rpc.methods.delegation import register_delegation_methods
+from raven.rpc.methods.harness import register_harness_methods
 from raven.rpc.methods.import_sync import register_import_methods
 from raven.rpc.methods.imported import register_imported_methods
 from raven.rpc.methods.input import register_input_methods
@@ -258,6 +259,7 @@ def register_aligned_methods_except_system(
     register_bugreport_methods(dispatcher, agent_loop_factory=agent_loop_factory)
     # imported.* plus the guard that keeps every write off an Imported Session.
     register_imported_methods(dispatcher)
+    register_harness_methods(dispatcher)
     register_knowledge_methods(dispatcher)
     # playbooks.* -- read-only view of the two-layer playbook library, so the
     # page can list what is stored and read one whole spec. Registered

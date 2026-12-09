@@ -339,6 +339,14 @@ The command opens the WebUI in your browser and keeps Raven running in the backg
 
 <p align="center"><em>Connectors: every agent Raven can delegate to, built-in and third-party alike, with whether it is connected.</em></p>
 
+### Self-host the Harness workbench
+
+From a clone of the workbench branch, start the local UI and AppWorld worker with Docker Compose. First launch downloads the dataset and grading environment. Connect DeepSeek in the web wizard, then open **More → Harness workbench** to generate, try and download a Raven agent. [Setup and presets](docs/harness-workbench.md)
+
+```sh
+docker compose -f docker/harness.compose.yml up --build
+```
+
 ## ❯❯ EverMind Ecosystem
 
 <p align="center">

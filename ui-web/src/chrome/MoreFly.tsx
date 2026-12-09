@@ -104,6 +104,11 @@ export function MoreFly(): JSX.Element {
           <CubeGlyph />
           <span>{t('gui.nav.knowledge')}</span>
         </button>
+        <button className="navi" id="harnessBtn" aria-current={at === 'harnessPage' ? 'true' : undefined}
+          onClick={() => { page.show('harnessPage'); navfly.close(); if (!rail.stands()) rail.set(false) }}>
+          <Icon icon={Layers01Icon} />
+          <span>{t('gui.harness.title')}</span>
+        </button>
         <button
           className="navi"
           id="importedBtn"

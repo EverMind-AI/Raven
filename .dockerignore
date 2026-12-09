@@ -48,3 +48,9 @@ coverage-baseline-candidate.json
 **/*.env
 !docker/.env
 docker/.env.local
+
+# Private workbench data and local model credentials.
+.harness-runs
+.caho_sandbox
+appworld_env
+state/appworld_subject*.json

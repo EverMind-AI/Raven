@@ -68,6 +68,7 @@ const LAYER_IDS = [
   '#knowledgePage',
   '#memoryPage',
   '#tasksBoardPage',
+  '#harnessPage',
   'desk.escapeOpen()',
   '#permPop',
   '#plusPop',
@@ -100,6 +101,7 @@ const PAGE = [
   '<section class="page" id="skillsToolsPage" data-open="false"></section>',
   '<section class="page" id="knowledgePage" data-open="false"></section>',
   '<section class="page" id="memoryPage" data-open="false"></section>',
+  '<section class="page" id="harnessPage" data-open="false"></section>',
   '<section class="page" id="tasksBoardPage" data-open="false"></section>',
   '<aside class="detail" id="detail" data-open="false"><div class="body" id="dBody"></div></aside>',
   '<div class="veil setveil" id="setVeil" data-open="false"><div id="setModal"></div></div>',
@@ -174,6 +176,7 @@ const LAYERS: Record<string, { up: () => void; taken: () => boolean }> = {
   '#knowledgePage': { up: flag('knowledgePage'), taken: called(spies.pageShow) },
   '#memoryPage': { up: flag('memoryPage'), taken: called(spies.pageShow) },
   '#tasksBoardPage': { up: flag('tasksBoardPage'), taken: called(spies.pageShow) },
+  '#harnessPage': { up: flag('harnessPage'), taken: called(spies.pageShow) },
   /* Its four-rung retreat (fullscreen -> node -> pane -> collapse) is
      store.test.ts's to prove; this fixture only needs one rung on screen and
      gone -- the emptiest one, the palette itself, since it takes no pane to
@@ -299,22 +302,28 @@ describe('the Escape priority order', () => {
     ['#knowledgePage', '#memoryPage'],
     ['#knowledgePage', '#tasksBoardPage'],
     ['#memoryPage', '#tasksBoardPage'],
+    ['#connectionsPage', '#harnessPage'],
+    ['#skillsToolsPage', '#harnessPage'],
+    ['#knowledgePage', '#harnessPage'],
+    ['#memoryPage', '#harnessPage'],
+    ['#tasksBoardPage', '#harnessPage'],
   ]
   const shared = (a: string, b: string): boolean =>
     SHARED_CLOSE.some(([x, y]) => (x === a && y === b) || (x === b && y === a))
   const pairs = LAYER_IDS.flatMap((first, i) =>
     LAYER_IDS.slice(i + 1).filter((second) => !shared(first, second)).map((second) => ({ first, second })))
 
-  it('covers every pair except the ten that share a close', () => {
-    expect(pairs).toHaveLength(200)
+  it('covers every pair except the fifteen that share a close', () => {
+    expect(pairs).toHaveLength(216)
   })
 
-  it('reaches the five pages that share a close in table order', () => {
+  it('reaches the six pages that share a close in table order', () => {
     const ids = escapeOrder.ESCAPE_ORDER.map((layer) => layer.id)
     expect(ids.indexOf('#connectionsPage')).toBeLessThan(ids.indexOf('#skillsToolsPage'))
     expect(ids.indexOf('#skillsToolsPage')).toBeLessThan(ids.indexOf('#knowledgePage'))
     expect(ids.indexOf('#knowledgePage')).toBeLessThan(ids.indexOf('#memoryPage'))
     expect(ids.indexOf('#memoryPage')).toBeLessThan(ids.indexOf('#tasksBoardPage'))
+    expect(ids.indexOf('#tasksBoardPage')).toBeLessThan(ids.indexOf('#harnessPage'))
   })
 
   it.each(pairs)('takes back $first and leaves $second alone', ({ first, second }) => {

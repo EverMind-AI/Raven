@@ -827,6 +827,79 @@ class Sandbox:
         err = (err or "")[-1500:]
         return f"[exit {proc.returncode}]\n{out}" + (f"\n[stderr]\n{err}" if err else "")
 
+    def run_guarded(
+        self,
+        argv: list[str],
+        *,
+        env: dict[str, str],
+        timeout: float = 420.0,
+        cwd: Optional[Path] = None,
+    ) -> tuple[Optional[int], str, str, bool]:
+        """Run an external editor subprocess inside the worktree under the subject-checkout guard.
+
+        Mirrors :meth:`bash`'s subject-checkout snapshot/restore guarantee and
+        process-group teardown so an autonomous agent (e.g. Raven-Code) cannot
+        silently mutate ``repo_root`` or leave orphan descendants behind.
+        Returns ``(returncode, stdout, stderr, timed_out)``.
+        """
+        before = self._subject_state(capture=True)
+        if before is None:
+            raise RuntimeError("subject checkout state unavailable before guarded run; round aborted")
+
+        clean_env = {k: v for k, v in env.items() if k not in _GIT_REDIRECT_VARS}
+        timed_out = False
+        proc: subprocess.Popen[str] | None = None
+        out, err = "", ""
+        try:
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(cwd or self.root),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=(os.name == "posix"),
+                env=clean_env,
+            )
+            try:
+                out, err = proc.communicate(timeout=timeout if timeout and timeout > 0 else None)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                self._kill_process_group(proc)
+                try:
+                    out, err = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    out, err = "", ""
+        finally:
+            if proc is not None:
+                self._kill_process_group(proc)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            after = self._subject_state(capture=False)
+
+        if after is None:
+            raise RuntimeError(
+                "guarded editor left the subject checkout unverifiable (git or file probe failed); round aborted"
+            )
+        changes = before.differences(after)
+        if changes:
+            try:
+                unrestored, removed = self._restore_subject(before, after)
+            except Exception as exc:  # noqa: BLE001
+                unrestored, removed = [f"the restore failed ({type(exc).__name__})"], []
+            raise SubjectCheckoutWriteError(
+                "editor modified the subject checkout "
+                f"({', '.join(changes)})"
+                + (f"; could not undo: {', '.join(unrestored)}" if unrestored else "")
+                + (f"; removed: {', '.join(removed)}" if removed else ""),
+                unrestored=unrestored,
+            )
+
+        rc = None if (proc is None or timed_out) else proc.returncode
+        return rc, out or "", err or "", timed_out
+
     def write_text(self, rel: str, content: str) -> str:
         """Write a whole file (the editor's ``write_file`` action) — bypasses
         shell quoting entirely. Out-of-whitelist paths are refused up front

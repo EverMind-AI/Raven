@@ -1,0 +1,65 @@
+# AppWorld CAHO comparison with adaptive three-to-five edit slots.
+# Same H_0, models, splits, and gates as appworld_glm53.yaml. Ports 8660–8667.
+
+repo_root: ../..
+base_sha: fd217b531c53a07bbbee17fd5c93e13fb77ef009
+work_dir: ../../work/appworld_glm53_caho_adaptive_slots
+
+subject:
+  runtime_config: ../../state/appworld_subject_runtime.json
+  appworld_data_root: ../../appworld_env
+  train_task_file: ../../appworld_env/train.txt
+  test_task_file: ../../appworld_env/dev.txt
+  base_port: 8660
+  conc: 8
+  task_timeout_s: 400
+
+meta_model:
+  provider: raven
+  model: deepseek/deepseek-flash
+  reasoning_effort: max
+  max_tokens: 32768
+
+editor:
+  backend: raven_code
+  raven_code_dir: ../../agents/raven-code
+  timeout_s: 1800
+  temperature: 0.2
+  k_candidates: 5
+  mechanism_slots: true
+  adaptive_slots: true
+  parallel_candidates: true
+
+# Locked CAHO hyperparameters (decisions 1A / 2A / 3A / 4):
+caho:
+  max_rounds: 15
+  repair_targets_per_round: 3  # distinct failing training tasks sharing the round's editor budget
+  beta_adv: 0.5          # adversarial loss weight in J(H)
+  epsilon_clean: 0.0     # strict zero-regression tolerance on 90-task D_val (3A)
+  b_red: 8               # red-team candidate perturbations per round
+  c_max_boundaries: 4    # max counterfactual candidate boundaries per round
+  r_crn_seeds: 1         # Phase 0 Go/No-Go sets 1 (T=0 deterministic) or 3 (CRN)
+  tau_cte: 0.33          # CTE threshold (1.0 when r_crn_seeds=1, >=0.33 when R=3)
+  r_clean_anchors: 5     # clean anchor snapshots replayed in L1 filter
+  l1_max_clean_regressions: 1  # tolerate at most 1 non-infra confirmed slip at L1 (L2b still strict 0.0)
+  l2a_mode: all           # use paired_clean to enable subset screening
+  l2a_clean_subset: 30
+  l2a_max_pass_drop: 1    # maximum net fewer passes than the parent on the paired subset
+  l2b_k_val: 1           # per-round L2b K on 90 tasks (1A)
+  periodic_k3_every: 5   # every 5 rounds + final: L2b at K=periodic_k (baseline re-measured at the same K) + blind dev(57) check
+  periodic_k: 3          # trials per task on periodic rounds (aligned with evolver confirm/unseal K=3)
+
+# Privilege separation for the raven-code repair editor. It runs as sandbox_uid
+# (no groups, no capabilities, no_new_privs); every sealed path is chmod go-rwx
+# at startup and probed as that uid, and the run aborts if any is still
+# readable. Root processes (subject harness, AppWorld servers, evolver arms)
+# keep CAP_DAC_OVERRIDE and are unaffected.
+isolation:
+  enabled: true
+  sandbox_uid: 65534
+  sandbox_gid: 65534
+  sealed_paths:
+    - ../../appworld_env                       # dev/test splits, every task's ground_truth, AppWorld outputs
+    - ../../work                               # current checkout's runs (blind tests, clean anchors, unseal)
+    - ../../../harness_autobuild/work          # main repo evolver arms (their sealed unseal lands here)
+    - ../../../harness_autobuild_caho/work     # archived sibling CAHO runs if still present on disk

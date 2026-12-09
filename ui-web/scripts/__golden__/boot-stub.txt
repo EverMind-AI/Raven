@@ -76,6 +76,12 @@ div.app[data-rail=on]
                 path
                 path
             span
+          button#harnessBtn.navi
+            svg
+              path
+              path
+              path
+            span
           button#importedBtn.navi
             svg
               path
@@ -441,6 +447,11 @@ section#tasksBoardPage.page[data-open=false]
     h2
   div.work
     div#tasksBoardBody.wrap
+section#harnessPage.page[data-open=false]
+  header
+    h2
+  div.work
+    div#harnessBody.wrap
 aside#detail.detail[data-open=false]
   div.dpanel
     header

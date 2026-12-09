@@ -36,6 +36,7 @@ import { manifest as desk } from './desk/manifest'
 /* `export` is a reserved word, so this one binding is not the directory's name. */
 import { manifest as exportDomain } from './export/manifest'
 import { manifest as extAgents } from './extAgents/manifest'
+import { manifest as harness } from './harness/manifest'
 import { manifest as imported } from './imported/manifest'
 import { manifest as importSync } from './importSync/manifest'
 import { manifest as installed } from './installed/manifest'
@@ -89,6 +90,7 @@ export const MANIFESTS: readonly DomainManifest[] = [
   desk,
   exportDomain,
   extAgents,
+  harness,
   imported,
   importSync,
   installed,

@@ -1,0 +1,54 @@
+# AppWorld with official DeepSeek Flash as subject, meta-model and Raven-Code editor.
+repo_root: ../..
+base_sha: c93d7cce73d5c3e0795e30b59490e39704244fbf
+work_dir: ../../work/appworld_dsflash_caho_ravengeneral
+subject:
+  runtime_config: ../../state/appworld_subject_deepseek_flash.json
+  appworld_data_root: ../../appworld_env
+  train_task_file: ../../appworld_env/train.txt
+  test_task_file: ../../appworld_env/dev.txt
+  base_port: 8640
+  conc: 16
+  task_timeout_s: 400
+  smoke_base_port: 8970
+meta_model:
+  provider: raven
+  model: deepseek/deepseek-flash
+  reasoning_effort: high
+  max_tokens: 32768
+editor:
+  backend: raven_code
+  raven_code_dir: ../../agents/raven-code
+  model: deepseek/deepseek-flash
+  reasoning_effort: high
+  timeout_s: 1800
+  temperature: 0.2
+  k_candidates: 3
+  parallel_candidates: true
+caho:
+  max_rounds: 15
+  repair_targets_per_round: 3
+  beta_adv: 0.5
+  epsilon_clean: 0.0
+  b_red: 8
+  c_max_boundaries: 4
+  r_crn_seeds: 1
+  tau_cte: 0.33
+  r_clean_anchors: 5
+  l1_max_clean_regressions: 1
+  l2a_mode: all
+  l2a_clean_subset: 30
+  l2a_max_pass_drop: 1
+  l2b_k_val: 1
+  periodic_k3_every: 5
+  periodic_k: 3
+isolation:
+  enabled: true
+  sandbox_uid: 65534
+  sandbox_gid: 65534
+  sealed_paths:
+  - ../../appworld_env
+  - ../../work
+  - ../../../harness_autobuild/work
+  - ../../../harness_autobuild_caho/work
+  - ../../../harness_autobuild_run_caho/work

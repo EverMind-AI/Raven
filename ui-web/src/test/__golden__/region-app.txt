@@ -74,6 +74,12 @@ div.app
                 path
                 path
             span
+          button#harnessBtn.navi
+            svg
+              path
+              path
+              path
+            span
           button#importedBtn.navi
             svg
               path

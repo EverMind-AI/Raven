@@ -3924,6 +3924,39 @@ export interface AgentPluginProblem {
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessRun".
+ */
+export interface HarnessRun {
+  id: string;
+  phase: string;
+  model: string;
+  mode: string;
+  train: string[];
+  dev: string[];
+  created: number;
+  finished?: number;
+  base?: string;
+  selected?: string;
+  baseline?: number;
+  valid?: number;
+  score?: number;
+  heldout?: number;
+  changed?: string[];
+  sha256?: string;
+  rounds?: number;
+  trial?: HarnessTrial;
+  error?: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessTrial".
+ */
+export interface HarnessTrial {
+  task: string;
+  passed: boolean;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "SessionListParams".
  */
 export interface SessionListParams {
@@ -9577,6 +9610,49 @@ export interface ImportedUploadResult {
    * When it was imported, ISO 8601 in UTC.
    */
   imported_at: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessListParams".
+ */
+export interface HarnessListParams {}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessListResult".
+ */
+export interface HarnessListResult {
+  setup: string;
+  runs: HarnessRun[];
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessStartParams".
+ */
+export interface HarnessStartParams {
+  model: 'deepseek' | 'mixed';
+  mode: 'smoke' | 'standard';
+  tasks: string[];
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessStartResult".
+ */
+export interface HarnessStartResult {
+  id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessTryParams".
+ */
+export interface HarnessTryParams {
+  id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessTryResult".
+ */
+export interface HarnessTryResult {
+  id: string;
 }
 
 // ---- Schema-name aliases for structurally-deduplicated types ----

@@ -13103,6 +13103,117 @@
           "$ref": "#/components/errors/ImportedBusy"
         }
       ]
+    },
+    {
+      "name": "harness.list",
+      "summary": "List durable AppWorld harness runs.",
+      "params": [],
+      "result": {
+        "name": "HarnessListResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "setup": {
+              "type": "string"
+            },
+            "runs": {
+              "items": {
+                "$ref": "#/components/schemas/HarnessRun"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "setup",
+            "runs"
+          ],
+          "type": "object"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "harness.start",
+      "summary": "Start a native CAHO experiment.",
+      "params": [
+        {
+          "name": "model",
+          "required": true,
+          "schema": {
+            "enum": [
+              "deepseek",
+              "mixed"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "mode",
+          "required": true,
+          "schema": {
+            "enum": [
+              "smoke",
+              "standard"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "tasks",
+          "required": true,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessJobResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "harness.try",
+      "summary": "Try the selected package on one AppWorld task.",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessJobResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        }
+      },
+      "errors": []
     }
   ],
   "components": {
@@ -20528,6 +20639,103 @@
         "required": [
           "path",
           "reason"
+        ],
+        "type": "object"
+      },
+      "HarnessRun": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "train": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dev": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created": {
+            "type": "number"
+          },
+          "finished": {
+            "type": "number"
+          },
+          "base": {
+            "type": "string"
+          },
+          "selected": {
+            "type": "string"
+          },
+          "baseline": {
+            "type": "number"
+          },
+          "valid": {
+            "type": "integer"
+          },
+          "score": {
+            "type": "number"
+          },
+          "heldout": {
+            "type": "number"
+          },
+          "changed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "rounds": {
+            "type": "integer"
+          },
+          "trial": {
+            "$ref": "#/components/schemas/HarnessTrial"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "phase",
+          "model",
+          "mode",
+          "train",
+          "dev",
+          "created"
+        ],
+        "type": "object"
+      },
+      "HarnessTrial": {
+        "additionalProperties": false,
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "passed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "task",
+          "passed"
         ],
         "type": "object"
       }

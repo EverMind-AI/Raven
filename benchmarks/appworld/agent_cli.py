@@ -27,8 +27,11 @@ import asyncio
 import os
 import sys
 import time
+from pathlib import Path
 
 from benchmarks.appworld.evolve import grade
+
+HARNESS_SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
 APPWORLD_PROMPT = """You are an autonomous agent that completes a digital task for your supervisor by writing and running Python code.
 
@@ -55,32 +58,77 @@ Your task:
 """
 
 
-def _build_agent(args):
+def _on_demand_harness_skills(agent) -> list:
+    """Return local harness skills that are not always-on injected."""
+    skills_catalog = getattr(getattr(agent, "context", None), "skills", None)
+    registry = getattr(skills_catalog, "registry", None)
+    if skills_catalog is None or registry is None:
+        return []
+    always_names = {m.name for m in skills_catalog.get_always_skills()}
+    return sorted(
+        (m for m in registry.list_all() if m.name not in always_names),
+        key=lambda m: m.name,
+    )
+
+
+def _format_available_skills(agent) -> str:
+    """Render an on-demand catalog menu for non-always skills under HARNESS_SKILLS_DIR."""
+    on_demand = _on_demand_harness_skills(agent)
+    if not on_demand:
+        return ""
+    lines = ['Available Harness Skills (call read_skill("local/<name>") if relevant to this task):']
+    for meta in on_demand:
+        desc = " ".join(str(getattr(meta, "description", "") or "").split())
+        lines.append(f"- local/{meta.name}: {desc}" if desc else f"- local/{meta.name}")
+    return "\n".join(lines)
+
+
+def _build_agent(args, *, skills_dir: Path | None = None, execute_tool=None):
     from benchmarks.appworld.tool import AppWorldExecuteTool
     from raven.agent.loop import AgentLoop
     from raven.agent.loop.bundles import EngineWiring, HostWiring, ToolWiring, TurnPolicy
     from raven.cli._helpers import load_runtime_config
-    from raven.config.raven import load_raven_config
+    from raven.config.raven import (
+        HubSourceConfig,
+        LocalDirConfig,
+        ProjectSkillsConfig,
+        SkillForgeConfig,
+        SkillForgeRouterConfig,
+    )
+    from raven.config.schema import ToolSearchConfig
+    from raven.home import SUBAGENT_ENV_VAR
     from raven.providers.factory import make_provider
     from raven.session.manager import SessionManager
 
+    # Run strictly as a non-delegating Raven-General sub-agent: no host role,
+    # no delegation/orchestration tools, and no host project/playbook surfaces.
+    os.environ[SUBAGENT_ENV_VAR] = "1"
+
     config = load_runtime_config(args.config, args.workspace)
-    ec_config = load_raven_config()
     provider = make_provider(config)
 
-    # AppWorld is pure API/code: disable every default tool, give only `execute`.
-    disabled = [
-        "read_file",
-        "write_file",
-        "edit_file",
-        "list_dir",
-        "exec",
-        "web_search",
-        "web_fetch",
-        "message",
-        "spawn",
-        "cron",
-    ]
+    effective_skills_dir = Path(skills_dir) if skills_dir is not None else HARNESS_SKILLS_DIR
+    local_dirs = []
+    if effective_skills_dir.is_dir() and any(effective_skills_dir.rglob("SKILL.md")):
+        local_dirs.append(
+            LocalDirConfig(
+                path=str(effective_skills_dir.resolve()),
+                name="appworld-harness",
+                enabled=True,
+                always_enabled=True,
+            )
+        )
+    harness_skill_forge = SkillForgeConfig(
+        enabled=True,
+        auto_install="off",
+        project_skills=ProjectSkillsConfig(enabled=False),
+        local_dirs=local_dirs,
+    )
+    harness_skill_router = SkillForgeRouterConfig(
+        enabled=False,
+        hub=HubSourceConfig(enabled=False),
+    )
+
     agent = AgentLoop(
         provider=provider,
         workspace=config.workspace_path,
@@ -89,11 +137,13 @@ def _build_agent(args):
         tools=ToolWiring(
             exec_config=config.tools.exec,
             restrict_to_workspace=config.tools.restrict_to_workspace,
-            disabled_tools=disabled,
+            disabled_tools=None,
+            tool_search_config=ToolSearchConfig(enabled=False),
         ),
         engine=EngineWiring(
             context_window_tokens=config.agents.defaults.context_window_tokens,
-            context_config=ec_config.context,
+            skill_forge_config=harness_skill_forge,
+            skill_forge_router_config=harness_skill_router,
         ),
         # AppWorld is a non-interactive batch run: no recovery channel to
         # inject into, and no ``.raven/shadow.git`` in the task workspace.
@@ -103,8 +153,34 @@ def _build_agent(args):
         ),
         host=HostWiring(hooks=None),
     )
-    exec_tool = AppWorldExecuteTool(args.env_url, args.task_id)
+
+    # Isolate from Raven's generic builtin/workspace skills and ~/.raven blocklists
+    # so only explicit harness skills under HARNESS_SKILLS_DIR can load.
+    agent.context.skills._registry.builtin_skills = effective_skills_dir / "_no_builtin"
+    agent.context.skills._registry.workspace_skills = effective_skills_dir / "_no_workspace_skills"
+    agent.context.skills._blocklist_reader = lambda: frozenset()
+    agent.context.skills.invalidate_skill_cache()
+
+    exec_tool = execute_tool if execute_tool is not None else AppWorldExecuteTool(args.env_url, args.task_id)
     agent.tools.register(exec_tool)
+
+    # Strict allowlist: remove all unrelated built-in/browser/file/meta tools;
+    # expose local-only `read_skill` only when on-demand harness skills exist.
+    for name in list(agent.tools.names()):
+        if name != exec_tool.name:
+            agent.tools.unregister(name)
+    if _on_demand_harness_skills(agent):
+        from raven.agent.tools.skill_hub import ReadSkillTool
+
+        agent.tools.register(
+            ReadSkillTool(
+                client=None,
+                registry=agent.context.skills.registry,
+                blocklist_reader=lambda: frozenset(),
+                enabled_reader=lambda: False,
+                project=None,
+            )
+        )
     return agent, exec_tool
 
 
@@ -124,6 +200,9 @@ async def _run(args) -> dict:
         )
         prompt = APPWORLD_PROMPT.format(supervisor=init.get("supervisor"), instruction=init.get("instruction"))
         agent, exec_tool = _build_agent(args)
+        skills_menu = _format_available_skills(agent)
+        if skills_menu:
+            prompt = f"{prompt}\n{skills_menu}\n"
         skey = args.session or args.task_id
         try:
             # Raven's AgentLoop is spine-driven (no process_direct): drive one headless
@@ -158,6 +237,12 @@ async def _run(args) -> dict:
             if closer is not None:
                 try:
                     await closer()
+                except Exception:
+                    pass
+            stop_watcher = getattr(getattr(getattr(agent, "context", None), "skills", None), "stop_file_watcher", None)
+            if callable(stop_watcher):
+                try:
+                    stop_watcher()
                 except Exception:
                     pass
         grade.grade_and_record(

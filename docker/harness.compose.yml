@@ -1,0 +1,23 @@
+# Local self-hosted Raven Web with an isolated, writable CAHO worker.
+name: raven-harness
+services:
+  workbench:
+    build: ./harness
+    init: true
+    ports:
+      - "127.0.0.1:${RAVEN_WEB_PORT:-18794}:80"
+    environment:
+      RAVEN_WEB_PORT: ${RAVEN_WEB_PORT:-18794}
+      RAVEN_AUTO_LOGIN: "0"
+    volumes:
+      - type: bind
+        source: ../.git
+        target: /root/seed.git
+        read_only: true
+        bind:
+          create_host_path: false
+      - workbench-data:/data
+      - workbench-source:/opt/raven
+volumes:
+  workbench-data:
+  workbench-source:
