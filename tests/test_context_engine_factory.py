@@ -449,7 +449,10 @@ class TestTheWindowFollowsTheTurnsBinding:
         windows = {"stub": 8192, "other-model": 4096}
         monkeypatch.setattr(rates, "relay_active", lambda: False)
         monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
-        monkeypatch.setattr(rates, "resolve_context_window", lambda model, **kw: windows.get(model))
+        # The turn's window resolves through `resolve_binding_context_window`
+        # and its `_window_tiers`; a stand-in on `resolve_context_window` would
+        # never be reached and this test would prove nothing.
+        monkeypatch.setattr(rates, "_window_tiers", lambda model, **kw: windows.get(model))
 
         agent = _make_loop(tmp_path, backend=None)
         history = _history_builder(agent.context_engine)
@@ -485,7 +488,7 @@ class TestTheWindowFollowsTheTurnsBinding:
 
         monkeypatch.setattr(
             rates,
-            "resolve_context_window",
+            "_window_tiers",
             lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not be asked when pinned")),
         )
 
