@@ -1178,6 +1178,22 @@ def documented_context_window(model: str | None, *, wire_model: str | None = Non
         return None
 
 
+def _reaches_gateway(spec: Any) -> bool:
+    """Whether ``spec`` is a gateway that re-files the id, rather than a local section.
+
+    ``registry.find_gateway`` answers with the spec of every section a request
+    reaches by ``api_base`` rather than by the vendor's own key, and that is two
+    different things: a gateway (``is_gateway``) re-files the model id under its
+    own row, while a local deployment (``is_local``) serves the model itself and
+    keeps the stored id (see ``_metadata_model``). Only the first hides the
+    vendor's row behind another's, so only the first makes the stored name a
+    guess about the route. Read through the spec's own flag -- the same test
+    ``_routes_through_gateway`` and the picker already apply -- because "the
+    section has a spec" is true for both kinds.
+    """
+    return bool(spec is not None and getattr(spec, "is_gateway", False))
+
+
 def _routes_through_gateway(model: str) -> bool:
     """Whether this wire id's prefix names a gateway rather than its vendor.
 
@@ -1189,8 +1205,7 @@ def _routes_through_gateway(model: str) -> bool:
     prefix, _ = split_model_id(model)
     if not prefix:
         return False
-    gateway = find_gateway(provider_name=prefix)
-    return gateway is not None and gateway.is_gateway
+    return _reaches_gateway(find_gateway(provider_name=prefix))
 
 
 def resolve_context_window(
@@ -1367,10 +1382,12 @@ def resolve_binding_context_window(
 ) -> "tuple[int | None, bool, tuple[str, ...] | None]":
     """Read the window, whether it can be retained, and the route it belongs to.
 
-    ``provider`` is the binding's provider, asked for the id and the gateway
-    its request goes out under (``wire_route``). An explicit section can route
-    a direct-looking model through a gateway, and the two file different
-    numbers for the same stored name. The wait and every disk read stay here.
+    ``provider`` is the binding's provider, asked for the id, the gateway its
+    request goes out under, and -- when it can say -- the address that request
+    carries, all in one read (``LLMProvider.window_route``). An explicit section
+    can route a direct-looking model through a gateway, and the two file
+    different numbers for the same stored name. The wait and every disk read
+    stay here.
 
     ``remembered`` is the binding's retained answer, as ``(route key, window)``.
     When the provider still names that key, the answer is returned as is: one
@@ -1385,16 +1402,19 @@ def resolve_binding_context_window(
     (``LLMProvider.window_route``), matching the address the probe dialled.
     That is the fixed-single-endpoint case -- one local Ollama section, one
     address, one daemon -- and it is where the figure the probe learned is worth
-    more than the id-keyed default. A section whose endpoints carry different
-    addresses names none, a gateway re-files the id under another vendor, and a
-    route not known before the build has no id whose daemon this could be; all
-    of those keep the id-keyed tiers -- the static table and the catalogue --
-    which are the same for every endpoint of the model. The address is not read
-    from the request path: the provider answers it statically, without building,
-    refreshing or asking anything, so this worker still leaves the adapters it
-    does not own alone. A request path that adopts a gateway edit after this read
-    can therefore still be sized by the previous route's row for one turn; the
-    next turn resolves against the adopted one.
+    more than the id-keyed default. A local section is such a route even though
+    ``find_gateway`` answers with its spec: that spec is ``is_local``, not a
+    gateway, and ``_reaches_gateway`` is what tells the two apart, because only
+    a gateway files the id under another row. A section whose endpoints carry
+    different addresses names none, a gateway re-files the id under another
+    vendor, and a route not known before the build has no id whose daemon this
+    could be; all of those keep the id-keyed tiers -- the static table and the
+    catalogue -- which are the same for every endpoint of the model. The address
+    is not read from the request path: the provider answers it statically,
+    without building, refreshing or asking anything, so this worker still leaves
+    the adapters it does not own alone. A request path that adopts a gateway edit
+    after this read can therefore still be sized by the previous route's row for
+    one turn; the next turn resolves against the adopted one.
 
     A relay is a host this process does not own, and the memo a host holds is
     keyed by its own daemons: the client cannot confirm that its section's
@@ -1425,7 +1445,7 @@ def resolve_binding_context_window(
         gateway = None
     endpoint_base = (
         request_base
-        if settled and gateway is None and _names_endpoint_vendor(model)
+        if settled and not _reaches_gateway(gateway) and _names_endpoint_vendor(model)
         else None
     )
     identity = _endpoint_base(endpoint_base) if endpoint_base is not None else None
@@ -1434,7 +1454,7 @@ def resolve_binding_context_window(
     if remembered is not None and key is not None and remembered[0] == key:
         return int(remembered[1]), True, key
 
-    if settled and gateway is None:
+    if settled and not _reaches_gateway(gateway):
         documented = documented_context_window(model, wire_model=routed)
         if documented:
             return documented, True, key
