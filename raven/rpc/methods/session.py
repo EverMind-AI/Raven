@@ -1587,11 +1587,12 @@ async def session_compress(
     # is its construction fallback. An empty session returns before it reads
     # anything, so the window is not resolved for it.
     binding = _compress_window_binding(agent_loop) if session.messages else None
+    window = None
     if binding is not None:
         revision = session.revision
         persisted = mgr.exists(session_key)
         try:
-            await binding.ensure_context_window()
+            window = await binding.ensure_context_window()
         except Exception:
             # A window this could not resolve is the fallback the handler used
             # before; it must not fail an explicit compaction.
@@ -1612,7 +1613,7 @@ async def session_compress(
             or (persisted and not mgr.exists(session_key))
         ):
             raise SessionWriterConflictError(f"session {session_key!r} changed while preparing compression")
-    with use_binding(binding) if binding is not None else nullcontext():
+    with use_binding(binding, context_window=window) if binding is not None else nullcontext():
         stats = await consolidator.maybe_consolidate_by_tokens(session, force=True)
     before_tokens = int(stats.get("before_tokens", 0))
     after_tokens = int(stats.get("after_tokens", before_tokens))

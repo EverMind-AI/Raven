@@ -60,22 +60,6 @@ def _hide_litellm_entry(monkeypatch, *models: str) -> None:
     monkeypatch.setattr(litellm, "model_cost", table)
 
 
-def _mark_litellm_initialised(monkeypatch) -> None:
-    """Publish the imported module the way Raven's initialisation pass does.
-
-    A sync window read resolves a catalogue row only once that pass has
-    finished; a litellm entry in ``sys.modules`` is not that state, and another
-    test module having run the pass is test order, not readiness. Publishing
-    the module here keeps both out of the test: no pass is run, and the state
-    lasts only for the test that asked.
-    """
-    import litellm
-
-    from raven.providers import litellm_setup
-
-    monkeypatch.setattr(litellm_setup, "_READY", litellm)
-
-
 class UsageProvider(LLMProvider):
     """Returns a fixed reply with a known usage snapshot. No tool calls."""
 
@@ -432,31 +416,24 @@ def test_a_pinned_window_outranks_the_model_a_session_switched_to(workspace, mon
 def test_the_window_follows_the_model_the_turn_is_bound_to(workspace, monkeypatch):
     """Without an explicit pin, the window is whatever the turn's own model holds.
 
-    The switch runs inside the running event loop, so the ladder is walked with
-    ``allow_fetch=False`` -- an in-process cache entry of any age answers rather
-    than a live fetch. Populated directly rather than through a mocked network
-    call, which ``allow_fetch=False`` never reaches.
-
-    The sync read resolves a row only after Raven's LiteLLM pass has finished,
-    so the test publishes that state itself instead of depending on another
-    module to have imported it during collection.
+    Preparing the switched binding reads the in-process catalogue if an
+    initialised LiteLLM has no answer for the model.
     """
     provider = UsageProvider("stub", 0, 0)
     agent = _make_agent(workspace, provider, model="stub", window=None)
     assert agent.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
 
-    # conftest's autouse guard stubs the fetch to a zero-argument lambda; restore
-    # the real one so allow_fetch=False's in-process-cache branch actually runs.
-    monkeypatch.setattr(rates, "_fetch_openrouter_models", _REAL_FETCH)
-    _hide_litellm_entry(monkeypatch, "openrouter/deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro")
-    _mark_litellm_initialised(monkeypatch)
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
     rates._OPENROUTER_CACHE["deepseek/deepseek-v4-pro"] = {
         "pricing": {"prompt": "0.0000005", "completion": "0.0000015"},
         "context_length": 163840,
     }
     monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", time.time() - rates._OPENROUTER_CACHE_TTL - 1000)
     switched = ModelBinding(provider, "openrouter/deepseek/deepseek-v4-pro")
-    with use_binding(switched):
+    window = asyncio.run(switched.ensure_context_window())
+    with use_binding(switched, context_window=window):
         assert agent.context_window_tokens == 163840
 
 
@@ -493,18 +470,21 @@ def test_construction_on_an_openrouter_model_never_touches_the_network(workspace
 
     monkeypatch.setattr(model_catalog_cache, "_CACHE_PATH", tmp_path / "model-catalog.json", raising=False)
     counter = _forbid_network_client(monkeypatch)
-    _hide_litellm_entry(monkeypatch, "openrouter/deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro")
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    reads = []
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: reads.append(args))
 
     provider = UsageProvider("openrouter/deepseek/deepseek-v4-pro", 0, 0)
     agent = _make_agent(workspace, provider, model="openrouter/deepseek/deepseek-v4-pro", window=None)
 
     assert agent.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert not reads
     assert counter["calls"] == 0
 
 
-def test_reading_the_window_for_an_openrouter_model_never_touches_the_network(workspace, monkeypatch, tmp_path):
-    """The window is read inside a running turn, so resolving it must not freeze
-    the event loop on a synchronous fetch."""
+@pytest.mark.asyncio
+async def test_preparing_an_openrouter_window_reads_the_disk_cache_off_loop(workspace, monkeypatch, tmp_path):
+    """Exercise the offline catalogue tier with explicit readiness."""
     from raven.providers import model_catalog_cache
 
     monkeypatch.setattr(model_catalog_cache, "_CACHE_PATH", tmp_path / "model-catalog.json", raising=False)
@@ -513,10 +493,26 @@ def test_reading_the_window_for_an_openrouter_model_never_touches_the_network(wo
     agent = _make_agent(workspace, provider, model="stub", window=None)
 
     counter = _forbid_network_client(monkeypatch)
-    _hide_litellm_entry(monkeypatch, "openrouter/deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro")
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    model_catalog_cache.save({"deepseek/deepseek-v4-pro": {"context_length": 163840}})
+    reads = []
+    load = model_catalog_cache.load
+
+    def load_catalogue():
+        reads.append(threading.get_ident())
+        return load()
+
+    monkeypatch.setattr(model_catalog_cache, "load", load_catalogue)
     switched = ModelBinding(provider, "openrouter/deepseek/deepseek-v4-pro")
     with use_binding(switched):
         assert agent.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+        assert not reads
+        assert await agent._prepare_turn_window() == 163840
+        assert agent.context_window_tokens == 163840
+    assert len(reads) == 1
+    assert reads[0] != threading.get_ident()
     assert counter["calls"] == 0
 
 

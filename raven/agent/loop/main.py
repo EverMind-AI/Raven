@@ -1347,11 +1347,6 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
                     delegate_table = persona_table
             with (
                 use_binding(binding),
-                # The window is resolved at this turn's first consumer, not
-                # here: a turn that returns before assembling or consolidating
-                # never reads it. The scope only gives each turn its own
-                # unresolved marker.
-                self._turn_window_scope(),
                 # Beside the binding and for the same reason: the settings a
                 # turn reads more than once answer the same way all the way
                 # through it.

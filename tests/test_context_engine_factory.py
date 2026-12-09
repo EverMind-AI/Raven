@@ -447,6 +447,8 @@ class TestTheWindowFollowsTheTurnsBinding:
         from raven.providers import rates
 
         windows = {"stub": 8192, "other-model": 4096}
+        monkeypatch.setattr(rates, "relay_active", lambda: False)
+        monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
         monkeypatch.setattr(rates, "resolve_context_window", lambda model, **kw: windows.get(model))
 
         agent = _make_loop(tmp_path, backend=None)
@@ -462,11 +464,15 @@ class TestTheWindowFollowsTheTurnsBinding:
         assert history.trimmer.context_window_tokens == 8192
         assert agent.memory_consolidator.context_window_tokens == 8192
 
-        with use_binding(ModelBinding(_StubProvider(), "other-model")):
-            assert agent.context_window_tokens == 4096
-            assert history.context_window_tokens == 4096
-            assert history.trimmer.context_window_tokens == 4096
-            assert agent.memory_consolidator.context_window_tokens == 4096
+        async def check_switched_window() -> None:
+            with use_binding(ModelBinding(_StubProvider(), "other-model")):
+                await agent._prepare_turn_window()
+                assert agent.context_window_tokens == 4096
+                assert history.context_window_tokens == 4096
+                assert history.trimmer.context_window_tokens == 4096
+                assert agent.memory_consolidator.context_window_tokens == 4096
+
+        asyncio.run(check_switched_window())
 
         # And back: leaving the turn leaves nothing behind on the holders.
         assert agent.context_window_tokens == 8192

@@ -31,7 +31,7 @@ from raven.agent.loop import AgentLoop
 from raven.agent.loop.bundles import EngineWiring, HostWiring, ToolWiring, TurnPolicy
 from raven.contracts.llm_provider import LLMResponse
 from raven.providers.base import GenerationSettings, LLMProvider
-from raven.providers.binding import ModelBinding
+from raven.providers.binding import ModelBinding, active_binding
 from raven.providers.lazy import LazyProvider
 from raven.spine import ChatType, Origin, Source, TurnRequest
 
@@ -64,10 +64,10 @@ class _NonOwningEngine:
     owns_compaction = False
 
 
-def _req(*, text: str = "hi", origin: Origin = Origin.USER) -> TurnRequest:
+def _req(*, text: str = "hi", origin: Origin = Origin.USER, chat_id: str = "c") -> TurnRequest:
     return TurnRequest(
         origin=origin,
-        source=Source(channel="cli", chat_id="c", sender_id="u", chat_type=ChatType.DM),
+        source=Source(channel="cli", chat_id=chat_id, sender_id="u", chat_type=ChatType.DM),
         text=text,
     )
 
@@ -649,6 +649,62 @@ def test_a_provisional_miss_is_reasked_at_the_next_prompt_turn(tmp_path: Path, m
     assert agent.default_binding.context_window == 1_000_000
 
 
+def test_overlapping_turns_keep_the_windows_they_prepared(tmp_path: Path, monkeypatch) -> None:
+    from raven.providers import rates
+
+    state = {"window": None}
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: state["window"])
+    monkeypatch.setattr(rates, "_try_litellm_output_ceiling", lambda *args, **kwargs: None)
+    agent = _make_loop(tmp_path, _AnswerProvider(), model="vendor/model")
+    agent._start_executor = _noop_async
+    agent._connect_mcp = _noop_async
+    monkeypatch.setattr(agent, "session_reasoning_effort", lambda *args, **kwargs: None)
+    _seed_history(agent, "cli:first")
+    _seed_history(agent, "cli:second")
+    trimmer = _history_trimmer(agent)
+    real_assemble = agent.harness.memory.assemble
+    observed = {}
+
+    async def scenario() -> None:
+        first_budget = asyncio.Event()
+        resume_first = asyncio.Event()
+
+        async def assemble(key, messages, budget, *, turn):
+            assert active_binding() is agent.default_binding
+            if key == "cli:first":
+                first_budget.set()
+                await resume_first.wait()
+            observed[key] = (
+                budget.context_length,
+                await agent._prepare_turn_window(),
+                trimmer.context_window_tokens,
+                agent.memory_consolidator.context_window_tokens,
+            )
+            return await real_assemble(key, messages, budget, turn=turn)
+
+        monkeypatch.setattr(agent.harness.memory, "assemble", assemble)
+        first = asyncio.create_task(agent.run_turn(_req(chat_id="first"), _Emit(), _drain, stream=False))
+        try:
+            await asyncio.wait_for(first_budget.wait(), timeout=5)
+            state["window"] = 1_000_000
+            assert await agent.run_turn(_req(chat_id="second"), _Emit(), _drain, stream=False) is not None
+            resume_first.set()
+            assert await first is not None
+        finally:
+            if not first.done():
+                first.cancel()
+                await asyncio.gather(first, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert observed == {
+        "cli:first": (rates.DEFAULT_CONTEXT_WINDOW_TOKENS,) * 4,
+        "cli:second": (1_000_000,) * 4,
+    }
+    assert agent.default_binding.context_window == 1_000_000
+
+
 def test_a_verbatim_delivery_does_not_wait_for_litellm(tmp_path: Path, monkeypatch) -> None:
     """A turn that only persists text never sizes a prompt, so it must not wait."""
     from raven.providers import rates
@@ -953,7 +1009,7 @@ def test_construction_with_a_plain_provider_skips_the_wiring(tmp_path: Path) -> 
 def test_a_window_missed_while_cold_is_not_remembered(tmp_path: Path, monkeypatch) -> None:
     """End to end for the lazy path: a read before the catalogue is loadable
     answers with the default, and -- crucially -- does not cache it, so the
-    next read gets the real number instead of being wrong for the process."""
+    first preparation can get the real number for the binding."""
     from raven.providers import rates
 
     lazy = _make_lazy(factory=lambda: _StubProvider())
@@ -965,6 +1021,7 @@ def test_a_window_missed_while_cold_is_not_remembered(tmp_path: Path, monkeypatc
     lazy._built()  # simulates prewarm's background build completing
     monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
     monkeypatch.setattr(rates, "resolve_context_window", lambda *a, **k: 4096)
+    assert asyncio.run(agent._prepare_turn_window()) == 4096
     assert agent.context_window_tokens == 4096
 
 

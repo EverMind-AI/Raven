@@ -867,7 +867,7 @@ def _trustworthy_ceiling(entry: dict | None) -> int | None:
 
 
 def _litellm_ready() -> bool:
-    """Whether LiteLLM is imported and Raven's initialisation pass has finished.
+    """Whether a cache-only read may proceed locally or ask a relay.
 
     A litellm entry in ``sys.modules`` is not enough. The pass that silences
     the import, registers Raven's rows and drops the tokenizer copies still
@@ -878,7 +878,8 @@ def _litellm_ready() -> bool:
     with that stored module before taking the lock.
     """
     if relay_active():
-        # The tables are the host's, already loaded there; asking costs a local round trip.
+        # Legacy reads may ask the host without importing in this process.
+        # Binding resolution asks the host to finish its pass in the worker.
         return True
     from raven.providers.litellm_setup import litellm_initialised
 
@@ -889,9 +890,8 @@ def ensure_litellm_ready() -> None:
     """Block until LiteLLM is imported and Raven's initialisation pass is done.
 
     This is the blocking half of the two-step readiness check: callers on an
-    event loop must run it in a worker thread. It imports the bundled wheel and
-    never asks the network; the OpenRouter catalogue is a separate source and
-    is not fetched here.
+    event loop must run it in a worker thread. Raven defaults LiteLLM to the
+    bundled model table and honors an explicit environment override.
     """
     from raven.providers.litellm_setup import import_litellm
 
@@ -1131,7 +1131,10 @@ def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | Non
     window = _try_litellm_context_window(model, allow_import=allow_fetch, allow_fetch=allow_fetch)
     if window:
         return window
+    return _catalogue_context_window(model, allow_fetch=allow_fetch)
 
+
+def _catalogue_context_window(model: str, *, allow_fetch: bool) -> int | None:
     entry = _lookup_openrouter_entry(model, allow_fetch=allow_fetch, by_vendor=True)
     if entry:
         try:
@@ -1141,6 +1144,24 @@ def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | Non
         if length:
             return length
     return None
+
+
+def resolve_binding_context_window(model: str) -> tuple[int | None, bool]:
+    """Read the window and whether it can be retained. Run in a worker."""
+    if relay_active():
+        window = _try_litellm_context_window(model, allow_import=True, allow_fetch=False)
+        if window:
+            return window, True
+        # The existing relay reply uses None for both a lookup miss and an
+        # import failure. Keep any catalogue fallback eligible for a retry.
+        return _catalogue_context_window(model, allow_fetch=False), False
+
+    if not _litellm_ready():
+        ensure_litellm_ready()
+        if not _litellm_ready():
+            return None, False
+    window = resolve_context_window(model, allow_fetch=False)
+    return window, bool(window)
 
 
 _DEFAULT_WINDOW_WARNED: set[str] = set()

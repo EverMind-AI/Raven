@@ -10,7 +10,10 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 from collections.abc import AsyncIterator
+from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -454,6 +457,93 @@ def test_the_relayed_provider_answers_the_direct_ones_questions_from_the_same_co
 
 
 # ---- catalogue questions ---------------------------------------------------------------------
+
+
+async def test_a_binding_waits_for_the_relay_hosts_window_off_loop(monkeypatch) -> None:
+    from raven.providers import litellm_setup, rates
+
+    model = "vendor/relay-window-ready"
+    binding = ModelBinding(SimpleNamespace(), model)
+    on_host = ContextVar("on_host", default=False)
+    client_loop = asyncio.get_running_loop()
+    client_thread = threading.get_ident()
+    initializing = asyncio.Event()
+    release = threading.Event()
+
+    def active() -> bool:
+        return not on_host.get()
+
+    def import_litellm():
+        assert on_host.get()
+        assert threading.get_ident() != client_thread
+        client_loop.call_soon_threadsafe(initializing.set)
+        assert release.wait(timeout=5)
+        return SimpleNamespace()
+
+    def ask(op, *, fn, args, kwargs):
+        assert op == "call"
+        assert fn == "raven.providers.rates:_try_litellm_context_window"
+        assert relay_wire.decode(kwargs) == {"allow_import": True, "allow_fetch": False}
+        token = on_host.set(True)
+        try:
+            return relay.run_relayed(fn, relay_wire.decode(args), relay_wire.decode(kwargs))
+        finally:
+            on_host.reset(token)
+
+    def table_entry(candidate):
+        assert release.is_set()
+        return {"max_input_tokens": 128_000} if candidate == model else None
+
+    monkeypatch.setattr(relay, "active", active)
+    monkeypatch.setattr(rates, "relay_active", active)
+    monkeypatch.setattr(relay, "ask", ask)
+    monkeypatch.setattr(litellm_setup, "import_litellm", import_litellm)
+    monkeypatch.setattr(rates, "_table_entry", table_entry)
+
+    task = asyncio.create_task(binding.ensure_context_window())
+    try:
+        await asyncio.wait_for(initializing.wait(), timeout=5)
+        assert not task.done()
+        assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+        release.set()
+        assert await task == 128_000
+        assert binding.context_window == 128_000
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_a_binding_retries_a_catalogue_window_after_the_relay_misses(monkeypatch) -> None:
+    from raven.providers import rates
+
+    model = "vendor/relay-window-miss"
+    binding = ModelBinding(SimpleNamespace(), model)
+    reply = iter((None, 128_000))
+    queries = []
+    cache_reads = []
+
+    def ask(op, *, fn, args, kwargs):
+        queries.append((op, fn, relay_wire.decode(kwargs)))
+        return next(reply)
+
+    def read_catalogue():
+        cache_reads.append(model)
+        return {model: {"context_length": 65_536}}
+
+    monkeypatch.setattr(relay, "active", lambda: True)
+    monkeypatch.setattr(rates, "relay_active", lambda: True)
+    monkeypatch.setattr(relay, "ask", ask)
+    monkeypatch.setattr(rates, "_cache_only_openrouter_models", read_catalogue)
+
+    assert await binding.ensure_context_window() == 65_536
+    assert await binding.ensure_context_window() == 128_000
+    assert await binding.ensure_context_window() == 128_000
+    assert queries == [
+        ("call", "raven.providers.rates:_try_litellm_context_window", {"allow_import": True, "allow_fetch": False})
+    ] * 2
+    assert cache_reads == [model]
 
 
 async def test_a_catalogue_question_is_answered_by_the_host_and_remembered(
