@@ -5499,12 +5499,13 @@ def test_kiro_cli_is_a_native_row_with_its_own_device_flow(monkeypatch: pytest.M
     from raven.agent.subagent.probe_state import Remedy
 
     row = ACP_REGISTRY_PRESETS["kiro"]
-    assert row["name"] == "Kiro CLI"
+    assert row["name"] == "Kiro"
+    assert row["description"] == "The Kiro coding agent."
     assert row["kind"] == "acp"
     assert row["command"] == "kiro-cli acp --agent-engine=v3"
     assert row["readyTimeoutMs"] == 60000
     assert "kiro" not in ACP_REGISTRY_SHIM_PRESETS
-    assert "Kiro CLI" in {preset["name"] for preset in third_party_subagent_presets()}
+    assert "Kiro" in {preset["name"] for preset in third_party_subagent_presets()}
 
     install_hint = install_hint_for(SimpleNamespace(preset="kiro"))
     assert install_hint is not None

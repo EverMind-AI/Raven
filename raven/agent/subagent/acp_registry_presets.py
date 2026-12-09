@@ -223,10 +223,10 @@ ACP_REGISTRY_PRESETS: dict[str, dict[str, Any]] = {
         "command": "kimi acp",
     },
     "kiro": {
-        "name": "Kiro CLI",
+        "name": "Kiro",
         "preset": "kiro",
         "kind": "acp",
-        "description": "Amazon's spec-driven coding agent, reached over its native ACP server.",
+        "description": "The Kiro coding agent.",
         # The registry lists bare `acp`; v3 is the engine the canary measured,
         # and the flag overrides a user's saved acp.agentEngine.
         "command": "kiro-cli acp --agent-engine=v3",
