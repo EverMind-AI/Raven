@@ -324,7 +324,9 @@ function ChatParams(): JSX.Element {
   }
   const pinChange = (text: string): void => {
     const v = parseInt(text.replace(/[^0-9]/g, ''), 10)
-    if (!v || v < CTX_MIN) { store.refuse(t('gui.settings.roles.ctx_min', { n: CTX_MIN })); setAsked(false); return }
+    /* A refused number keeps the box open on what was typed, so the person can
+       correct it instead of asking for a fixed window again. */
+    if (!v || v < CTX_MIN) { store.refuse(t('gui.settings.roles.ctx_min', { n: CTX_MIN })); return }
     if (v === pin || v === sent.current) return
     sent.current = v
     setAsked(false)
