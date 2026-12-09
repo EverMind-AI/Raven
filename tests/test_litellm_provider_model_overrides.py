@@ -247,10 +247,10 @@ def _stream_chunk(text: str) -> Any:
 @pytest.mark.asyncio
 async def test_model_override_replaces_the_sent_model_id(monkeypatch: pytest.MonkeyPatch) -> None:
     # `model_overrides` is applied after the wire id is resolved, so a top-level
-    # `model` key is what the request actually asks for. The window read must
-    # not assume the resolved id is the one sent (see
-    # `providers.base.override_may_change_model`), which is why the merge is
-    # pinned here on the non-streaming path.
+    # `model` key is what the request actually asks for -- and LiteLLM routes on
+    # that id's prefix. The window read must therefore treat the request as
+    # unconfirmed (see `providers.base.override_may_change_identity`), which is
+    # why the merge is pinned here on the non-streaming path.
     seen = _capture(monkeypatch)
     p = _provider("my-model", {"my-model": {"model": "other-model"}})
 
@@ -281,3 +281,86 @@ async def test_model_override_replaces_the_streamed_model_id(monkeypatch: pytest
     await stream.aclose()
 
     assert seen[0]["model"] == "other-model"
+
+
+@pytest.mark.asyncio
+async def test_a_plain_generation_override_leaves_the_identity_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Temperature and max_tokens are request-body options of
+    # `litellm.acompletion`; neither is read by `get_llm_provider` or by the
+    # base-url assignment in `completion`, so the id, the address and the
+    # driver stay exactly what the adapter resolved. This is the one shape the
+    # window read may treat as identity-neutral.
+    seen = _capture(monkeypatch)
+    p = _provider("my-model", {"my-model": {"temperature": 0.2, "max_tokens": 64}})
+
+    await p.chat(messages=[{"role": "user", "content": "hi"}])
+
+    assert seen[0]["model"] == p.wire_model_id("my-model")
+    assert seen[0]["api_base"] == "http://local/v1"
+    assert seen[0]["temperature"] == 0.2
+    assert seen[0]["max_tokens"] == 64
+    assert "custom_llm_provider" not in seen[0]
+
+
+@pytest.mark.asyncio
+async def test_an_api_base_override_is_superseded_by_the_adapters_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Both send paths assign `kwargs["api_base"] = self.api_base` after the
+    # override merge, so a matched `api_base` is overwritten whenever the
+    # adapter has an address. The window read still refuses such an entry: the
+    # merge is only one of the ways an address can move (see the `base_url`
+    # test), and the cold declaration runs before any adapter exists.
+    seen = _capture(monkeypatch)
+    p = _provider("my-model", {"my-model": {"api_base": "http://other:9999"}})
+
+    await p.chat(messages=[{"role": "user", "content": "hi"}])
+
+    assert seen[0]["api_base"] == "http://local/v1"
+    assert "base_url" not in seen[0]
+
+
+@pytest.mark.asyncio
+async def test_a_base_url_override_reaches_both_send_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `base_url` is an explicit `acompletion` parameter, not the `api_base`
+    # kwarg the adapter overwrites: `litellm.main.completion` assigns
+    # `api_base = base_url` when it is set, so this key moves the request to
+    # another address even though the adapter's own api_base is still passed.
+    # Both send paths hand it through, so one test covers chat and streaming.
+    seen = _capture(monkeypatch)
+    p = _provider("my-model", {"my-model": {"base_url": "http://other:9999"}})
+
+    await p.chat(messages=[{"role": "user", "content": "hi"}])
+
+    assert seen[0]["base_url"] == "http://other:9999"
+    assert seen[0]["api_base"] == "http://local/v1"
+
+    streamed: list[dict[str, Any]] = []
+
+    async def _chunks():
+        yield _stream_chunk("ok")
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        streamed.append(kwargs)
+        return _chunks()
+
+    monkeypatch.setattr("raven.providers.litellm_provider.acompletion", fake_acompletion)
+    stream = p.chat_stream(messages=[{"role": "user", "content": "hi"}])
+    await stream.__anext__()
+    await stream.aclose()
+
+    assert streamed[0]["base_url"] == "http://other:9999"
+    assert streamed[0]["api_base"] == "http://local/v1"
+
+
+@pytest.mark.asyncio
+async def test_a_custom_llm_provider_override_reaches_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `acompletion` reads `custom_llm_provider` out of kwargs and hands it to
+    # `get_llm_provider`, which prefers it over the model id's prefix and
+    # re-prefixes the id itself -- so this key changes the driver even when the
+    # id is unchanged.
+    seen = _capture(monkeypatch)
+    p = _provider("my-model", {"my-model": {"custom_llm_provider": "openai"}})
+
+    await p.chat(messages=[{"role": "user", "content": "hi"}])
+
+    assert seen[0]["custom_llm_provider"] == "openai"
+    assert seen[0]["model"] == p.wire_model_id("my-model")

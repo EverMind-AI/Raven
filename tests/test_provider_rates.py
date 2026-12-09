@@ -1693,6 +1693,46 @@ def _serve_ollama(monkeypatch, window: int | None = None, *, payload: dict | Non
     return hits
 
 
+def _capture_chat(monkeypatch):
+    """Record what a built adapter hands LiteLLM for one non-streamed call.
+
+    The request path's own merge is what decides the id, address and driver, so
+    a window test that reasons about them asserts the kwargs here rather than
+    reading the adapter's fields. Returns the list the fake appends to.
+    """
+    from unittest.mock import MagicMock
+
+    seen: list[dict] = []
+
+    async def fake_acompletion(**kwargs):
+        seen.append(kwargs)
+        message = MagicMock(content="ok", tool_calls=None)
+        return MagicMock(choices=[MagicMock(message=message, finish_reason="stop")], usage=None)
+
+    monkeypatch.setattr("raven.providers.litellm_provider.acompletion", fake_acompletion)
+    return seen
+
+
+def _capture_stream(monkeypatch):
+    """Record what a built adapter hands LiteLLM for one streamed call."""
+    from unittest.mock import MagicMock
+
+    seen: list[dict] = []
+
+    async def fake_acompletion(**kwargs):
+        seen.append(kwargs)
+
+        async def chunks():
+            delta = MagicMock(content="ok", tool_calls=None, reasoning_content=None, refusal=None)
+            choice = MagicMock(delta=delta, finish_reason=None, index=0)
+            yield MagicMock(choices=[choice], usage=None, provider=None)
+
+        return chunks()
+
+    monkeypatch.setattr("raven.providers.litellm_provider.acompletion", fake_acompletion)
+    return seen
+
+
 def test_a_window_the_endpoint_reported_answers_a_later_cache_only_read(monkeypatch):
     """The reading turn asks the daemon and cannot reuse the answer; the writing turn can.
 
@@ -2493,6 +2533,140 @@ def test_a_fixed_ollama_section_keeps_its_daemons_window_cold_and_built(monkeypa
     built = make_provider(config)
     assert built.wire_route(model) is not None
     assert built.window_api_base(model) == base, "built: the same address"
+
+    lazy = LazyProvider(
+        lambda: built,
+        default_model=model,
+        generation=GenerationSettings(),
+        route=cold,
+    )
+    binding = ModelBinding(lazy, model)
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "the daemon's figure sizes the cold turn"
+
+    lazy._built()
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "and the built turn, on the same binding"
+    assert hits == ["/api/show"], "neither state asked the daemon again"
+
+
+def test_only_proven_generation_parameters_keep_a_request_confirmed():
+    """The predicate refuses anything that is not a proven body option.
+
+    Routing keys are refused by name; an unknown key is refused too, because
+    LiteLLM folds unknown top-level kwargs into the request body and this repo
+    cannot rule out that one of them changes what is asked. A matching entry
+    made only of generation parameters leaves the request confirmed.
+    """
+    from raven.providers.base import override_may_change_identity
+
+    wire = "ollama_chat/raven-predicate-model"
+    assert override_may_change_identity({"raven-predicate": {"temperature": 0.2, "max_tokens": 8}}, wire) is False
+    assert override_may_change_identity({"raven-predicate": {}}, wire) is False
+    assert override_may_change_identity({"other-model": {"model": "x"}}, wire) is False
+    assert override_may_change_identity(None, wire) is False
+    # Matched against the wire id, exactly as the builder does. A pattern in the
+    # stored spelling ("ollama/x") is not a substring of "ollama_chat/x", so the
+    # request path never applies it and it does not suppress reuse.
+    assert override_may_change_identity({"ollama/x": {"model": "y"}}, "ollama_chat/x") is False
+    for key, value in (
+        ("model", "x"),
+        ("api_base", "http://127.0.0.1:9/v1"),
+        ("base_url", "http://127.0.0.1:9/v1"),
+        ("custom_llm_provider", "openai"),
+        ("deployment_id", "some-deployment"),
+        ("extra_body", {"model": "x"}),
+        ("repetition_penalty", 1.05),
+    ):
+        assert override_may_change_identity({"raven-predicate": {key: value}}, wire) is True, key
+
+
+def test_no_shipped_override_table_changes_the_request_identity():
+    """The registry's own table stays inside the proven-neutral set.
+
+    ``_apply_model_overrides`` applies a registry entry before the config
+    dictionary, and the window read only inspects the config one. That is sound
+    while every shipped entry is a generation parameter -- a registry entry that
+    named ``model`` or ``base_url`` would move the request behind the read's
+    back.
+    """
+    from raven.providers.base import override_may_change_identity
+    from raven.providers.registry import PROVIDERS
+
+    offenders = []
+    for spec in PROVIDERS:
+        for pattern, entry in spec.model_overrides:
+            if override_may_change_identity({pattern: entry}, pattern):
+                offenders.append((spec.name, pattern))
+    assert not offenders, f"a registry override changes the request identity: {offenders}"
+
+
+def test_a_plain_generation_override_keeps_the_daemons_window_cold_and_built(monkeypatch):
+    """A body-only override leaves the probed identity in place on both paths.
+
+    The section is the same fixed Ollama route as the unobserved case: one
+    address, one daemon, one model. The matching entry carries temperature and
+    max_tokens, which reach the request body and change neither the id nor the
+    address nor the driver, so the cold declaration, the built adapter, and one
+    binding before and after its build all keep the daemon's 8,192 -- and the
+    kwargs each send path hands LiteLLM are asserted alongside, so the reuse is
+    tied to the parameters that actually go out.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.base import GenerationSettings
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider, request_route
+    from raven.providers.lazy import LazyProvider
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-plain-override-model"
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    assert rates.resolve_context_window("ollama_chat/raven-plain-override-model", allow_fetch=True) == 8192
+    assert rates._endpoint_memo(model) == (8192, None)
+    assert hits == ["/api/show"]
+
+    config = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "model": model,
+                    "provider": "ollama_chat",
+                    "modelOverrides": {"raven-plain-override-model": {"temperature": 0.2, "max_tokens": 64}},
+                }
+            },
+            "providers": {"ollama_chat": {"apiBase": base, "models": [model]}},
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None
+    assert cold.gateway.name == "ollama_chat"
+    assert cold.api_base == base, "cold: a body-only override keeps the daemon"
+
+    built = make_provider(config)
+    assert built.window_api_base(model) == base, "built: the same address"
+
+    seen = _capture_chat(monkeypatch)
+    asyncio.run(built.chat(messages=[{"role": "user", "content": "hi"}]))
+    assert seen[0]["model"] == built.wire_model_id(model), "the id is unchanged"
+    assert seen[0]["api_base"] == base, "the address is unchanged"
+    assert seen[0]["temperature"] == 0.2
+    assert seen[0]["max_tokens"] == 64
+
+    streamed = _capture_stream(monkeypatch)
+
+    async def read_one():
+        stream = built.chat_stream(messages=[{"role": "user", "content": "hi"}])
+        await stream.__anext__()
+        await stream.aclose()
+
+    asyncio.run(read_one())
+    assert streamed[0]["model"] == built.wire_model_id(model)
+    assert streamed[0]["api_base"] == base
+    assert streamed[0]["temperature"] == 0.2
 
     lazy = LazyProvider(
         lambda: built,
