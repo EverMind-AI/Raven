@@ -362,8 +362,8 @@ async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
     """The tool chain must not offer a retry that opens a second tab.
 
     ``tab_new`` has already created and bound the tab when ``goto`` gives up
-    waiting for its lock. The answer names both phases and points the model
-    at browser_navigate on the tab that exists.
+    waiting for its lock. The answer names both phases and points the model at
+    browser_tabs to confirm and select the tab, then browser_navigate.
     """
     b = get_browser()
     page = _FakePage("https://a.test", "A")
@@ -396,8 +396,69 @@ async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
     assert out.retryable is False
     assert "was created" in out.model_text
     assert "navigation has not started" in out.model_text
+    assert "browser_tabs" in out.model_text
+    assert "select" in out.model_text
     assert "browser_navigate" in out.model_text
-    assert "just opened" in out.model_text
+    assert "just opened" not in out.model_text
+    assert "your own tab" not in out.model_text
+    assert "before the action" not in out.model_text
+
+
+async def test_a_new_tab_created_during_a_switch_reports_tab_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A switch or rebind during focus must not hide the created tab on failure.
+
+    The navigation still targets the page this call created, but its lock wait
+    then times out after the active page and the owner binding have moved. The
+    answer must keep the created tab and point at browser_tabs to confirm and
+    select the correct tab, not promise that the next navigation uses it.
+    """
+    b = get_browser()
+    page = _FakePage("https://a.test", "A")
+    created = _FakePage("about:blank", "new")
+    lock = driver_module._act_lock(created)
+
+    class _CreatingContext(_FakeContext):
+        async def new_page(self) -> _FakePage:
+            await lock.acquire()
+            self.pages.append(created)
+            return created
+
+    _running(b, [page])
+    b._s.context = _CreatingContext([page])
+    focus = b._focus
+
+    async def focus_then_switch(new_page: Any) -> None:
+        await focus(new_page)
+        b._s.page = page
+        b._s.owners["session:c1"] = _Owner(page, time.monotonic())
+
+    monkeypatch.setattr(b, "_focus", focus_then_switch)
+    monkeypatch.setattr(tools_mod, "current_owner", lambda: "session:c1")
+    monkeypatch.setattr(tools_mod, "_headful_attempted", True)
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    try:
+        out = await asyncio.wait_for(
+            BrowserTabsTool().execute(action="new", url="https://busy.test/"), timeout=1.0
+        )
+    finally:
+        if lock.locked():
+            lock.release()
+
+    assert b._s.context.pages == [page, created]
+    assert b._s.page is page
+    assert b._s.owners["session:c1"].page is page
+    assert created.url == "about:blank"
+    assert out.ok is False
+    assert out.retryable is False
+    assert "was created" in out.model_text
+    assert "navigation has not started" in out.model_text
+    assert "browser_tabs" in out.model_text
+    assert "select" in out.model_text
+    assert "browser_navigate" in out.model_text
+    assert "just opened" not in out.model_text
+    assert "your own tab" not in out.model_text
     assert "before the action" not in out.model_text
 
 

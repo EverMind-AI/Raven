@@ -244,7 +244,7 @@ class _BrowserTool(Tool):
             return ToolResult(
                 model_text=(
                     f"Error: {exc}. Do not retry the tab creation; "
-                    "continue with browser_navigate on the tab that was just opened."
+                    "use browser_tabs to confirm and select the correct tab, then browser_navigate."
                 ),
                 ok=False,
                 retryable=False,

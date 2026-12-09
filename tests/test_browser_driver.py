@@ -1560,6 +1560,46 @@ async def test_a_new_tab_is_navigated_after_its_owner_is_rebound(
     assert out["url"] == "https://new.test/"
 
 
+async def test_a_new_tab_created_after_a_switch_still_reports_the_created_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A switch or rebind during focus must not hide the created tab on failure.
+
+    The navigation still targets the page this call created. When its lock
+    wait then times out, the error names the created tab; it does not claim
+    the whole operation did not start, and the recovery prompt is separate.
+    """
+    b = get_browser()
+    first = _ActingPage("https://a.test", "A")
+    created = _ActingPage("about:blank", "new")
+    _driving(b, [first])
+    b._s.context = _OpeningContext([first], created)
+    lock = driver_module._act_lock(created)
+    await lock.acquire()
+    focus = b._focus
+
+    async def focus_then_switch(new_page: Any) -> None:
+        await focus(new_page)
+        b._s.page = first
+        b._s.owners["run:a"] = _Owner(first, time.monotonic())
+
+    monkeypatch.setattr(b, "_focus", focus_then_switch)
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    try:
+        with pytest.raises(driver_module.BrowserBusyTabCreatedError) as caught:
+            await asyncio.wait_for(b.tab_new("https://busy.test/", owner="run:a"), timeout=1.0)
+    finally:
+        lock.release()
+
+    assert b._s.context.pages == [first, created]
+    assert created.acts == []
+    assert first.acts == []
+    assert b._s.page is first
+    assert b._s.owners["run:a"].page is first
+    assert "new tab was created" in str(caught.value)
+    assert "navigation has not started" in str(caught.value)
+
+
 def test_the_lock_wait_bound_is_one_acquisition_below_the_tool_ceiling() -> None:
     """45 s bounds one acquisition, not the whole call.
 

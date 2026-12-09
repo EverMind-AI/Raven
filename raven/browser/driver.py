@@ -143,10 +143,9 @@ ceiling still applies to the whole call."""
 LOCK_WAIT_LOG_S = 1.0
 """The shortest completed wait worth writing down.
 
-A wait is queue time on a held lock whether it lasts a moment or a minute;
-this threshold only keeps the log from recording waits too short to mean
-anything. Past it, the queue is the story and is logged next to the work it
-delayed; a wait that times out is the failure itself and is always logged."""
+A completed acquisition is logged only when its wait reaches this threshold.
+A wait that times out is the failure itself and is always logged, with the
+elapsed queue time. A shorter completed wait is not worth a line."""
 MAX_REFS = 200
 MAX_TEXT_CHARS = 20_000
 MAX_TABS = 20
@@ -199,9 +198,10 @@ class BrowserBusyTabCreatedError(BrowserBusyError):
     ``tab_new`` creates and focuses a tab before it navigates the requested
     URL. When that navigation's first lock acquisition outlasts its wait, the
     tab is already open and bound to its owner, but no page load has begun.
-    The tool reports this as non-retryable and points at the navigation call
-    that uses the tab just created; repeating the tab call would leave that
-    tab behind and open another.
+    The tool reports this as non-retryable. It does not claim the next
+    navigation will select this tab; it asks the caller to use ``browser_tabs``
+    to confirm and select the correct tab, then ``browser_navigate``.
+    Repeating the tab call would leave that tab behind and open another.
     """
 
 
