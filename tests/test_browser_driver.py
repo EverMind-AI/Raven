@@ -891,6 +891,18 @@ class _FakeContext:
         return page
 
 
+class _OpeningContext(_FakeContext):
+    """A context whose next new_page returns the page the test already made."""
+
+    def __init__(self, pages: list[Any], opened: Any) -> None:
+        super().__init__(pages)
+        self._opened = opened
+
+    async def new_page(self) -> Any:
+        self.pages.append(self._opened)
+        return self._opened
+
+
 def _with_pages(b: Browser, pages: list[_FakePage], active: int = 0) -> None:
     b._s.context = _FakeContext(pages)
     b._s.page = pages[active]
@@ -1416,9 +1428,7 @@ async def test_the_abandoned_wait_is_written_down(monkeypatch: pytest.MonkeyPatc
         logger.remove(sink)
 
     assert any(
-        line.startswith("browser: waited ")
-        and "for the page lock and gave up" in line
-        and line.endswith("(tab 0)")
+        line.startswith("browser: waited ") and "for the page lock and gave up" in line and line.endswith("(tab 0)")
         for line in lines
     ), lines
 
@@ -1447,6 +1457,107 @@ async def test_a_busy_popup_after_an_act_is_told_apart_from_a_busy_queue(
 
     assert isinstance(caught.value, driver_module.BrowserBusyError)
     assert str(caught.value) == "the browser page is busy: waited 0.05s for the page lock"
+
+
+async def test_a_new_tab_created_before_a_busy_navigation_is_named_as_such(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``tab_new`` creates the tab before the navigation takes its lock.
+
+    A first acquisition that times out therefore leaves an open, owned tab.
+    Reporting it as "before the action" would invite a retry of the tab call,
+    which opens a second tab; the error has to name both phases instead.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    created = _ActingPage("about:blank", "new")
+    lock = driver_module._act_lock(created)
+    calls: list[str] = []
+
+    class _CreatingContext(_FakeContext):
+        async def new_page(self) -> _ActingPage:
+            calls.append("new")
+            await lock.acquire()
+            self.pages.append(created)
+            return created
+
+    _driving(b, [page])
+    b._s.context = _CreatingContext([page])
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    try:
+        with pytest.raises(driver_module.BrowserBusyTabCreatedError) as caught:
+            await asyncio.wait_for(b.tab_new("https://busy.test/", owner="run:a"), timeout=1.0)
+    finally:
+        lock.release()
+
+    assert calls == ["new"]
+    assert b._s.context.pages == [page, created]
+    assert created.acts == []
+    assert created.url == "about:blank"
+    assert b._s.owners["run:a"].page is created
+    assert isinstance(caught.value, driver_module.BrowserBusyError)
+    assert "new tab was created" in str(caught.value)
+    assert "navigation has not started" in str(caught.value)
+
+
+async def test_a_new_tab_is_navigated_after_the_panel_moves_to_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The navigation follows the page this call created, not the new front tab.
+
+    ``tab_new`` focuses the new tab, and focusing yields. A panel switch that
+    lands in that gap must not move the navigation that follows to the page
+    the reader is now looking at.
+    """
+    b = get_browser()
+    first = _ActingPage("https://a.test", "A")
+    created = _ActingPage("about:blank", "new")
+    _driving(b, [first])
+    b._s.context = _OpeningContext([first], created)
+    focus = b._focus
+
+    async def focus_then_switch(page: Any) -> None:
+        await focus(page)
+        b._s.page = first
+
+    monkeypatch.setattr(b, "_focus", focus_then_switch)
+
+    out = await b.tab_new("https://new.test/", owner=None)
+
+    assert created.acts == [("goto", "https://new.test/")]
+    assert first.acts == []
+    assert b._s.page is first, "the concurrent switch is not undone"
+    assert out["url"] == "https://new.test/"
+
+
+async def test_a_new_tab_is_navigated_after_its_owner_is_rebound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rebind in the focus gap must not redirect the navigation that follows.
+
+    The created page stays this call's target even when another call has
+    already moved the owner's binding; the binding is left where that call
+    put it, not silently taken back.
+    """
+    b = get_browser()
+    first = _ActingPage("https://a.test", "A")
+    created = _ActingPage("about:blank", "new")
+    _driving(b, [first])
+    b._s.context = _OpeningContext([first], created)
+    focus = b._focus
+
+    async def focus_then_rebind(page: Any) -> None:
+        await focus(page)
+        b._s.owners["run:a"] = _Owner(first, time.monotonic())
+
+    monkeypatch.setattr(b, "_focus", focus_then_rebind)
+
+    out = await b.tab_new("https://new.test/", owner="run:a")
+
+    assert created.acts == [("goto", "https://new.test/")]
+    assert first.acts == []
+    assert b._s.owners["run:a"].page is first
+    assert out["url"] == "https://new.test/"
 
 
 def test_the_lock_wait_bound_is_one_acquisition_below_the_tool_ceiling() -> None:
@@ -1991,6 +2102,41 @@ async def test_a_popup_settle_does_not_hold_the_openers_lock() -> None:
     popup.settle_hold.set()
     await asyncio.wait({clicked}, timeout=2)
     assert clicked.done()
+
+
+async def test_a_tool_reports_a_busy_popup_settle_as_not_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tool's guard must see the driver's real after-act error.
+
+    A real click lands on the popup whose lock is held, so the driver raises
+    the after-act busy error and the tool must not offer the retry that would
+    repeat the click.
+    """
+    from raven.agent.tools import browser as tools_mod
+    from raven.agent.tools.browser import BrowserClickTool
+
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _SettleGatedPage()
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+    b._s.owners["run:a"] = _Owner(opener, time.monotonic())
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(tools_mod, "current_owner", lambda: "run:a")
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+    lock = driver_module._act_lock(popup)
+    await lock.acquire()
+    try:
+        out = await BrowserClickTool().execute(x=1, y=1)
+    finally:
+        lock.release()
+
+    assert out.ok is False
+    assert out.retryable is False
+    assert "already ran" in out.model_text
 
 
 class _TornFrame:

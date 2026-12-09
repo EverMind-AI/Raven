@@ -175,8 +175,10 @@ class BrowserBusyError(RuntimeError):
 
     A first acquisition of a page's act lock ends here, before that page's
     work starts. A busy second acquisition after an act is
-    :class:`BrowserBusyAfterActError`, so a tool can tell "not started" from
-    "started and must not be repeated".
+    :class:`BrowserBusyAfterActError`, and a busy navigation of a tab that
+    ``tab_new`` has already created is :class:`BrowserBusyTabCreatedError`,
+    so a tool can tell "not started" from "started and must not be repeated"
+    and from "the tab exists but its navigation has not started".
     """
 
 
@@ -188,6 +190,18 @@ class BrowserBusyAfterActError(BrowserBusyError):
     lock outlasts its wait the action is already done: repeating it would
     repeat the click, the key or the submit. The tool reports this as
     non-retryable and says the action ran.
+    """
+
+
+class BrowserBusyTabCreatedError(BrowserBusyError):
+    """The new tab exists; its navigation has not started.
+
+    ``tab_new`` creates and focuses a tab before it navigates the requested
+    URL. When that navigation's first lock acquisition outlasts its wait, the
+    tab is already open and bound to its owner, but no page load has begun.
+    The tool reports this as non-retryable and points at the navigation call
+    that uses the tab just created; repeating the tab call would leave that
+    tab behind and open another.
     """
 
 
@@ -844,6 +858,11 @@ class Browser:
         return out
 
     async def tab_new(self, url: str | None = None, *, owner: str | None = None) -> dict[str, Any]:
+        """Open a tab, navigating the page this call created.
+
+        The page object is kept through the focus gap: a concurrent panel
+        switch or owner rebind must not move the navigation to another tab.
+        """
         await self._ensure()
         if len(self._pages()) >= MAX_TABS:
             return await self._state(error=f"tab limit reached ({MAX_TABS}); close one first")
@@ -860,7 +879,16 @@ class Browser:
             self._s.touched = time.monotonic()
         await self._focus(page)
         if url and url.strip():
-            return await self.goto(url.strip(), owner=owner)
+            try:
+                target = check_navigation(url.strip())
+            except NavigationRefusedError as exc:
+                return await self._state(error=str(exc), page=page)
+            try:
+                return await self._navigate(page, target)
+            except BrowserBusyError as exc:
+                raise BrowserBusyTabCreatedError(
+                    f"the new tab was created, but its navigation has not started: {exc}"
+                ) from None
         return await self._state(page=page)
 
     async def tab_activate(self, index: int, *, owner: str | None = None) -> dict[str, Any]:
@@ -995,6 +1023,10 @@ class Browser:
         except NavigationRefusedError as exc:
             return await self._state(error=str(exc))
         page = await self._page_for(owner)
+        return await self._navigate(page, target)
+
+    async def _navigate(self, page: Any, target: str) -> dict[str, Any]:
+        """Navigate this page; the caller has already picked the target page."""
         async with _locked(_act_lock(page), tab=self._index_of(page)):
             try:
                 await page.goto(target, timeout=NAV_TIMEOUT_MS, wait_until="domcontentloaded")
@@ -1280,12 +1312,17 @@ class Browser:
         The lock is taken only after the opener's has been released. A wait
         that times out here is after the action completed, so it is raised as
         :class:`BrowserBusyAfterActError` rather than as the pre-action busy
-        error.
+        error. Only the acquisition is translated: an error from the settle
+        itself keeps its own type.
         """
+        acquired = False
         try:
             async with _locked(_act_lock(page), tab=self._index_of(page)):
+                acquired = True
                 return await self._settled_state(page)
         except BrowserBusyError as exc:
+            if acquired:
+                raise
             raise BrowserBusyAfterActError(str(exc)) from None
 
     async def type_text(

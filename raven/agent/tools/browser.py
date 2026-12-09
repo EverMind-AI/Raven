@@ -183,6 +183,7 @@ class _BrowserTool(Tool):
     """What every browser tool shares: the driver, the owner, the readback."""
 
     timeout_seconds = 90.0
+    reads_only = False
 
     # The last time this owner acted, so a readback can say whether a hand
     # other than the model's touched the browser in between. Bounded by
@@ -235,10 +236,19 @@ class _BrowserTool(Tool):
 
     async def _guard(self, coro):
         from raven.browser import BrowserBusyError, BrowserUnavailableError
-        from raven.browser.driver import BrowserBusyAfterActError
+        from raven.browser.driver import BrowserBusyAfterActError, BrowserBusyTabCreatedError
 
         try:
             return await coro
+        except BrowserBusyTabCreatedError as exc:
+            return ToolResult(
+                model_text=(
+                    f"Error: {exc}. Do not retry the tab creation; "
+                    "continue with browser_navigate on the tab that was just opened."
+                ),
+                ok=False,
+                retryable=False,
+            )
         except BrowserBusyAfterActError as exc:
             return ToolResult(
                 model_text=(
@@ -251,7 +261,8 @@ class _BrowserTool(Tool):
         except BrowserUnavailableError as exc:
             return ToolResult(model_text=f"Error: the browser is unavailable: {exc}", ok=False, retryable=False)
         except BrowserBusyError as exc:
-            return ToolResult(model_text=f"Error: the browser was busy before the action; {exc}", ok=False)
+            before = "" if self.reads_only else " before the action"
+            return ToolResult(model_text=f"Error: the browser was busy{before}; {exc}", ok=False)
 
 
 class _ActingTool(_BrowserTool):
@@ -317,6 +328,8 @@ class BrowserNavigateTool(_BrowserTool):
 
 
 class BrowserSnapshotTool(_BrowserTool):
+    reads_only = True
+
     @property
     def name(self) -> str:
         return "browser_snapshot"
@@ -366,6 +379,8 @@ class BrowserSnapshotTool(_BrowserTool):
 
 
 class BrowserScreenshotTool(_BrowserTool):
+    reads_only = True
+
     @property
     def name(self) -> str:
         return "browser_screenshot"

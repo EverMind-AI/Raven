@@ -9,6 +9,7 @@ Chromium run belongs in tests/integration/test_browser_tools_real_web.py.
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import time
 from types import SimpleNamespace
@@ -310,6 +311,26 @@ async def test_a_busy_browser_is_a_retryable_error_rather_than_a_crash() -> None
     assert "before the action" in out.model_text
 
 
+async def test_a_busy_read_does_not_claim_an_action_was_waiting() -> None:
+    """A tab-limit refusal can reach a read tool, which never had an action
+    to claim had not started."""
+    from raven.browser import BrowserBusyError
+
+    b = get_browser()
+    _running(b, [_FakePage("https://a.test", "A")])
+
+    async def busy(*a: Any, **kw: Any) -> dict[str, Any]:
+        raise BrowserBusyError("tab limit reached (20); close one before opening another")
+
+    b.snapshot = busy  # type: ignore[method-assign]
+
+    out = await BrowserSnapshotTool().execute()
+
+    assert out.ok is False and out.retryable is True
+    assert "the browser was busy;" in out.model_text
+    assert "before the action" not in out.model_text
+
+
 async def test_a_page_busy_after_an_act_is_not_retryable_and_says_so() -> None:
     """A busy popup settle follows a click that already happened.
 
@@ -333,6 +354,51 @@ async def test_a_page_busy_after_an_act_is_not_retryable_and_says_so() -> None:
     assert out.retryable is False
     assert "already ran" in out.model_text
     assert "Do not repeat" in out.model_text
+
+
+async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tool chain must not offer a retry that opens a second tab.
+
+    ``tab_new`` has already created and bound the tab when ``goto`` gives up
+    waiting for its lock. The answer names both phases and points the model
+    at browser_navigate on the tab that exists.
+    """
+    b = get_browser()
+    page = _FakePage("https://a.test", "A")
+    created = _FakePage("about:blank", "new")
+    lock = driver_module._act_lock(created)
+    calls: list[str] = []
+
+    class _CreatingContext(_FakeContext):
+        async def new_page(self) -> _FakePage:
+            calls.append("new")
+            await lock.acquire()
+            self.pages.append(created)
+            return created
+
+    _running(b, [page])
+    b._s.context = _CreatingContext([page])
+    monkeypatch.setattr(tools_mod, "current_owner", lambda: "session:c1")
+    monkeypatch.setattr(tools_mod, "_headful_attempted", True)
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    try:
+        out = await asyncio.wait_for(BrowserTabsTool().execute(action="new", url="https://busy.test/"), timeout=1.0)
+    finally:
+        lock.release()
+
+    assert calls == ["new"]
+    assert b._s.context.pages == [page, created]
+    assert created.url == "about:blank"
+    assert b._s.owners["session:c1"].page is created
+    assert out.ok is False
+    assert out.retryable is False
+    assert "was created" in out.model_text
+    assert "navigation has not started" in out.model_text
+    assert "browser_navigate" in out.model_text
+    assert "just opened" in out.model_text
+    assert "before the action" not in out.model_text
 
 
 def test_a_call_renders_itself_for_the_transcript() -> None:
