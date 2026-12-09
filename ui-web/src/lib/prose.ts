@@ -450,7 +450,15 @@ function makeInline(doc?: DocContext): Inline {
        other target is dropped -- a dead link is worse than plain text. */
     t_ = t_.replace(/!?\[([^\]\n]*)\]\(([^\s)]+)\)/g, (_, tx: string, u: string) => {
       if (/^https?:\/\//.test(u)) {
-        return keep(`<a href="${u}" target="_blank" rel="noreferrer noopener">${tx || u}</a>`)
+        /* The destination rides as the shared hover pill's label
+           (state/tooltip.ts reads data-tip) when the words on screen do not
+           already say it -- "[#1504](https://.../pull/1504)" shows the number,
+           and the pill is where the address is read before committing to the
+           click. A label that IS the address needs no pill: it is already
+           staring at the reader. data-tip-wrap keeps a long url inside a
+           readable bubble instead of one line across the window. */
+        const tip = tx && tx !== u ? ` data-tip="${u}" data-tip-wrap` : ''
+        return keep(`<a href="${u}"${tip} target="_blank" rel="noreferrer noopener">${tx || u}</a>`)
       }
       /* A `#fragment` is the document pointing inside itself: it is kept as an
          anchor, and mdDocument resolves it once every heading has an id. */
