@@ -3183,6 +3183,7 @@ async def test_session_compress_resolves_the_default_window_before_it_compacts(
     after the LiteLLM wait, from local data only, and the consolidator reads it
     through the binding for the pass only.
     """
+    from raven.memory_engine.consolidate.consolidator import MemoryConsolidator
     from raven.providers import rates
     from raven.providers.binding import ModelBinding, active_binding
 
@@ -3210,21 +3211,28 @@ async def test_session_compress_resolves_the_default_window_before_it_compacts(
     monkeypatch.setattr(rates, "resolve_context_window", resolve)
 
     binding = ModelBinding(SimpleNamespace(), "vendor/compress-model")
+    sessions = SessionManager(tmp_path)
+    consolidator = MemoryConsolidator(
+        workspace=tmp_path,
+        provider=SimpleNamespace(),
+        model="vendor/compress-model",
+        sessions=sessions,
+        context_window_tokens=rates.DEFAULT_CONTEXT_WINDOW_TOKENS,
+        build_messages=lambda **kwargs: [],
+        get_tool_definitions=lambda: [],
+    )
+    windows: list[int] = []
+    forces: list[bool] = []
 
-    class _Consolidator:
-        def __init__(self) -> None:
-            self.windows: list[int | None] = []
-            self.forces: list[bool] = []
+    async def record(session, *, force=False):
+        windows.append(consolidator.context_window_tokens)
+        forces.append(force)
+        return {"before_tokens": 10, "after_tokens": 10, "compacted": 0}
 
-        async def maybe_consolidate_by_tokens(self, session, force=False):
-            bound = active_binding()
-            self.windows.append(bound.context_window if bound is not None else None)
-            self.forces.append(force)
-            return {"before_tokens": 10, "after_tokens": 10, "compacted": 0}
+    monkeypatch.setattr(consolidator, "maybe_consolidate_by_tokens", record)
 
-    consolidator = _Consolidator()
     loop = SimpleNamespace(
-        sessions=SessionManager(tmp_path),
+        sessions=sessions,
         memory_consolidator=consolidator,
         context_engine=SimpleNamespace(owns_compaction=False),
         default_binding=binding,
@@ -3234,10 +3242,13 @@ async def test_session_compress_resolves_the_default_window_before_it_compacts(
 
     assert ensured == [None], "the pass must wait for LiteLLM before sizing"
     assert fetches == [False], "the resolved window must come from local data only"
-    assert consolidator.windows == [1_000_000]
-    assert consolidator.forces == [True]
+    assert windows == [1_000_000]
+    assert forces == [True]
     assert binding.context_window == 1_000_000
     assert active_binding() is None, "the compression must not leave its binding behind"
+    assert consolidator.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS, (
+        "the pass must not leave the resolved window on the consolidator fallback"
+    )
     assert result["removed"] == 0
 
 
