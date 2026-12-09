@@ -487,19 +487,27 @@ def test_first_turn_trimming_uses_the_resolved_window_not_the_old_catalog(tmp_pa
 
     trimmer = _history_trimmer(agent)
     windows: list[int] = []
+    budget_windows: list[int] = []
     real_trim = type(trimmer).trim
+    real_budget = agent.harness.memory.token_budget
+
+    def token_budget(selected_skills=None):
+        budget_windows.append(agent.context_window_tokens)
+        return real_budget(selected_skills)
 
     def trim(self, *args, **kwargs):
         if self is trimmer:
             windows.append(self.context_window_tokens)
         return real_trim(self, *args, **kwargs)
 
+    monkeypatch.setattr(agent.harness.memory, "token_budget", token_budget)
     monkeypatch.setattr(type(trimmer), "trim", trim)
 
     result = asyncio.run(agent.run_turn(_req(), _Emit(), _drain, stream=False))
 
     assert result is not None
     assert answer.calls == 1
+    assert budget_windows and set(budget_windows) == {1_000_000}
     assert windows, "the first turn never reached the history trimmer"
     assert set(windows) == {1_000_000}
     assert seen_allows and seen_allows[0] is False
