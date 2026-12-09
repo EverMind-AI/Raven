@@ -1161,19 +1161,18 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   const composerOn = mode === 'detail' && conversation?.resumable === true
   // The pin routes the draft; it must not freeze what the transcript sees.
   // While the row on screen still names the pinned target, that row's status
-  // is the live one. Once the row names another instance, the pinned working
-  // is the last evidence for a handle that may have left the registry.
+  // is the live one; after a move only the registry can say whether the pinned
+  // handle is still working.
   const targetIsCurrent =
     conversation !== null &&
     currentConversation !== null &&
     conversation.target.agent === currentConversation.target.agent &&
     conversation.target.handle === currentConversation.target.handle
-  // Whether the addressed instance is mid-turn now, from the row's live status
-  // plus the registry signal (see `isTargetWorking`).
+  // Whether the addressed instance is mid-turn now, from the live row and the
+  // registry signal (see `isTargetWorking`).
   const conversationWorking =
     conversation !== null &&
-    ((targetIsCurrent ? currentConversation?.working === true : conversation.working) ||
-      isTargetWorking(direct, conversation.target))
+    ((targetIsCurrent && currentConversation?.working === true) || isTargetWorking(direct, conversation.target))
 
   const cols = stdout?.columns ?? 80
   const rowsH = Math.max(8, (stdout?.rows ?? 24) - 10)
