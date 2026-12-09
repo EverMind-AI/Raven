@@ -100,10 +100,8 @@ def _llm_attrs(resp: Any, provider: str, model: str | None, provider_class: str 
     attrs["llm.tool_call_count"] = len(tool_calls)
     if tool_calls:
         attrs["llm.tool_names"] = [getattr(t, "name", None) for t in tool_calls]
-    from raven.providers.reasoning_loop import REASONING_LOOP
-
     usage = getattr(resp, "usage", None)
-    if attrs["llm.finish_reason"] != REASONING_LOOP or usage:
+    if attrs["llm.finish_reason"] != "reasoning_loop" or usage:
         u = usage_mod.normalize(usage, model)
         attrs["llm.usage.input_tokens"] = u["input_tokens"]
         attrs["llm.usage.output_tokens"] = u["output_tokens"]
