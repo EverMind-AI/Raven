@@ -324,6 +324,7 @@ def _builder(
     config: ContextConfig | None = None,
     tools: list[dict] | None = None,
     model: str = "stub",
+    load_history_window=None,
 ) -> CompactingHistoryBuilder:
     return CompactingHistoryBuilder(
         tmp_path,
@@ -332,6 +333,7 @@ def _builder(
         model,
         WINDOW,
         lambda: list(tools or []),
+        load_history_window=load_history_window,
     )
 
 
@@ -599,6 +601,93 @@ class TestPrefixReuse:
 
         assert second.meta["byte_prefix_reused"] is True
         assert provider.tools == [sent_tools]
+
+    @pytest.mark.parametrize("tools_changed", [False, True])
+    async def test_a_restarted_builder_replays_the_sent_prefix_with_two_adjacent_arrivals(
+        self, tmp_path: Path, tools_changed: bool
+    ) -> None:
+        from raven.agent.loop._shared import merge_mid_turn
+        from raven.session.manager import SessionManager
+
+        provider = _RecordingProvider()
+        sent_tools = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+        registry = [*sent_tools, {"type": "function", "function": {"name": "tool_search", "parameters": {}}}]
+        manager = SessionManager(tmp_path)
+        session = manager.get_or_create("cli:s1")
+        session.messages = _with_arrival_run(_session(UNDER))
+        manager.save(session)
+        builder = _builder(tmp_path, provider, tools=registry, load_history_window=manager.load_history_window)
+        first = await builder.build(
+            _ctx(session.messages, session_key=session.key, revision=session.revision, tools=registry)
+        )
+        sent = merge_mid_turn(_request(first.history), replay=True)
+        builder.note_request(session.key, sent, "stub", tools=sent_tools)
+        window = builder.capture_history_window(session.key, session.revision, session.messages)
+        assert window is not None
+        manager.save_history_window(session, window, revision=session.revision, message_count=len(session.messages))
+
+        reopened = SessionManager(tmp_path)
+        session = reopened.get_or_create(session.key)
+        session.messages.extend(_more(OVER - UNDER, start=UNDER))
+        reopened.save(session)
+        live_tools = registry[1:] if tools_changed else registry
+        restarted = _builder(tmp_path, provider, tools=live_tools, load_history_window=reopened.load_history_window)
+        second = await restarted.build(
+            _ctx(session.messages, session_key=session.key, revision=session.revision, tools=live_tools)
+        )
+
+        assert second.meta["byte_prefix_reused"] is not tools_changed
+        assert provider.tools == [live_tools if tools_changed else sent_tools]
+        if not tools_changed:
+            assert provider.sent[0][:-1] == sent[: len(provider.sent[0]) - 1]
+
+    async def test_reopening_uses_the_saved_compacted_window_and_projects_only_new_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from raven.context_engine import history_trimmer
+        from raven.session.manager import SessionManager
+
+        provider = _RecordingProvider()
+        manager = SessionManager(tmp_path)
+        session = manager.get_or_create("cli:s1")
+        session.messages = _session(OVER)
+        manager.save(session)
+        builder = _builder(tmp_path, provider)
+        ctx = _ctx(session.messages, session_key=session.key, revision=session.revision)
+        first = await builder.build(ctx)
+        assert first.meta["compacted_away"] > 0
+
+        session.add_message("user", "follow-up question")
+        session.add_message("assistant", "committed answer")
+        manager.save(session)
+        window = builder.capture_history_window(session.key, session.revision, session.messages)
+        assert window is not None
+        manager.save_history_window(session, window, revision=session.revision, message_count=len(session.messages))
+        reopened = SessionManager(tmp_path)
+        session = reopened.get_or_create(session.key)
+        assert len(session.messages) == OVER * 2 + 2
+        assert session.messages[0]["content"] == _session(OVER)[0]["content"]
+
+        projected = []
+        project = history_trimmer.replayed_content
+
+        def track(row, **kwargs):
+            projected.append(row["content"])
+            return project(row, **kwargs)
+
+        monkeypatch.setattr(history_trimmer, "replayed_content", track)
+        session.add_message("user", "a newly appended question")
+        restarted = _builder(tmp_path, provider, load_history_window=reopened.load_history_window)
+        second = await restarted.build(_ctx(session.messages, session_key=session.key, revision=session.revision))
+
+        assert second.history == [
+            *first.history,
+            {"role": "user", "content": "follow-up question"},
+            {"role": "assistant", "content": "committed answer"},
+            {"role": "user", "content": "a newly appended question"},
+        ]
+        assert projected == ["a newly appended question"]
+        assert len(provider.sent) == 1
 
     async def test_a_cut_inside_an_arrival_run_does_not_replay_the_retained_arrival(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

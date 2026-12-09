@@ -114,6 +114,36 @@ def _turn(text: str) -> TurnRequest:
     )
 
 
+async def test_completed_turn_restores_its_model_history_from_sqlite(workspace, monkeypatch) -> None:
+    from raven.context_engine import history_trimmer
+
+    provider = _ScriptProvider([_tool_step(1), LLMResponse(content="the completed reply", finish_reason="stop")])
+    agent = _agent(workspace, provider, compact=False)
+    await agent._process_message(_turn("first request"), session_key=_KEY)
+    session = agent.sessions.get_or_create(_KEY)
+    saved = agent.sessions.load_history_window(_KEY, session.revision, len(session.messages))
+    assert saved is not None
+    assert saved["history"]["rows"][-1][1][0]["content"] == "the completed reply"
+    assert saved["request"]["messages"][0]["role"] == "system"
+
+    original_contents = [row["content"] for row in session.messages]
+    replayed_content = history_trimmer.replayed_content
+
+    def reject_old_projection(row, **kwargs):
+        assert row["content"] not in original_contents
+        return replayed_content(row, **kwargs)
+
+    monkeypatch.setattr(history_trimmer, "replayed_content", reject_old_projection)
+    restarted_provider = _ScriptProvider([LLMResponse(content="continued", finish_reason="stop")])
+    restarted = _agent(workspace, restarted_provider, compact=False)
+    await restarted._process_message(_turn("next request"), session_key=_KEY)
+
+    [request] = restarted_provider.main_calls
+    assert request[-2]["content"] == "the completed reply"
+    assert request[-3]["role"] == "tool"
+    assert HistoryTrimmer.structural_errors(request) == []
+
+
 def _reloaded(agent: AgentLoop) -> list[dict[str, Any]]:
     agent.sessions.invalidate(_KEY)
     return list(agent.sessions.get_or_create(_KEY).messages)

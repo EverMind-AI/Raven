@@ -19,12 +19,14 @@ from typing import Any
 from loguru import logger
 
 from raven.contracts.context import SessionRevision
+from raven.session import history_window
 from raven.session.search import forget_cached_transcript
 from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
 from raven.session.transcript import parse_transcript_record, transcript_records
 from raven.session.turn_shape import TakeBack, TakeBackStep
 from raven.utils.atomic_io import atomic_replace, locked_append, write_transaction
 from raven.utils.paths import ensure_dir, safe_filename, safe_path_segment
+from raven.utils.portable_lock import LockTimeoutError
 
 # Channel for subagent transcripts. Defined here, not in the subagent package,
 # because this module has to know which sessions to keep out of an unfiltered
@@ -1033,7 +1035,7 @@ class SessionManager:
         """This session's metadata directory, beside its transcript.
 
         ``sessions/<group>/<chat_id>/`` holds what belongs to the conversation
-        but not in its message log -- the sub-agent call history today. Named
+        but not in its message log, including the model's history window. Named
         the same as the transcript minus the suffix, so the pair sits together
         and neither the ``*.jsonl`` globs nor this directory sees the other.
 
@@ -1050,6 +1052,39 @@ class SessionManager:
         """
         chat_id = safe_path_segment(key.partition(":")[2]) or "_"
         return self.session_path(key).parent / chat_id
+
+    def load_history_window(self, key: str, revision: SessionRevision, message_count: int) -> dict[str, Any] | None:
+        return history_window.load(self.session_dir(key), key, revision, message_count)
+
+    def save_history_window(
+        self,
+        session: Session,
+        payload: dict[str, Any],
+        *,
+        revision: SessionRevision,
+        message_count: int,
+    ) -> None:
+        """Publish a window only for durable ordinals in the log this writer filed.
+
+        In-memory repairs of interrupted tool calls can shift ordinals on a
+        later load, so a view with derived rows must be projected from the log.
+        """
+        path = self.session_path(session.key)
+        try:
+            with write_transaction(path):
+                if (
+                    session._file_stamp is not None
+                    and _stamp(path) == session._file_stamp
+                    and session.revision == revision
+                    and len(session.messages) == message_count
+                    and session._persisted_revision == (revision.log_id, revision.generation)
+                    and session._persisted_count == session._persisted_file_count == message_count
+                    and not session._refile_rows
+                    and not _cut_since_persisted(session)
+                ):
+                    history_window.save(self.session_dir(session.key), session.key, revision, message_count, payload)
+        except (OSError, LockTimeoutError):
+            logger.warning("Could not lock the transcript to save the history window for {}", session.key)
 
     @staticmethod
     def key_from_path(path: Path) -> str:
@@ -1534,6 +1569,7 @@ class SessionManager:
                 # open on the file can meet its result in this copy's tail.
                 session.messages = repair_dangling_tool_calls(messages, mark_synthetic=True)
                 session._persisted_file_count = len(messages)
+                history_window.discard(self.session_dir(session.key), session.key)
             else:
                 new_messages = _filed_rows(session.messages[session._persisted_count :])
                 lines = [metadata_line]
@@ -1692,15 +1728,17 @@ class SessionManager:
         # asked once it was gone would be told this process's own group instead.
         directory = self.session_dir(key)
         removed = False
-        if path.exists():
-            try:
+        try:
+            if path.exists() or (directory / history_window.HISTORY_WINDOW_FILENAME).is_file():
                 with write_transaction(path):
-                    path.unlink()
-                removed = True
-            except FileNotFoundError:
-                pass
-            except OSError:
-                logger.warning("session.delete: failed to remove file for {}", key)
+                    if path.exists():
+                        path.unlink()
+                        removed = True
+                    history_window.discard(directory, key)
+        except FileNotFoundError:
+            pass
+        except (OSError, LockTimeoutError):
+            logger.warning("session.delete: failed to remove file for {}", key)
         self.invalidate(key)
         # A removed file is never hit (its stat fails), but a later session
         # written at the same path must start from a miss rather than from a

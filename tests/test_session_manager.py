@@ -53,6 +53,33 @@ def test_save_writes_nested_channel_path(tmp_path: Path):
     assert (tmp_path / "sessions" / "tui" / "20260610_143052_a1b2c3.jsonl").exists()
 
 
+@pytest.mark.parametrize("rewrite", ["clear", "undo"])
+def test_history_window_follows_the_durable_session_revision(tmp_path: Path, rewrite: str):
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    original = session.revision
+    manager.save_history_window(session, {"turn": "original"}, revision=original, message_count=1)
+    assert manager.load_history_window(session.key, original, 1) == {"turn": "original"}
+
+    other = SessionManager(tmp_path)
+    current = other.get_or_create(session.key)
+    if rewrite == "clear":
+        current.clear()
+    else:
+        assert current.undo_last_turn() == 1
+    current.add_message("user", "new log")
+    other.save(current)
+    other.save_history_window(current, {"turn": "new"}, revision=current.revision, message_count=1)
+
+    manager.save_history_window(session, {"turn": "late stale write"}, revision=original, message_count=1)
+    assert manager.load_history_window(session.key, original, 1) is None
+    assert manager.load_history_window(session.key, current.revision, 1) == {"turn": "new"}
+    assert other.delete(session.key)
+    assert other.load_history_window(session.key, current.revision, 1) is None
+
+
 def _last_metadata(path: Path) -> dict:
     last: dict = {}
     for line in path.read_text(encoding="utf-8").splitlines():
