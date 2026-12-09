@@ -139,9 +139,12 @@ nothing said while the holder carried on, so the wait is bounded below the
 ceiling: a queued caller is told the page is busy, which is what it was waiting
 for."""
 LOCK_WAIT_LOG_S = 1.0
-"""A wait worth writing down. Below this the lock was free and nothing
-happened; above it, the queue is the story and belongs in the log next to the
-work it delayed."""
+"""The shortest completed wait worth writing down.
+
+A wait is queue time on a held lock whether it lasts a moment or a minute;
+this threshold only keeps the log from recording waits too short to mean
+anything. Past it, the queue is the story and is logged next to the work it
+delayed; a wait that times out is the failure itself and is always logged."""
 MAX_REFS = 200
 MAX_TEXT_CHARS = 20_000
 MAX_TABS = 20
@@ -188,6 +191,7 @@ async def _locked(lock: asyncio.Lock) -> AsyncIterator[None]:
     except TimeoutError:
         # The acquire was cancelled, so the lock was never taken: the holder
         # still has it, and the next caller queues behind them.
+        logger.info("browser: waited {:.1f}s for the page lock and gave up", time.monotonic() - started)
         raise BrowserBusyError(f"the browser page is busy: waited {LOCK_WAIT_TIMEOUT_S:g}s for the page lock") from None
     waited = time.monotonic() - started
     try:

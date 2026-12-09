@@ -1281,6 +1281,102 @@ async def test_the_wait_for_the_page_lock_is_written_down(monkeypatch: pytest.Mo
     assert any("waited " in line and "s for the page lock and held it for " in line for line in lines), lines
 
 
+async def test_a_caller_that_waits_for_the_page_lock_then_completes() -> None:
+    """A real wait is only a delay; the bound is not a refusal of every wait.
+
+    Once the holder lets go, the queued call owns the page and runs to the
+    end. A caller turned away after a successful wait would make the queue
+    unusable for exactly the callers it is supposed to serve.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    waited = asyncio.Event()
+
+    class _ObservedLock(asyncio.Lock):
+        async def acquire(self) -> bool:
+            if self.locked():
+                waited.set()
+            return await super().acquire()
+
+    lock = _ObservedLock()
+    page._raven_act_lock = lock
+    await lock.acquire()
+    call = asyncio.create_task(b.goto("https://after-wait.test/", owner="run:a"))
+    try:
+        await asyncio.wait_for(waited.wait(), timeout=1.0)
+    finally:
+        lock.release()
+
+    out = await asyncio.wait_for(call, timeout=1.0)
+
+    assert waited.is_set(), "the call must have queued behind the held lock"
+    assert "error" not in out
+    assert page.acts == [("goto", "https://after-wait.test/")]
+
+
+async def test_the_abandoned_wait_is_written_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A caller that walked away from the queue is queue evidence too.
+
+    The completed wait is logged beside the hold it delayed; the wait that
+    never became a turn must not vanish, or a saturated page leaves no record
+    of the callers it refused.
+    """
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    try:
+        b = get_browser()
+        page = _ActingPage()
+        _driving(b, [page])
+        monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+        lock = driver_module._act_lock(page)
+        await lock.acquire()
+        try:
+            with pytest.raises(driver_module.BrowserBusyError):
+                await asyncio.wait_for(b.goto("https://busy.test/", owner="run:a"), timeout=1.0)
+        finally:
+            lock.release()
+    finally:
+        logger.remove(sink)
+
+    assert any(
+        line.startswith("browser: waited ") and "for the page lock and gave up" in line for line in lines
+    ), lines
+
+
+def test_the_lock_wait_bound_stays_below_the_tool_ceiling() -> None:
+    """The queue must answer before the tool's ceiling cancels the call.
+
+    A bound at or above the ceiling would hand the caller back to the
+    undifferentiated timeout this change exists to replace.
+    """
+    from raven.agent.tools.browser import BrowserNavigateTool
+
+    assert driver_module.LOCK_WAIT_TIMEOUT_S < BrowserNavigateTool.timeout_seconds
+
+
+async def test_open_rpc_reports_a_busy_page_as_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A queue timeout is the panel's error too, not a crashed call.
+
+    ``browser.open`` is the reader's door to the same page; a held lock that
+    outlasts the wait must come back as the same sentence the agent gets.
+    """
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
+    lock = driver_module._act_lock(page)
+    await lock.acquire()
+    try:
+        out = await asyncio.wait_for(rpc_browser.browser_open({"url": "https://busy.test/"}), timeout=1.0)
+    finally:
+        lock.release()
+
+    assert out == {"ok": False, "error": "the browser page is busy: waited 0.05s for the page lock"}
+
+
 async def test_history_moves_go_where_they_are_asked() -> None:
     b = get_browser()
     page = _ActingPage()
