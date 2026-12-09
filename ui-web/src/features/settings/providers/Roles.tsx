@@ -314,6 +314,7 @@ function ChatParams(): JSX.Element {
      from what the person types, through the validation below. */
   const [asked, setAsked] = useState(false)
   const sent = useRef<number | null>(null)
+  const inflight = useRef<number | null>(null)
   const pending = asked && pin === null
   const bump = (d: number): void => {
     const step = iters.value >= 100 ? 10 : 1
@@ -322,15 +323,25 @@ function ChatParams(): JSX.Element {
     if (v > ITER_RANGE[1]) { store.refuse(t('gui.settings.roles.max', { n: ITER_RANGE[1] })); return }
     void store.write('agents.defaults.maxToolIterations', v)
   }
-  const pinChange = (text: string): void => {
+  const pinChange = async (text: string): Promise<void> => {
     const v = parseInt(text.replace(/[^0-9]/g, ''), 10)
     /* A refused number keeps the box open on what was typed, so the person can
        correct it instead of asking for a fixed window again. */
     if (!v || v < CTX_MIN) { store.refuse(t('gui.settings.roles.ctx_min', { n: CTX_MIN })); return }
     if (v === pin || v === sent.current) return
+    /* While a value is in flight, submit it once; close and record it only
+       after the write lands, so a refusal leaves the same value retryable. */
+    if (inflight.current === v) return
+    inflight.current = v
+    let ok = false
+    try {
+      ok = await store.write('agents.defaults.contextWindowTokens', v)
+    } finally {
+      if (inflight.current === v) inflight.current = null
+    }
+    if (!ok) return
     sent.current = v
     setAsked(false)
-    void store.write('agents.defaults.contextWindowTokens', v)
   }
   const pinPick = (v: string): void => {
     if (v === 'auto') {
@@ -374,8 +385,8 @@ function ChatParams(): JSX.Element {
             <>
               <input className="settings-tbox settings-ctxbox" defaultValue={pin} inputMode="numeric"
                 aria-label={t('gui.settings.roles.ctx_fixed')}
-                onBlur={(e) => { if (Number(e.currentTarget.value) !== pin) pinChange(e.currentTarget.value) }}
-                onKeyDown={(e) => { if (e.key === 'Enter') pinChange(e.currentTarget.value) }} />
+                onBlur={(e) => { if (Number(e.currentTarget.value) !== pin) void pinChange(e.currentTarget.value) }}
+                onKeyDown={(e) => { if (e.key === 'Enter') void pinChange(e.currentTarget.value) }} />
               <span className="settings-fl2">tok</span>
             </>
           ) : (
@@ -388,9 +399,9 @@ function ChatParams(): JSX.Element {
                 onBlur={(e) => {
                   const text = e.currentTarget.value.trim()
                   if (text === '') setAsked(false)
-                  else pinChange(text)
+                  else void pinChange(text)
                 }}
-                onKeyDown={(e) => { if (e.key === 'Enter') pinChange(e.currentTarget.value) }} />
+                onKeyDown={(e) => { if (e.key === 'Enter') void pinChange(e.currentTarget.value) }} />
               <span className="settings-fl2">tok</span>
             </>
           )}

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { resetSources, setSources } from '../../../state/sources'
-import { install, modelSource, mount, snap, source as settingsSource } from '../../../test/settingsHarness'
+import { install, modelSource, mount, settle, snap, source as settingsSource } from '../../../test/settingsHarness'
 import * as store from '../store'
 import { ROLES, ROLE_GROUPS, everosLocked, followsChat, roleProviders, roleValue, rolesUsing } from './Roles'
 
@@ -659,6 +659,86 @@ describe('model roles', () => {
     await act(async () => { fireEvent.blur(box) })
     expect(sets(calls)).toEqual([])
     expect(box.value).toBe('300000')
+  })
+
+  it('a failed fixed window can be submitted again and succeed', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    const attempts: Array<{ key: string; value: unknown }> = []
+    install(data, {
+      set: async (key, value) => {
+        attempts.push({ key, value })
+        if (attempts.length === 1) throw new Error('rpc failed')
+        return data
+      },
+    })
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.ctx_pin')) })
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(box, { target: { value: '50000' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+    expect(attempts).toHaveLength(1)
+    const retry = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    expect(retry.value).toBe('50000')
+    await act(async () => { fireEvent.keyDown(retry, { key: 'Enter' }) })
+    await settle()
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual({ key: 'agents.defaults.contextWindowTokens', value: 50000 })
+    expect(screen.queryByLabelText('gui.settings.roles.ctx_fixed')).toBeNull()
+  })
+
+  it('a failed fixed-window edit can be submitted again and succeed', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
+    const attempts: Array<{ key: string; value: unknown }> = []
+    install(data, {
+      set: async (key, value) => {
+        attempts.push({ key, value })
+        if (attempts.length === 1) throw new Error('rpc failed')
+        return data
+      },
+    })
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    expect(box.value).toBe('300000')
+    await act(async () => {
+      fireEvent.change(box, { target: { value: '400000' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+    expect(attempts).toHaveLength(1)
+    const retry = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    expect(retry.value).toBe('400000')
+    await act(async () => { fireEvent.keyDown(retry, { key: 'Enter' }) })
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual({ key: 'agents.defaults.contextWindowTokens', value: 400000 })
+  })
+
+  it('submits the same value once while its write is in flight', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    const attempts: Array<{ key: string; value: unknown }> = []
+    let release: (value: typeof data) => void = () => {}
+    const pending = new Promise<typeof data>((resolve) => { release = resolve })
+    install(data, {
+      set: async (key, value) => {
+        attempts.push({ key, value })
+        return pending
+      },
+    })
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.ctx_pin')) })
+    const box = screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(box, { target: { value: '50000' } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+    expect(attempts).toHaveLength(1)
+    await act(async () => { release(data) })
+    expect(attempts).toHaveLength(1)
   })
 })
 
