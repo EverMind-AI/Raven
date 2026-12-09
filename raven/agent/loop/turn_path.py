@@ -3470,7 +3470,9 @@ class TurnPathMixin:
                 if action is RecoveryAction.CONTINUE and kind is ReplyKind.TRUNCATED:
                     if response.truncation_reason == "context_window":
                         shrunk = await _shrink(
-                            WindowPressure.OVERFLOW, active_model, refused_output_limit=response.max_tokens
+                            WindowPressure.OVERFLOW,
+                            call_model or active_model,
+                            refused_output_limit=response.max_tokens,
                         )
                         messages = shrunk.messages
                         if shrunk.changed:
