@@ -177,7 +177,8 @@ class BrowserBusyError(RuntimeError):
     :class:`BrowserBusyAfterActError`, and a busy navigation of a tab that
     ``tab_new`` has already created is :class:`BrowserBusyTabCreatedError`,
     so a tool can tell "not started" from "started and must not be repeated"
-    and from "the tab exists but its navigation has not started".
+    and from "the tab exists but the navigation requested by this call has not
+    started".
     """
 
 
@@ -193,15 +194,17 @@ class BrowserBusyAfterActError(BrowserBusyError):
 
 
 class BrowserBusyTabCreatedError(BrowserBusyError):
-    """The new tab exists; its navigation has not started.
+    """The new tab exists, but this call's navigation has not started.
 
     ``tab_new`` creates and focuses a tab before it navigates the requested
     URL. When that navigation's first lock acquisition outlasts its wait, the
-    tab is already open and bound to its owner, but no page load has begun.
-    The tool reports this as non-retryable. It does not claim the next
-    navigation will select this tab; it asks the caller to use ``browser_tabs``
-    to confirm and select the correct tab, then ``browser_navigate``.
-    Repeating the tab call would leave that tab behind and open another.
+    tab is already open, but the navigation requested by this call has not
+    started. The tab may have been rebound or may be in use by another call;
+    this error does not claim otherwise. The tool reports this as
+    non-retryable. It does not claim the next navigation will select this tab;
+    it asks the caller to use ``browser_tabs`` to confirm and select the
+    correct tab, then ``browser_navigate``. Repeating the tab call would leave
+    that tab behind and open another.
     """
 
 
@@ -887,7 +890,8 @@ class Browser:
                 return await self._navigate(page, target)
             except BrowserBusyError as exc:
                 raise BrowserBusyTabCreatedError(
-                    f"the new tab was created, but its navigation has not started: {exc}"
+                    "the new tab was created, but the navigation requested by this call "
+                    f"has not started: {exc}"
                 ) from None
         return await self._state(page=page)
 

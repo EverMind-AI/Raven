@@ -361,7 +361,7 @@ async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
 ) -> None:
     """The tool chain must not offer a retry that opens a second tab.
 
-    ``tab_new`` has already created and bound the tab when ``goto`` gives up
+    ``tab_new`` has already created the tab when the navigation gives up
     waiting for its lock. The answer names both phases and points the model at
     browser_tabs to confirm and select the tab, then browser_navigate.
     """
@@ -395,7 +395,7 @@ async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
     assert out.ok is False
     assert out.retryable is False
     assert "was created" in out.model_text
-    assert "navigation has not started" in out.model_text
+    assert "navigation requested by this call has not started" in out.model_text
     assert "browser_tabs" in out.model_text
     assert "select" in out.model_text
     assert "browser_navigate" in out.model_text
@@ -439,9 +439,7 @@ async def test_a_new_tab_created_during_a_switch_reports_tab_selection(
     monkeypatch.setattr(tools_mod, "_headful_attempted", True)
     monkeypatch.setattr(driver_module, "LOCK_WAIT_TIMEOUT_S", 0.05)
     try:
-        out = await asyncio.wait_for(
-            BrowserTabsTool().execute(action="new", url="https://busy.test/"), timeout=1.0
-        )
+        out = await asyncio.wait_for(BrowserTabsTool().execute(action="new", url="https://busy.test/"), timeout=1.0)
     finally:
         if lock.locked():
             lock.release()
@@ -453,7 +451,7 @@ async def test_a_new_tab_created_during_a_switch_reports_tab_selection(
     assert out.ok is False
     assert out.retryable is False
     assert "was created" in out.model_text
-    assert "navigation has not started" in out.model_text
+    assert "navigation requested by this call has not started" in out.model_text
     assert "browser_tabs" in out.model_text
     assert "select" in out.model_text
     assert "browser_navigate" in out.model_text

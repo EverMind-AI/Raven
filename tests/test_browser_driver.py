@@ -1464,7 +1464,7 @@ async def test_a_new_tab_created_before_a_busy_navigation_is_named_as_such(
 ) -> None:
     """``tab_new`` creates the tab before the navigation takes its lock.
 
-    A first acquisition that times out therefore leaves an open, owned tab.
+    A first acquisition that times out therefore leaves an open tab.
     Reporting it as "before the action" would invite a retry of the tab call,
     which opens a second tab; the error has to name both phases instead.
     """
@@ -1497,7 +1497,7 @@ async def test_a_new_tab_created_before_a_busy_navigation_is_named_as_such(
     assert b._s.owners["run:a"].page is created
     assert isinstance(caught.value, driver_module.BrowserBusyError)
     assert "new tab was created" in str(caught.value)
-    assert "navigation has not started" in str(caught.value)
+    assert "navigation requested by this call has not started" in str(caught.value)
 
 
 async def test_a_new_tab_is_navigated_after_the_panel_moves_to_another(
@@ -1597,7 +1597,7 @@ async def test_a_new_tab_created_after_a_switch_still_reports_the_created_tab(
     assert b._s.page is first
     assert b._s.owners["run:a"].page is first
     assert "new tab was created" in str(caught.value)
-    assert "navigation has not started" in str(caught.value)
+    assert "navigation requested by this call has not started" in str(caught.value)
 
 
 def test_the_lock_wait_bound_is_one_acquisition_below_the_tool_ceiling() -> None:
