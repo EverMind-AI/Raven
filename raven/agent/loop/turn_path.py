@@ -80,7 +80,6 @@ from raven.agent.loop._shared import (
     merge_mid_turn,
     monotonic,
     replace,
-    resolve_context_window,
     semconv,
     stream_llm_call,
     strip_think_blocks,
@@ -2532,22 +2531,15 @@ class TurnPathMixin:
                 usage_sink["cost_usd"] = spend.cost_usd
                 usage_sink["cost_missing_calls"] = spend.cost_missing_calls
             elif usage_sink is not None and response.usage:
-                # An explicitly configured window always wins over the live
-                # table -- that is what setting it means. Otherwise the live
-                # window from the model's provider table (e.g. OpenRouter,
-                # when LiteLLM lags) answers instead; unknown to that table
-                # too, 0 tells the UI to show its empty state rather than a
-                # number that isn't this model's.
-                from raven.providers.binding import active_binding
-
-                configured = (active_binding() or self._default_binding).configured_window
-                if configured:
-                    context_max = configured
-                else:
-                    # Off the event loop: allow_fetch=True here can hit the
-                    # network for up to 10s on an OpenRouter model with both
-                    # caches expired. See rates._fetch_openrouter_models.
-                    context_max = await asyncio.to_thread(resolve_context_window, call_model) or 0
+                # The window this call was sized with, held for the turn at its
+                # first consumer (``_prepare_turn_window``). Not a second lookup
+                # keyed by ``call_model``: that path can answer a different
+                # figure than the one the trimmer used -- a daemon's default
+                # address, a live catalogue row -- and the gauge would then
+                # report a window this turn never divided. An explicit
+                # ``contextWindowTokens`` rides on the same binding, so it still
+                # wins outright.
+                context_max = self.context_window_tokens
                 usage_sink.clear()
                 usage_sink["prompt_tokens"] = prompt_tokens
                 usage_sink["completion_tokens"] = completion_tokens

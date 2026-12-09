@@ -35,10 +35,17 @@ class RequestRoute:
     daemon reported may answer for this route only when it is the address the
     probe dialled, and the declared value is what lets a read say so before the
     build.
+
+    ``identity_unconfirmed`` says a matching ``model_overrides`` entry may
+    replace the id, address or driver the build would otherwise state. The
+    factory resolves it with the same winner rule the LiteLLM builder applies;
+    a route carrying it makes every window read from the stored id provisional,
+    so nothing resolved before the build is retained.
     """
 
     gateway: Any | None
     api_base: str | None = None
+    identity_unconfirmed: bool = False
 
 
 class LazyProvider(LLMProvider):
@@ -214,6 +221,21 @@ class LazyProvider(LLMProvider):
             ask = getattr(self._provider, "window_api_base", None)
             base = ask(model) if callable(ask) else getattr(self._provider, "api_base", None)
         return base if isinstance(base, str) and base.strip() else None
+
+    def window_identity_confirmed(self, model: str) -> bool:
+        """See ``LLMProvider.window_identity_confirmed``.
+
+        Pre-build the factory's declaration is the only evidence: a matched
+        override it could not prove neutral makes the stored id a placeholder,
+        so no route read from it may be retained. Post-build the inner adapter
+        answers, which is what lets a hot edit reach the next read without a
+        per-turn route snapshot.
+        """
+        if self._provider is not None:
+            ask = getattr(self._provider, "window_identity_confirmed", None)
+            if callable(ask):
+                return bool(ask(model))
+        return not (self._route is not None and self._route.identity_unconfirmed)
 
     def request_generation(self, **asked: Any) -> dict[str, Any]:
         """Forwarded post-materialization, like ``wire_model_id``: only the inner

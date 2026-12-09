@@ -545,17 +545,21 @@ async def test_a_binding_retries_a_catalogue_window_after_the_relay_misses(monke
     assert binding.context_window == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
     assert await binding.ensure_context_window() == 128_000
     assert await binding.ensure_context_window() == 128_000
-    assert queries == [
-        (
-            "call",
-            "raven.providers.rates:_try_litellm_context_window",
-            {
-                "allow_import": True,
-                "allow_fetch": False,
-                "allow_endpoint_memo": False,
-            },
-        )
-    ] * 2
+    assert (
+        queries
+        == [
+            (
+                "call",
+                "raven.providers.rates:_try_litellm_context_window",
+                {
+                    "allow_import": True,
+                    "allow_fetch": False,
+                    "allow_endpoint_memo": False,
+                },
+            )
+        ]
+        * 2
+    )
     assert cache_reads == [model]
 
 

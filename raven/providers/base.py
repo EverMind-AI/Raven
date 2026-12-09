@@ -288,21 +288,47 @@ _IDENTITY_NEUTRAL_OVERRIDE_KEYS = frozenset(
 )
 
 
+def winning_model_override(overrides: Any, model: str) -> "tuple[str, dict[str, Any]] | None":
+    """The one entry the LiteLLM request builder applies, or ``None``.
+
+    Both send paths resolve ``model_overrides`` the same way: every pattern
+    that is a case-folded substring of the wire id is collected and the longest
+    wins (``litellm_provider._apply_model_overrides``). The window read has to
+    name the same winner before the request is built, so the rule lives here
+    once and both the send paths and ``override_may_change_identity`` ask it.
+
+    A non-dict entry cannot be applied by either builder and is left out, as the
+    older predicate did. Ties keep dict order, which is what ``max`` does in the
+    builder too.
+
+    ``overrides`` is whatever a provider carries (``None`` allowed).
+    """
+    if not isinstance(overrides, dict) or not model:
+        return None
+    lowered = model.lower()
+    matches = [
+        (str(pattern), entry)
+        for pattern, entry in overrides.items()
+        if isinstance(entry, dict) and str(pattern).lower() in lowered
+    ]
+    if not matches:
+        return None
+    return max(matches, key=lambda item: len(item[0]))
+
+
 def override_may_change_identity(overrides: Any, model: str) -> bool:
-    """Whether a matching ``model_overrides`` entry may change what the request asks.
+    """Whether the entry a LiteLLM request applies may change what it asks.
 
     A window a daemon reported is a fact about one address and one model id, so
     a request may reuse it only when its driver, address and model are all still
-    the ones the probe learned. Each of the three request builders applies a
-    matched entry over the request it built (``litellm_provider`` for chat and
-    streaming, the native adapters' ``body.update``), but they pick their winner
-    differently -- the LiteLLM shape takes the longest match, the native ones
-    apply every match in dict order -- so a caller that has to name the request
-    before it is built cannot compute the final parameters. It asks this
-    instead: ``True`` when a matching entry carries anything that is not a
-    proven generation parameter.
+    the ones the probe learned. The LiteLLM chat and streaming paths both apply
+    exactly one matched entry -- the longest pattern (see
+    ``winning_model_override``) -- so a shorter pattern that does not win is not
+    part of the request and must not veto a window whose model, address and
+    driver those sends leave unchanged.
 
-    ``False`` means every matching entry carries only keys from
+    The verdict is ``True`` when the winning entry carries anything that is not
+    a proven generation parameter. ``False`` means it carries only keys from
     ``_IDENTITY_NEUTRAL_OVERRIDE_KEYS`` (an empty entry included): those reach
     the request body and leave the id, the address and the driver as the
     builder set them. Anything else -- a routing key, a nested ``extra_body``,
@@ -310,14 +336,39 @@ def override_may_change_identity(overrides: Any, model: str) -> bool:
     than reasoned about one key at a time. That is deliberate even where one
     path would overwrite the key: both LiteLLM send paths assign ``api_base``
     and ``api_key`` after the merge, but ``base_url`` and
-    ``custom_llm_provider`` are not overwritten, the native adapters merge
-    ``extra_body`` into the body themselves, and the cold declaration runs
+    ``custom_llm_provider`` are not overwritten, and the cold declaration runs
     before any adapter exists. A per-key survival table would have to be
     restated for every builder; the whitelist has to be right only about the
     keys on it. The conservative direction is also the cheaper one: a wrong
     "neutral" answer sizes one daemon's turn with another model's figure, which
     is the defect this rule exists to prevent, while a wrong "changed" answer
     only costs the learned figure for that request.
+
+    The native Responses and Messages builders merge every match in dict order
+    instead, so they ask ``every_matching_override_may_change_identity``; the
+    window read never reaches them, because ``window_api_base`` refuses their
+    drivers before this predicate is consulted.
+
+    ``overrides`` is whatever a provider carries (``None`` allowed); a
+    non-dict entry is skipped, since the builders cannot apply it.
+    """
+    winner = winning_model_override(overrides, model)
+    if winner is None:
+        return False
+    return not set(winner[1]).issubset(_IDENTITY_NEUTRAL_OVERRIDE_KEYS)
+
+
+def every_matching_override_may_change_identity(overrides: Any, model: str) -> bool:
+    """Whether any matching entry may change what a native request asks.
+
+    The native Responses and Messages builders merge every matching entry in
+    dict order (``body.update``), so a shorter routing entry still applies even
+    when a longer neutral entry is merged after it. Their request model can
+    therefore be renamed while the LiteLLM winner is neutral, which is why this
+    form stays on their confirmation check. They are not the builders a daemon
+    window is read for -- ``window_api_base`` refuses their drivers first -- but
+    the documented row a read falls back to is keyed by the stored id, and a
+    renamed request may not treat it as confirmed either.
 
     ``overrides`` is whatever a provider carries (``None`` allowed); a
     non-dict entry is skipped, since the builders cannot apply it.
@@ -981,18 +1032,19 @@ class LLMProvider(_LLMProviderPaper):
         stays rather than take another instance's figure (see
         ``providers.endpoints.wire_address_identity``).
 
-        The id half is ``model_overrides``: a matched entry can replace the
-        routed ``model``, add ``custom_llm_provider``, move ``base_url``/``api_base``
-        or carry anything else that is not a proven generation parameter, so the
-        request could ask another model, another address or another driver while
-        the memo holds this one's figure. The final parameters are the request
-        builder's to decide and the three builders pick their winner
-        differently, so this read does not compute them; a matching entry that
-        is not fully neutral answers ``None`` and the trusted id-keyed tiers
-        size the turn (see ``override_may_change_identity``). The id asked is
-        the wire id, because that is what the LiteLLM builder matches against --
-        and it is the only builder this read can reach, the native ones being
-        refused by the driver test above.
+        The id half is ``model_overrides``: the entry this builder applies can
+        replace the routed ``model``, add ``custom_llm_provider``, move
+        ``base_url``/``api_base`` or carry anything else that is not a proven
+        generation parameter, so the request could ask another model, another
+        address or another driver while the memo holds this one's figure. The
+        LiteLLM builder applies exactly one entry -- the longest match -- so a
+        shorter pattern it does not apply does not move the request; the
+        predicate reads that winner (see ``override_may_change_identity``). A
+        winning entry that is not fully neutral answers ``None`` and the trusted
+        id-keyed tiers size the turn. The id asked is the wire id, because that
+        is what the LiteLLM builder matches against -- and it is the only
+        builder this read can reach, the native ones being refused by the driver
+        test above.
         """
         from raven.providers.endpoints import wire_address_identity
 
@@ -1007,6 +1059,34 @@ class LLMProvider(_LLMProviderPaper):
         if override_may_change_identity(overrides, self.wire_model_id(model)):
             return None
         return base
+
+    def window_identity_confirmed(self, model: str) -> bool:
+        """Whether this request's id, address and driver are the ones it states.
+
+        A daemon's reported window and a row filed under the stored id are facts
+        about one model and one address, so a read may reuse them only when the
+        effective overrides leave the request asking the same thing. The default
+        is the conservative rule -- every matching entry can apply -- which is
+        what the native ``body.update`` builders need. The LiteLLM shape
+        overrides it with the single longest match its two send paths apply.
+        """
+        return not every_matching_override_may_change_identity(
+            getattr(self, "model_overrides", None), self.wire_model_id(model)
+        )
+
+    def window_route(self, model: str) -> "tuple[tuple[str, Any | None] | None, str | None]":
+        """The route and address this request takes, or no settled route.
+
+        Composed by the paper from ``wire_route`` and ``window_api_base``, with
+        one gate in front: when a matched override may replace the id, the
+        address or the driver, the stored id is not the request's id and no
+        route read from it may be retained. ``(None, None)`` is that answer --
+        the caller sizes the operation from the id-keyed tiers provisionally and
+        asks again next time (see ``rates.resolve_binding_context_window``).
+        """
+        if not self.window_identity_confirmed(model):
+            return None, None
+        return super().window_route(model)
 
     def _provider_fence(self, model: str | None) -> Any:
         """The backend pin a request will carry, from the two places a config puts it.

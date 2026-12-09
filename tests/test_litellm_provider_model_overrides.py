@@ -364,3 +364,61 @@ async def test_a_custom_llm_provider_override_reaches_the_request(monkeypatch: p
 
     assert seen[0]["custom_llm_provider"] == "openai"
     assert seen[0]["model"] == p.wire_model_id("my-model")
+
+
+@pytest.mark.asyncio
+async def test_a_non_winning_routing_entry_does_not_reach_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The shorter entry carries a routing key, but the longer body-only entry
+    # wins, and only the winner is applied. The request still asks the wired id
+    # at the adapter's address -- which is what lets the window read keep a
+    # daemon's figure (see test_provider_rates).
+    seen = _capture(monkeypatch)
+    p = _provider(
+        "vendor/raven-overlap-model",
+        {
+            "raven-overlap": {"model": "other-model", "base_url": "http://other:9999"},
+            "raven-overlap-model": {"temperature": 0.2},
+        },
+    )
+
+    await p.chat(messages=[{"role": "user", "content": "hi"}])
+
+    assert seen[0]["model"] == p.wire_model_id("vendor/raven-overlap-model")
+    assert seen[0]["api_base"] == "http://local/v1"
+    assert "base_url" not in seen[0]
+    assert seen[0]["temperature"] == 0.2
+
+
+@pytest.mark.asyncio
+async def test_a_winning_routing_entry_reaches_both_send_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The same overlap with the routing entry longer: it wins, so the request
+    # asks the renamed id on both paths even though the shorter entry is
+    # body-only. The window read treats the request as unconfirmed.
+    seen = _capture(monkeypatch)
+    p = _provider(
+        "vendor/raven-overlap-model",
+        {
+            "raven-overlap": {"temperature": 0.2},
+            "raven-overlap-model": {"model": "other-model"},
+        },
+    )
+
+    await p.chat(messages=[{"role": "user", "content": "hi"}])
+
+    assert seen[0]["model"] == "other-model"
+
+    streamed: list[dict[str, Any]] = []
+
+    async def _chunks():
+        yield _stream_chunk("ok")
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        streamed.append(kwargs)
+        return _chunks()
+
+    monkeypatch.setattr("raven.providers.litellm_provider.acompletion", fake_acompletion)
+    stream = p.chat_stream(messages=[{"role": "user", "content": "hi"}])
+    await stream.__anext__()
+    await stream.aclose()
+
+    assert streamed[0]["model"] == "other-model"

@@ -419,6 +419,20 @@ class EndpointRotorProvider(LLMProvider):
         identities = {address_identity(base) for base in addresses}
         return addresses[0] if len(identities) == 1 else None
 
+    def window_identity_confirmed(self, model: str) -> bool:
+        """Whether every endpoint's overrides leave the request's identity alone.
+
+        The endpoints share one section's ``model_overrides``, but each inner
+        was built for its own driver; one unconfirmed endpoint is enough to make
+        the group's request unconfirmed. Read without rotating or building, like
+        ``window_api_base`` beside it.
+        """
+        for inner in self._inners:
+            ask = getattr(inner, "window_identity_confirmed", None)
+            if callable(ask) and not ask(model):
+                return False
+        return True
+
     def supports_prompt_caching(self, model: str) -> bool:
         """Delegates to the first endpoint's inner, same reasoning as ``can_serve``:
         whether the wire can carry the field is a property of the section every

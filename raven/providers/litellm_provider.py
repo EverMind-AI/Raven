@@ -23,6 +23,7 @@ from raven.providers.base import (
     ToolCallRequest,
     format_llm_error,
     send_max_tokens,
+    winning_model_override,
 )
 from raven.providers.call_timeout import bounded_stream
 from raven.providers.first_byte import (
@@ -253,10 +254,12 @@ class LiteLLMProvider(LiteLLMShape):
                     kwargs.update(overrides)
                     break
         # Longest match wins, so "kimi-k2.5" beats a broad "kimi" regardless of
-        # the order the entries happen to be written in.
-        matches = [(p, o) for p, o in self.model_overrides.items() if p.lower() in model_lower]
-        if matches:
-            kwargs.update(max(matches, key=lambda item: len(item[0]))[1])
+        # the order the entries happen to be written in. The same rule answers
+        # the window read before the request is built (see
+        # ``base.winning_model_override``), so the two cannot disagree about
+        # which entry is in effect.
+        if winner := winning_model_override(self.model_overrides, model):
+            kwargs.update(winner[1])
 
     @staticmethod
     def _normalize_tool_call_id(tool_call_id: str) -> str:

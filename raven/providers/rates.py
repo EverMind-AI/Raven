@@ -31,8 +31,8 @@ import httpx
 from loguru import logger
 
 from raven.providers import model_catalog_cache
-from raven.providers.relay import active as relay_active
 from raven.providers.relay import RelayFaultError, relayed
+from raven.providers.relay import active as relay_active
 
 #: One home for the window ladder's documented fallback: an unknown model gets
 #: this many tokens of headroom rather than a number invented at the call site.
@@ -1412,20 +1412,22 @@ def resolve_binding_context_window(
     another local deployment rewrites the wire id's prefix, so a section that
     serves an ``ollama/<model>`` id through ``hosted_vllm`` is not that
     daemon's request, and a native Responses or Messages client is its own
-    driver. A matching ``model_overrides`` entry that is not a proven
-    request-body parameter does not decide it either: the provider then names
-    no address, because the request could ask another model, address or driver
-    (``LLMProvider.window_api_base``). A section whose endpoints carry different
-    addresses names none, a gateway re-files the id under another vendor, a
-    route built for another driver names none, and a route not known before the
-    build has no id whose daemon this could be; all of those keep the id-keyed
-    tiers -- the static table and the catalogue -- which are the same for every
-    endpoint of the model. The address is not read from the request path: the
-    provider answers it statically, without building, refreshing or asking
-    anything, so this worker still leaves the adapters it does not own alone. A
-    request path that adopts a gateway edit after this read can therefore still
-    be sized by the previous route's row for one turn; the next turn resolves
-    against the adopted one.
+    driver. The entry a LiteLLM request applies can decide it too: when the
+    longest matching ``model_overrides`` entry is not a proven request-body
+    parameter, the provider names no route at all, because the request could
+    ask another model, address or driver (``LLMProvider.window_route`` and
+    ``LLMProvider.window_api_base``). No daemon memo is read, and nothing
+    resolved from the stored id is retained. A section whose endpoints carry
+    different addresses names no address, a gateway re-files the id under
+    another vendor, a route built for another driver names none, and a route
+    not known before the build has no id whose daemon this could be; all of
+    those keep the id-keyed tiers -- the static table and the catalogue --
+    which are the same for every endpoint of the model. The address is not read
+    from the request path: the provider answers it statically, without
+    building, refreshing or asking anything, so this worker still leaves the
+    adapters it does not own alone. A request path that adopts a gateway edit
+    after this read can therefore still be sized by the previous route's row
+    for one turn; the next turn resolves against the adopted one.
 
     A relay is a host this process does not own, and the memo a host holds is
     keyed by its own daemons: the client cannot confirm that its section's
@@ -1441,10 +1443,11 @@ def resolve_binding_context_window(
 
     A route that is not known before the build resolves from the stored id for
     this operation only: it is not the vendor's confirmed figure, so the answer
-    is not retained. The same is true of a relay fault (the host refused this
+    is not retained. The same is true of an override that may replace the
+    request's id, address or driver, of a relay fault (the host refused this
     one call) and of a local initialisation that fails or has not finished --
-    both still read the offline catalogue instead of dropping the window
-    already on hand, and the next operation asks again.
+    all still read the offline rows instead of dropping the window already on
+    hand, and the next operation asks again.
     """
     route, request_base = _request_window_route(provider, model)
     settled = route is not None

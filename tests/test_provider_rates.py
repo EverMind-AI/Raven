@@ -788,9 +788,7 @@ def test_resolve_context_window_allow_fetch_false_also_forwards_allow_import_fal
     assert seen["allow_fetch"] is False
     assert seen["allow_endpoint_memo"] is True
 
-    rates.resolve_context_window(
-        "openrouter/deepseek/deepseek-v4-pro", allow_fetch=False, allow_endpoint_memo=False
-    )
+    rates.resolve_context_window("openrouter/deepseek/deepseek-v4-pro", allow_fetch=False, allow_endpoint_memo=False)
     assert seen["allow_endpoint_memo"] is False
 
 
@@ -2759,6 +2757,233 @@ def test_a_model_override_that_renames_the_request_keeps_the_id_keyed_window(mon
     assert hits == ["/api/show"], "neither read asked a daemon"
 
 
+def test_a_shorter_routing_override_does_not_veto_the_daemons_window(monkeypatch):
+    """Only the longest matching entry is in effect on both send paths.
+
+    The shorter entry names another model and another address; the longer one
+    carries a body-only temperature. The LiteLLM chat and streaming builders
+    both apply the longer entry alone, so the request still asks the same id at
+    the same address -- and the cold declaration, the built adapter and one
+    binding before and after its build keep the daemon's figure.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.base import GenerationSettings
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider, request_route
+    from raven.providers.lazy import LazyProvider
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-overlap-model"
+    renamed = "ollama/raven-overlap-other"
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    assert rates.resolve_context_window("ollama_chat/raven-overlap-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
+
+    overrides = {
+        "raven-overlap": {"model": renamed, "base_url": "http://127.0.0.1:9/v1"},
+        "raven-overlap-model": {"temperature": 0.2},
+    }
+    config = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "model": model,
+                    "provider": "ollama_chat",
+                    "modelOverrides": overrides,
+                }
+            },
+            "providers": {"ollama_chat": {"apiBase": base, "models": [model]}},
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None
+    assert cold.gateway.name == "ollama_chat"
+    assert cold.api_base == base, "cold: the shorter entry does not win"
+    assert cold.identity_unconfirmed is False
+
+    built = make_provider(config)
+    assert built.window_api_base(model) == base, "built: the same address"
+    assert built.window_identity_confirmed(model) is True
+
+    seen = _capture_chat(monkeypatch)
+    asyncio.run(built.chat(messages=[{"role": "user", "content": "hi"}]))
+    assert seen[0]["model"] == built.wire_model_id(model), "the winning entry leaves the id alone"
+    assert seen[0]["api_base"] == base, "and the address"
+    assert "base_url" not in seen[0], "the shorter routing entry is not applied"
+    assert seen[0]["temperature"] == 0.2
+
+    streamed = _capture_stream(monkeypatch)
+
+    async def read_one():
+        stream = built.chat_stream(messages=[{"role": "user", "content": "hi"}])
+        await stream.__anext__()
+        await stream.aclose()
+
+    asyncio.run(read_one())
+    assert streamed[0]["model"] == built.wire_model_id(model)
+    assert streamed[0]["api_base"] == base
+    assert "base_url" not in streamed[0]
+    assert streamed[0]["temperature"] == 0.2
+
+    lazy = LazyProvider(
+        lambda: built,
+        default_model=model,
+        generation=GenerationSettings(),
+        route=cold,
+    )
+    binding = ModelBinding(lazy, model)
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "the daemon's figure sizes the cold turn"
+
+    lazy._built()
+    assert asyncio.run(binding.ensure_context_window()) == 8192
+    assert binding.__dict__.get("_context_window") == 8192, "and the built turn, on the same binding"
+    assert hits == ["/api/show"], "neither state asked the daemon again"
+
+
+def test_the_longest_routing_override_makes_the_route_provisional(monkeypatch):
+    """The winner renames the request, so nothing resolved from the stored id is kept.
+
+    Negative of the overlap above: the shorter entry is body-only and the
+    longer one replaces the model id. The request path sends the renamed id, and
+    the window read treats the stored id's route as unconfirmed even though the
+    daemon's figure exists.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.base import GenerationSettings
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import make_provider, request_route
+    from raven.providers.lazy import LazyProvider
+
+    hits = _serve_ollama(monkeypatch, 8192)
+    base = os.environ["OLLAMA_API_BASE"]
+    model = "ollama/raven-overlap-model"
+    renamed = "ollama/raven-overlap-other"
+    monkeypatch.setenv("OLLAMA_API_KEY", "")
+
+    assert rates.resolve_context_window("ollama_chat/raven-overlap-model", allow_fetch=True) == 8192
+    assert hits == ["/api/show"]
+
+    overrides = {
+        "raven-overlap": {"temperature": 0.2},
+        "raven-overlap-model": {"model": renamed},
+    }
+    config = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "model": model,
+                    "provider": "ollama_chat",
+                    "modelOverrides": overrides,
+                }
+            },
+            "providers": {"ollama_chat": {"apiBase": base, "models": [model]}},
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is not None
+    assert cold.gateway.name == "ollama_chat"
+    assert cold.api_base is None, "cold: the winning entry may rename the request"
+    assert cold.identity_unconfirmed is True
+
+    built = make_provider(config)
+    assert built.window_api_base(model) is None, "built: the same verdict"
+    assert built.window_identity_confirmed(model) is False
+
+    seen = _capture_chat(monkeypatch)
+    asyncio.run(built.chat(messages=[{"role": "user", "content": "hi"}]))
+    assert seen[0]["model"] == renamed, "the request path still sends what the winner names"
+
+    lazy = LazyProvider(
+        lambda: built,
+        default_model=model,
+        generation=GenerationSettings(),
+        route=cold,
+    )
+    binding = ModelBinding(lazy, model)
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "no unconfirmed id's memo may size the turn"
+
+    lazy._built()
+    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert "_context_window" not in binding.__dict__, "and the built turn keeps the placeholder"
+    assert hits == ["/api/show"], "neither read asked a daemon"
+
+
+def test_a_renaming_override_does_not_retain_the_stored_ids_documented_window(monkeypatch):
+    """A documented row of the pre-override model is not a confirmed window.
+
+    The direct MiniMax binding documents 1,000,000 tokens. A winning override
+    renames the request, so the read may size this operation from the id-keyed
+    rows but must not keep the stored id's figure; a later turn resolves again
+    instead of treating the old row as the renamed request's window.
+    """
+    import asyncio
+
+    from raven.config.schema import Config
+    from raven.providers.base import GenerationSettings
+    from raven.providers.binding import ModelBinding
+    from raven.providers.factory import request_route
+    from raven.providers.lazy import LazyProvider
+    from raven.providers.litellm_provider import LiteLLMProvider
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    renamed = "minimax/raven-override-smaller"
+    assert rates.documented_context_window(model) == 1_000_000
+
+    config = Config.model_validate(
+        {
+            "agents": {
+                "defaults": {
+                    "model": model,
+                    "provider": "minimax",
+                    "modelOverrides": {"MiniMax-M3.1-Flash": {"model": renamed}},
+                }
+            },
+            "providers": {"minimax": {"apiKey": "test"}},
+        }
+    )
+    cold = request_route(config, model)
+    assert cold is not None and cold.gateway is None
+    assert cold.identity_unconfirmed is True
+
+    built = LiteLLMProvider(
+        api_key="test",
+        api_base="https://api.minimax.io/v1",
+        default_model=model,
+        provider_name="custom",
+        model_overrides={"MiniMax-M3.1-Flash": {"model": renamed}},
+    )
+    assert built.window_identity_confirmed(model) is False
+    assert built.window_route(model) == (None, None)
+
+    answer = rates.resolve_binding_context_window(model, built)
+    assert answer[1] is False, "the documented row is not a retained answer"
+    assert answer[2] is None, "and the stored id's route is not the request's"
+
+    lazy = LazyProvider(
+        lambda: built,
+        default_model=model,
+        generation=GenerationSettings(),
+        route=cold,
+    )
+    binding = ModelBinding(lazy, model)
+    asyncio.run(binding.ensure_context_window())
+    assert "_context_window" not in binding.__dict__, "the cold read keeps nothing"
+    assert binding.__dict__.get("_context_window_route") is None
+
+    lazy._built()
+    asyncio.run(binding.ensure_context_window())
+    assert "_context_window" not in binding.__dict__, "and neither does the built read"
+    assert binding.__dict__.get("_context_window_route") is None
+
+
 def test_a_hosted_vllm_section_does_not_take_the_ollama_daemons_window(monkeypatch):
     """A stored ``ollama/<model>`` id does not make the request the probe's.
 
@@ -2787,9 +3012,7 @@ def test_a_hosted_vllm_section_does_not_take_the_ollama_daemons_window(monkeypat
     config = Config.model_validate(
         {
             "agents": {"defaults": {"model": model, "provider": "hosted_vllm"}},
-            "providers": {
-                "hosted_vllm": {"apiBase": base, "apiKey": "sk-local-vllm", "models": [model]}
-            },
+            "providers": {"hosted_vllm": {"apiBase": base, "apiKey": "sk-local-vllm", "models": [model]}},
         }
     )
     cold = request_route(config, model)
@@ -3053,9 +3276,7 @@ def test_a_routing_wrapper_keeps_the_fallback_daemons_window_for_its_own_models(
             "routing": {
                 "enabled": True,
                 "backend": "knn",
-                "models": [
-                    {"model": routed, "apiBase": "http://127.0.0.1:11435/v1", "apiKey": "sk-routed"}
-                ],
+                "models": [{"model": routed, "apiBase": "http://127.0.0.1:11435/v1", "apiKey": "sk-routed"}],
             },
         }
     )
@@ -3109,9 +3330,7 @@ def test_a_routing_hit_on_a_gateway_does_not_read_that_models_daemon_window(monk
                 "routing": {
                     "enabled": True,
                     "backend": "knn",
-                    "models": [
-                        {"model": routed_model, "apiBase": base, "apiKey": "sk-same-address"}
-                    ],
+                    "models": [{"model": routed_model, "apiBase": base, "apiKey": "sk-same-address"}],
                 },
             }
         )
@@ -3122,9 +3341,7 @@ def test_a_routing_hit_on_a_gateway_does_not_read_that_models_daemon_window(monk
 
     # Not named by the table: the request goes to the Ollama daemon itself.
     fallback_config = routed_config(other)
-    _, fallback_provider = build_model_routing(
-        fallback_config, ResolvingProvider(fallback_config)
-    )
+    _, fallback_provider = build_model_routing(fallback_config, ResolvingProvider(fallback_config))
     fallback_binding = ModelBinding(fallback_provider, model)
     assert asyncio.run(fallback_binding.ensure_context_window()) == 8192
     assert hits == ["/api/show"], "the fallback's read asked no daemon"

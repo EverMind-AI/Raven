@@ -292,9 +292,20 @@ def _patch_live_openrouter_window(monkeypatch, window: int) -> None:
 
 
 @pytest.mark.asyncio
-async def test_usage_sink_context_max_from_live_openrouter(workspace, monkeypatch):
-    """Without an explicit window, an OpenRouter model LiteLLM lags on gets its real window from /models."""
-    _patch_live_openrouter_window(monkeypatch, 163840)
+async def test_usage_sink_reuses_the_turns_window_without_a_live_lookup(workspace, monkeypatch, tmp_path):
+    """The gauge divides by the window this turn was sized with.
+
+    The report used to resolve the model id again with ``allow_fetch=True``,
+    which could answer a different figure than the trimmer used (a daemon at
+    the default address, or a live catalogue row). The turn's binding holds its
+    window at the first consumer, so the report reads that and touches no
+    network.
+    """
+    from raven.providers import model_catalog_cache
+
+    monkeypatch.setattr(model_catalog_cache, "_CACHE_PATH", tmp_path / "model-catalog.json", raising=False)
+    _hide_litellm_entry(monkeypatch, "openrouter/deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro")
+    counter = _forbid_network_client(monkeypatch)
 
     provider = UsageProvider("openrouter/deepseek/deepseek-v4-pro", 1000, 500)
     agent = _make_agent(
@@ -315,8 +326,10 @@ async def test_usage_sink_context_max_from_live_openrouter(workspace, monkeypatc
         usage_sink=sink,
     )
 
-    assert sink["context_max"] == 163840
+    assert sink["context_max"] == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    assert sink["context_max"] == agent.default_binding.context_window
     assert sink["context_used"] == 1500
+    assert counter["calls"] == 0, "the report resolved a second window over the network"
 
 
 @pytest.mark.asyncio
@@ -348,21 +361,23 @@ async def test_usage_sink_context_max_stays_explicit_over_live_openrouter(worksp
 
 
 @pytest.mark.asyncio
-async def test_usage_sink_context_max_is_resolved_off_the_event_loop_thread(workspace, monkeypatch):
-    """SF10: this per-call tier defaults to ``allow_fetch=True``, so a cold
-    OpenRouter model with both caches expired can reach for a synchronous
-    ~10s HTTP call. ``_run_agent_loop`` runs on the event loop, so that call
-    must run on a worker thread, not inline."""
-    seen: dict[str, threading.Thread] = {}
+async def test_usage_sink_does_not_resolve_a_second_window(workspace, monkeypatch):
+    """The report reads the held window; it does not ask the model id again.
 
-    def fake_resolve(model: str) -> int:
-        seen["thread"] = threading.current_thread()
-        return 99_999
+    A second lookup can answer another figure -- a daemon at the default
+    address, a live catalogue row -- which is how the gauge came to disagree
+    with the window the trimmer used. Pinned by making the lookup raise: the
+    report must not reach it. ``raising=False`` keeps the pin meaningful for a
+    module that no longer imports the name.
+    """
 
-    monkeypatch.setattr(agent_loop_main, "resolve_context_window", fake_resolve)
+    def fail(*args, **kwargs):
+        raise AssertionError("the usage report resolved a second window")
+
+    monkeypatch.setattr(agent_loop_main, "resolve_context_window", fail, raising=False)
 
     provider = UsageProvider("stub", 1000, 500)
-    agent = _make_agent(workspace, provider, model="stub", window=None)
+    agent = _make_agent(workspace, provider, model="stub", window=40000)
     sink: dict = {}
 
     await agent._process_message(
@@ -375,8 +390,8 @@ async def test_usage_sink_context_max_is_resolved_off_the_event_loop_thread(work
         usage_sink=sink,
     )
 
-    assert sink["context_max"] == 99_999
-    assert seen["thread"] is not threading.current_thread()
+    assert sink["context_max"] == 40000
+    assert sink["context_used"] == 1500
 
 
 # --------------------------------------------------------------------------- #

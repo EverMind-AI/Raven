@@ -349,9 +349,7 @@ def section_route(
     # the flat pair is then not a key source at all. A section with neither
     # keeps one endpoint whose key is possibly resolved from ``apiKeyEnv``.
     declares_its_own = bool(getattr(section, "endpoints", None) or getattr(section, "api_key_list", None))
-    endpoints, address_for = _endpoint_addresses(
-        section, provider_name, model, fallback_base=fallback_base
-    )
+    endpoints, address_for = _endpoint_addresses(section, provider_name, model, fallback_base=fallback_base)
 
     routes = [
         find_gateway(
@@ -375,7 +373,7 @@ def _stated_address(
     fallback_base: str | None,
     gateway: "ProviderSpec | None",
     overrides: Any = None,
-) -> str | None:
+) -> "tuple[str | None, bool]":
     """The one address every endpoint a build from ``section`` may pick carries.
 
     A window a local daemon reported is a fact about one address and one model
@@ -389,6 +387,16 @@ def _stated_address(
     replace the id actually sent -- and the caller keeps the id-keyed answer
     rather than guess.
 
+    ``overrides`` is the section's ``model_overrides``. The LiteLLM builder
+    applies exactly one matched entry -- the longest pattern -- so the predicate
+    reads that winner (see ``base.override_may_change_identity``). A winning
+    entry that is not fully neutral states no address and, in the second half
+    of the return, an unconfirmed identity: the request could ask another
+    model, another address or another driver, so nothing resolved from the
+    stored id may be retained. The address half keeps the rule above; the second
+    half lets the caller mark the whole route provisional even when no address
+    was named for another reason.
+
     "The same server" is ``providers.endpoints.wire_address_identity`` read
     with the route the build will take: ``gateway`` is the spec
     ``section_route`` already resolved for every endpoint -- the same answer
@@ -401,41 +409,27 @@ def _stated_address(
     The address returned is the one an endpoint actually states, not the
     normalised spelling: it is what the request carries. No endpoint is
     contacted here.
-
-    ``overrides`` is the section's ``model_overrides``. A matched entry can
-    replace the routed ``model``, add ``custom_llm_provider``, move
-    ``base_url``/``api_base`` or carry anything else that is not a proven
-    generation parameter, so the built request could ask another model, another
-    address or another driver while the memo holds this one's figure. The final
-    parameters are the builder's to decide and the three builders pick their
-    winner differently, so this read does not compute them; a matching entry
-    that is not fully neutral states no address instead (see
-    ``providers.base.override_may_change_identity``). The id asked is the wire
-    id, because that is the id the reachable builder matches against.
     """
+    from raven.providers.base import override_may_change_identity
     from raven.providers.endpoints import wire_address_identity
     from raven.providers.protocol import effective_protocol
+    from raven.providers.wire import wire_model
 
     if _built_as_fixed_client(provider_name):
-        return None
+        return None, True
+    if override_may_change_identity(overrides, wire_model(model, gateway=gateway)):
+        return None, False
     protocol = effective_protocol(section, model, provider_name)
     if section is None:
         addresses: list[str | None] = [fallback_base]
     else:
-        endpoints, address_for = _endpoint_addresses(
-            section, provider_name, model, fallback_base=fallback_base
-        )
+        endpoints, address_for = _endpoint_addresses(section, provider_name, model, fallback_base=fallback_base)
         addresses = [address_for(endpoint) for endpoint in endpoints]
     identities = {wire_address_identity(address, gateway, protocol) for address in addresses}
     if None in identities or len(identities) != 1 or not next(iter(identities)):
-        return None
-    from raven.providers.base import override_may_change_identity
-    from raven.providers.wire import wire_model
-
-    if override_may_change_identity(overrides, wire_model(model, gateway=gateway)):
-        return None
+        return None, True
     stated = next((address for address in addresses if isinstance(address, str) and address.strip()), None)
-    return stated
+    return stated, True
 
 
 def request_route(config: Config, model: str) -> "RequestRoute | None":
@@ -453,6 +447,12 @@ def request_route(config: Config, model: str) -> "RequestRoute | None":
     addresses -- whose route is not the driver the window probe travels, or
     whose ``model_overrides`` may rename the request -- states none (see
     ``_stated_address``).
+
+    ``identity_unconfirmed`` is the second half of that last verdict: a matched
+    override the LiteLLM builder applies may replace the id, address or driver,
+    so the stored id names no request whose route can be settled before the
+    build. The window read then treats whatever it resolves as provisional and
+    keeps none of it.
     """
     from raven.providers.lazy import RequestRoute
 
@@ -467,16 +467,18 @@ def request_route(config: Config, model: str) -> "RequestRoute | None":
     )
     if not settled:
         return None
+    stated, identity_confirmed = _stated_address(
+        section,
+        provider_name,
+        model,
+        fallback_base=fallback_base,
+        gateway=gateway,
+        overrides=config.agents.defaults.model_overrides,
+    )
     return RequestRoute(
         gateway=gateway,
-        api_base=_stated_address(
-            section,
-            provider_name,
-            model,
-            fallback_base=fallback_base,
-            gateway=gateway,
-            overrides=config.agents.defaults.model_overrides,
-        ),
+        api_base=stated,
+        identity_unconfirmed=not identity_confirmed,
     )
 
 

@@ -3175,7 +3175,9 @@ async def test_a_live_list_survives_a_window_lookup_fault(fake_home: Path, monke
     assert "context_window" not in live[0], "the failed badge is left off"
 
 
-async def test_the_live_list_builds_its_rows_off_the_event_loop(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_live_list_builds_its_rows_off_the_event_loop(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The row build reads a window per offered id, and a cache-only tier may
     still ask the host through the local relay. The loop carrying the caller
     must not be the thread that waits on it."""
@@ -3215,9 +3217,7 @@ def test_the_picker_does_not_offer_a_learned_daemon_window(fake_home: Path, monk
     model = "ollama/raven-picker-model"
     rates.reset_openrouter_cache()
     rates._remember_endpoint(model, window=8192, ceiling=None)
-    assert rates._endpoint_memo(model) == (8192, None), (
-        "the daemon answer exists, so the check below is not vacuous"
-    )
+    assert rates._endpoint_memo(model) == (8192, None), "the daemon answer exists, so the check below is not vacuous"
 
     seen: list[dict] = []
 

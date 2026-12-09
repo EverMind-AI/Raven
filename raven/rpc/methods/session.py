@@ -192,10 +192,13 @@ async def _baseline_usage(
     banner says so rather than opening at $0.00. Zero here read as free until the
     first turn replaced it, which is the answer this session will never have.
 
-    ``resolve_context_window`` defaults to ``allow_fetch=True``, so a cold
-    OpenRouter model can reach for a synchronous 10s HTTP call; this handler
-    runs on the event loop (an RPC method), so that call is pushed to a
-    thread rather than blocking every other session in flight.
+    ``resolve_context_window`` is asked only for what is already on hand:
+    ``allow_fetch=False`` keeps a cold OpenRouter model from a synchronous HTTP
+    lookup, and ``allow_endpoint_memo=False`` keeps a daemon's reported figure
+    from answering for a route this bundle cannot name. This is a display
+    denominator, not the window the next request was sized with; a model no
+    on-hand source knows answers 0 -- the UI's empty state -- rather than a
+    number this handler went and asked for.
 
     ``model`` is whose window this is, and a caller that has a session passes
     that session's own (:func:`_session_model`): a percentage is only a
@@ -212,7 +215,15 @@ async def _baseline_usage(
     if configured:
         context_max = configured
     elif model:
-        context_max = await asyncio.to_thread(resolve_context_window, model) or 0
+        context_max = (
+            await asyncio.to_thread(
+                resolve_context_window,
+                model,
+                allow_fetch=False,
+                allow_endpoint_memo=False,
+            )
+            or 0
+        )
     else:
         context_max = 0
     return {
@@ -827,6 +838,13 @@ def _fill_resumed_context(usage: dict[str, Any], session: Any) -> None:
     ``get_history(max_messages=0)``, marked ``context_estimated``. Failures
     leave the zero baseline alone rather than guessing -- a wrong denominator is
     worse than an unknown one.
+
+    The denominator is the caller's on-hand window, never a figure looked up
+    here. A stored reading does not carry the window it was measured against,
+    so an unknown denominator leaves the percentage at 0 instead of pairing the
+    historical count with a number resolved now. Persisting that window beside
+    each reading would make the percentage exact; that is a contract change
+    this handler does not make (see ``_baseline_usage`` for the on-hand read).
     """
     if session is None:
         return
