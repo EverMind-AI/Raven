@@ -276,6 +276,11 @@ class OrganGlueMixin:
         self._last_injected_skill_ids = None
         self._last_window_parts = {}
         self._last_degraded_segments: list[str] = []
+        # The first consumer of the turn's window is this call: the budget
+        # below reserves output against it, and the engine's trimmer and
+        # compaction size themselves with it. Resolving here is what keeps the
+        # wait out of turns that never reach an assembly.
+        await self._prepare_turn_window()
         assembled = await self.harness.memory.assemble(
             session_key,
             session_messages,

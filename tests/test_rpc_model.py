@@ -2332,6 +2332,21 @@ async def test_the_context_window_a_picker_shows_is_the_one_a_request_is_sized_w
     assert shown == resolve_context_window("openai/gpt-4o", allow_fetch=False)
 
 
+def test_a_picker_read_does_not_wait_for_a_cold_litellm(fake_home: Path, monkeypatch) -> None:
+    """The picker reads what is on hand; it never starts the import wait."""
+    from raven.providers import rates
+    from raven.rpc.methods.model import _model_labels
+
+    called: list[None] = []
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: called.append(None))
+
+    labels = _model_labels("minimax", ["minimax/MiniMax-M3.1-Flash"], section=None)
+
+    assert labels["minimax/MiniMax-M3.1-Flash"]["context_window"] == 1_000_000
+    assert called == []
+
+
 async def test_options_read_cached_windows_without_asking_the_ollama_daemon(fake_home, monkeypatch):
     from litellm.llms.ollama.common_utils import OllamaModelInfo
 

@@ -476,8 +476,8 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
                 model=self._default_binding.model,
                 # The configured window or the placeholder: construction must
                 # not freeze a catalogue row, which can be a stale local cache
-                # entry even when LiteLLM is warm. The first turn resolves the
-                # real value and copies it into the engine.
+                # entry even when LiteLLM is warm. The first prompt-assembling
+                # turn resolves the real value and copies it into the engine.
                 context_window_tokens=self._default_binding.construction_window,
                 get_tool_definitions=self.tools.get_definitions,
                 # Read through a lambda, not bound here: ``self.subagents`` is built
@@ -1280,12 +1280,6 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             # bare session key. Strip the lane back to its session, as the
             # direct-chat record path does (see raven.spine.turn.session_of).
             binding = self._with_live_window(self.binding_for_session(session_of(session_key)))
-            if getattr(req, "direct_target", None) is None and getattr(req, "deliver_text", None) is None:
-                # These turns never assemble or size a prompt: a direct chat
-                # runs on the instance's own provider and a verbatim delivery
-                # only persists text. Waiting here would delay them for a
-                # window they do not read.
-                await self._ensure_binding_window(binding)
             resolution = await self._resolve_playbook_turn(req, session_key, binding)
             delegate_table = resolution.table
             if resolution.active:
@@ -1353,6 +1347,11 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
                     delegate_table = persona_table
             with (
                 use_binding(binding),
+                # The window is resolved at this turn's first consumer, not
+                # here: a turn that returns before assembling or consolidating
+                # never reads it. The scope only gives each turn its own
+                # unresolved marker.
+                self._turn_window_scope(),
                 # Beside the binding and for the same reason: the settings a
                 # turn reads more than once answer the same way all the way
                 # through it.

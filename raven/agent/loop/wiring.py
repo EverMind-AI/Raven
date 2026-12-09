@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 from raven.a2a_client.tool import A2aTool
@@ -68,6 +71,14 @@ _PERSONALIZATION_KEY = "agents.defaults.enablePersonalization"
 #: Both web vendors under one key: they come out of one section, and a turn
 #: that searches and fetches must not straddle an edit between the two.
 _WEB_VENDORS_KEY = "tools.web.providers"
+
+#: The binding whose window the running turn has already resolved, or None
+#: before its first consumer. Per turn, because a provisional miss must be
+#: asked again at the next turn, and a turn's several consumers (pre-assembly
+#: token consolidation, the prompt budget, the trimmer) must not each re-enter
+#: the import wait. The binding itself, not a bare flag, so a detached task
+#: that inherits this context cannot make another loop skip its resolution.
+_TURN_WINDOW_BINDING: ContextVar["ModelBinding | None"] = ContextVar("raven_turn_window_binding", default=None)
 
 
 def _unavailable_tool_notice(name: str, reason: str) -> str:
@@ -678,15 +689,55 @@ class WiringMixin:
         binding = active_binding() or self._default_binding
         return binding.context_window
 
-    async def _ensure_binding_window(self, binding: ModelBinding) -> int:
-        """Resolve the turn's window once, off the event loop.
+    @contextmanager
+    def _turn_window_scope(self) -> Iterator[None]:
+        """Start each turn with the window unresolved, and end it that way.
 
-        Called by a turn that will assemble or size a prompt, before context
-        assembly and the reply-budget read. The first call waits for LiteLLM's
-        local metadata in a worker thread; later calls return a remembered
-        window, while a provisional miss is re-asked at the next turn entry.
-        When this is the default binding, the context engine and consolidator
-        take the answer so out-of-turn work no longer keeps the
+        The marker is a ContextVar rather than an attribute on the loop: turns
+        for different sessions run concurrently on one loop, and a turn that
+        already resolved its window must not make another turn's first consumer
+        skip its own resolution. The reset also means a turn that resolved
+        nothing leaves no state for the next one to inherit.
+        """
+        token = _TURN_WINDOW_BINDING.set(None)
+        try:
+            yield
+        finally:
+            _TURN_WINDOW_BINDING.reset(token)
+
+    async def _prepare_turn_window(self) -> int:
+        """Resolve this turn's window at its first real consumer.
+
+        Called from the paths that assemble a prompt or consolidate against the
+        window, not from the generic turn entry: a turn that returns before
+        either (``/help``, a ``before_user_inbound`` short-circuit, a subagent
+        intake reply, a verbatim delivery, a direct sub-agent chat, and a
+        personalization question when the engine owns compaction) never reaches
+        this and never waits for LiteLLM. A replacement engine that does not
+        own compaction prepares the window for its pre-assembly token
+        consolidation first.
+
+        The first call in a turn does the work; later calls for the same binding
+        are no-ops, so the several consumers of one turn share one resolution.
+        A provisional miss is not remembered past the turn (see
+        ``ensure_context_window``), so the next prompt turn asks again.
+        """
+        binding = active_binding() or self._default_binding
+        if _TURN_WINDOW_BINDING.get() is binding:
+            return self.context_window_tokens
+        window = await self._ensure_binding_window(binding)
+        _TURN_WINDOW_BINDING.set(binding)
+        return window
+
+    async def _ensure_binding_window(self, binding: ModelBinding) -> int:
+        """Resolve one binding's window once, off the event loop.
+
+        Called through :meth:`_prepare_turn_window` before the first prompt
+        budget, trimming or token consolidation of a turn. The first call waits
+        for LiteLLM's local metadata in a worker thread; later calls return a
+        remembered window, while a provisional miss is re-asked at the next
+        turn. When this is the default binding, the context engine and
+        consolidator take the answer so out-of-turn work no longer keeps the
         construction-time placeholder.
         """
         window = await binding.ensure_context_window()

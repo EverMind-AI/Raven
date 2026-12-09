@@ -4057,6 +4057,10 @@ class TurnPathMixin:
             ]
             return ("\n".join(lines), [])
         if not self.harness.memory.owns_compaction:
+            # Token consolidation against the window is this engine's
+            # pre-assembly consumer; an engine that owns compaction does the
+            # same work inside ``assemble``, which resolves before its budget.
+            await self._prepare_turn_window()
             await self.memory_consolidator.maybe_consolidate_by_tokens(session)
 
         # ── Personalization flow (global switch: agents.defaults.enablePersonalization) ──

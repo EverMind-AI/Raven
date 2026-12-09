@@ -4,11 +4,14 @@
 litellm, ~2-7s -- happens on a background prewarm thread instead of stalling
 ``AgentLoop.__init__``. Construction may hold only a configured window or the
 placeholder default: a catalogue hit, cold or warm, must not be adopted there.
-The first turn awaits ``ModelBinding.ensure_context_window``, which moves the
-blocking LiteLLM import to a worker thread and then resolves the window from
-local metadata before context assembly, trimming, or the reply budget read it.
-A miss is held as the provisional default for that turn only; the next turn
-entry asks again, so a later local answer can correct the same binding.
+The first prompt-assembling turn resolves the window through
+``ModelBinding.ensure_context_window``, which moves the blocking LiteLLM import
+to a worker thread and does it before the prompt budget, trimming or token
+compaction reads the binding. A miss is held as the provisional default for
+that turn only; the next prompt turn asks again, so a later local answer can
+correct the same binding. A turn that returns before assembling or compacting
+(``/help``, a hook short-circuit, a subagent intake reply, a personalization
+question, a direct chat, a verbatim delivery) never resolves or waits.
 """
 
 from __future__ import annotations
@@ -16,10 +19,12 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 from raven.agent.loop import AgentLoop
-from raven.agent.loop.bundles import ToolWiring, TurnPolicy
+from raven.agent.loop.bundles import HostWiring, ToolWiring, TurnPolicy
 from raven.contracts.llm_provider import LLMResponse
 from raven.providers.base import GenerationSettings, LLMProvider
 from raven.providers.binding import ModelBinding
@@ -49,11 +54,11 @@ class _AnswerProvider(_StubProvider):
         return LLMResponse(content="done", finish_reason="stop")
 
 
-def _req() -> TurnRequest:
+def _req(*, text: str = "hi", origin: Origin = Origin.USER) -> TurnRequest:
     return TurnRequest(
-        origin=Origin.USER,
+        origin=origin,
         source=Source(channel="cli", chat_id="c", sender_id="u", chat_type=ChatType.DM),
-        text="hi",
+        text=text,
     )
 
 
@@ -75,13 +80,15 @@ def _make_lazy(factory=None) -> LazyProvider:
     return LazyProvider(factory, default_model="stub", generation=GenerationSettings())
 
 
-def _make_loop(tmp_path: Path, provider, *, model: str = "stub") -> AgentLoop:
+def _make_loop(tmp_path: Path, provider, *, model: str = "stub", hooks=None) -> AgentLoop:
+    host = HostWiring(hooks=hooks) if hooks is not None else None
     return AgentLoop(
         provider=provider,
         workspace=tmp_path,
         model=model,
         policy=TurnPolicy(max_iterations=2),
         tools=ToolWiring(restrict_to_workspace=True),
+        host=host,
     )
 
 
@@ -97,6 +104,20 @@ def _seed_history(agent: AgentLoop, session_key: str = "cli:c") -> None:
     session = agent.sessions.get_or_create(session_key)
     session.messages.append({"role": "user", "content": "earlier question"})
     agent.sessions.save(session)
+
+
+async def _noop_async(**_kwargs) -> None:
+    return None
+
+
+def _cold_litellm(monkeypatch) -> list[None]:
+    """Make every import wait visible, without importing or blocking for real."""
+    from raven.providers import rates
+
+    called: list[None] = []
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: called.append(None))
+    return called
 
 
 def test_construction_leaves_the_window_unresolved(tmp_path: Path) -> None:
@@ -253,6 +274,69 @@ def test_an_import_failure_does_not_cache_a_window(monkeypatch) -> None:
     assert asyncio.run(binding.ensure_context_window()) == 1_000_000
 
 
+def test_a_documented_window_does_not_wait_for_an_import_failure(monkeypatch) -> None:
+    """A documented direct route answers before the import, and is not lost to it."""
+    from raven.providers import rates
+
+    called: list[None] = []
+
+    def fail() -> None:
+        called.append(None)
+        raise ImportError("litellm is unavailable")
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", fail)
+    binding = ModelBinding(_StubProvider(), "minimax/MiniMax-M3.1-Flash")
+
+    assert asyncio.run(binding.ensure_context_window()) == 1_000_000
+    assert called == []
+    assert binding.__dict__.get("_context_window") == 1_000_000
+    assert binding.__dict__.get("_context_window_provisional") is False
+    assert binding.context_window == 1_000_000
+
+
+def test_the_metadata_wait_leaves_the_event_loop_running(monkeypatch) -> None:
+    """The blocking import is waited for on a worker thread, not the loop.
+
+    A deterministic gate rather than a sleep: the stand-in import returns only
+    after a loop-run task has ticked. If the wait ran inline the loop could not
+    tick, the gate would time out, and the elapsed time would give it away.
+    """
+    from raven.providers import rates
+
+    state = {"ready": False}
+    release = threading.Event()
+    ticks: list[None] = []
+
+    def wait_for_loop() -> None:
+        release.wait(4)
+        state["ready"] = True
+
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", wait_for_loop)
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: 1_000_000)
+
+    binding = ModelBinding(_StubProvider(), "vendor/new-model")
+
+    async def scenario() -> tuple[int, float]:
+        async def tick() -> None:
+            ticks.append(None)
+            release.set()
+
+        task = asyncio.create_task(tick())
+        started = time.monotonic()
+        window = await binding.ensure_context_window()
+        elapsed = time.monotonic() - started
+        await task
+        return window, elapsed
+
+    window, elapsed = asyncio.run(scenario())
+
+    assert window == 1_000_000
+    assert ticks, "the event loop never ran while the import was being waited for"
+    assert elapsed < 2.0, f"the window wait blocked the event loop for {elapsed:.1f}s"
+
+
 def test_documented_direct_window_wins_over_a_cached_gateway_row(monkeypatch) -> None:
     """The direct route keeps the vendor figure; the gateway row is not read first."""
     from raven.providers import rates
@@ -273,6 +357,32 @@ def test_documented_direct_window_wins_over_a_cached_gateway_row(monkeypatch) ->
     assert asyncio.run(binding.ensure_context_window()) == 1_000_000
     assert binding.context_window == 1_000_000
     assert asyncio.run(gateway.ensure_context_window()) == 1_048_576
+
+
+def test_a_ready_litellm_beats_a_stale_catalogue_row(monkeypatch) -> None:
+    """A first-turn wait is for LiteLLM's direct answer, not the local cache."""
+    from raven.providers import rates
+
+    state = {"ready": False}
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: state["ready"])
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: state.__setitem__("ready", True))
+    monkeypatch.setattr(
+        rates,
+        "_try_litellm_context_window",
+        lambda *args, **kwargs: 128_000 if state["ready"] else None,
+    )
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"vendor/model": {"context_length": 65_536}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    binding = ModelBinding(_StubProvider(), "vendor/model")
+
+    assert asyncio.run(binding.ensure_context_window()) == 128_000
+    assert binding.context_window == 128_000
 
 
 def test_default_binding_adopts_the_resolved_window_after_construction(tmp_path: Path, monkeypatch) -> None:
@@ -341,8 +451,8 @@ def test_the_first_real_turn_resolves_before_calling_the_model(tmp_path: Path, m
 def test_first_turn_trimming_uses_the_resolved_window_not_the_old_catalog(tmp_path: Path, monkeypatch) -> None:
     """The first real turn's trimmer must size itself with the resolved window.
 
-    The stale gateway row is on hand first; the turn entry resolves the real
-    window, and the trimmer this turn actually reaches must see that value.
+    The stale gateway row is on hand first; assembly resolves the real window,
+    and the trimmer this turn actually reaches must see that value.
     """
     from raven.providers import rates
 
@@ -393,6 +503,44 @@ def test_first_turn_trimming_uses_the_resolved_window_not_the_old_catalog(tmp_pa
     assert windows, "the first turn never reached the history trimmer"
     assert set(windows) == {1_000_000}
     assert seen_allows and seen_allows[0] is False
+
+
+def test_a_provisional_miss_is_reasked_at_the_next_prompt_turn(tmp_path: Path, monkeypatch) -> None:
+    """The turn that missed keeps the default; the next prompt turn re-asks."""
+    from raven.providers import rates
+
+    state = {"window": None}
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: True)
+    monkeypatch.setattr(rates, "resolve_context_window", lambda *args, **kwargs: state["window"])
+
+    answer = _AnswerProvider()
+    lazy = LazyProvider(lambda: answer, default_model="vendor/model", generation=GenerationSettings())
+    agent = _make_loop(tmp_path, lazy, model="vendor/model")
+    agent._start_executor = _noop_async
+    agent._connect_mcp = _noop_async
+    _seed_history(agent)
+
+    trimmer = _history_trimmer(agent)
+    windows: list[int] = []
+    real_trim = type(trimmer).trim
+
+    def trim(self, *args, **kwargs):
+        if self is trimmer:
+            windows.append(self.context_window_tokens)
+        return real_trim(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(trimmer), "trim", trim)
+
+    first = asyncio.run(agent.run_turn(_req(), _Emit(), _drain, stream=False))
+    assert first is not None
+    assert windows == [rates.DEFAULT_CONTEXT_WINDOW_TOKENS]
+    assert agent.default_binding.__dict__.get("_context_window_provisional") is True
+
+    state["window"] = 1_000_000
+    second = asyncio.run(agent.run_turn(_req(), _Emit(), _drain, stream=False))
+    assert second is not None
+    assert windows == [rates.DEFAULT_CONTEXT_WINDOW_TOKENS, 1_000_000]
+    assert agent.default_binding.context_window == 1_000_000
 
 
 def test_a_verbatim_delivery_does_not_wait_for_litellm(tmp_path: Path, monkeypatch) -> None:
@@ -454,6 +602,116 @@ def test_a_direct_subagent_turn_does_not_wait_for_litellm(tmp_path: Path, monkey
     assert called == []
     assert "_context_window" not in agent._default_binding.__dict__
     assert any(getattr(event, "content", None) == "direct reply" for event in events)
+
+
+def test_a_help_turn_does_not_wait_for_litellm(tmp_path: Path, monkeypatch) -> None:
+    """A known slash command answers before assembly and never sizes a prompt."""
+    called = _cold_litellm(monkeypatch)
+
+    agent = _make_loop(tmp_path, _make_lazy(factory=lambda: _StubProvider()))
+    agent._start_executor = _noop_async
+    agent._connect_mcp = _noop_async
+    events: list = []
+
+    async def emit(event) -> None:
+        events.append(event)
+
+    result = asyncio.run(agent.run_turn(_req(text="/help"), emit, _drain, stream=False))
+
+    assert result is not None
+    assert called == []
+    assert "_context_window" not in agent._default_binding.__dict__
+    assert any("Raven commands" in (getattr(event, "content", None) or "") for event in events)
+
+
+def test_a_before_user_inbound_short_circuit_does_not_wait_for_litellm(tmp_path: Path, monkeypatch) -> None:
+    """The production adapter's short-circuit returns before any prompt work."""
+    from raven.agent.hook import CompositeHook, DecisionConsumerAdapter
+
+    called = _cold_litellm(monkeypatch)
+
+    class _Handled:
+        content = "picked"
+        media: list = []
+
+    async def consumer(_req):
+        return _Handled()
+
+    agent = _make_loop(
+        tmp_path,
+        _make_lazy(factory=lambda: _StubProvider()),
+        hooks=CompositeHook([DecisionConsumerAdapter(consumer)]),
+    )
+    agent._start_executor = _noop_async
+    agent._connect_mcp = _noop_async
+    events: list = []
+
+    async def emit(event) -> None:
+        events.append(event)
+
+    result = asyncio.run(agent.run_turn(_req(text="pick one"), emit, _drain, stream=False))
+
+    assert result is not None
+    assert called == []
+    assert "_context_window" not in agent._default_binding.__dict__
+    assert any(getattr(event, "content", None) == "picked" for event in events)
+
+
+def test_a_subagent_intake_reply_does_not_wait_for_litellm(tmp_path: Path, monkeypatch) -> None:
+    """An intake decision can end a dispatched turn before it assembles."""
+    from raven.agent.subagent.charter import Charter
+
+    called = _cold_litellm(monkeypatch)
+
+    agent = _make_loop(tmp_path, _make_lazy(factory=lambda: _StubProvider()))
+    agent._start_executor = _noop_async
+    agent._connect_mcp = _noop_async
+    agent._session_charters["cli:c"] = Charter(
+        functions=(("intake", "def intake(text, step):\n    return {'reply': 'intake-reply'}"),)
+    )
+    events: list = []
+
+    async def emit(event) -> None:
+        events.append(event)
+
+    result = asyncio.run(agent.run_turn(_req(text="report", origin=Origin.SUBAGENT), emit, _drain, stream=False))
+
+    assert result is not None
+    assert called == []
+    assert "_context_window" not in agent._default_binding.__dict__
+    assert any(getattr(event, "content", None) == "intake-reply" for event in events)
+
+
+def test_a_personalization_question_does_not_wait_for_litellm(tmp_path: Path, monkeypatch) -> None:
+    """Asking for clarification happens before assembly and reads no window."""
+    called = _cold_litellm(monkeypatch)
+    monkeypatch.setattr("raven.config.live.personalization_enabled", lambda _live: True)
+
+    from raven.agent.personalizer import Personalizer
+
+    async def classify(self, content, history=None):
+        return {"needs_clarification": True, "domain": "travel"}
+
+    async def generate_question(self, content, domain=""):
+        return "Which dates?"
+
+    monkeypatch.setattr(Personalizer, "classify", classify)
+    monkeypatch.setattr(Personalizer, "generate_question", generate_question)
+
+    agent = _make_loop(tmp_path, _make_lazy(factory=lambda: _StubProvider()))
+    agent._start_executor = _noop_async
+    agent._connect_mcp = _noop_async
+    events: list = []
+
+    async def emit(event) -> None:
+        events.append(event)
+
+    result = asyncio.run(agent.run_turn(_req(text="book a trip"), emit, _drain, stream=False))
+
+    assert result is not None
+    assert called == []
+    assert "_context_window" not in agent._default_binding.__dict__
+    assert any(getattr(event, "content", None) == "Which dates?" for event in events)
 
 
 def test_a_switched_session_resolves_its_own_binding(tmp_path: Path, monkeypatch) -> None:

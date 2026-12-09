@@ -452,10 +452,10 @@ class TestTheWindowFollowsTheTurnsBinding:
         agent = _make_loop(tmp_path, backend=None)
         history = _history_builder(agent.context_engine)
 
-        # Construction holds the placeholder; the turn entry resolves the model
-        # window and copies it to every holder built with the binding.
+        # Construction holds the placeholder; the assembly path resolves the
+        # model window and copies it to every holder built with the binding.
         assert history.context_window_tokens == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
-        asyncio.run(agent._ensure_binding_window(agent.default_binding))
+        asyncio.run(agent._prepare_turn_window())
 
         assert agent.context_window_tokens == 8192
         assert history.context_window_tokens == 8192

@@ -1090,6 +1090,22 @@ def _documented_window(model: str) -> int | None:
     return _DOCUMENTED_WINDOWS.get(filed_as.lower()) if filed_as else None
 
 
+def documented_context_window(model: str | None) -> int | None:
+    """The vendor's documented window for a direct route, or None.
+
+    Reads only this module's static table (and the registry's metadata id), so
+    a caller may ask before LiteLLM is imported without waiting for it. A
+    gateway id answers None here even when this table names the model: the
+    gateway's own context length is a different answer and comes from its row.
+    """
+    if not model:
+        return None
+    try:
+        return _documented_window(model)
+    except Exception:
+        return None
+
+
 def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | None:
     """Return a model's real context window in tokens, or None.
 
