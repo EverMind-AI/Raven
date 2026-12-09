@@ -96,11 +96,11 @@ def wire_address_identity(api_base: str | None, gateway: Any, protocol: str) -> 
     address, and ``address_identity`` is the spelling it filed that answer
     under. A request may read it only when the driver that carries it is the
     same one: ``gateway`` is the spec ``find_gateway`` reports for the section,
-    and its ``model_prefix`` is what the request path puts on the wire id --
-    ``ollama_chat`` is the Ollama driver, while a gateway in front or another
-    local deployment sends under its own prefix. The stored id does not decide
-    this, and ``protocol`` must be ``chat``: the native Responses and Messages
-    clients are their own drivers.
+    and the prefix its wire ids carry (``providers.wire.gateway_wire_prefix``)
+    names the driver -- ``ollama_chat`` is the Ollama driver, while a gateway in
+    front or another local deployment sends under its own prefix. The stored id
+    does not decide this, and ``protocol`` must be ``chat``: the native
+    Responses and Messages clients are their own drivers.
 
     ``None`` answers "this base cannot be confirmed as the probed instance",
     and the caller keeps the id-keyed window rather than take another
@@ -109,9 +109,9 @@ def wire_address_identity(api_base: str | None, gateway: Any, protocol: str) -> 
     which callers read as "no address stated".
     """
     from raven.providers.registry import normalize_provider_name
+    from raven.providers.wire import gateway_wire_prefix
 
-    prefix = getattr(gateway, "model_prefix", "") if gateway is not None else ""
-    if protocol != "chat" or normalize_provider_name(prefix) != "ollama_chat":
+    if protocol != "chat" or normalize_provider_name(gateway_wire_prefix(gateway)) != "ollama_chat":
         return None
     base = (api_base or "").strip().rstrip("/")
     if not base:

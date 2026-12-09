@@ -374,17 +374,20 @@ def _stated_address(
     *,
     fallback_base: str | None,
     gateway: "ProviderSpec | None",
+    overrides: Any = None,
 ) -> str | None:
     """The one address every endpoint a build from ``section`` may pick carries.
 
-    A window a local daemon reported is a fact about one address, so a window
-    read may use it only for a request that reaches exactly that address. The
-    build hands each endpoint ``_endpoint_addresses``' answer; when they all
-    name the same server the section names one address and a caller may compare
-    it with the daemon a probe dialled. ``None`` means it names none -- the
-    endpoints reach different servers, none is stated at all, or the build's
-    driver is not the one the memo's probe travels -- and the caller keeps the
-    id-keyed answer rather than guess.
+    A window a local daemon reported is a fact about one address and one model
+    id, so a window read may use it only for a request that reaches exactly
+    that address asking that id. The build hands each endpoint
+    ``_endpoint_addresses``' answer; when they all name the same server the
+    section names one address and a caller may compare it with the daemon a
+    probe dialled. ``None`` means it names none -- the endpoints reach
+    different servers, none is stated at all, the build's driver is not the one
+    the memo's probe travels, or a matching ``model_overrides`` entry may
+    replace the id actually sent -- and the caller keeps the id-keyed answer
+    rather than guess.
 
     "The same server" is ``providers.endpoints.wire_address_identity`` read
     with the route the build will take: ``gateway`` is the spec
@@ -398,6 +401,12 @@ def _stated_address(
     The address returned is the one an endpoint actually states, not the
     normalised spelling: it is what the request carries. No endpoint is
     contacted here.
+
+    ``overrides`` is the section's ``model_overrides``. A matched entry may
+    replace the ``model`` field, and the built adapter then asks one model while
+    the memo holds the probed id's figure; the builders pick their winner
+    differently, so this read does not guess the final id and states no address
+    instead (see ``providers.base.override_may_change_model``).
     """
     from raven.providers.endpoints import wire_address_identity
     from raven.providers.protocol import effective_protocol
@@ -415,6 +424,14 @@ def _stated_address(
     identities = {wire_address_identity(address, gateway, protocol) for address in addresses}
     if None in identities or len(identities) != 1 or not next(iter(identities)):
         return None
+    from raven.providers.base import override_may_change_model
+    from raven.providers.wire import wire_model
+
+    if override_may_change_model(overrides, model):
+        return None
+    wire_id = wire_model(model, gateway=gateway)
+    if wire_id != model and override_may_change_model(overrides, wire_id):
+        return None
     stated = next((address for address in addresses if isinstance(address, str) and address.strip()), None)
     return stated
 
@@ -431,8 +448,9 @@ def request_route(config: Config, model: str) -> "RequestRoute | None":
     The address is that declaration's other half: a fixed single endpoint
     states one, which is what lets a window read tell whether a probed daemon is
     the one this request reaches. A section whose endpoints send to different
-    addresses -- or whose route is not the driver the window probe travels --
-    states none (see ``_stated_address``).
+    addresses -- whose route is not the driver the window probe travels, or
+    whose ``model_overrides`` may rename the request -- states none (see
+    ``_stated_address``).
     """
     from raven.providers.lazy import RequestRoute
 
@@ -450,7 +468,12 @@ def request_route(config: Config, model: str) -> "RequestRoute | None":
     return RequestRoute(
         gateway=gateway,
         api_base=_stated_address(
-            section, provider_name, model, fallback_base=fallback_base, gateway=gateway
+            section,
+            provider_name,
+            model,
+            fallback_base=fallback_base,
+            gateway=gateway,
+            overrides=config.agents.defaults.model_overrides,
         ),
     )
 

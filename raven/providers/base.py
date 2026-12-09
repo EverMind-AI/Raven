@@ -244,6 +244,40 @@ def send_max_tokens(model: str | None, *, pinned: int | None, allow_fetch: bool 
     return max(1, min(pinned, ceiling) if ceiling is not None else pinned)
 
 
+def override_may_change_model(overrides: Any, model: str) -> bool:
+    """Whether a matching ``model_overrides`` entry can replace the request's model id.
+
+    All three request builders match an entry by a case-insensitive substring of
+    the model they hold, and each applies the matched dictionary over the
+    request it built -- so a top-level ``model`` key replaces the id actually
+    sent (``litellm_provider._apply_model_overrides`` for chat and streaming
+    alike, and the native adapters' ``body.update(overrides)``). Which of
+    several matches wins differs between the builders (the LiteLLM shape takes
+    the longest, the native ones apply every match in dict order), so this
+    answers "may the id change", never "to what": a caller that has to name the
+    request's model before it is built treats such a match as unconfirmed.
+
+    ``extra_body.model`` counts too. The native adapters merge that dict into
+    the request body, and on the chat path LiteLLM merges it itself -- an effect
+    this module can neither perform nor prove, so it is not ruled out.
+
+    ``overrides`` is whatever a provider carries (``None`` allowed); a
+    non-dict entry is skipped, since the builders cannot apply it.
+    """
+    if not isinstance(overrides, dict) or not model:
+        return False
+    lowered = model.lower()
+    for pattern, entry in overrides.items():
+        if not isinstance(entry, dict) or str(pattern).lower() not in lowered:
+            continue
+        if "model" in entry:
+            return True
+        nested = entry.get("extra_body")
+        if isinstance(nested, dict) and "model" in nested:
+            return True
+    return False
+
+
 class LLMProvider(_LLMProviderPaper):
     """The base adapters subclass: the paper's interface with the machinery filled in.
 
@@ -882,15 +916,24 @@ class LLMProvider(_LLMProviderPaper):
         """The base this adapter's request carries, if the Ollama driver sends it.
 
         The window memo holds what the Ollama driver's probe answered at one
-        address, so a base may answer a window read only when this adapter
-        sends through that driver. ``_gateway`` is the spec the request path
-        built this adapter's wire id from, and ``api_protocol`` is its
-        transport: another local deployment or a gateway rewrites the id's
-        prefix, and the native Responses and Messages clients are their own
-        drivers, so each answers ``None`` here -- as does an adapter with no
-        declared transport -- and the id-keyed window stays rather than take
-        another instance's figure (see
+        address and under one model id, so a base may answer a window read only
+        when this adapter sends through that driver and sends that same id.
+        ``_gateway`` is the spec the request path built this adapter's wire id
+        from, and ``api_protocol`` is its transport: another local deployment
+        or a gateway rewrites the id's prefix, and the native Responses and
+        Messages clients are their own drivers, so each answers ``None`` here --
+        as does an adapter with no declared transport -- and the id-keyed window
+        stays rather than take another instance's figure (see
         ``providers.endpoints.wire_address_identity``).
+
+        The id half is ``model_overrides``: a matched entry may replace the
+        ``model`` field, so the request would ask one model while the memo holds
+        another's figure. The final id is the request builder's to decide and
+        the three builders pick their winner differently, so this read does not
+        guess it; an override that may carry a new id answers ``None`` and the
+        trusted id-keyed tiers size the turn (see ``override_may_change_model``).
+        Both spellings are asked, because each builder matches the id it holds --
+        the wire id on the LiteLLM shape, the stored id on the native ones.
         """
         from raven.providers.endpoints import wire_address_identity
 
@@ -899,7 +942,15 @@ class LLMProvider(_LLMProviderPaper):
             return None
         wire = str(getattr(self, "api_protocol", "") or "")
         gateway = getattr(self, "_gateway", None)
-        return base if wire_address_identity(base, gateway, wire) is not None else None
+        if wire_address_identity(base, gateway, wire) is None:
+            return None
+        overrides = getattr(self, "model_overrides", None)
+        if override_may_change_model(overrides, model):
+            return None
+        wire_id = self.wire_model_id(model)
+        if wire_id != model and override_may_change_model(overrides, wire_id):
+            return None
+        return base
 
     def _provider_fence(self, model: str | None) -> Any:
         """The backend pin a request will carry, from the two places a config puts it.
