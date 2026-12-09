@@ -689,9 +689,7 @@ class TestPrefixReuse:
         assert projected == ["a newly appended question"]
         assert len(provider.sent) == 1
 
-    async def test_a_warm_builder_rebuilds_a_window_file_that_became_unreadable(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_a_warm_builder_rebuilds_a_window_file_that_became_unreadable(self, tmp_path: Path) -> None:
         from raven.session import history_window as window_store
         from raven.session.manager import SessionManager
 
