@@ -206,7 +206,10 @@ describe('the workspace a draft picks', () => {
     act(() => wd.draw())
     expect(wd.get().paint?.locked).toBe(true)
     expect(pop().dataset.open).toBe('false')
-    expect(pop().querySelectorAll('.prow')).toHaveLength(0)
+    /* The rows stay for the stylesheet's exit; inert takes them out of reach
+       in the same commit, so nothing can stage a folder. */
+    expect(prows().map((r) => r.querySelector('.nm')?.textContent)).toContain('gui.wd.none')
+    expect(pop().hasAttribute('inert')).toBe(true)
   })
 
   it('closes on a pointer landing outside it, and stays for one inside', async () => {

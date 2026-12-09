@@ -15,7 +15,7 @@
  */
 
 import { PlusSignIcon } from '@hugeicons/core-free-icons'
-import { useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
 import { Icon } from '../components/Icon'
 import * as composer from '../features/composer/mount'
@@ -57,25 +57,33 @@ export function PlusBtn(): JSX.Element {
 export function PlusPopover(): JSX.Element {
   const s = useSyncExternalStore(plus.subscribe, plus.get)
   useSyncExternalStore(lang.subscribe, lang.get)
+  /* The rows the reader last saw stay through the exit, so the closing popover
+     leaves with its content and height; inert takes them out of reach in the
+     same commit the close lands. Nothing is here before the first open, so the
+     served tree still carries the shell alone. */
+  const last = useRef<plus.PlusState | null>(null)
+  useLayoutEffect(() => {
+    if (s.open) last.current = s
+  }, [s])
+  const shown = s.open ? s : last.current
   return (
     <div
       className="pop"
       id="plusPop"
       data-open={s.open ? 'true' : 'false'}
+      inert={!s.open}
       role="dialog"
       aria-label={lang.attr('gui.plus.add')}
     >
-      {/* Only while it stands: a closed popover has no rows, so nothing under
-          it can take a click, and the served tree carries the shell alone. */}
-      {s.open ? (
+      {shown ? (
         <>
-          {s.upload ? (
+          {shown.upload ? (
             <button className="prow chrome-plus-row" onClick={() => { plus.close(); composer.pickFiles() }}>
               <Glyph d={CLIP} className="pico" />
               <span className="nm">{t('gui.plus.upload')}</span>
             </button>
           ) : null}
-          {s.template ? (
+          {shown.template ? (
             <button className="prow chrome-plus-row" onClick={() => { plus.close(); composer.pickTemplate() }}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true" className="pico">
                 <rect x="3" y="4.5" width="18" height="12" rx="2" /><path d="M8 20.5h8M12 16.5v4M7 9h6M7 12.5h10" />
