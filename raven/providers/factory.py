@@ -300,65 +300,6 @@ def _endpoint_addresses(
     return endpoints, address_for
 
 
-def section_address(
-    section: Any,
-    provider_name: str | None,
-    model: str,
-    *,
-    fallback_base: str | None = None,
-) -> "tuple[bool, str | None]":
-    """The one address a request from this section goes to, with whether it
-    states one at all.
-
-    ``section_route`` answers which gateway the request goes through; this
-    answers where the client actually sends. They are separate questions: a
-    section listing several endpoints can route every one of them through the
-    same gateway and still send each request to a different daemon, and a
-    window read that named the section's flat address -- or the registry
-    default -- would then be asking about an instance this request never
-    reaches.
-
-    ``(True, address)`` means every endpoint the build may pick sends to that
-    one address. ``(False, None)`` means they disagree, so no single instance
-    can be named before the request picks one; a caller must not read that as
-    the address LiteLLM supplies when none is configured.
-
-    The fixed clients carry no per-endpoint address: codex and minimax_oauth
-    send without one, and azure's flat value is the address its client takes.
-    """
-    from raven.providers.registry import find_by_name
-
-    if _built_as_fixed_client(provider_name):
-        spec = find_by_name(provider_name) if provider_name else None
-        if spec is not None and spec.client == "azure":
-            return True, getattr(section, "api_base", None)
-        return True, None
-
-    if section is None:
-        return True, fallback_base
-
-    endpoints, address_for = _endpoint_addresses(
-        section, provider_name, model, fallback_base=fallback_base
-    )
-    addresses = [address_for(endpoint) for endpoint in endpoints]
-    first = addresses[0]
-    if any(address != first for address in addresses[1:]):
-        return False, None
-    return True, first
-
-
-def model_address(config: Config, model: str) -> str | None:
-    """The address a build for ``model`` sends to, or ``None`` when it carries
-    none or the section's endpoints name different ones (see
-    ``section_address``)."""
-    return section_address(
-        config.get_provider(model),
-        config.get_provider_name(model),
-        model,
-        fallback_base=config.get_api_base(model),
-    )[1]
-
-
 def section_route(
     section: Any,
     provider_name: str | None,
@@ -431,30 +372,19 @@ def request_route(config: Config, model: str) -> "RequestRoute | None":
 
     The section is the one ``agents.defaults.provider`` names, outranking the
     model's own prefix; ``section_route`` makes the same judgement the build
-    will. ``None`` means no single route can be stated before the build --
-    including a section whose endpoints send to different addresses, which is
-    no one instance's window however their gateways agree.
+    will. ``None`` means no single route can be stated before the build: the
+    section's endpoints disagree about the gateway, or the section is one only
+    a build can resolve.
     """
     from raven.providers.lazy import RequestRoute
 
-    section = config.get_provider(model)
-    provider_name = config.get_provider_name(model)
-    fallback_base = config.get_api_base(model)
     settled, gateway = section_route(
-        section,
-        provider_name,
+        config.get_provider(model),
+        config.get_provider_name(model),
         model,
-        fallback_base=fallback_base,
+        fallback_base=config.get_api_base(model),
     )
-    if not settled:
-        return None
-    named, _ = section_address(
-        section,
-        provider_name,
-        model,
-        fallback_base=fallback_base,
-    )
-    return RequestRoute(gateway=gateway) if named else None
+    return RequestRoute(gateway=gateway) if settled else None
 
 
 def make_lazy_provider(config: Config):
@@ -484,13 +414,6 @@ def make_lazy_provider(config: Config):
         ),
         initial_endpoint_label=initial_endpoint_label,
         route=request_route(config, defaults.model),
-        # The address the build will hand each client, declared here so a
-        # window read can tell this binding's local daemon from another one
-        # before the provider exists. It follows the endpoint the build picks
-        # rather than the section's flat value, and is ``None`` when those
-        # disagree (``request_route`` is then ``None`` too, so nothing is
-        # retained from it).
-        api_base=model_address(config, defaults.model),
     )
     provider.prewarm()
     return provider
@@ -515,7 +438,5 @@ __all__ = [
     "make_lazy_provider",
     "make_provider",
     "make_resolving_provider",
-    "model_address",
     "request_route",
-    "section_address",
 ]

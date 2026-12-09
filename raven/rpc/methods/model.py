@@ -257,14 +257,19 @@ def _provider_section(slug: str, section: Any) -> Any:
 
 
 def _shown_window(slug: str, model: str, section: Any) -> int | None:
-    """The window a request from this section is sized with, or None.
+    """The window this row may offer, or None when it cannot stand behind one.
 
     The section's route is judged the way the build judges it
     (``factory.section_route``) without building a provider or waiting for its
     metadata. An explicit gateway section then shows the row its requests use,
-    rather than the vendor figure its stored id names. A section whose
-    endpoints disagree keeps the stored-id answer -- the display estimate the
-    picker has always shown, not a claim about the route.
+    rather than the vendor figure its stored id names.
+
+    A section whose endpoints disagree states no route, and this row offers
+    nothing: a settings surface writes the row's number as
+    ``agents.defaults.contextWindowTokens`` when the user switches it to a
+    fixed window, and an estimate about a route the section has not chosen must
+    not become an explicit setting the runtime then trusts above every later
+    resolution. The same applies to a route that cannot be judged at all.
 
     The window is read from what is on hand, like every other window this
     picker shows; a cold catalogue leaves the badge off. These reads disable
@@ -291,7 +296,9 @@ def _shown_window(slug: str, model: str, section: Any) -> int | None:
             spec = find_by_name(slug)
             base = getattr(section, "api_base", None) or (spec.usable_default_api_base if spec else None)
             settled, gateway = section_route(section, slug, model, fallback_base=base)
-            if settled and gateway is not None and gateway.is_gateway:
+            if not settled:
+                return None
+            if gateway is not None and gateway.is_gateway:
                 return gateway_context_window(model, gateway)
         return resolve_context_window(model, allow_fetch=False, allow_endpoint_memo=False)
     except Exception:

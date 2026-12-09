@@ -66,26 +66,17 @@ class ModelBinding:
         :meth:`ensure_context_window` (in its worker) once the provider can name
         it. Caching this guess here would let a pre-turn read outrank the
         resolved answer. It also does not ask the provider, whose route lookup
-        may refresh credentials from disk -- this property is read on the event
-        loop.
+        belongs to the request path -- this property is read on the event loop.
 
-        A window the model's own server reported is the one fact that does not
-        need the route: that endpoint answered about that model, and the answer
-        is shared through the existing memo. It is shown, never retained, so a
-        gateway section serving an endpoint-vendor name is corrected by the
-        turn's own route resolution before anything is sized. The address is
-        part of that fact: a binding whose provider names another daemon is not
-        shown the default instance's answer. A provider that names no address
-        reaches LiteLLM's default one, which is the instance the probe asks. A
-        per-call router keeps the address on the adapter it would pick, and
-        asking it here would walk that router (and its credential refresh) on
-        the event loop -- so this read shows no memo for it, and the turn's
-        worker resolution supplies the confirmed value.
+        What a daemon reported is not shown here either. That figure belongs to
+        one running instance, and this read cannot name the one the request will
+        reach, so using it would size (or pre-fill a fallback for) another
+        daemon's request. ``ensure_context_window`` resolves the same way for
+        the same reason.
         """
         from raven.providers.rates import (
             DEFAULT_CONTEXT_WINDOW_TOKENS,
             documented_context_window,
-            endpoint_window,
         )
 
         if (window := self.held_context_window) is not None:
@@ -95,12 +86,6 @@ class ModelBinding:
         remembered = self.__dict__.get("_context_window")
         if remembered:
             return int(remembered)
-        if not callable(getattr(self.provider, "window_snapshot", None)):
-            base = getattr(self.provider, "api_base", None)
-            if not (isinstance(base, str) and base.strip()):
-                base = None
-            if (learned := endpoint_window(self.model, base)) is not None:
-                return learned
         return documented_context_window(self.model) or DEFAULT_CONTEXT_WINDOW_TOKENS
 
     @property
@@ -147,11 +132,21 @@ class ModelBinding:
         name before its build, and any other provisional answer, is not retained
         and can be retried on the next turn.
 
+        No window a daemon reported is consumed. That figure belongs to one
+        running instance and this resolution cannot name the instance the
+        request will reach -- a section may rotate over several, and the request
+        path adopts provider edits after this read -- so what a probe answered
+        for one of them must not size a request that may go to another. The
+        id-keyed tiers answer instead.
+
         A retained window carries the route it was resolved under. The worker
         asks the provider for that route again and returns the number unchanged
         only while it still matches, so a hot-edited section that rebuilds its
         adapter onto another gateway is re-resolved instead of keeping the old
-        row. One route stays cached; the check itself is on the worker.
+        row. One route stays cached; the check itself is on the worker. The
+        request path may adopt a gateway edit after this read, so the first turn
+        after such an edit can still be sized by the previous route's row; the
+        next turn resolves against the adopted one.
 
         A route that becomes unknown, or an operation whose worker raised
         before it could confirm the route, forgets the retained number rather

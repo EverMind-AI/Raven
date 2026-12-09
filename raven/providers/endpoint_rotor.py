@@ -369,39 +369,18 @@ class EndpointRotorProvider(LLMProvider):
         the request picks one, so the caller sizes that operation provisionally
         and asks again next time.
 
-        The address is part of that same agreement. Several Ollama endpoints
-        can share one gateway shape (a direct local route) and still be
-        different running daemons, whose windows are different facts about the
-        same model name; a route that named either one would size the next
-        turn after rotation with a number from an instance that did not serve
-        it. Differing addresses are therefore no route at all, the same answer
-        a split gateway gets.
+        Endpoints that differ only in address do state one route, and that is
+        the same window: the figure retained here is filed by the id and the
+        gateway, and no daemon's reported value is read for it, so rotation
+        between two instances of one model does not change the number a turn is
+        sized with.
         """
-        from raven.providers.base import named_api_base
-
         first = self._inners[0].wire_route(model)
         if first is None:
             return None
-        first_base = named_api_base(self._inners[0])
-        for inner in self._inners[1:]:
-            if inner.wire_route(model) != first or named_api_base(inner) != first_base:
-                return None
+        if any(inner.wire_route(model) != first for inner in self._inners[1:]):
+            return None
         return first
-
-    def window_snapshot(self, model: str) -> "tuple[tuple[str, Any | None] | None, str | None]":
-        """The route and address every endpoint agrees on, from one lookup.
-
-        ``wire_route`` has already refused any section whose endpoints differ,
-        so a settled route names one address for all of them. The address is
-        the first inner's: rotation may change which endpoint answers, but not
-        the instance fact a retained window is keyed by.
-        """
-        from raven.providers.base import named_api_base
-
-        route = self.wire_route(model)
-        if route is None:
-            return None, None
-        return route, named_api_base(self._inners[0])
 
     def supports_prompt_caching(self, model: str) -> bool:
         """Delegates to the first endpoint's inner, same reasoning as ``can_serve``:

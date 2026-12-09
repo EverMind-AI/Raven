@@ -131,41 +131,15 @@ class ResolvingProvider(LLMProvider):
         return built
 
     def _build(self, config: "Config", model: str) -> LLMProvider:
-        from raven.providers.factory import make_provider, model_address, request_route
+        from raven.providers.factory import make_provider, request_route
 
         sub = LazyProvider(
             factory=lambda: make_provider(config, model),
             default_model=model,
             generation=self.generation,
             route=request_route(config, model),
-            # The address this vendor's client will carry, declared here for
-            # the same reason as the route: a window read must be able to name
-            # the daemon its request reaches without building the client. It
-            # follows an explicit endpoint the build picks, and is ``None``
-            # when the section's endpoints disagree.
-            api_base=model_address(config, model),
         )
         return sub
-
-    def window_snapshot(self, model: str) -> "tuple[tuple[str, Any | None] | None, str | None]":
-        """The route and address one window read is about, from one adapter.
-
-        A per-call router carries no address of its own; both facts come from
-        the adapter it would hand this model, asked once. Answering from two
-        picks would pair one adapter's gateway with another adapter's address
-        when a credentials refresh lands between them, and the retained key is
-        only meaningful when both describe the same request.
-
-        The read does not refresh this router's adapters or cache what it
-        builds: a window resolution in a worker reads the last adopted config
-        and leaves the request path's state alone.
-        """
-        from raven.providers.base import named_api_base
-
-        picked = self._pick(model, refresh=False, store=False)
-        route = getattr(picked, "wire_route", None)
-        routed = route(model) if callable(route) else (picked.wire_model_id(model), None)
-        return routed, named_api_base(picked)
 
     def get_default_model(self) -> str:
         return self._default_model
@@ -233,9 +207,21 @@ class ResolvingProvider(LLMProvider):
         return self._pick(model).wire_model_id(model)
 
     def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
-        """Forwarded for ``wire_model_id``'s reason: the picked adapter knows
-        the gateway its request goes through -- or ``None`` while it is still
-        an unbuilt lazy provider, which the caller must not read as settled."""
-        picked = self._pick(model)
+        """The route this router would hand ``model``, read without mutating it.
+
+        The picked adapter is a ``LazyProvider``, which answers its declared
+        route before a build and forwards to the inner client after one; asking
+        it is what keeps this answer the same one the request takes -- or
+        ``None`` while that adapter cannot name a route yet, which the caller
+        must not read as settled.
+
+        The pick neither refreshes this router's adapters nor caches the
+        throwaway adapter it builds, because this is also read from the window
+        worker: the request path owns adopting a moved ``providers`` section,
+        and a metadata read has no business replacing those adapters under it.
+        """
+        picked = self._pick(model, refresh=False, store=False)
         route = getattr(picked, "wire_route", None)
-        return route(model) if callable(route) else (picked.wire_model_id(model), None)
+        if callable(route):
+            return route(model)
+        return picked.wire_model_id(model), None
