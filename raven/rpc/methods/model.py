@@ -479,9 +479,7 @@ def _model_labels(slug: str, models: "list[str]", *, section: Any = _UNLOADED) -
         window = (
             None
             if declared_protocols is None
-            else _shown_window(
-                slug, model, loaded, overrides=overrides, routing=routing, protocols=declared_protocols
-            )
+            else _shown_window(slug, model, loaded, overrides=overrides, routing=routing, protocols=declared_protocols)
         )
         if not (row.described or row.tagged or window or row.reasoning_efforts):
             # A model only the vendor's own list names still has the kind that
