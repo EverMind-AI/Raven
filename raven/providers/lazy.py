@@ -28,9 +28,16 @@ class RequestRoute:
     to the vendor directly. A ``LazyProvider`` built without one has not been
     told its route: its stored id is a placeholder, not a fact, and a window
     resolved from it must not be retained.
+
+    ``api_base`` is the one address every endpoint the build may pick sends to,
+    or ``None`` when the section's endpoints carry different ones. A window a
+    daemon reported may answer for this route only when it is the address the
+    probe dialled, and the declared value is what lets a read say so before the
+    build.
     """
 
     gateway: Any | None
+    api_base: str | None = None
 
 
 class LazyProvider(LLMProvider):
@@ -190,6 +197,22 @@ class LazyProvider(LLMProvider):
         from raven.providers.wire import wire_model
 
         return wire_model(model, gateway=self._route.gateway), self._route.gateway
+
+    def window_api_base(self, model: str) -> str | None:
+        """See ``LLMProvider.window_api_base``.
+
+        Pre-build, the declared route's address is the answer: the factory made
+        the same judgement the build will, so a window worker can tell whether
+        a probed daemon is the one this request reaches without building
+        anything. Post-build the inner adapter carries the same address, and
+        forwarding keeps the two states answering alike.
+        """
+        if self._provider is None:
+            base = self._route.api_base if self._route is not None else None
+        else:
+            ask = getattr(self._provider, "window_api_base", None)
+            base = ask(model) if callable(ask) else getattr(self._provider, "api_base", None)
+        return base if isinstance(base, str) and base.strip() else None
 
     def request_generation(self, **asked: Any) -> dict[str, Any]:
         """Forwarded post-materialization, like ``wire_model_id``: only the inner

@@ -206,22 +206,46 @@ class ResolvingProvider(LLMProvider):
         """
         return self._pick(model).wire_model_id(model)
 
-    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
-        """The route this router would hand ``model``, read without mutating it.
+    def window_route(self, model: str) -> "tuple[tuple[str, Any | None] | None, str | None]":
+        """The route and the address this router would hand ``model``, read once.
 
-        The picked adapter is a ``LazyProvider``, which answers its declared
-        route before a build and forwards to the inner client after one; asking
-        it is what keeps this answer the same one the request takes -- or
-        ``None`` while that adapter cannot name a route yet, which the caller
-        must not read as settled.
+        One pick answers both facts, and that is the point: asking
+        ``wire_route`` and ``window_api_base`` separately would pick twice, and
+        a credentials refresh in between could name one adapter's gateway beside
+        another's address. The picked adapter is a ``LazyProvider``, which
+        answers its declared route and address before a build and forwards to
+        the inner client after one, so this is what the request will take.
 
         The pick neither refreshes this router's adapters nor caches the
         throwaway adapter it builds, because this is also read from the window
         worker: the request path owns adopting a moved ``providers`` section,
         and a metadata read has no business replacing those adapters under it.
+        A read therefore sizes against the config this router last adopted.
+
+        ``None`` for the route means the picked adapter cannot name one yet (a
+        caller must not read it as settled); ``None`` for the address means the
+        section states no single address, and the id-keyed window answers
+        instead of one daemon's report.
         """
         picked = self._pick(model, refresh=False, store=False)
         route = getattr(picked, "wire_route", None)
-        if callable(route):
-            return route(model)
-        return picked.wire_model_id(model), None
+        resolved = route(model) if callable(route) else (picked.wire_model_id(model), None)
+        ask = getattr(picked, "window_api_base", None)
+        base = ask(model) if callable(ask) else getattr(picked, "api_base", None)
+        return resolved, (base if isinstance(base, str) and base.strip() else None)
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
+        """The route this router would hand ``model``, read without mutating it.
+
+        Answered from the same single read as ``window_route``, so the route a
+        caller keeps and the address beside it describe one adapter.
+        """
+        return self.window_route(model)[0]
+
+    def window_api_base(self, model: str) -> str | None:
+        """The address the adapter this router would hand ``model`` sends to.
+
+        Answered from the same single read as ``window_route`` (see there for
+        what the pick does and does not touch).
+        """
+        return self.window_route(model)[1]

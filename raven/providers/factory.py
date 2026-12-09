@@ -367,6 +367,34 @@ def section_route(
     return True, first
 
 
+def _stated_address(
+    section: Any,
+    provider_name: str | None,
+    model: str,
+    *,
+    fallback_base: str | None,
+) -> str | None:
+    """The one address every endpoint a build from ``section`` may pick carries.
+
+    A window a local daemon reported is a fact about one address, so a window
+    read may use it only for a request that reaches exactly that address. The
+    build hands each endpoint ``_endpoint_addresses``' answer; when they all
+    agree the section names one address and a caller may compare it with the
+    daemon a probe dialled. ``None`` means it names none -- the endpoints carry
+    different ones, or none is stated at all -- and the caller keeps the
+    id-keyed answer rather than guess. No endpoint is contacted here.
+    """
+    if section is None:
+        return fallback_base
+    endpoints, address_for = _endpoint_addresses(
+        section, provider_name, model, fallback_base=fallback_base
+    )
+    addresses = {address_for(endpoint) for endpoint in endpoints}
+    if len(addresses) != 1:
+        return None
+    return next(iter(addresses))
+
+
 def request_route(config: Config, model: str) -> "RequestRoute | None":
     """What the factory can say about a model's request route before a build.
 
@@ -375,16 +403,29 @@ def request_route(config: Config, model: str) -> "RequestRoute | None":
     will. ``None`` means no single route can be stated before the build: the
     section's endpoints disagree about the gateway, or the section is one only
     a build can resolve.
+
+    The address is that declaration's other half: a fixed single endpoint
+    states one, which is what lets a window read tell whether a probed daemon is
+    the one this request reaches. A section whose endpoints send to different
+    addresses states none (see ``_stated_address``).
     """
     from raven.providers.lazy import RequestRoute
 
+    section = config.get_provider(model)
+    provider_name = config.get_provider_name(model)
+    fallback_base = config.get_api_base(model)
     settled, gateway = section_route(
-        config.get_provider(model),
-        config.get_provider_name(model),
+        section,
+        provider_name,
         model,
-        fallback_base=config.get_api_base(model),
+        fallback_base=fallback_base,
     )
-    return RequestRoute(gateway=gateway) if settled else None
+    if not settled:
+        return None
+    return RequestRoute(
+        gateway=gateway,
+        api_base=_stated_address(section, provider_name, model, fallback_base=fallback_base),
+    )
 
 
 def make_lazy_provider(config: Config):

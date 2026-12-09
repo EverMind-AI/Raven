@@ -68,11 +68,12 @@ class ModelBinding:
         resolved answer. It also does not ask the provider, whose route lookup
         belongs to the request path -- this property is read on the event loop.
 
-        What a daemon reported is not shown here either. That figure belongs to
-        one running instance, and this read cannot name the one the request will
-        reach, so using it would size (or pre-fill a fallback for) another
-        daemon's request. ``ensure_context_window`` resolves the same way for
-        the same reason.
+        What a daemon reported is not shown here either, and for the same
+        reason: that figure belongs to one running instance, and naming the one
+        the request will reach needs the provider's declared address, which
+        this property does not ask for. The retained number
+        ``ensure_context_window`` resolved (under that address, when it named
+        one) answers instead.
         """
         from raven.providers.rates import (
             DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -132,21 +133,27 @@ class ModelBinding:
         name before its build, and any other provisional answer, is not retained
         and can be retried on the next turn.
 
-        No window a daemon reported is consumed. That figure belongs to one
-        running instance and this resolution cannot name the instance the
-        request will reach -- a section may rotate over several, and the request
-        path adopts provider edits after this read -- so what a probe answered
-        for one of them must not size a request that may go to another. The
-        id-keyed tiers answer instead.
+        A window a daemon reported is used only for the daemon this request
+        reaches: the same worker asks the provider for the route and the address
+        it will carry in one read (``window_route``), answered statically from
+        the config or the declared route, and a figure a probe learned at
+        another address does not answer. A fixed single endpoint names one, so
+        its daemon's report sizes the turn, as it did before this branch. A
+        section whose endpoints send to different addresses, a gateway, and a
+        route not known before the build name none, and the id-keyed tiers
+        answer instead. The address is checked without building or refreshing
+        anything: this worker runs beside the request path, which owns those
+        adapters.
 
-        A retained window carries the route it was resolved under. The worker
-        asks the provider for that route again and returns the number unchanged
-        only while it still matches, so a hot-edited section that rebuilds its
-        adapter onto another gateway is re-resolved instead of keeping the old
-        row. One route stays cached; the check itself is on the worker. The
-        request path may adopt a gateway edit after this read, so the first turn
-        after such an edit can still be sized by the previous route's row; the
-        next turn resolves against the adopted one.
+        A retained window carries the route -- and the address, when one was
+        named -- it was resolved under. The worker asks the provider for that
+        route again and returns the number unchanged only while it still
+        matches, so a hot-edited section that rebuilds its adapter onto another
+        gateway or moves it to another daemon is re-resolved instead of keeping
+        the old answer. One route stays cached; the check itself is on the
+        worker. The request path may adopt a gateway edit after this read, so
+        the first turn after such an edit can still be sized by the previous
+        route's row; the next turn resolves against the adopted one.
 
         A route that becomes unknown, or an operation whose worker raised
         before it could confirm the route, forgets the retained number rather

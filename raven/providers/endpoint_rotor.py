@@ -371,9 +371,12 @@ class EndpointRotorProvider(LLMProvider):
 
         Endpoints that differ only in address do state one route, and that is
         the same window: the figure retained here is filed by the id and the
-        gateway, and no daemon's reported value is read for it, so rotation
-        between two instances of one model does not change the number a turn is
-        sized with.
+        gateway, so rotation between two instances of one model does not change
+        the number a turn is sized with. A daemon's reported value is a
+        different question and this rotor names no address for it -- rotation
+        may answer from any of them, so ``window_api_base`` stays ``None`` (the
+        base answer, since a rotor carries no address of its own) and a window
+        read keeps the id-keyed figure instead of one instance's report.
         """
         first = self._inners[0].wire_route(model)
         if first is None:
