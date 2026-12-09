@@ -541,6 +541,8 @@ def render_config(
         flow_slice["projectFiles"] = []
         log(f"[run] project files: off ({PROJECT_FILES_SETTING})")
     if unattended:
+        if "verify_deliverables" not in flow_slice:
+            flow_slice.setdefault("verifyDeliverables", True)
         # The ask tier has nobody to ask on this hosting: one CLI turn prints
         # a reply and exits, so the gate refuses every write and every command
         # instead of prompting (measured 2026-09-08: the model could not edit

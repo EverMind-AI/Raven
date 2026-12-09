@@ -1,4 +1,21 @@
-# Raven-Code Python diagnostics
+# Raven-Code code flow
+
+## Deliverable verification
+
+The one-shot launcher enables `plugins.config["code-flow"].verifyDeliverables`.
+Set it to `false` in a custom config to opt out. ACP requires explicit opt-in.
+
+For work that changes files or delivers artifacts, Raven-Code takes the
+acceptance criteria from the task and checks the final artifacts against them.
+If edits are recorded or the current turn leaves its checklist open, Raven-Code
+can ask for one extra review before sending its answer. A checklist completed
+after the latest recorded edit can satisfy the review. Verification still relies
+on the agent's judgment and the available checks. The review is skipped when
+the turn is on its last allowed iteration or its clock shows under 60 seconds.
+The extra prompt guidance is included when it fits beside repository
+instructions and workspace safety guidance.
+
+## Python diagnostics
 
 When the replacement tool face is enabled, Python writes and edits return
 syntax and name-binding diagnostics alongside the normal result. The name

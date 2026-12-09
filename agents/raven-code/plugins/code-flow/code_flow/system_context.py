@@ -39,6 +39,7 @@ def sized_addendum(
     repository: str,
     *,
     guidance: str = "",
+    optional_guidance: str = "",
     window: int | None = None,
     min_reply_headroom_tokens: int | None = None,
     pending_note: str | None = None,
@@ -49,6 +50,8 @@ def sized_addendum(
     addition of this participant's (the adapter strips that before asking).
     ``guidance`` is what every turn carries whatever the repository holds; it
     is kept whole when the repository text has to shrink.
+    ``optional_guidance`` joins the prompt only if it fits without displacing
+    repository instructions or guidance.
     ``pending_note`` is counted in the sizing because it lands on the prompt in
     the same call. Nothing to add answers nothing; a prompt with no system
     message to splice into ends the turn with the fix named.
@@ -101,6 +104,10 @@ def sized_addendum(
 
     tail = ("\n\n" if repository else "") + guidance
     text = repository + tail
+    if optional_guidance:
+        expanded = "\n\n".join(part for part in (text, optional_guidance) if part)
+        if fits(expanded):
+            return Intake(text=expanded)
     if not fits(text):
         # Keep the complete guidance even when repository text has to shrink.
         # If even that cannot fit, do not send an oversized call.
