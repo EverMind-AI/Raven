@@ -1728,7 +1728,7 @@ def _routed_gateway_loop(workspace: Path, monkeypatch, base: str) -> tuple[Agent
     return loop, router
 
 
-async def _spine_turn(loop: AgentLoop, sink: dict, text: str = "hi"):
+async def _spine_turn(loop: AgentLoop, sink: dict, text: str = "hi", *, stream: bool = False):
     """One turn through the real ``run_turn`` entry, not ``_process_message``."""
 
     async def emit(_event) -> None:
@@ -1746,7 +1746,7 @@ async def _spine_turn(loop: AgentLoop, sink: dict, text: str = "hi"):
         ),
         emit,
         drain,
-        stream=False,
+        stream=stream,
         usage_sink=sink,
     )
 
@@ -2112,12 +2112,23 @@ async def test_a_long_history_is_cut_for_the_picked_model_and_kept_for_the_defau
     Both windows are known before the turns run, and the transcript is long
     enough that the default model's million-token window carries all of it while
     the picked model's hundred-thousand-token window cannot. The assertions are
-    on the messages handed to the adapter -- which exchange is gone, which one
-    is still there, and that the current question always is -- rather than on a
+    on the messages handed to the adapter -- which exchange is gone, which ones
+    are still there, and that the current question always is -- rather than on a
     computed ``available_history``.
+
+    The oldest exchange is deliberately *not* the one asserted to disappear: the
+    default compacting strategy protects the head of the session on its first
+    compaction (``context.history.compacting.headKeepMessages``), so that
+    exchange survives the narrow window too. What the narrow budget gives up is
+    the middle of the transcript, while both ends stay: the head by policy, the
+    newest exchange and the current question by being the thing the request is
+    for.
     """
     import os
 
+    from raven.context_engine import headroom
+
+    headroom.reset()
     _serve_ollama_window(monkeypatch, _ROOMY_WINDOW)
     base = os.environ["OLLAMA_API_BASE"]
     assert rates.documented_context_window(_ROUTE_DEFAULT_MODEL) == 1_000_000
@@ -2126,23 +2137,34 @@ async def test_a_long_history_is_cut_for_the_picked_model_and_kept_for_the_defau
     loop, router = _routed_gateway_loop(workspace, monkeypatch, base)
     markers = _seed_history(loop, 60, 1600)
     seen = _capture_acompletion(monkeypatch)
+    budgets = _capture_budgets(loop, monkeypatch)
     question = "what does the tail of this conversation say"
 
     default_sink: dict = {}
     await _spine_turn(loop, default_sink, question)
     default_sent = _sent_text(seen[-1])
+    assert budgets[-1].context_length == 1_000_000
+    assert budgets[-1].reserved_output == 4096
     assert markers[0] in default_sent, "the default window carries the oldest exchange"
+    assert markers[10] in default_sent, "and the middle of the transcript"
+    assert markers[-1] in default_sent
     assert question in default_sent
+    assert default_sink["context_max"] == 1_000_000
+    assert default_sink["context_used"] == 1240
 
     router.answer = _ROUTE_PICKED_MODEL
     routed_sink: dict = {}
     await _spine_turn(loop, routed_sink, question)
     routed_sent = _sent_text(seen[-1])
-    assert markers[0] not in routed_sent, "the picked model's window cannot carry the oldest exchange"
+    assert budgets[-1].context_length == _ROOMY_WINDOW
+    assert budgets[-1].reserved_output == 4096
+    assert markers[0] in routed_sent, "the first compaction protects the head of the session"
+    assert markers[10] not in routed_sent, "what the smaller window gives up is the middle"
     assert markers[-1] in routed_sent, "the newest history exchange is still sent"
     assert question in routed_sent, "the current question is never the thing dropped"
     assert routed_sink["context_max"] == _ROOMY_WINDOW
-    assert default_sink["context_max"] == 1_000_000
+    assert routed_sink["context_used"] == 1240
+    headroom.reset()
 
 
 @pytest.mark.asyncio
@@ -2204,3 +2226,145 @@ async def test_an_explicit_pin_still_states_its_budget_through_a_chain(workspace
 
     assert seen[-1]["model"] == loop.provider.wire_model_id(_ROUTE_PICKED_MODEL)
     assert sink["context_max"] == 50_000, "the pin is the budget the prompt was cut to"
+
+
+# --------------------------------------------------------------------------- #
+# a streamed fallback answers a prompt the previous model sized               #
+# --------------------------------------------------------------------------- #
+
+#: Two models whose windows differ by an order of magnitude. The wide one is the
+#: turn's own model; the narrow one is the fallback the loop switches to.
+_WIDE_MODEL = "vendor/wide"
+_NARROW_MODEL = "vendor/narrow"
+_WIDE_WINDOW = 1_000_000
+_NARROW_WINDOW = 100_000
+#: The reply usage every fake call reports: a positive window reading.
+_STREAM_USAGE = {"prompt_tokens": 1200, "completion_tokens": 40, "total_tokens": 1240}
+
+
+class _StreamFallbackProvider(LLMProvider):
+    """Answers with a fixed reply, and refuses one named model with a retryable error.
+
+    The refusal is a plain rate-limit failure, which the provider's own
+    classifier reads as ``should_fallback``: exactly what makes the loop switch
+    models mid-turn instead of waiting the same model out. Streaming rides the
+    base class's own non-streaming fallback, which emits this ``chat`` reply as
+    a single terminal delta -- so the error reaches the loop the way a streamed
+    provider's refusal does, with its classification attached. Every call is
+    kept with the messages it carried, so a test can say what the fallback
+    model actually received.
+    """
+
+    def __init__(self, model: str, *, refuses: str) -> None:
+        super().__init__(api_key="test")
+        self._model = model
+        self._refuses = refuses
+        self.calls: list[tuple[str | None, list]] = []
+
+    def get_default_model(self) -> str:
+        return self._model
+
+    async def chat(self, messages, tools=None, model=None, **kwargs):
+        self.calls.append((model, messages))
+        if model == self._refuses:
+            return LLMResponse(
+                content="429 rate limit exceeded",
+                finish_reason="error",
+                error_classification=ErrorClassification("rate_limit", retryable=True, should_fallback=True),
+            )
+        return LLMResponse(content="ok", finish_reason="stop", usage=dict(_STREAM_USAGE))
+
+
+def _text_of(messages: list) -> str:
+    return "\n".join(str(message.get("content")) for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_fallback_does_not_report_a_window_it_never_trimmed_for(workspace, monkeypatch):
+    """The model switched in mid-turn answers the prompt the first one sized.
+
+    The turn's own model has a million-token window, so its assembly keeps the
+    whole transcript; the fallback's is a tenth of that. The first streamed call
+    fails with a fallback-worthy verdict, the loop switches and re-sends the
+    same messages -- it does not re-assemble them, no proactive compaction can
+    run (no billed reading exists yet), and no explicit window is configured.
+    The fallback therefore receives the oldest exchange, which is what proves
+    the prompt was never cut for it.
+
+    The report must say so: an unknown denominator (the wire's zero, which the
+    Web live entry clears the ring on) rather than the switch's newly resolved
+    figure presented as the budget these messages were trimmed to.
+    """
+    from raven.context_engine import headroom
+
+    headroom.reset()
+    windows = {_WIDE_MODEL: _WIDE_WINDOW, _NARROW_MODEL: _NARROW_WINDOW}
+
+    def window_for(model, provider, *, remembered=None):
+        # The one seam a binding resolves through (``ensure_context_window``),
+        # so the turn's own preparation and the mid-turn switch read this map.
+        return windows.get(model), False, None
+
+    monkeypatch.setattr(rates, "resolve_binding_context_window", window_for)
+
+    provider = _StreamFallbackProvider(_WIDE_MODEL, refuses=_WIDE_MODEL)
+    router = _ChainRouter()
+    router.chain = [_NARROW_MODEL]
+    loop = AgentLoop(provider=provider, workspace=workspace, model=_WIDE_MODEL, router=router)
+    _stub_turn_edges(loop)
+    monkeypatch.setattr(loop, "_supports_vision", lambda model=None: False)
+    markers = _seed_history(loop, 60, 1600)
+    sink: dict = {}
+
+    await _spine_turn(loop, sink, "what does the tail of this conversation say", stream=True)
+
+    models = [model for model, _ in provider.calls]
+    assert models[:2] == [_WIDE_MODEL, _NARROW_MODEL], "one refusal, then the fallback"
+    narrow_calls = [messages for model, messages in provider.calls if model == _NARROW_MODEL]
+    assert len(narrow_calls) == 1, "the fallback answered on its first attempt"
+    narrow_sent = _text_of(narrow_calls[0])
+    assert markers[0] in narrow_sent, "the fallback received the prompt the wide model assembled"
+    assert markers[-1] in narrow_sent
+    assert "what does the tail of this conversation say" in narrow_sent
+    assert sink["context_used"] == 1240, "the reading is this call's"
+    assert sink["context_max"] == 0, "a window the request was never trimmed to is not a denominator"
+    assert sink["context_percent"] == 0
+    headroom.reset()
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_pin_still_sizes_a_streamed_fallback(workspace, monkeypatch):
+    """The user's own window is the budget for both models, so it is reported.
+
+    The pin is not a claim about which model answered: it sized the prompt
+    before the switch and the fallback asks for the same number, so a streamed
+    switch does not make it unknown.
+    """
+    from raven.home import get_config_path
+
+    windows = {_WIDE_MODEL: _WIDE_WINDOW, _NARROW_MODEL: _NARROW_WINDOW}
+
+    def window_for(model, provider, *, remembered=None):
+        return windows.get(model), False, None
+
+    monkeypatch.setattr(rates, "resolve_binding_context_window", window_for)
+    path = get_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    payload.setdefault("agents", {}).setdefault("defaults", {})["contextWindowTokens"] = 50_000
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    provider = _StreamFallbackProvider(_WIDE_MODEL, refuses=_WIDE_MODEL)
+    router = _ChainRouter()
+    router.chain = [_NARROW_MODEL]
+    loop = AgentLoop(provider=provider, workspace=workspace, model=_WIDE_MODEL, router=router)
+    _stub_turn_edges(loop)
+    monkeypatch.setattr(loop, "_supports_vision", lambda model=None: False)
+    sink: dict = {}
+
+    await _spine_turn(loop, sink, stream=True)
+
+    models = [model for model, _ in provider.calls]
+    assert models[:2] == [_WIDE_MODEL, _NARROW_MODEL]
+    assert sink["context_max"] == 50_000, "the pin sizes both models, so it is attributable"
+    assert sink["context_used"] == 1240
