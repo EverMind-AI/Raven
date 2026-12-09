@@ -369,7 +369,7 @@ def _arxiv_revision_of(cited: str, opened: str) -> bool:
     return _ARXIV_REVISION_SUFFIX_RE.match(opened[len(cited) :]) is not None
 
 
-def _match_form(url: str, known: set[str]) -> str | None:
+def _match_form(url: str, known: set[str], *, require_slash_boundary: bool = False) -> str | None:
     """The form of ``url`` that ``known`` holds, or ``None``.
 
     Tried as written first. On a miss, trailing ideographs come off one at a time:
@@ -411,7 +411,8 @@ def _match_form(url: str, known: set[str]) -> str | None:
     # The path floor keeps this out of short-segment territory, where a string
     # prefix is not a path prefix ("/a" would absolve itself against "/about").
     if len(path) >= 8:
-        prefixed = [k for k in known if k.startswith(n) and k != n and not _arxiv_revision_of(n, k)]
+        prefix = f"{n}/" if require_slash_boundary else n
+        prefixed = [k for k in known if k.startswith(prefix) and k != n and not _arxiv_revision_of(n, k)]
         if len(prefixed) == 1:
             return clipped
     return None
@@ -906,6 +907,15 @@ def build_trail(
             t.pages.append((url, int(r.get("chars") or 0), ok))
             if ok:
                 opened.add(url)
+                for u in r.get("urls") or ():
+                    cleaned = _clean(str(u or ""))
+                    if cleaned:
+                        surfaced.add(_norm(cleaned))
+        elif op == "other":
+            for u in r.get("urls") or ():
+                cleaned = _clean(str(u or ""))
+                if cleaned:
+                    surfaced.add(_norm(cleaned))
         elif op == "verify":
             # Last verdict wins: the turn's outcome is the one it ended on.
             t.verify_outcome = r.get("outcome") or t.verify_outcome
@@ -921,8 +931,13 @@ def build_trail(
         t.span_seconds = max(stamps) - min(stamps)
 
     raw_cited = []
-    for m in _URL_RE.finditer(answer or ""):
-        u = _clean(m.group(0))
+    ellipsis_cited: dict[str, bool] = {}
+    text = answer or ""
+    for m in _URL_RE.finditer(text):
+        raw = m.group(0)
+        u = _clean(raw)
+        if raw.rstrip("`*").endswith("...") or text[m.end() :].startswith("\u2026"):
+            ellipsis_cited[u] = True
         if u not in raw_cited:
             raw_cited.append(u)
     # Normalise both sides, then compare exactly. A reader service can hand back a
@@ -948,8 +963,9 @@ def build_trail(
     if opened_earlier:
         norm_earlier = {_norm(_clean(str(u))) for u in opened_earlier if u} - norm_opened
     for u in raw_cited:
-        this_turn = _match_form(u, norm_opened)
-        earlier = None if this_turn else _match_form(u, norm_earlier)
+        slash_boundary = ellipsis_cited.get(u, False)
+        this_turn = _match_form(u, norm_opened, require_slash_boundary=slash_boundary)
+        earlier = None if this_turn else _match_form(u, norm_earlier, require_slash_boundary=slash_boundary)
         form = this_turn or earlier or u
         if form in t.cited:
             continue
@@ -963,7 +979,20 @@ def build_trail(
     # the extractor's own artefacts, and a link a search did list must not be
     # called fabricated -- the heavier accusation -- for a defect the opened
     # check forgives.
-    t.cited_never_surfaced = [u for u in t.cited_not_opened if _match_form(u, surfaced) is None]
+    known_for_ellipsis = surfaced | norm_opened | norm_earlier
+    t.cited_never_surfaced = [
+        u
+        for u in t.cited_not_opened
+        if _match_form(u, surfaced, require_slash_boundary=ellipsis_cited.get(u, False)) is None
+        and not (
+            u in ellipsis_cited
+            and (nu := _norm(u))
+            and "/" in nu
+            and len(nu.split("/", 1)[1]) >= 4
+            and (prefix := f"{nu}/" if ellipsis_cited[u] else nu)
+            and any(k.startswith(prefix) and not _arxiv_revision_of(nu, k) for k in known_for_ellipsis)
+        )
+    ]
     t.cited_other_revision = {
         u: read for u in t.cited_not_opened if (read := _other_revision(u, norm_opened | norm_earlier))
     }

@@ -1,0 +1,570 @@
+"""MCP tool results feed the research ledger, so cited MCP-surfaced URLs are not 'fabricated'."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "agents" / "raven-research" / "plugins" / "research-flow"))
+
+from research_flow.support.mcp_ledger import harvest_mcp_rows  # noqa: E402
+from research_flow.support.process_appendix import build_trail  # noqa: E402
+
+
+def _call(cid, name, args):
+    return {"role": "assistant", "tool_calls": [{"id": cid, "function": {"name": name, "arguments": args}}]}
+
+
+def _res(cid, name, content, **extra):
+    return {"role": "tool", "tool_call_id": cid, "name": name, "content": content, **extra}
+
+
+def test_mcp_result_urls_become_search_rows():
+    msgs = [
+        _call("1", "mcp_consensus_search", '{"query":"x"}'),
+        _res("1", "mcp_consensus_search", "see https://paper.example/a and https://paper.example/b."),
+    ]
+    rows = harvest_mcp_rows(msgs, set())
+    assert rows == [
+        {
+            "op": "search",
+            "source": "mcp",
+            "query": "x",
+            "urls": ["https://paper.example/a", "https://paper.example/b"],
+        }
+    ]
+
+
+@pytest.mark.parametrize("scheme", ["HTTPS", "Http"])
+def test_mcp_query_urls_redact_credentials_signed_queries_and_fragments(scheme):
+    query = f"Paper {scheme}://user:pass@example.com/paper?id=42&sig=secret#frag"
+    msgs = [
+        _call("1", "mcp_consensus_search", {"query": query}),
+        _res("1", "mcp_consensus_search", "No results"),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows == [
+        {
+            "op": "search",
+            "source": "mcp",
+            "query": f"Paper {scheme.lower()}://example.com/paper",
+            "urls": [],
+            "zero_hit": True,
+        }
+    ]
+
+
+def test_mcp_result_urls_preserve_ipv6_hosts_and_trim_unbalanced_brackets():
+    msgs = [
+        _call("1", "mcp_consensus_search", {"query": "IPv6 papers"}),
+        _res(
+            "1",
+            "mcp_consensus_search",
+            "http://[::1]:8080/paper [link](https://[2001:db8::1]:8443/a?b=1) "
+            "[http://[::1]:8080/paper] [https://example.com/paper]",
+        ),
+    ]
+
+    rows = harvest_mcp_rows(msgs, set())
+
+    assert rows == [
+        {
+            "op": "search",
+            "source": "mcp",
+            "query": "IPv6 papers",
+            "urls": ["http://[::1]:8080/paper", "https://[2001:db8::1]:8443/a?b=1", "https://example.com/paper"],
+        }
+    ]
+
+
+def test_mcp_search_without_query_arg_does_not_count_tool_name_as_query():
+    msgs = [
+        _call("1", "mcp_consensus_search", "{}"),
+        _res("1", "mcp_consensus_search", "see https://paper.example/a"),
+    ]
+    rows = harvest_mcp_rows(msgs, set())
+    assert rows == [{"op": "search", "source": "mcp", "query": "", "urls": ["https://paper.example/a"]}]
+    trail = build_trail(rows, "[a](https://paper.example/a)")
+    assert trail.distinct_queries == []
+    assert trail.cited_never_surfaced == []
+
+
+def test_page_reading_mcp_tool_records_fetch_without_bogus_search():
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", '{"url":"https://p.example/x"}'),
+        _res(
+            "1",
+            "mcp_firecrawl_firecrawl_scrape",
+            "# page body\nSee also https://p.example/outbound and https://other.example/ref",
+        ),
+    ]
+    rows = harvest_mcp_rows(msgs, set())
+    assert len(rows) == 1
+    assert rows[0]["op"] == "fetch"
+    assert rows[0]["url"] == "https://p.example/x"
+    assert rows[0]["ok"] is True
+    assert rows[0]["source"] == "mcp"
+    assert rows[0]["urls"] == ["https://p.example/outbound", "https://other.example/ref"]
+
+    trail = build_trail(rows, "[x](https://p.example/x) [ref](https://other.example/ref)")
+    assert trail.searches == 0
+    assert trail.distinct_queries == []
+    assert len(trail.pages) == 1
+    assert trail.cited_not_opened == ["https://other.example/ref"]
+    assert trail.cited_never_surfaced == []
+
+
+def test_tool_call_forwarded_scrape_records_fetch():
+    msgs = [
+        _call(
+            "1",
+            "tool_call",
+            '{"name":"mcp_firecrawl_firecrawl_scrape","arguments":{"url":"https://p.example/via-tool-call"}}',
+        ),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", "# scraped body"),
+    ]
+    rows = harvest_mcp_rows(msgs, set())
+    assert rows == [
+        {
+            "op": "fetch",
+            "url": "https://p.example/via-tool-call",
+            "ok": True,
+            "chars": len("# scraped body"),
+            "source": "mcp",
+        }
+    ]
+
+
+def test_tool_call_forwarded_scrape_with_string_arguments_records_fetch():
+    msgs = [
+        _call(
+            "1",
+            "tool_call",
+            {
+                "name": "mcp_firecrawl_firecrawl_scrape",
+                "arguments": '{"url":"https://p.example/via-str-args"}',
+            },
+        ),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", "# scraped body"),
+    ]
+    rows = harvest_mcp_rows(msgs, set())
+    assert rows == [
+        {
+            "op": "fetch",
+            "url": "https://p.example/via-str-args",
+            "ok": True,
+            "chars": len("# scraped body"),
+            "source": "mcp",
+        }
+    ]
+
+
+def test_fenced_and_ok_false_mcp_errors_are_not_recorded():
+    from raven.security.trust import wrap_untrusted, wrap_untrusted_blocks
+
+    done: set[str] = set()
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", '{"url":"https://e.example/fenced-err"}'),
+        _res(
+            "1",
+            "mcp_firecrawl_firecrawl_scrape",
+            wrap_untrusted("Error: 500 upstream https://e.example/fenced-err", source="mcp_firecrawl_firecrawl_scrape"),
+        ),
+        _call("2", "mcp_firecrawl_firecrawl_scrape", '{"url":"https://e.example/timeout"}'),
+        _res(
+            "2",
+            "mcp_firecrawl_firecrawl_scrape",
+            wrap_untrusted("(MCP tool call timed out after 30s)", source="mcp_firecrawl_firecrawl_scrape"),
+        ),
+        _call("3", "mcp_firecrawl_firecrawl_scrape", '{"url":"https://e.example/is-error"}'),
+        _res(
+            "3",
+            "mcp_firecrawl_firecrawl_scrape",
+            wrap_untrusted(
+                "Rate limit exceeded while reading https://e.example/is-error",
+                source="mcp_firecrawl_firecrawl_scrape",
+            ),
+            _tool_ok=False,
+        ),
+        _call("4", "mcp_firecrawl_firecrawl_scrape", '{"url":"https://e.example/json-err"}'),
+        _res(
+            "4",
+            "mcp_firecrawl_firecrawl_scrape",
+            wrap_untrusted_blocks(
+                [{"type": "text", "text": '{"isError": true, "url": "https://e.example/json-err"}'}],
+                source="mcp_firecrawl_firecrawl_scrape",
+            ),
+        ),
+    ]
+    assert harvest_mcp_rows(msgs, done) == []
+    assert done == {"1", "2", "3", "4"}
+
+
+def test_fenced_successful_scrape_unwraps_body_and_chars():
+    from raven.security.trust import wrap_untrusted
+
+    body = "# real article\nhttps://p.example/x"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", '{"url":"https://p.example/x"}'),
+        _res(
+            "1",
+            "mcp_firecrawl_firecrawl_scrape",
+            wrap_untrusted(body, source="mcp_firecrawl_firecrawl_scrape"),
+        ),
+    ]
+    rows = harvest_mcp_rows(msgs, set())
+    assert rows == [
+        {
+            "op": "fetch",
+            "url": "https://p.example/x",
+            "ok": True,
+            "chars": len(body),
+            "source": "mcp",
+            "urls": ["https://p.example/x"],
+        }
+    ]
+
+
+def test_errors_and_repeats_are_skipped():
+    seen: set[str] = set()
+    msgs = [_call("1", "mcp_x_y", "{}"), _res("1", "mcp_x_y", "Error: boom https://e.example/z")]
+    assert harvest_mcp_rows(msgs, seen) == []
+    ok = [_call("2", "mcp_x_y", "{}"), _res("2", "mcp_x_y", "https://e.example/z")]
+    assert len(harvest_mcp_rows(ok, seen)) == 1
+    assert harvest_mcp_rows(ok, seen) == []
+
+
+def test_non_mcp_tools_ignored():
+    msgs = [_call("1", "web_search", "{}"), _res("1", "web_search", "https://w.example/a")]
+    assert harvest_mcp_rows(msgs, set()) == []
+
+
+def test_search_counts_depend_on_the_operation_not_the_returned_links():
+    msgs = [
+        _call("1", "mcp_consensus_search", {"query": "empty"}),
+        _res("1", "mcp_consensus_search", "No matches"),
+        _call("2", "mcp_consensus_search", {"query": "papers"}),
+        _res("2", "mcp_consensus_search", "https://paper.example/a https://paper.example/b"),
+        _call("3", "mcp_consensus_metadata", {"query": "status"}),
+        _res("3", "mcp_consensus_metadata", "https://paper.example/c"),
+    ]
+    rows = harvest_mcp_rows(msgs, set())
+    assert [(row["op"], len(row["urls"])) for row in rows] == [("search", 0), ("search", 2), ("other", 1)]
+    trail = build_trail(rows, "See https://paper.example/c.")
+    assert (trail.searches, trail.zero_hit, trail.distinct_queries) == (2, 1, ["empty", "papers"])
+    assert trail.cited_never_surfaced == []
+
+
+def test_cited_mcp_url_not_flagged_but_fabricated_still_is():
+    msgs = [
+        _call("1", "mcp_lacuna-research_get_paper", '{"id":"p"}'),
+        _res("1", "mcp_lacuna-research_get_paper", "https://real.example/p"),
+    ]
+    harvested = harvest_mcp_rows(msgs, set())
+    assert harvested == [{"op": "other", "source": "mcp", "urls": ["https://real.example/p"]}]
+    rows = harvested + [{"op": "search", "query": "q", "urls": []}]
+    ok = build_trail(rows, "[a](https://real.example/p)")
+    assert ok.searches == 1
+    assert ok.cited_never_surfaced == []
+    assert "appear nowhere in this run" not in ok.render()
+    bad = build_trail(rows, "[a](https://real.example/p) [b](https://fake.example/q)")
+    assert bad.searches == 1
+    assert len(bad.cited_never_surfaced) == 1
+    assert "appear nowhere in this run" in bad.render()
+
+
+def test_server_name_does_not_trigger_search_classification():
+    msgs = [
+        _call("1", "mcp_lacuna-research_get_paper", '{"id":"p1"}'),
+        _res("1", "mcp_lacuna-research_get_paper", "https://real.example/p1"),
+        _call("2", "mcp_lacuna-research_search_papers", '{"query":"transformers"}'),
+        _res("2", "mcp_lacuna-research_search_papers", "https://real.example/p2"),
+        _call("3", "mcp_find-docs_get_item", '{"id":"d1"}'),
+        _res("3", "mcp_find-docs_get_item", "https://real.example/d1"),
+    ]
+    rows = harvest_mcp_rows(msgs, set())
+    assert [(row["op"], row.get("query")) for row in rows] == [
+        ("other", None),
+        ("search", "transformers"),
+        ("other", None),
+    ]
+    trail = build_trail(rows, "[p1](https://real.example/p1) [p2](https://real.example/p2)")
+    assert trail.searches == 1
+    assert trail.distinct_queries == ["transformers"]
+    assert trail.cited_never_surfaced == []
+
+
+def test_unparseable_credential_urls_dropped_and_oauth_fragments_stripped():
+    malformed_ipv6 = "https://mal-user:mal-pass@[::1:badport/secret"
+    malformed_port = "https://port-user:port-pass@paper.example:notaport/secret"
+    oauth_url = "https://paper.example/callback?tab=1#access_token=frag-secret&token_type=bearer"
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", {"url": malformed_ipv6}),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", f"Body {malformed_ipv6} {malformed_port} and {oauth_url}"),
+        _call("2", "mcp_firecrawl_firecrawl_scrape", {"url": oauth_url}),
+        _res("2", "mcp_firecrawl_firecrawl_scrape", f"Read {oauth_url}"),
+        _call("3", "mcp_consensus_search", {"query": f"Look up {malformed_ipv6} {malformed_port} and {oauth_url}"}),
+        _res("3", "mcp_consensus_search", f"Hit {malformed_ipv6} {malformed_port} {oauth_url}"),
+    ]
+    rows = harvest_mcp_rows(msgs, set())
+    assert [(row["op"], row.get("url"), row.get("urls")) for row in rows] == [
+        ("other", None, ["https://paper.example/callback?tab=1"]),
+        ("fetch", "https://paper.example/callback?tab=1", ["https://paper.example/callback?tab=1"]),
+        ("search", None, ["https://paper.example/callback?tab=1"]),
+    ]
+    assert rows[2]["query"] == "Look up   and https://paper.example/callback?tab=1"
+    serialized = str(rows)
+    for secret in (
+        "mal-user",
+        "mal-pass",
+        "badport",
+        "port-user",
+        "port-pass",
+        "notaport",
+        "frag-secret",
+        "access_token",
+    ):
+        assert secret not in serialized
+
+
+def test_backtick_and_fullwidth_punctuation_end_a_url():
+    msgs = [
+        _call("1", "mcp_x_y", "{}"),
+        _res("1", "mcp_x_y", "`https://a.example/p` and https://b.example/q\uff0cnext"),
+    ]
+    assert harvest_mcp_rows(msgs, set())[0]["urls"] == ["https://a.example/p", "https://b.example/q"]
+
+
+def test_error_handling_page_is_content_not_an_error():
+    msgs = [_call("1", "mcp_x_y", "{}"), _res("1", "mcp_x_y", "Error handling in Go https://go.example/e")]
+    assert len(harvest_mcp_rows(msgs, set())) == 1
+
+
+def test_real_errors_skipped_and_marked_done():
+    done: set[str] = set()
+    msgs = [
+        _call("1", "mcp_x_y", "{}"),
+        _res("1", "mcp_x_y", "Tool mcp_x_y execution failed: https://e.example/1"),
+        _call("2", "mcp_x_y", "{}"),
+        _res("2", "mcp_x_y", '{"error": "x", "url": "https://e.example/2"}'),
+        _call("3", "mcp_x_y", "{}"),
+        _res("3", "mcp_x_y", "Error: nope https://e.example/3"),
+    ]
+    assert harvest_mcp_rows(msgs, done) == []
+    assert done == {"1", "2", "3"}
+
+
+def test_list_content_blocks_are_read():
+    blocks = [{"type": "text", "text": "see https://l.example/a"}, {"type": "image"}]
+    msgs = [_call("1", "mcp_x_y", "{}"), _res("1", "mcp_x_y", blocks)]
+    assert harvest_mcp_rows(msgs, set())[0]["urls"] == ["https://l.example/a"]
+
+
+@pytest.mark.asyncio
+async def test_turn_end_to_end_ledger_to_appendix(tmp_path):
+    from research_flow.config import FlowConfig
+    from research_flow.flow import TurnFrame
+    from research_flow.state import SessionStore
+    from research_flow.support import ledger
+    from research_flow.support.process_appendix import build_appendix, read_ledger
+
+    from raven.contracts.loop_hooks import AgentHookContext
+
+    ledger.set_ledger_dir(tmp_path / "ledger")
+    path = ledger.open_product_ledger("t1")
+    try:
+        frame = TurnFrame(FlowConfig(enabled=True), SessionStore(tmp_path), None)
+        msgs = [
+            _call("1", "mcp_lacuna-research_get_paper", '{"url":"https://real.example/p"}'),
+            _res("1", "mcp_lacuna-research_get_paper", "`https://real.example/p` Error handling in Go"),
+        ]
+        ctx = AgentHookContext(session_key="cli:t", messages=msgs, turn_base=0)
+        await frame.after_iteration(ctx)
+        await frame.after_iteration(ctx)
+        assert "_mcp_ledger_done" in ctx.metadata
+        text, counters = build_appendix(path, "[a](https://real.example/p)")
+        assert counters["emitted"] and "appear nowhere" not in text
+        rows = read_ledger(path)
+        assert [(r["op"], r.get("url"), r.get("urls")) for r in rows] == [
+            ("fetch", "https://real.example/p", ["https://real.example/p"]),
+        ]
+        await frame.after_send(ctx)
+        assert "_mcp_ledger_done" not in ctx.metadata
+    finally:
+        ledger.close_product_ledger()
+        ledger.set_ledger_dir(None)
+
+
+@pytest.mark.asyncio
+async def test_after_iteration_skips_harvest_without_open_ledger(tmp_path):
+    from research_flow.config import FlowConfig
+    from research_flow.flow import TurnFrame
+    from research_flow.state import SessionStore
+    from research_flow.support import ledger
+
+    from raven.contracts.loop_hooks import AgentHookContext
+
+    ledger.close_product_ledger()
+    ledger.set_ledger_dir(None)
+    frame = TurnFrame(FlowConfig(enabled=True), SessionStore(tmp_path), None)
+    msgs = [
+        _call("1", "mcp_firecrawl_firecrawl_scrape", '{"url":"https://real.example/p"}'),
+        _res("1", "mcp_firecrawl_firecrawl_scrape", "# body"),
+    ]
+    ctx = AgentHookContext(session_key="cli:t", messages=msgs, turn_base=0)
+    await frame.after_iteration(ctx)
+    assert "_mcp_ledger_done" not in ctx.metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("report_now", [False, True], ids=["normal-turn", "report-now"])
+async def test_agent_loop_mcp_appendix_and_memo(tmp_path, report_now):
+    from types import SimpleNamespace
+
+    from mcp import types as mcp_types
+    from research_flow.config import FlowConfig
+    from research_flow.flow import TurnFrame
+    from research_flow.state import SessionStore
+    from research_flow.support import ledger
+    from research_flow.support.process_appendix import read_ledger
+
+    from raven.agent.loop import AgentLoop
+    from raven.agent.loop.bundles import HostWiring
+    from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
+    from raven.mcp.client import MCPToolWrapper
+    from raven.providers.base import LLMProvider
+    from raven.spine import ChatType, Origin, Source, TurnRequest
+    from raven.spine.turn import TurnReport
+
+    public_url = "https://paper.example/research"
+    signed_url = (
+        "https://fixture-user:fixture-pass@paper.example/research"
+        "?X-Amz-Signature=fake-sig&scope=fake-scope#access_token=fake-frag-token"
+    )
+    malformed_url = "https://mal-user:mal-pass@[::1:badport/leak"
+    token_url = "https://paper.example/lookup?id=42&%74oken=fake-token&hint=Bearer%20fake-bearer"
+    report = TurnReport(execution_id="test-execution") if report_now else None
+    completed = []
+
+    class _FakeSession:
+        async def call_tool(self, name, arguments):
+            completed.append(name)
+            failed = arguments.get("url") == "https://blocked.example/secret"
+            if report is not None and len(completed) == 3:
+                report.requested.set()
+            return SimpleNamespace(
+                is_error=failed,
+                content=[
+                    mcp_types.TextContent(
+                        type="text",
+                        text="Rate limited" if failed else f"Read {signed_url} {malformed_url}",
+                    )
+                ],
+            )
+
+    class _Provider(LLMProvider):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        async def chat(self, messages, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return LLMResponse(
+                    content="",
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="mcp1",
+                            name="mcp_firecrawl_firecrawl_scrape",
+                            arguments={"url": "https://blocked.example/secret"},
+                        ),
+                        ToolCallRequest(
+                            id="mcp2",
+                            name="mcp_firecrawl_firecrawl_search",
+                            arguments={
+                                "query": f"Paper {token_url} {signed_url} {malformed_url} Bearer fake-query-bearer"
+                            },
+                        ),
+                        ToolCallRequest(
+                            id="mcp3", name="mcp_firecrawl_firecrawl_scrape", arguments={"url": signed_url}
+                        ),
+                        ToolCallRequest(
+                            id="mcp4",
+                            name="mcp_firecrawl_firecrawl_scrape",
+                            arguments={"url": "https://paper.example/last"},
+                        ),
+                    ],
+                )
+            assert any(message["role"] == "tool" and signed_url in str(message["content"]) for message in messages)
+            return LLMResponse(content=f"Read [{public_url}]({public_url}).")
+
+        def get_default_model(self):
+            return "test-model"
+
+    ledger.set_ledger_dir(tmp_path / "ledger")
+    path = ledger.open_product_ledger("t-mcp-err")
+    try:
+        store = SessionStore(tmp_path)
+        frame = TurnFrame(FlowConfig(enabled=True, conversation={"enabled": True}), store, None)
+        loop = AgentLoop(
+            provider=_Provider(),
+            workspace=tmp_path,
+            model="test-model",
+            host=HostWiring(hooks=[frame]),
+        )
+
+        async def _noop(**_kw) -> None:
+            return None
+
+        loop._start_executor = _noop
+        loop._connect_mcp = _noop
+        for operation, key in [("scrape", "url"), ("search", "query")]:
+            tool_def = SimpleNamespace(
+                name=f"firecrawl_{operation}",
+                description=operation,
+                input_schema={"type": "object", "properties": {key: {"type": "string"}}},
+            )
+            loop.tools.register(MCPToolWrapper(_FakeSession(), "firecrawl", tool_def))
+        req = TurnRequest(
+            origin=Origin.USER,
+            source=Source(channel="cli", chat_id="mcp-err", sender_id="u", chat_type=ChatType.DM),
+            text="Research the evidence for this paper and cite your sources.",
+            report=report,
+        )
+        out = await loop._process_message(req)
+        assert len(completed) == (3 if report_now else 4)
+        rows = read_ledger(path)
+        assert [row["op"] for row in rows] == (["search", "fetch"] if report_now else ["search", "fetch", "fetch"])
+        assert out is not None
+        reply_text = out[0] or ""
+        appendix = reply_text.removeprefix(f"Read [{public_url}]({public_url}).")
+        assert public_url in appendix and "appear nowhere" not in appendix
+        memo = store.load("cli:mcp-err").research_memo
+        assert public_url in [source["url"] for source in memo["sources"]]
+        assert "https://paper.example/lookup?id=42" in memo["queries"][0]
+        for surface in (str(rows), appendix, str(memo)):
+            for secret in (
+                "fixture-user",
+                "fixture-pass",
+                "fake-sig",
+                "fake-scope",
+                "fake-token",
+                "fake-bearer",
+                "fake-query-bearer",
+                "fake-frag-token",
+                "mal-user",
+                "mal-pass",
+                "badport",
+            ):
+                assert secret not in surface
+        stored = loop.sessions.get_or_create("cli:mcp-err").messages
+        tool_entries = [m for m in stored if m.get("role") == "tool"]
+        assert tool_entries and "_tool_ok" not in tool_entries[0]
+    finally:
+        ledger.close_product_ledger()
+        ledger.set_ledger_dir(None)

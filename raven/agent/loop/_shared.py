@@ -149,6 +149,7 @@ def _runtime_origin(origin: "Origin | None") -> str | None:
 _REASONING_MS_KEY = "_reasoning_ms"
 _TOOL_DURATION_MS_KEY = "_duration_ms"
 _TOOL_METADATA_KEY = "_metadata"
+_TOOL_OK_KEY = "_tool_ok"
 
 
 def _stamp_reasoning_ms(messages: list[dict[str, Any]], response: Any) -> None:
