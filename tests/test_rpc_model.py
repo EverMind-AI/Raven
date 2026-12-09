@@ -3243,6 +3243,7 @@ def test_the_picker_offers_no_window_for_a_section_whose_endpoints_disagree(
     """
     from raven.config.schema import ProviderConfig
     from raven.providers import rates
+    from raven.providers.factory import section_route
     from raven.rpc.methods import model as model_methods
 
     model = "minimax/MiniMax-M3.1-Flash"
@@ -3253,6 +3254,12 @@ def test_the_picker_offers_no_window_for_a_section_whose_endpoints_disagree(
         ],
         models=[model],
     )
+
+    # The section itself states no one route, which is the condition the badge
+    # rule is about -- asserted here so the None below is not an exception the
+    # display path swallowed.
+    settled, gateway = section_route(section, "minimax", model, fallback_base=None)
+    assert settled is False and gateway is None
 
     asked: list[str] = []
     monkeypatch.setattr(rates, "resolve_context_window", lambda name, **_: asked.append(name) or 1_000_000)
