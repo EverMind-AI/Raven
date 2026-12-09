@@ -1558,7 +1558,9 @@ async def session_compress(
             "session.compress requires params.session_id",
             data={"field": "session_id"},
         )
-    if turn_module.is_session_busy(session_key):
+    # ``is_session_busy`` reads this surface's own lanes; a channel or cron turn
+    # runs on the scheduler's lane and is visible only to ``is_session_answering``.
+    if turn_module.is_session_busy(session_key) or turn_module.is_session_answering(session_key):
         raise TurnInProgressError(
             f"session {session_key!r} has an active turn; interrupt it before compressing",
             data={"session_key": session_key},
@@ -1601,8 +1603,9 @@ async def session_compress(
             )
             binding = None
         # The wait above yields to the loop. A turn may have started on this
-        # session in the meantime, and a compression must not run under one.
-        if turn_module.is_session_busy(session_key):
+        # session in the meantime -- including on the scheduler's own lane,
+        # which ``is_session_busy`` alone does not see.
+        if turn_module.is_session_busy(session_key) or turn_module.is_session_answering(session_key):
             raise TurnInProgressError(
                 f"session {session_key!r} has an active turn; interrupt it before compressing",
                 data={"session_key": session_key},

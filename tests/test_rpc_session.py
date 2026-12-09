@@ -3308,6 +3308,103 @@ async def test_session_compress_refuses_a_turn_that_starts_during_the_window_wai
     assert consolidator.calls == 0, "no compression may run under the turn that arrived"
 
 
+async def test_session_compress_sees_a_channel_turn_on_the_scheduler_lane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A channel or cron turn is on the scheduler's lane, not in _active_turns.
+
+    The handler used to ask only this surface's own map, so compression could
+    run under a turn the scheduler was already answering.
+    """
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    session_key = "tui:compress_channel_busy"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}])
+
+    monkeypatch.setattr(turn_module, "_active_turns", {})
+    monkeypatch.setattr(turn_module, "_scheduler", _LaneScheduler(session_key))
+    compressed: list[None] = []
+
+    async def compress(session, *, force=False):
+        compressed.append(None)
+
+    async def window() -> int:
+        return 1_000_000
+
+    loop = SimpleNamespace(
+        sessions=SessionManager(tmp_path),
+        memory_consolidator=SimpleNamespace(maybe_consolidate_by_tokens=compress),
+        context_engine=SimpleNamespace(owns_compaction=False),
+        default_binding=SimpleNamespace(ensure_context_window=window),
+    )
+
+    with pytest.raises(TurnInProgressError):
+        await session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+
+    assert compressed == [], "no compression may run under the scheduler's turn"
+
+
+async def test_session_compress_refuses_a_channel_turn_that_starts_during_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait yields; a turn filed by the scheduler meanwhile must still stop it."""
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+    session_key = "tui:compress_channel_late"
+    _write_session(tmp_path, session_key, [{"role": "user", "content": "one"}])
+
+    checks = {"n": 0}
+
+    class _LateScheduler:
+        def has_inflight(self, conversation_id: str) -> bool:
+            assert conversation_id == session_key
+            checks["n"] += 1
+            return checks["n"] > 1
+
+    monkeypatch.setattr(turn_module, "_active_turns", {})
+    monkeypatch.setattr(turn_module, "_scheduler", _LateScheduler())
+    preparing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def prepare_window() -> int:
+        preparing.set()
+        await release.wait()
+        return 128_000
+
+    class _Consolidator:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def maybe_consolidate_by_tokens(self, session, force=False):
+            self.calls += 1
+            return {"before_tokens": 0, "after_tokens": 0, "compacted": 0}
+
+    consolidator = _Consolidator()
+    loop = SimpleNamespace(
+        sessions=SessionManager(tmp_path),
+        memory_consolidator=consolidator,
+        context_engine=SimpleNamespace(owns_compaction=False),
+        default_binding=SimpleNamespace(ensure_context_window=prepare_window),
+    )
+    task = asyncio.create_task(
+        session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
+    )
+    try:
+        await asyncio.wait_for(preparing.wait(), timeout=2)
+        release.set()
+        with pytest.raises(TurnInProgressError):
+            await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert checks["n"] == 2, "the handler asks the scheduler before and after the wait"
+    assert consolidator.calls == 0, "no compression may run under the turn that arrived"
+
+
 @pytest.mark.parametrize("change", ["delete", "replace", "clear", "append"])
 async def test_session_compress_rechecks_the_session_after_preparing_the_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
