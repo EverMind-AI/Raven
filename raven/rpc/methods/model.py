@@ -274,6 +274,14 @@ def _shown_window(slug: str, model: str, section: Any) -> int | None:
     fail the row or the list it belongs to -- a route that cannot be judged, a
     credential that cannot be resolved, or a metadata read that raises all
     leave the badge off.
+
+    A window a daemon reported is not offered. That figure is a fact about one
+    running instance, and this row does not know which instance the section
+    reaches; a settings surface can adopt the row's number as an explicit
+    fixed setting, which would then outrank every later resolution. The badge
+    is therefore the id-keyed answer only -- the static table or the
+    catalogue, plus the gateway's own row for a gateway section -- and the
+    daemon question is left to the turn that actually sends the request.
     """
     from raven.providers.factory import section_route
     from raven.providers.rates import gateway_context_window, resolve_context_window
@@ -285,7 +293,7 @@ def _shown_window(slug: str, model: str, section: Any) -> int | None:
             settled, gateway = section_route(section, slug, model, fallback_base=base)
             if settled and gateway is not None and gateway.is_gateway:
                 return gateway_context_window(model, gateway)
-        return resolve_context_window(model, allow_fetch=False)
+        return resolve_context_window(model, allow_fetch=False, allow_endpoint_memo=False)
     except Exception:
         return None
 

@@ -3197,3 +3197,35 @@ async def test_the_live_list_builds_its_rows_off_the_event_loop(fake_home: Path,
     assert out["status"] == "ok"
     assert seen, "no window read ran; the assertion below would be vacuous"
     assert threading.get_ident() not in seen, "the row build ran on the event loop"
+
+
+def test_the_picker_does_not_offer_a_learned_daemon_window(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A window one running daemon reported is not a model option.
+
+    A settings surface can adopt a row's ``context_window`` as an explicit
+    fixed setting, which then outranks every later resolution. The picker row
+    cannot say which daemon the section reaches, so it must not offer an
+    instance's answer: this asserts the display read asks for no daemon memo
+    even when one is on hand.
+    """
+    from raven.providers import rates
+    from raven.rpc.methods import model as model_methods
+
+    monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
+    model = "ollama/raven-picker-model"
+    rates.reset_openrouter_cache()
+    rates._remember_endpoint("ollama_chat/raven-picker-model", window=8192, ceiling=None)
+    assert rates.endpoint_window(model) == 8192, "the daemon answer exists, so the check below is not vacuous"
+
+    seen: list[dict] = []
+
+    def shown(model_id, *, allow_fetch=True, allow_endpoint_memo=True, endpoint_api_base=None):
+        seen.append({"allow_fetch": allow_fetch, "allow_endpoint_memo": allow_endpoint_memo})
+        if allow_endpoint_memo and rates.endpoint_window(model_id, endpoint_api_base) is not None:
+            return 8192
+        return None
+
+    monkeypatch.setattr(rates, "resolve_context_window", shown)
+
+    assert model_methods._shown_window("ollama_chat", model, None) is None
+    assert seen == [{"allow_fetch": False, "allow_endpoint_memo": False}]
