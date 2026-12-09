@@ -319,7 +319,7 @@ class TestAttentionCommand:
     def test_section_heading_keeps_bold_cyan_style(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             "raven.cli.sentinel_commands.console",
-            Console(force_terminal=True, color_system="standard", width=200),
+            Console(force_terminal=True, color_system="standard", no_color=False, width=200),
         )
         _seed_attention(tmp_path, "## Pending proposals\n- p\n")
         result = cli_runner.invoke(
@@ -331,7 +331,14 @@ class TestAttentionCommand:
     def test_attention_preserves_styles(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             "raven.cli.sentinel_commands.console",
-            Console(force_terminal=True, color_system="standard", width=200, soft_wrap=True, highlight=False),
+            Console(
+                force_terminal=True,
+                color_system="standard",
+                no_color=False,
+                width=200,
+                soft_wrap=True,
+                highlight=False,
+            ),
         )
         missing = cli_runner.invoke(sentinel_app, ["attention", "-w", str(tmp_path)])
         assert missing.exit_code == 1
@@ -406,7 +413,7 @@ class TestAttentionCommand:
     ) -> None:
         monkeypatch.setattr(
             "raven.cli.sentinel_commands.console",
-            Console(force_terminal=True, color_system="standard", width=500, soft_wrap=True),
+            Console(force_terminal=True, color_system="standard", no_color=False, width=500, soft_wrap=True),
         )
         if "--section" in argv:
             _seed_attention(tmp_path, '## Review "notes" 42\nbody\n')
@@ -600,7 +607,7 @@ class TestBehaviorsCommand:
         assert "No events match" in result.stdout
 
     def test_behaviors_preserves_styles(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        console = Console(force_terminal=True, color_system="standard", width=200, soft_wrap=True)
+        console = Console(force_terminal=True, color_system="standard", no_color=False, width=200, soft_wrap=True)
         monkeypatch.setattr("raven.cli.sentinel_commands.console", console)
         missing = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path)])
         assert missing.exit_code == 1
@@ -632,7 +639,14 @@ class TestBehaviorsCommand:
     def test_filtered_behaviors_respects_highlight_false(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             "raven.cli.sentinel_commands.console",
-            Console(force_terminal=True, color_system="standard", width=200, soft_wrap=True, highlight=False),
+            Console(
+                force_terminal=True,
+                color_system="standard",
+                no_color=False,
+                width=200,
+                soft_wrap=True,
+                highlight=False,
+            ),
         )
         _seed_behaviors(tmp_path, [_ev(topic='Review "notes"')])
         result = cli_runner.invoke(sentinel_app, ["behaviors", "-w", str(tmp_path), "--since", "2026-01-01"])
