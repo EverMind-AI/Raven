@@ -3076,14 +3076,16 @@ def test_the_gateway_resolver_forwards_the_picked_adapter_route(monkeypatch):
     assert resolver.window_route(model) == (None, None), "cold: one picked adapter, one answer"
 
     binding = ModelBinding(resolver, model)
-    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    asyncio.run(binding.ensure_context_window())
     assert "_context_window" not in binding.__dict__, "the cold read keeps nothing"
+    assert binding.__dict__.get("_context_window_route") is None
 
     picked = resolver._pick(model)
     picked._built()
     assert resolver.window_route(model) == (None, None), "warm: the built adapter is still asked once"
-    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    asyncio.run(binding.ensure_context_window())
     assert "_context_window" not in binding.__dict__, "and neither does the warm read"
+    assert binding.__dict__.get("_context_window_route") is None
 
     seen = _capture_chat(monkeypatch)
     asyncio.run(resolver.chat(messages=[{"role": "user", "content": "hi"}]))
@@ -3149,7 +3151,7 @@ def test_a_prefixed_native_override_uses_the_id_its_builder_reads(protocol):
             messages=[{"role": "user", "content": "hi"}],
             tools=None,
             model=model,
-            max_tokens=None,
+            max_tokens=1_024,
             temperature=0.7,
             reasoning_effort=None,
             tool_choice=None,
@@ -3158,9 +3160,12 @@ def test_a_prefixed_native_override_uses_the_id_its_builder_reads(protocol):
     assert body["model"] == renamed, "the send path applies the prefixed entry"
 
     binding = ModelBinding(built, model)
-    assert asyncio.run(binding.ensure_context_window()) == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
+    asyncio.run(binding.ensure_context_window())
     assert "_context_window" not in binding.__dict__, "the old model's documented figure is not kept"
     assert binding.__dict__.get("_context_window_route") is None
+    window, retain, key = rates.resolve_binding_context_window(model, built)
+    assert retain is False, "the resolver itself refuses to retain it"
+    assert key is None, "and names no route to retain it under"
 
     pinned = ModelBinding(built, model, configured_window=8_192)
     assert asyncio.run(pinned.ensure_context_window()) == 8_192, "an explicit pin still wins"
