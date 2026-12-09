@@ -618,6 +618,7 @@ def test_highlight_rejects_partial_match_within_grouped_number(space):
         ("Use 100-150 words in section 2. Keep the full report to at most 900 words.", (None, 900)),
         ("Use 100-150 words in Section III. Keep the full report to at most 900 words.", (None, 900)),
         ("Section 2 should be 100-150 words. Keep the full report to at most 900 words.", (None, 900)),
+        ("Section III should be 100-150 words. Keep the full report at most 500 words.", (None, 500)),
         ("Explain section 230 in at most 500 words.", (None, 500)),
     ],
 )
@@ -632,6 +633,14 @@ def test_two_code_spans_with_pipes_stay_in_their_cell():
     page = render_page(source)
     assert "<td><code>a | b</code> and <code>c | d</code></td>" in page
     assert "<td>keep</td>" in page
+
+
+def test_padded_code_span_followed_by_another_keeps_the_next_cell():
+    source = "| A | B |\n| --- | --- |\n| Note `a | b ` plus `c | d` | Done |"
+    (table,) = parse_blocks(source)
+    assert table.rows[1] == ("Note `a | b ` plus `c | d`", "Done")
+    page = render_page(source)
+    assert "<code>c | d</code></td><td>Done</td>" in page
 
 
 def test_escaped_backtick_does_not_merge_table_cells():

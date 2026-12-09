@@ -287,10 +287,12 @@ def _cells(line: str, width: int = 0) -> tuple[str, ...]:
                 if not runs:
                     continue
                 # A run set off from the word before it opens that cell's own code, closing nothing.
-                # An even count is balanced on its own, unless the first run ends a word: it then
-                # closes the open span and the next one opens another.
+                # An even count is balanced on its own, unless the first run ends a word or the
+                # second starts one: the first then closes the open span.
                 if _opens_a_word(parts[end], runs[0]) or (
-                    len(runs) % 2 == 0 and not _closes_a_word(parts[end], runs[0])
+                    len(runs) % 2 == 0
+                    and not _closes_a_word(parts[end], runs[0])
+                    and not _opens_a_word(parts[end], runs[1])
                 ):
                     break
                 merged = end
