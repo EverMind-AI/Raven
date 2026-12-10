@@ -1716,7 +1716,8 @@ class SessionManager:
         """Remove the session file and invalidate the cache and held-map entries.
 
         Returns True only if a file was actually removed; False if no file
-        existed or the removal failed. Deleting an unknown key is a safe no-op.
+        existed, the removal failed, or the cached history window row could not
+        be erased. Deleting an unknown key is a safe no-op.
         Attached observers hear every delete request after the store has acted,
         with the removal outcome, and the directory the session lived in when the
         observer declares ``session_dir``; an observer that raises is logged and
@@ -1731,10 +1732,21 @@ class SessionManager:
         try:
             if path.exists() or (directory / history_window.HISTORY_WINDOW_FILENAME).is_file():
                 with write_transaction(path):
-                    if path.exists():
-                        path.unlink()
-                        removed = True
-                    history_window.discard(directory, key)
+                    # The cache row goes first: a transcript deleted over a row the
+                    # cache refused to erase is a deletion reported as done while the
+                    # conversation stays readable. Erasing nothing when the cache
+                    # refuses leaves the session whole for a retry; the file is a
+                    # cache, so a transcript kept after its row went is rebuilt by
+                    # its next save.
+                    if history_window.discard(directory, key):
+                        if path.exists():
+                            path.unlink()
+                            removed = True
+                    else:
+                        logger.warning(
+                            "session.delete: the history window row for {} could not be erased; the session is kept",
+                            key,
+                        )
         except FileNotFoundError:
             pass
         except (OSError, LockTimeoutError):

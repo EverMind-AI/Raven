@@ -24,6 +24,25 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS history_window (
     message_count INTEGER NOT NULL,
     payload TEXT NOT NULL
 )"""
+_COLUMNS = ("session_key", "version", "scope", "message_count", "payload")
+
+
+class _IncompleteLayout(Exception):
+    """A readable file whose ``history_window`` table is narrower than this version writes."""
+
+
+def _check_layout(connection: sqlite3.Connection) -> None:
+    """Refuse a table that is missing a column this version reads or writes.
+
+    ``CREATE TABLE IF NOT EXISTS`` leaves an older, narrower table in place, so
+    every upsert into it fails while the file itself stays readable. Reading the
+    layout first lets both paths take the recovery an unreadable file already
+    gets: clear the file and let the next save build the table again.
+    """
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(history_window)")}
+    if columns and not set(_COLUMNS) <= columns:
+        missing = sorted(set(_COLUMNS) - columns)
+        raise _IncompleteLayout(f"history_window is missing {missing}")
 
 
 def load(directory: Path, session_key: str, revision: SessionRevision, message_count: int) -> dict[str, Any] | None:
@@ -35,6 +54,7 @@ def load(directory: Path, session_key: str, revision: SessionRevision, message_c
         uri = "file:////" + uri[len("file://") :]
     try:
         with closing(sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=_TIMEOUT)) as connection:
+            _check_layout(connection)
             row = connection.execute(
                 """SELECT payload FROM history_window
                    WHERE session_key = ? AND version = ? AND scope = ? AND message_count <= ?""",
@@ -43,6 +63,10 @@ def load(directory: Path, session_key: str, revision: SessionRevision, message_c
         if row is not None:
             payload = json.loads(row[0])
             return payload if isinstance(payload, dict) else None
+    except _IncompleteLayout:
+        with suppress(OSError):
+            path.unlink()
+        logger.warning("Could not read the history window layout for {}", session_key)
     except sqlite3.DatabaseError as error:
         if type(error) is sqlite3.DatabaseError:
             # Not a database SQLite can read at all -- a torn or foreign file --
@@ -76,16 +100,29 @@ def save(
             with suppress(OSError):
                 path.unlink()
             _write(path, session_key, revision, message_count, encoded)
-    except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError):
+    except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError, _IncompleteLayout):
         logger.warning("Could not save the history window for {}", session_key)
 
 
 def _write(path: Path, session_key: str, revision: SessionRevision, message_count: int, encoded: str) -> None:
     with suppress(FileExistsError):
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    try:
+        _write_rows(path, session_key, revision, message_count, encoded)
+    except _IncompleteLayout:
+        # A readable file whose table is narrower than this version writes: every
+        # upsert would fail on it, and a builder that already holds its window
+        # never loads again to notice, so clear it and build the table here.
+        with suppress(OSError):
+            path.unlink()
+        _write_rows(path, session_key, revision, message_count, encoded)
+
+
+def _write_rows(path: Path, session_key: str, revision: SessionRevision, message_count: int, encoded: str) -> None:
     with closing(sqlite3.connect(path, timeout=_TIMEOUT)) as connection, connection:
         connection.execute("PRAGMA secure_delete = ON")
         connection.execute("BEGIN IMMEDIATE")
+        _check_layout(connection)
         connection.execute(_SCHEMA)
         connection.execute(
             """INSERT INTO history_window (session_key, version, scope, message_count, payload)
@@ -99,13 +136,22 @@ def _write(path: Path, session_key: str, revision: SessionRevision, message_coun
         )
 
 
-def discard(directory: Path, session_key: str) -> None:
+def discard(directory: Path, session_key: str) -> bool:
+    """Delete this session's row, leaving other sessions' rows in the file.
+
+    Returns False when the row cannot be removed (a lock or an I/O error), so
+    the caller can report the residue instead of claiming it is gone. The file
+    is shared by the conversations of one chat id, so it is never unlinked
+    here: a reader of another key may still hold a row in it.
+    """
     path = directory / HISTORY_WINDOW_FILENAME
     if not path.is_file():
-        return
+        return True
     try:
         with closing(sqlite3.connect(path, timeout=_TIMEOUT)) as connection, connection:
             connection.execute("PRAGMA secure_delete = ON")
             connection.execute("DELETE FROM history_window WHERE session_key = ?", (session_key,))
     except (OSError, sqlite3.Error):
         logger.warning("Could not discard the history window for {}", session_key)
+        return False
+    return True

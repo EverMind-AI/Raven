@@ -4,6 +4,7 @@ import gc
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -97,6 +98,46 @@ def test_an_unreadable_history_window_file_is_replaced_on_the_next_save(tmp_path
     assert not path.exists()
     manager.save_history_window(session, {"turn": "rebuilt"}, revision=session.revision, message_count=1)
     assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
+def _narrow_layout(path: Path) -> None:
+    """Leave a readable file whose history_window table is missing columns."""
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE history_window")
+        connection.execute("CREATE TABLE history_window (session_key TEXT PRIMARY KEY, payload TEXT)")
+
+
+def test_a_history_window_with_an_incomplete_layout_is_cleared_on_load(tmp_path: Path):
+    """A readable but narrower table cannot be read: recover as for an unreadable file."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    _narrow_layout(path)
+
+    assert manager.load_history_window(session.key, session.revision, 1) is None
+    assert not path.exists()
+    manager.save_history_window(session, {"turn": "rebuilt"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
+def test_an_incomplete_layout_is_rebuilt_by_saves_that_never_load(tmp_path: Path):
+    """A warm builder never loads again, so the write path must clear the narrow table."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    _narrow_layout(path)
+
+    manager.save_history_window(session, {"turn": "first"}, revision=session.revision, message_count=1)
+    manager.save_history_window(session, {"turn": "second"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "second"}
 
 
 def _last_metadata(path: Path) -> dict:
@@ -1598,6 +1639,39 @@ def test_delete_does_not_touch_other_sessions(tmp_path: Path):
     mgr.delete("tui:del03")
     assert (tmp_path / "sessions" / "tui" / "keep01.jsonl").exists()
     assert not (tmp_path / "sessions" / "tui" / "del03.jsonl").exists()
+
+
+def test_delete_reports_failure_when_the_cached_window_cannot_be_erased(tmp_path: Path):
+    """A transcript removed over a cache row that survived is not a successful delete.
+
+    A transient SQLite writer lock makes the row erasure fail; the call must say
+    so and keep the session, so a retry can clear both. The file holds other keys
+    too, and the failed attempt must leave them alone.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del05")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+    history_window.save(directory, "tui:bystander", session.revision, 1, {"turn": "other"})
+    path = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    holder = sqlite3.connect(path)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        assert mgr.delete(session.key) is False
+    finally:
+        holder.rollback()
+        holder.close()
+
+    assert mgr.session_path(session.key).exists(), "a row it could not erase must leave the session whole"
+    assert mgr.load_history_window(session.key, session.revision, 1) == {"turn": "x"}
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert mgr.load_history_window(session.key, session.revision, 1) is None
+    assert history_window.load(directory, "tui:bystander", session.revision, 1) == {"turn": "other"}
 
 
 class _DeleteProbe:
