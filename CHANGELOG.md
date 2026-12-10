@@ -330,14 +330,18 @@ All notable changes to Raven are documented here.
   finishing and verifying the deliverables, then for reporting and
   persistence, is actually left. The agent can stop itself inside its budget
   rather than being killed at the boundary. A run that reaches the deadline
-  without an already-committed partial answer reports `124`:
-  `stopped_by: wall_clock` when the agent stops itself, `stopped_by: timeout`
-  when the launcher's hard kill produced the record. The child's own `error`
+  reports `124`: `stopped_by: wall_clock` when the agent stops itself,
+  `stopped_by: timeout` when the launcher's hard kill produced the record.
+  A committed answer does not by itself exempt the run: a continuation the
+  wrap-up window cut ends the turn on what streamed, and a deadline that
+  stopped background, sub-agent or follow-up work after the turn answered
+  relabels it; both land as `interrupted` with `124`. The child's own `error`
   or `cancelled` result, if it filed one, keeps its code instead. An
   interrupted continuation that ends on an already-committed partial answer
-  can still return `0`; read `status` and `stopped_by` (null on that path) to
-  tell it apart. A launcher hard kill after that partial still relabels the
-  provisional result to `interrupted` with `stopped_by: timeout` and `124`.
+  can still return `0` when something other than the clock ended it; read
+  `status` and `stopped_by` (null on that path) to tell it apart. A launcher
+  hard kill after that partial still relabels the provisional result to
+  `interrupted` with `stopped_by: timeout` and `124`.
   A refusal the deadline interrupted keeps `error_category: actions_refused`,
   so the `124` record stays gradeable; `--keep-going` does not turn a
   deadline stop into exit 0.
