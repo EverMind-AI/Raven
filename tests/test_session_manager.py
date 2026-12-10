@@ -1377,6 +1377,31 @@ def test_loader_skips_partial_trailing_line(tmp_path: Path, partial_text: bytes)
     assert [m["content"] for m in SessionManager(tmp_path).get_or_create(key).messages] == ["full", "recovered"]
 
 
+def test_loader_skips_a_torn_tail_spanning_scan_blocks(tmp_path: Path):
+    key = "tui:crash02"
+    session_dir = tmp_path / "sessions" / "-project"
+    session_dir.mkdir(parents=True)
+    path = session_dir / "crash02.jsonl"
+    rows = [{"_type": "metadata", "key": key, "metadata": {}}, {"role": "user", "content": "full"}]
+    intact = b"".join(json.dumps(row).encode("utf-8") + b"\n" for row in rows)
+    fragment = b'{"role": "assistant", "content": "' + b"x" * 5000
+    path.write_bytes(intact + fragment)
+
+    manager = SessionManager(tmp_path)
+    [listed] = manager.list_sessions()
+    assert listed["key"] == key
+    assert listed["message_count"] == 1
+    loaded = manager.get_or_create(key)
+    assert [m["content"] for m in loaded.messages] == ["full"]
+    loaded.add_message("assistant", "recovered")
+    manager.save(loaded)
+    saved = path.read_bytes()
+    assert saved.startswith(intact)
+    assert saved.endswith(b"\n")
+    records = [json.loads(line) for line in saved.splitlines()]
+    assert [row["content"] for row in records if "role" in row] == ["full", "recovered"]
+
+
 def test_complete_record_with_invalid_utf8_is_refused(tmp_path: Path):
     key = "tui:bad_utf8"
     manager = SessionManager(tmp_path)
