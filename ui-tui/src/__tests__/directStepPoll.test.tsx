@@ -263,7 +263,14 @@ describe('useDirectStepPoll', () => {
     expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
 
     reading = false
-    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * DIRECT_FOLLOW_MAX_UNANSWERED_READS + 50)
+    const before = calls.length
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * 3)
+
+    // The follow is armed, not merely quiet: the failing reads keep arriving
+    // before the bound is reached.
+    expect(calls.length).toBeGreaterThanOrEqual(before + 3)
+
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * (DIRECT_FOLLOW_MAX_UNANSWERED_READS - 3) + 50)
 
     const stopped = calls.length
     await vi.advanceTimersByTimeAsync(2000)
