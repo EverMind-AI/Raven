@@ -2325,24 +2325,44 @@ async def test_a_carry_that_never_answers_leaves_the_update_as_written(tmp_path)
     assert board is not None and board.groups[0].status == "idle"
 
 
+async def test_a_carry_provider_error_leaves_the_update_as_written(tmp_path):
+    for failure in (LLMResponse(content=None, finish_reason="error"), RuntimeError("endpoint down")):
+        service = TaskBoardService(SessionManager(tmp_path / type(failure).__name__), now_ms=lambda: 1)
+        _waiting(service)
+        call = Scripted(_update_with([_step_on("g_c", status="idle")]), failure)
+
+        board = await _run(service, call, dispatches=())
+
+        assert call.forced == [False, False]
+        stored = load_board(service.session_dir(KEY))
+        assert (stored.groups[0].status, stored.groups[0].steps[-1].questions) == ("idle", [])
+        assert board is not None and board.groups[0].status == "idle"
+
+
 async def test_a_named_carry_attempt_the_provider_refuses_leaves_the_rest_automatic(tmp_path):
     """The questions pass asks by name the same way, and falls back the same way."""
-    service = _service(tmp_path)
-    _waiting(service)
-    forced: list[bool] = []
+    for failure in (
+        LLMResponse(content="HTTP 400: this model only accepts auto", finish_reason="error"),
+        RuntimeError("endpoint down"),
+    ):
+        service = TaskBoardService(SessionManager(tmp_path / type(failure).__name__), now_ms=lambda: 1)
+        _waiting(service)
+        forced: list[bool] = []
 
-    async def call(rows, force_tool):
-        forced.append(force_tool)
-        if len(forced) == 1:
-            return _update_with([_step_on("g_c", status="idle")])
-        if force_tool:
-            return LLMResponse(content="HTTP 400: this model only accepts auto", finish_reason="error")
-        return LLMResponse(content="Nothing to add.") if len(forced) == 2 else _kept(WAITING)
+        async def call(rows, force_tool):
+            forced.append(force_tool)
+            if len(forced) == 1:
+                return _update_with([_step_on("g_c", status="idle")])
+            if force_tool:
+                if isinstance(failure, BaseException):
+                    raise failure
+                return failure
+            return LLMResponse(content="Nothing to add.") if len(forced) == 2 else _kept(WAITING)
 
-    board = await _run(service, call, dispatches=())
+        board = await _run(service, call, dispatches=())
 
-    assert forced == [False, False, True, False]
-    assert board is not None and board.groups[0].steps[-1].questions == [WAITING]
+        assert forced == [False, False, True, False]
+        assert board is not None and board.groups[0].steps[-1].questions == [WAITING]
 
 
 async def test_a_carry_written_out_as_text_is_read_as_the_call(tmp_path):
