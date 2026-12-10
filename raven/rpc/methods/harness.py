@@ -2,23 +2,42 @@
 
 import asyncio
 
+from loguru import logger
+
 from raven.ops import harness_coach, harness_control, harness_jobs, harness_rounds
 from raven.rpc.errors import InvalidParamsError
 from raven.rpc.models import HarnessInspectResult, HarnessControlParams, HarnessForkParams, HarnessCoachSendParams, HarnessListParams, HarnessStartParams, HarnessTryParams
 
 
 def register_harness_methods(dispatcher, *, agent_loop_factory=None):
-    async def open_chat(params):
+    def session_manager():
         from raven.config.loader import load_config
-        from raven.ops.harness_chat import open_chat as bind_chat
         from raven.session.resolve import manager_for
+
+        return manager_for(agent_loop_factory() if agent_loop_factory else None, load_config())
+
+    async def open_chat(params):
+        from raven.ops.harness_chat import open_chat as bind_chat
 
         try:
             request = HarnessTryParams.model_validate(params)
-            manager = manager_for(agent_loop_factory() if agent_loop_factory else None, load_config())
-            return bind_chat(manager, request.id)
+            return bind_chat(session_manager(), request.id)
         except ValueError as exc:
             raise InvalidParamsError(str(exc)) from None
+
+    def launch_with_chat(manager, **params):
+        from raven.ops.harness_chat import open_chat as bind_chat
+
+        # Keep both operations in the same worker thread. A dropped WebSocket
+        # cancels the awaiting request, but a run already launched needs its chat.
+        record = harness_jobs.launch(**params)
+        result = {"id": record["id"]}
+        try:
+            result["chat"] = bind_chat(manager, record["id"])
+        except Exception:
+            # The job is already running. Return its ID so chat.open can retry.
+            logger.exception("Could not initialize the Coach session for run {}", record["id"])
+        return result
 
     async def list_runs(params):
         HarnessListParams.model_validate(params)
@@ -27,10 +46,9 @@ def register_harness_methods(dispatcher, *, agent_loop_factory=None):
     async def start(params):
         try:
             request = HarnessStartParams.model_validate(params)
-            record = await asyncio.to_thread(harness_jobs.launch, **request.model_dump())
+            return await asyncio.to_thread(launch_with_chat, session_manager(), **request.model_dump())
         except ValueError as exc:
             raise InvalidParamsError(str(exc)) from None
-        return {"id": record["id"]}
 
     async def try_run(params):
         try:
@@ -91,9 +109,9 @@ def register_harness_methods(dispatcher, *, agent_loop_factory=None):
     async def fork(params):
         try:
             request = HarnessForkParams.model_validate(params)
-            record = await asyncio.to_thread(harness_jobs.launch, parent=request.id, start_round=request.round_index,
-                                             max_rounds=request.max_rounds, optimization_goal=request.optimization_goal)
-            return {"id": record["id"]}
+            return await asyncio.to_thread(launch_with_chat, session_manager(), parent=request.id,
+                                           start_round=request.round_index, max_rounds=request.max_rounds,
+                                           optimization_goal=request.optimization_goal)
         except ValueError as exc:
             raise InvalidParamsError(str(exc)) from None
 

@@ -566,3 +566,53 @@ def test_new_appworld_sample_uses_same_task_and_versioned_packages(tmp_path, mon
     assert calls[0] == ("1abcdef_1", "final-digest", directory)
     assert calls[1][:2] == ("1abcdef_1", "digest-initial-sha")
     assert rounds.load(directory / "job.json") == row
+
+@pytest.mark.asyncio
+async def test_started_run_gets_coach_even_if_client_disconnects(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    from raven.config.loader import load_config
+    from raven.ops import harness_chat
+    from raven.rpc.dispatcher import Dispatcher
+    from raven.rpc.methods.harness import register_harness_methods
+    from raven.session.resolve import manager_for
+
+    job = "a" * 32
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setenv("RAVEN_HARNESS_RUNS", str(tmp_path / "runs"))
+    jobs.write(tmp_path / "config.json", {"agents": {"defaults": {"workspace": str(tmp_path / "workspace")}}})
+    launched, release, bound = threading.Event(), threading.Event(), threading.Event()
+    directory = jobs.runs() / job
+    directory.mkdir(parents=True)
+    record = dict(id=job, mode="smoke", phase="done", model="mixed")
+    jobs.write(directory / "job.json", record)
+
+    def launch(**params):
+        launched.set()
+        assert release.wait(timeout=5)
+        return record
+
+    open_chat = harness_chat.open_chat
+
+    def bind(manager, run):
+        row = open_chat(manager, run)
+        bound.set()
+        return row
+
+    monkeypatch.setattr(jobs, "launch", launch)
+    monkeypatch.setattr(harness_chat, "open_chat", bind)
+    dispatcher = Dispatcher()
+    register_harness_methods(dispatcher)
+    request = asyncio.create_task(dispatcher.dispatch({"jsonrpc": "2.0", "id": 1, "method": "harness.start",
+                                                       "params": {"mode": "smoke"}}))
+    try:
+        assert await asyncio.to_thread(launched.wait, 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    finally:
+        release.set()
+    assert await asyncio.to_thread(bound.wait, 5)
+    session = manager_for(None, load_config()).peek(harness_chat.PREFIX + job)
+    assert session.metadata["harness_run"] == job

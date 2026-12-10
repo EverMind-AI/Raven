@@ -7919,6 +7919,10 @@ class HarnessJobResult(_Strict):
     id: str
 
 
+class HarnessLaunchResult(HarnessJobResult):
+    chat: HarnessChatOpenResult | None = None
+
+
 class HarnessTrial(_Strict):
     task: str
     passed: bool
@@ -8236,12 +8240,12 @@ METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "trajectory.detail": (TrajectoryDetailParams, TrajectoryDetailResult),
     "trajectory.block": (TrajectoryBlockParams, TrajectoryBlockResult),
     "harness.list": (HarnessListParams, HarnessListResult),
-    "harness.start": (HarnessStartParams, HarnessJobResult),
+    "harness.start": (HarnessStartParams, HarnessLaunchResult),
     "harness.goal.preview": (HarnessGoalPreviewParams, HarnessGoalPreviewResult),
     "harness.sample.start": (HarnessSampleParams, HarnessJobResult),
     "harness.run.inspect": (HarnessTryParams, HarnessInspectResult),
     "harness.run.control": (HarnessControlParams, HarnessJobResult),
-    "harness.run.fork": (HarnessForkParams, HarnessJobResult),
+    "harness.run.fork": (HarnessForkParams, HarnessLaunchResult),
     "harness.chat.open": (HarnessTryParams, HarnessChatOpenResult),
     "harness.coach.read": (HarnessTryParams, HarnessCoachResult),
     "harness.coach.send": (HarnessCoachSendParams, HarnessCoachResult),

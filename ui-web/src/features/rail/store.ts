@@ -153,11 +153,11 @@ export function open(s: SessRow): void {
 
 /* A row and a search result both mean "go to this conversation", and both have
    to leave a module page behind first. One function so they cannot drift. */
-export function openSession(s: SessRow): void {
+export function openSession(s: SessRow): void | Promise<void> {
   showPage(null)
   if (s.id !== current()) {
     setCurrent(s.id)
-    open(s)
+    return source().open(s)
   }
 }
 

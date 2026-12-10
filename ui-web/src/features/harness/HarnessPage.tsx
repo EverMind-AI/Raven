@@ -113,11 +113,11 @@ export function HarnessApp() {
     if (custom) {
       const result = await generate({ ...roles, mode: 'standard', files: await uploadDataset(files), goal, max_rounds: rounds,
         ...(toolLimit ? { tool_iterations: Number(toolLimit) } : {}) })
-      await openRunChat(result.id)
+      await openRunChat(result)
     } else {
       const tasks = ids.trim().split(/\s+/).filter(Boolean)
       const limits = mode === 'standard' ? { max_rounds: rounds, train_limit: train, dev_limit: dev, candidates, evaluation } : {}
-      await openRunChat((await generate({ ...roles, mode, tasks, ...limits })).id)
+      await openRunChat(await generate({ ...roles, mode, tasks, ...limits }))
     }
   }
   const retests = retestRounds(rounds, evaluation.retest_interval)

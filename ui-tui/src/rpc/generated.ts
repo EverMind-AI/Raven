@@ -9808,6 +9808,10 @@ export interface HarnessStartParams {
  */
 export interface HarnessStartResult {
   id: string;
+  chat?: {
+    id: string;
+    title: string;
+  };
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -9922,6 +9926,10 @@ export interface HarnessRunForkParams {
  */
 export interface HarnessRunForkResult {
   id: string;
+  chat?: {
+    id: string;
+    title: string;
+  };
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

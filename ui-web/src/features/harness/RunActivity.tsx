@@ -91,7 +91,7 @@ export function RunActivity({ run, workerBusy, refresh, showReports = true }: { 
       {latest && <details><summary>{msg('fork')}</summary>
         <form className="harness-form" onSubmit={e => { e.preventDefault(); void perform(async () => {
           const child = await forkRun(run.id, selected, count, goal)
-          await openRunChat(child.id)
+          await openRunChat(child)
         }) }}>
           <label>{msg('start_version')}<select value={selected} onChange={e => setRound(e.target.value)}>
             {reports.map(r => <option key={r.index} value={r.index}>{msg('numbered_round', { n: r.index })} · {r.version}</option>)}</select></label>

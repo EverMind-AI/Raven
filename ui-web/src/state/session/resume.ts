@@ -232,6 +232,8 @@ export function watch(): void {
  * for. The decision lives here rather than in the boot sequence so it can be
  * tested; the boot layer only acts on it. */
 export function landing(ids: string[]): string | null {
-  const id = returnAfterSignin() ?? lastOpen()
+  const requested = returnAfterSignin()
+  if (requested) return requested
+  const id = lastOpen()
   return id && ids.includes(id) ? id : null
 }

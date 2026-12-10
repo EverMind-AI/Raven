@@ -7450,6 +7450,10 @@ export interface HarnessStartParams {
 }
 export interface HarnessStartResult {
   id: string;
+  chat?: {
+    id: string;
+    title: string;
+  };
 }
 export interface HarnessTryParams {
   id: string;
@@ -7508,6 +7512,10 @@ export interface HarnessRunForkParams {
 }
 export interface HarnessRunForkResult {
   id: string;
+  chat?: {
+    id: string;
+    title: string;
+  };
 }
 export interface HarnessSampleStartParams {
   id: string;

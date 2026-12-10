@@ -49,6 +49,7 @@ _AUTH_PAGE = """<!DOCTYPE html>
 (async () => {
   const s = document.getElementById('s');
   const nonce = location.hash.slice(1);
+  const run = new URLSearchParams(location.search).get('harness');
   history.replaceState(null, '', '/auth');
   if (!nonce) {
     s.textContent = 'No sign-in link here. Open Raven at /, or run raven web for a new sign-in link.';
@@ -70,7 +71,7 @@ _AUTH_PAGE = """<!DOCTYPE html>
       sessionStorage.setItem('raven.signin.completed', '1');
       localStorage.setItem('raven.signin.completed', String(Date.now()));
     } catch (_) {}
-    location.replace('/'); return;
+    location.replace(run && /^[a-f0-9]{32}$/.test(run) ? '/?harness=' + run : '/'); return;
   }
   const why = (await r.text()).trim();
   s.textContent = why || `Sign-in failed (HTTP ${r.status}). Run raven web for a new link.`;

@@ -15,7 +15,7 @@
  */
 
 import { parkDraftNow } from '../features/composer/store'
-import { lastObservation, noteExpiry, signedInKey } from '../features/harness/recovery'
+import { lastObservation, linkedRun, noteExpiry, signedInKey } from '../features/harness/recovery'
 import { current } from '../lib/session'
 import { lastOpen } from '../state/session/resume'
 import { release as releaseRail } from '../features/rail/store'
@@ -97,7 +97,8 @@ export function authFail(): void {
      cookie, so the common case is a live service that no longer knows this
      tab. /health is unauthenticated precisely so it can answer this: it
      replies to a browser holding a cookie the gateway has already forgotten. */
-  const session = current() || lastOpen()
+  const run = linkedRun()
+  const session = run ? 'tui:harness-' + run : current() || lastOpen()
   if (current() && session?.startsWith('tui:harness-')) parkDraftNow()
   const observed = lastStatus(session)
   let expired = false

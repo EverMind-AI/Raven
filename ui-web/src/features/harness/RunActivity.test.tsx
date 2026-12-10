@@ -37,7 +37,7 @@ it('offers the selected earlier version as a new run and resumes a paused run by
   await waitFor(() => expect(ui.getByLabelText('Starting version')).toBeTruthy())
   fireEvent.change(ui.getByLabelText('Starting version'), { target: { value: '1' } })
   fireEvent.click(ui.getByText('Start a new run from this version'))
-  await waitFor(() => expect(openRunChat).toHaveBeenCalledWith('child'))
+  await waitFor(() => expect(openRunChat).toHaveBeenCalledWith({ id: 'child' }))
   expect(forkRun).toHaveBeenCalledWith('job', 1, 1, '')
   fireEvent.click(ui.getByText('Resume run'))
   await waitFor(() => expect(controlRun).toHaveBeenCalledWith('job', 'resume'))

@@ -81,7 +81,7 @@ it('opens the native chat on generation and from a historic run', async () => {
   const form = render(<HarnessApp />)
   fireEvent.change(form.getByLabelText('Data source'), { target: { value: 'appworld' } })
   fireEvent.click(form.getByText('Start generation'))
-  await waitFor(() => expect(openRunChat).toHaveBeenCalledWith('new-run'))
+  await waitFor(() => expect(openRunChat).toHaveBeenCalledWith({ id: 'new-run' }))
   runs.push({ id: 'older', phase: 'done', model: 'custom', mode: 'standard', created: 1,
     strong_model: 'editor', weak_model: 'runner', train: [], dev: [] })
   form.rerender(<HarnessApp />)

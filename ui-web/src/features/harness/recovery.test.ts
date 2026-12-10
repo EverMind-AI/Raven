@@ -11,6 +11,6 @@ it('restores the affected Coach only on fresh sign-in and keeps other new tabs o
   expect(landing([id])).toBeNull()
   sessionStorage.clear()
   sessionStorage.setItem(signedInKey, '1')
-  expect(landing([id])).toBe(id)
+  expect(landing([])).toBe(id)
   expect(returnAfterSignin()).toBeNull()
 })

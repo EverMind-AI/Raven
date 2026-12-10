@@ -13274,12 +13274,28 @@
         }
       ],
       "result": {
-        "name": "HarnessJobResult",
+        "name": "HarnessLaunchResult",
         "schema": {
           "additionalProperties": false,
           "properties": {
             "id": {
               "type": "string"
+            },
+            "chat": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "title"
+              ]
             }
           },
           "required": [
@@ -13598,12 +13614,28 @@
         }
       ],
       "result": {
-        "name": "HarnessJobResult",
+        "name": "HarnessLaunchResult",
         "schema": {
           "additionalProperties": false,
           "properties": {
             "id": {
               "type": "string"
+            },
+            "chat": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "title"
+              ]
             }
           },
           "required": [

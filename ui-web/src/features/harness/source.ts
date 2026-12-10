@@ -1,7 +1,8 @@
 /* Typed gateway operations used by the workbench. */
+import { setLinkedRun } from './recovery'
 import { gateway } from '../../rpc/gateway'
 
-import type { HarnessRunControlParams } from '../../rpc/generated'
+import type { HarnessRunControlParams, HarnessStartResult } from '../../rpc/generated'
 import type { HarnessStartParams } from './types'
 
 export const history = () => gateway().call('harness.list', {})
@@ -25,14 +26,17 @@ export async function uploadDataset(files: File[]): Promise<string[]> {
 
 export const readCoach = (id: string) => gateway().call('harness.coach.read', { id })
 
-export async function openRunChat(job: string) {
-  const row = await gateway().call('harness.chat.open', { id: job })
+export async function openRunChat(job: string | HarnessStartResult) {
+  const id = typeof job === 'string' ? job : job.id
+  setLinkedRun(id)
+  const row = (typeof job !== 'string' && job.chat) || await gateway().call('harness.chat.open', { id })
   const rail = await import('../rail/store')
   const source = rail.source()
   const { rows } = source.snapshot()
   if (!rows.some(r => r.id === row.id)) source.replace([{ ...row, persisted: true }, ...rows])
   rail.draw()
-  rail.openSession(row)
+  await rail.openSession(row)
+  setLinkedRun(null)
 }
 
 export const inspectRun = (id: string) => gateway().call('harness.run.inspect', { id })

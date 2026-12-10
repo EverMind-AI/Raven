@@ -19,6 +19,8 @@ import { warm as warmConnections } from '../features/connections/store'
 import { warm as warmCron } from '../features/cron/store'
 import * as machinesStore from '../features/extAgents/machines'
 import { warm as warmAgents } from '../features/extAgents/store'
+import { linkedRun, setLinkedRun } from '../features/harness/recovery'
+import { openRunChat } from '../features/harness/source'
 import { refresh as refreshImportSync } from '../features/importSync/store'
 import { loadExt } from '../features/installed/source'
 import { loadSelection, setupState } from '../features/model/source'
@@ -153,7 +155,16 @@ async function sequence(): Promise<void> {
        conversation deleted since is a note for something that is not there any
        more, and the new-task screen is the right answer for it. */
     const back = landing(sessionRows().map((s: SessRow) => s.id))
-    if (back) await switchTo(sess(back) as SessRow)
+    // Sign-in can finish before the run has appeared in the rail's snapshot.
+    const run = linkedRun() ?? (back?.startsWith('tui:harness-') && !sess(back) ? back.slice('tui:harness-'.length) : null)
+    if (run) {
+      try { await openRunChat(run) }
+      catch (e) {
+        setLinkedRun(null)
+        switchToDraft()
+        bootError('Coach', e)
+      }
+    } else if (back) await switchTo(sess(back) as SessRow)
     else switchToDraft()
     /* After the conversation is up and the dock with it, so a question waiting
        in another conversation lights the line above the composer. */
