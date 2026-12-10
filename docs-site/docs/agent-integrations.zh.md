@@ -199,7 +199,8 @@ one-shot 软停需要核心的期限支持。`--usage-dir` 没有这种退路，
 `interrupted` 与 `124` 结束。
 期限与被拒操作同时发生时保留 `error_category: actions_refused`，该结果仍可评分。
 已提交的回复仍会输出。
-带已提交 partial answer 的 interrupted continuation 若不是由时钟结束，仍可能返回 `0`，
+带已提交 partial answer 的 interrupted continuation 在 wrap-up 提醒注入前被切断、
+或 continuation 自身失败时，仍可能返回 `0`，
 需结合 `status`（以及 `answer_committed`；该路径的 `stopped_by` 为 null）判断。
 若运行器也有硬截止时间，需预留采集结果的时间。
 运行器没有提供预算时，保持 `--timeout 0`。

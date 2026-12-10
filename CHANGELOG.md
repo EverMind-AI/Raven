@@ -338,8 +338,9 @@ All notable changes to Raven are documented here.
   relabels it; both land as `interrupted` with `124`. The child's own `error`
   or `cancelled` result, if it filed one, keeps its code instead. An
   interrupted continuation that ends on an already-committed partial answer
-  can still return `0` when something other than the clock ended it; read
-  `status` and `stopped_by` (null on that path) to tell it apart. A launcher
+  can still return `0` when it was cut before the wrap-up reminder was
+  injected, or when the continuation itself failed; read `status` and
+  `stopped_by` (null on that path) to tell it apart. A launcher
   hard kill after that partial still relabels the provisional result to
   `interrupted` with `stopped_by: timeout` and `124`.
   A refusal the deadline interrupted keeps `error_category: actions_refused`,

@@ -248,12 +248,11 @@ turn answered relabels it; both land as `interrupted` with `124`. A deadline
 stop that also refused unattended actions keeps
 `error_category: actions_refused`, which a verifier may still grade. A
 committed reply is still printed. An interrupted continuation that ends on an
-already-committed partial answer can still return `0` when something other
-than the clock ended it; read `status` (and
-`answer_committed`; `stopped_by` is null on that path) to tell it apart. If the
-runner has its own hard deadline,
-leave it time to collect the result. Keep `--timeout 0` when the runner
-provides no budget.
+already-committed partial answer can still return `0` when it was cut before
+the wrap-up reminder was injected, or when the continuation itself failed; read
+`status` (and `answer_committed`; `stopped_by` is null on that path) to tell it
+apart. If the runner has its own hard deadline, leave it time to collect the
+result. Keep `--timeout 0` when the runner provides no budget.
 
 Pass `--usage-dir PATH` to stream token counters to `usage-YYYY-MM-DD.jsonl`
 and, on timed runs, phase timings to `one-shot-timing.jsonl`. The counters come
