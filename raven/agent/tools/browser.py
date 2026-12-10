@@ -241,8 +241,8 @@ class _BrowserTool(Tool):
                 model_text=(
                     f"Error: the action already ran, but the page could not be read back: {exc}. "
                     'Do not repeat the action; call browser_tabs with action="list" first, then use '
-                    'action="activate" with that tab\'s index, or action="close" on a tab you hold to free one, '
-                    "then read the page again.\n"
+                    'action="activate" with the index of the tab you want to read, '
+                    'or action="close" on a tab you hold to free one, then read the page again.\n'
                     f"{text}"
                 ),
                 ok=False,
@@ -265,7 +265,7 @@ class _BrowserTool(Tool):
             return ToolResult(
                 model_text=(
                     f'Error: {exc}. Do not open another tab; call browser_tabs with action="list" first, '
-                    'then use action="activate" with that tab\'s index, then browser_navigate.'
+                    'then use action="activate" with the new tab\'s index, then browser_navigate.'
                 ),
                 ok=False,
                 retryable=False,

@@ -26,6 +26,9 @@ export interface BrowserState {
   url: string
   title: string
   err: string
+  /* A key or a piece of text the page refused: a note beside the live view,
+     not `err`, which draws a failed navigation over the whole stage. */
+  inputNote: string
   loading: boolean
   canBack: boolean
   canFwd: boolean
@@ -44,6 +47,7 @@ const initial: BrowserState = {
   url: '',
   title: '',
   err: '',
+  inputNote: '',
   loading: false,
   canBack: false,
   canFwd: false,
@@ -382,13 +386,17 @@ export function tabTick(on: boolean): void {
 }
 
 export function input(payload: Record<string, unknown>): void {
+  /* Clearing waits for a key or text the page took: a pointer or wheel step
+     succeeds by merely arriving, and would wipe the note at once. */
+  const keys = payload.kind === 'key' || payload.kind === 'text'
   chromium()
     .input(payload)
     /* A busy page answers browser.input as a result, not a rejection, so a key
        that could not be taken needs its reason read out to be shown at all. */
     .then((r) => {
       const res = r as { ok?: boolean; error?: string } | null | undefined
-      if (res && res.ok === false && res.error) set({ err: res.error })
+      if (res && res.ok === false && res.error) set({ inputNote: res.error })
+      else if (keys) set({ inputNote: '' })
     })
     .catch((e: unknown) => set({ err: (e as Error).message || String(e) }))
   /* Pushed frames show the result on their own; only the poll fallback needs
@@ -397,7 +405,7 @@ export function input(payload: Record<string, unknown>): void {
 }
 
 export async function open(url: string): Promise<void> {
-  set({ err: '' })
+  set({ err: '', inputNote: '' })
   lastTried = url
   try {
     const r = await chromium().open({ url })
@@ -419,7 +427,7 @@ export async function go(action: string): Promise<void> {
   try {
     const r = await chromium().open({ action })
     if (r) {
-      set({ err: r.error || '' })
+      set({ err: r.error || '', inputNote: '' })
       stateIn(r)
     }
   } catch {

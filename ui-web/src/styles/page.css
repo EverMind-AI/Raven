@@ -3989,6 +3989,14 @@ html[data-traj] #trajHost > * { position: relative; z-index: 1 }
 }
 .berr .h { font-size: 13.5px; font-weight: 600; }
 .berr .w { font-size: 12px; color: var(--muted); max-width: 46ch; line-height: 1.7; overflow-wrap: anywhere; }
+/* A key the page refused: a note on the stage, not a failed page. It must not
+   take the pointer, since the reader keeps working under it. */
+.browser-note {
+  position: absolute; right: 10px; bottom: 10px; z-index: 2; max-width: calc(100% - 20px);
+  padding: 5px 9px; border: 1px solid var(--line-soft); border-radius: 7px;
+  background: var(--surface); color: var(--muted); font-size: 11.5px; line-height: 1.5;
+  overflow-wrap: anywhere; pointer-events: none;
+}
 .bstage { position: relative; background: var(--stage-bg); min-height: 0; overflow: hidden; touch-action: none; }
 /* The live view: the panel body stops scrolling and the stage takes all of it.
    The page's viewport is resized to the stage, so the frame fits 1:1; contain

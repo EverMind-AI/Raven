@@ -307,6 +307,28 @@ describe('browser island, embedded shape (the rpc source)', () => {
     })
     expect(calls).toContainEqual(['input', { kind: 'key', key: 'Escape' }])
     expect(await screen.findByText('the browser page is busy: waited 45s for the page lock')).toBeTruthy()
+    /* The live view stays: a refused key is not a failed page. */
+    expect(screen.queryByText('gui.br.error')).toBeNull()
+    expect(screen.queryByText('gui.plug.retry')).toBeNull()
+  })
+
+  it('clears the refused-key note when the next key lands', async () => {
+    let refuse = true
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      input: async () => (refuse ? { ok: false, error: 'the browser page is busy' } : { ok: true }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    refuse = false
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Enter' })
+    })
+    expect(screen.queryByText('the browser page is busy')).toBeNull()
   })
 
   it('leaves the page alone when the key lands', async () => {
