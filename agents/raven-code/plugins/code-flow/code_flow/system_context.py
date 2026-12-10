@@ -56,6 +56,10 @@ def sized_addendum(
     the same call. Nothing to add answers nothing; a prompt with no system
     message to splice into ends the turn with the fix named.
     """
+    # ``optional_guidance`` counts here too, though the product's only caller
+    # always passes the workspace safety note as ``guidance``: a caller holding
+    # just optional text must get an addition rather than "nothing to add", and
+    # the optional-only case that cannot fit is unreachable for the same reason.
     if not repository and not guidance and not optional_guidance:
         return None
     messages = list(transcript)

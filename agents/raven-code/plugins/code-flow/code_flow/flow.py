@@ -271,9 +271,18 @@ class CodeParticipant(AgentParticipant):
         if remaining is not None and remaining < DELIVERABLE_REVIEW_MIN_SECONDS:
             return None
         self._verification_requested = True
+        # Marked synthetic like the loop's own recovery rows: this is an
+        # instruction for the re-sample, not something the reader said, so it
+        # must not be filed into the session and replayed on a later turn.
         return Resample(
             "deliverable verification is due",
-            inject=[{"role": "user", "content": f"<system-reminder>\n{DELIVERABLE_REVIEW}\n</system-reminder>"}],
+            inject=[
+                {
+                    "role": "user",
+                    "content": f"<system-reminder>\n{DELIVERABLE_REVIEW}\n</system-reminder>",
+                    "_recovery_synthetic": True,
+                }
+            ],
         )
 
     async def archive(self, step: StepView, reply: str | None) -> dict[str, dict[str, Any]] | None:

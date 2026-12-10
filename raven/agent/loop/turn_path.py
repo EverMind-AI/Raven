@@ -1867,13 +1867,13 @@ class TurnPathMixin:
         # The silence gate of the call a cut answer is being continued from: what it held is not
         # shown at the cut, because the reply the turn ends on may still be a marker.
         carried_gate: SilenceGate | None = None
-        # The mark of the current network-cut continuation pair. A rollback after a
-        # continuation drops the pair with the rejected prefix, or the re-sample
-        # reads the rejected draft back as context. The mark, not the row's
-        # identity, is what is found: a window pass that rewrote the row as a
-        # copy keeps it. One value per continuation chain, so a chain the model
-        # already acted on keeps its own older mark and is not swept in with the
-        # current one.
+        # The mark on the first row of the current network-cut continuation chain.
+        # A rollback after a continuation drops that chain's scaffolding with the
+        # rejected prefix, or the re-sample reads the rejected draft back as
+        # context. The mark, not the row's identity, is what is found: a window
+        # pass that rewrote the row as a copy keeps it. One value per chain, so a
+        # chain the model already acted on keeps its own older mark and is not
+        # swept in with the current one.
         cut_scaffold_mark: str | None = None
         # The first resend of an empty streamed reply asks without streaming (``unstreamed_next``),
         # once a turn (``unstreamed_spent``): a stream can come back empty where the same call made
