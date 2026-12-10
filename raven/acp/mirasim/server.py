@@ -38,10 +38,15 @@ cancel is one frame:
 
 Every turn names its model, and its effort when the model takes one, because a
 continued Mira conversation otherwise keeps the ones it last ran on, and Raven
-re-asserts its own choice on every route into a session. A turn of an agent the
-platform also runs (``PLATFORM_ROUTE_AGENTS`` in :mod:`.catalog`) names its route
-too: the conversation's, the platform's quota or the user's own account, which
-the host takes from any ``prompt`` frame.
+re-asserts its own choice on every route into a session. The route travels with
+it, from any ``prompt`` frame: a turn of an agent the platform also runs
+(``PLATFORM_ROUTE_AGENTS`` in :mod:`.catalog`) always names one, and so does any
+turn holding a model -- ``cloud`` for the platform's quota, ``local`` for the
+user's own account, and an explicit ``null`` for Mira's default. A
+platform-only model sends ``cloud`` on any agent, even where Mira's default is
+the user's own account; every other selection sends that ``null``, which is also
+what clears a cloud route the session kept from a model that has since left the
+menu.
 
 The host is shared: the user's own turns run on it, and a turn can start with
 nobody here having asked -- a background job's report, a scheduled wake, a
