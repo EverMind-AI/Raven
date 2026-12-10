@@ -105,6 +105,20 @@ def test_an_agent_without_dual_route_models_can_choose_a_platform_only_model() -
     assert not catalog.offers_model("platform:sonnet") and not catalog.offers_model("own:sonnet")
 
 
+def test_only_a_model_the_menu_offers_is_what_a_session_can_be_set_to() -> None:
+    """``route_for`` answers where a value runs, and ``offers_model`` says the menu offers it.
+
+    A route-prefixed copy the menu never listed still answers ``platform`` for
+    the model behind it -- the route a session that holds the copy continues on.
+    A session cannot be *set* to that copy, though: a model is chosen from the
+    menu, and the platform-only model the menu does offer is the bare id.
+    """
+    catalog = read_catalog("claude", agent_entry(ROWS, "claude"), catalog_doc())
+    assert catalog.route_for("platform:glm-5.3-flash") == PLATFORM_ROUTE
+    assert not catalog.offers_model("platform:glm-5.3-flash")
+    assert catalog.offers_model("glm-5.3-flash")
+
+
 def test_an_unlisted_default_without_a_route_clears_a_previous_platform_route() -> None:
     """A restored session on a default the menu omits must not keep the route it left."""
     doc = catalog_doc(
