@@ -60,6 +60,7 @@
 
 import { useSyncExternalStore } from 'react'
 
+import { current, onChange } from '../lib/session'
 import { MoveOnBar } from '../features/tasks/MoveOnBar'
 import { t } from '../i18n/t'
 import * as lang from '../state/lang'
@@ -76,6 +77,7 @@ import type { JSX } from 'react'
 /* The card: the queued rows, the writing line and the bar under it. The
    staged-attachment tray goes between the first two at runtime. */
 function DockIn(): JSX.Element {
+  const session = useSyncExternalStore(onChange, current)
   useSyncExternalStore(lang.subscribe, lang.get)
   return (
     <div className="dock-in">
@@ -93,6 +95,7 @@ function DockIn(): JSX.Element {
       <div className="queued" id="queued" />
       {/* The Task Group the next message moves on, while one is picked. */}
       <MoveOnBar />
+      {session?.startsWith('tui:harness-') && <div id="harness-purpose" />}
       <div className="field">
         <textarea id="ta" rows={1} placeholder={t('gui.composer_ph')} />
       </div>

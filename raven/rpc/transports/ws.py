@@ -65,7 +65,13 @@ _AUTH_PAGE = """<!DOCTYPE html>
     s.textContent = 'Raven did not answer. If it has stopped, start it with: raven web';
     return;
   }
-  if (r.ok) { location.replace('/'); return; }
+  if (r.ok) {
+    try {
+      sessionStorage.setItem('raven.signin.completed', '1');
+      localStorage.setItem('raven.signin.completed', String(Date.now()));
+    } catch (_) {}
+    location.replace('/'); return;
+  }
   const why = (await r.text()).trim();
   s.textContent = why || `Sign-in failed (HTTP ${r.status}). Run raven web for a new link.`;
 })();
@@ -153,6 +159,12 @@ class WsGateway:
         # same pid to: a pid is recycled, this is not. It proves nothing on its
         # own -- the token it is compared against stays in serve.json (0600) --
         # and nothing is minted from it.
+        self.signin_method = os.environ.get("RAVEN_WEB_SIGNIN_METHOD", "native")
+        self.published_port = None
+        if self.signin_method == "harness-compose":
+            public = os.environ.get("RAVEN_WEB_PORT", "")
+            if public.isascii() and public.isdecimal() and len(public) <= 5 and 1 <= int(public) <= 65535:
+                self.published_port = int(public)
         self.boot_id = secrets.token_hex(16)
         self._nonces: dict[str, float] = {}
         self._sockets: set[web.WebSocketResponse] = set()
@@ -244,7 +256,9 @@ class WsGateway:
             port = urlsplit(f"//{request.headers.get('Host', '')}").port
         except ValueError:
             port = None
-        return cookie_name(port or self.port)
+        # Harness nginx strips the public port. Separate workbenches on one
+        # browser host otherwise replace each other's identically named cookie.
+        return cookie_name(port or self.published_port or self.port)
 
     def _origin_ok(self, request: web.Request) -> bool:
         """Whether a browser request comes from this gateway's own page.
@@ -277,13 +291,15 @@ class WsGateway:
             {
                 "ok": True,
                 "service": "raven-serve",
+                "authenticated": self._authorized(request),
+                "signin_method": self.signin_method,
                 "boot_id": self.boot_id,
                 "server_version": SERVER_VERSION,
                 "schema_version": SCHEMA_VERSION,
                 # Whether this process serves the trajectory view; on unless
                 # the trajectory policy's source was replaced with one that is off.
                 "trajectory_view": trajectory_policy.current().enabled(),
-            }
+            }, headers={"Cache-Control": "no-store"}
         )
 
     async def handle_auth_page(self, request: web.Request) -> web.Response:

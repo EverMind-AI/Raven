@@ -5,6 +5,21 @@ boundary test keeps every other module free of CJK text.
 """
 
 MESSAGES: dict[str, str] = {
+    "Saved the worker output. This dataset has no independent quality score.": "已保存执行模型输出，此数据集没有独立质量评分。",
+    "No verified failing training case was found. Generation ended early.": "没有发现可验证的失败训练样例，提前结束。",
+    "Selected {version} from {n} candidates.": "本轮产生 {n} 个候选，已采纳版本 {version}。",
+    "No candidate was adopted. Kept {version} after reviewing {n} candidates.": "本轮产生 {n} 个候选，均未采纳，保留版本 {version}。",
+    "Training score: {before} → {after}.": "训练得分：{before} → {after}。",
+    "No held-out score for this round.": "本轮没有留出集得分。",
+    "Held-out score: {score}.": "留出集得分：{score}。",
+    "Round {n}: {summary}": "第 {n} 轮小结：{summary}",
+    "Read at the start of round {n}.": "第 {n} 轮开始时已读取。",
+    "Queued for round {n}.": "已排入第 {n} 轮。",
+    "Goal: {text}": "目标：{text}",
+    "Next round: {text}": "下一轮：{text}",
+    "Ask me about this Harness run or send a requirement for an upcoming round.": "可以问我本次运行的进展，或给下一轮提出修改要求。",
+    "Coach can discuss the files selected for this run. Please send your question as text.": "Coach 可以讨论本次运行已选的文件。请以文字发送问题。",
+
     "Saved. Applies after the next gateway reload or restart.": "已保存。下次网关重载或重启后生效。",
     # Skill Hub search: what turning it on sends.
     # A memory-backend switch that waits for the running turn.

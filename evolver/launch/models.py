@@ -20,24 +20,12 @@ from __future__ import annotations
 
 import asyncio
 from typing import Callable, Optional
-from urllib.parse import urlsplit
+
+from raven.ops.harness_models import resolve_host_model
 
 CallFn = Callable[[list], str]
 
 _DEFAULT_SPEC = {"provider": "raven"}
-
-
-def resolve_host_model(model: str, providers: dict) -> str:
-    """TokRouter may be registered under its name or as Raven's custom endpoint."""
-    if not model.startswith("tokrouter/") or providers.get("tokrouter"):
-        return model
-    custom = providers.get("custom") or {}
-    fallback = custom.get("api_base") or custom.get("apiBase") or ""
-    addresses = [ep.get("api_base") or ep.get("apiBase") or fallback for ep in custom.get("endpoints") or []]
-    endpoints = [urlsplit(address) for address in addresses or [fallback]]
-    if all(endpoint.scheme == "https" and endpoint.hostname == "tokrouter.ai" for endpoint in endpoints):
-        return "custom/" + model.split("/", 1)[1]
-    return model
 
 
 def _raven_default_model() -> str:

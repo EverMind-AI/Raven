@@ -341,7 +341,7 @@ The command opens the WebUI in your browser and keeps Raven running in the backg
 
 ### Self-host the Harness workbench
 
-From a clone of the workbench branch, start the local UI and AppWorld worker with Docker Compose. First launch downloads the dataset and grading environment. Configure your model providers, then open **More → Harness workbench**. Choose the strong model that analyzes failures and edits the harness (GPT-6.2-Sol via TokRouter by default) and the weak model that runs the harness (DeepSeek Flash by default). AppWorld grades the results. [Setup and presets](docs/harness-workbench.md)
+Connect a model provider in Raven, then open **More → Harness workbench**. Upload your dataset, describe the task, and select the models that generate and execute its instructions. Choose AppWorld for simulator grading. [Setup and presets](docs/harness-workbench.md)
 
 ```sh
 docker compose -f docker/harness.compose.yml up --build

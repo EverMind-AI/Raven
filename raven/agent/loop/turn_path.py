@@ -3960,6 +3960,11 @@ class TurnPathMixin:
         key = session_key or msg_session_key
         session = self.sessions.get_or_create(key)
 
+        if origin is Origin.USER and key.startswith("tui:harness-") and session.metadata.get("harness_run") == key.removeprefix("tui:harness-"):
+            from raven.ops.harness_chat import reply
+
+            return await reply(self.sessions, session, content, req.turn_id, bool(req.media)), []
+
         # Slash commands
         cmd = content.strip().lower()
         if cmd == "/new":

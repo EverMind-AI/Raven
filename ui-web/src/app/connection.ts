@@ -14,6 +14,10 @@
  * belongs to that watcher, which is still writing into it.
  */
 
+import { parkDraftNow } from '../features/composer/store'
+import { lastObservation, noteExpiry, signedInKey } from '../features/harness/recovery'
+import { current } from '../lib/session'
+import { lastOpen } from '../state/session/resume'
 import { release as releaseRail } from '../features/rail/store'
 import { status as transcriptStatus } from '../features/transcript/mount'
 import { t } from '../i18n/t'
@@ -71,6 +75,11 @@ export function askShellReauth(): boolean {
   return true
 }
 
+function lastStatus(session: string | null | undefined): string {
+  const last = lastObservation(session)
+  return last ? ' ' + t('gui.harness.last_seen', { at: new Date(last.at).toLocaleString(), status: last.status }) : ''
+}
+
 export function authFail(): void {
   // The banner paints under the splash (z 99 < 120); a splash that stays up
   // would turn a readable failure into an endless loading screen. Same for
@@ -88,10 +97,31 @@ export function authFail(): void {
      cookie, so the common case is a live service that no longer knows this
      tab. /health is unauthenticated precisely so it can answer this: it
      replies to a browser holding a cookie the gateway has already forgotten. */
-  fetch('/health', { cache: 'no-store' })
-    .then((r) => r.ok && r.json())
-    .then((j: { service?: unknown } | false) => { bar.say(t(j && j.service ? 'gui.auth.stale' : 'gui.auth.dead')) })
-    .catch(() => { bar.say(t('gui.auth.dead')) })
+  const session = current() || lastOpen()
+  if (current() && session?.startsWith('tui:harness-')) parkDraftNow()
+  const observed = lastStatus(session)
+  let expired = false
+  async function probe() {
+    try {
+      const response = await fetch('/health', { cache: 'no-store' })
+      const health = response.ok && await response.json()
+      if (!health?.service) { bar.say(t('gui.auth.dead') + observed); return }
+      if (health.authenticated === true) {
+        if (expired) window.location.reload()
+        else bar.say(t('gui.harness.socket_offline') + observed)
+        return
+      }
+      if (!expired) noteExpiry(session)
+      expired = true
+      const command = health.signin_method === 'harness-compose'
+        ? 'docker compose -f docker/harness.compose.yml exec workbench sh /opt/raven/docker/entrypoint.sh signin'
+        : 'raven web'
+      bar.say(t('gui.harness.signin', { command }) + observed)
+    } catch { bar.say(t('gui.auth.dead') + observed) }
+  }
+  void probe()
+  window.addEventListener('focus', probe)
+  window.addEventListener('storage', e => { if (e.key === signedInKey) void probe() })
 }
 
 /* Anything that breaks after the socket is up is NOT an auth failure. Blaming
@@ -186,7 +216,7 @@ export async function onConnectionState(state: ConnectionState, info?: StateInfo
   if (state === 'reconnecting' && attempt === 0) {
     // In the DOM, not a toast: a silent drop mid-turn reads as the model
     // hanging forever, which is exactly the bug report this line answers.
-    try { transcriptStatus(t('gui.reconnecting')) } catch { /* pre-boot */ }
+    try { transcriptStatus(t('gui.reconnecting') + lastStatus(current())) } catch { /* pre-boot */ }
     armRelaunch()
     return
   }

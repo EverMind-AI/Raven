@@ -53,7 +53,7 @@ def _prepare_isolated_raven_code(
 
     Returns ``(isolated_home, fenced_agent_config, env)``.
     """
-    from evolver.launch.models import resolve_host_model
+    from raven.ops.harness_models import resolve_host_model
     from raven.config.raven import SKILL_HUB_ENDPOINT
     from raven.home import get_config_path
 

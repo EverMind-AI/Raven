@@ -46,6 +46,7 @@ import { Icon } from '../components/Icon'
 import { RavenMark } from '../components/RavenMark'
 import { DeskFollowToggle } from '../features/desk/DeskSurface'
 import * as exportWizard from '../features/export/store'
+import { RunChatStatus } from '../features/harness/RunChatStatus'
 import { rename as renameSession } from '../features/rail/store'
 import * as trajectory from '../features/trajectory/store'
 import { t } from '../i18n/t'
@@ -235,6 +236,7 @@ export function ChatTop(): JSX.Element {
       >
         <Header />
       </div>
+      {!parked && <RunChatStatus />}
       <div className="scroll" id="scroll" data-parked={parked ? '' : undefined}><Scroll /></div>
       {parked ? null : <Banner floating />}
       {/* The trajectory island's box, handed over empty (features/trajectory/manifest.ts). */}

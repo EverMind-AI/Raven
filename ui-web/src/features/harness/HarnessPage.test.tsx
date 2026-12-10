@@ -1,29 +1,112 @@
 // @vitest-environment happy-dom
-/* Verify that the workbench sends the two selected roles independently. */
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+/* Exercise both dataset sources and the two independent model selections. */
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { resetTranslator, setTranslator } from '../../i18n/t'
+import { inspectFile } from './DatasetDetails'
 import { HarnessApp } from './HarnessPage'
-import { generate } from './source'
+import { RunOverview } from './RunOverview'
+import { generate, openRunChat, uploadDataset } from './source'
 
-vi.mock('./store', () => ({ useHistory: () => ({ data: { setup: '', models: ['custom/runner'], runs: [] }, error: '' }) }))
-vi.mock('./source', () => ({ generate: vi.fn().mockResolvedValue({ id: 'test' }), tryPackage: vi.fn() }))
+import type { HarnessRun } from './types'
 
-afterEach(() => { cleanup(); resetTranslator(); vi.clearAllMocks() })
+const runs: HarnessRun[] = []
+vi.mock('./store', () => ({ useHistory: () => ({ data: { setup: '', models: ['custom/editor', 'custom/runner'], runs }, error: '' }) }))
+vi.mock('./source', () => ({ generate: vi.fn().mockResolvedValue({ id: 'new-run' }),
+  previewGoal: vi.fn(), readCoach: vi.fn().mockResolvedValue({ messages: [], next_round: 2 }), openRunChat: vi.fn(), tryPackage: vi.fn(), uploadDataset: vi.fn().mockResolvedValue(['uploads/raw.unknown']) }))
 
-it('defaults to GPT editing and DeepSeek running, and submits independent changes', async () => {
+afterEach(() => { cleanup(); sessionStorage.clear(); runs.length = 0; resetTranslator(); vi.clearAllMocks() })
+
+it('sends the original files, goal, round limit and selected roles', async () => {
   setTranslator(key => key)
   const form = render(<HarnessApp />)
-  const strong = form.getByLabelText('gui.harness.strong_model') as HTMLSelectElement
-  const weak = form.getByLabelText('gui.harness.weak_model') as HTMLSelectElement
-  expect(strong.value).toBe('tokrouter/gpt-6.2-sol')
-  expect(weak.value).toBe('deepseek/deepseek-flash')
-  fireEvent.change(weak, { target: { value: 'custom/runner' } })
-  expect(strong.value).toBe('tokrouter/gpt-6.2-sol')
-  fireEvent.change(strong, { target: { value: 'deepseek/deepseek-flash' } })
+  fireEvent.click(form.getByRole('button', { name: 'gui.harness.weak_model' }))
+  const picker = form.getByRole('dialog')
+  fireEvent.click(within(picker).getByRole('button', { name: /custom\/runner/ }))
+  const file = new File([new Uint8Array([255, 0, 7])], 'raw.unknown')
+  fireEvent.change(form.getByLabelText('gui.harness.inputs'), { target: { files: [file] } })
+  fireEvent.change(form.getByLabelText('gui.harness.goal'), { target: { value: 'Inspect records' } })
   fireEvent.click(form.getByText('gui.harness.start'))
   await waitFor(() => expect(generate).toHaveBeenCalledWith({
-    strong_model: 'deepseek/deepseek-flash', weak_model: 'custom/runner', mode: 'smoke', tasks: [],
+    strong_model: 'custom/editor', weak_model: 'custom/runner', mode: 'standard',
+    files: ['uploads/raw.unknown'], goal: 'Inspect records', max_rounds: 1,
   }))
+  expect(uploadDataset).toHaveBeenCalledWith([file])
+})
+
+it('retains AppWorld quick trial', async () => {
+  setTranslator(key => key)
+  const form = render(<HarnessApp />)
+  fireEvent.change(form.getByLabelText('gui.harness.dataset'), { target: { value: 'appworld' } })
+  fireEvent.click(form.getByText('gui.harness.start'))
+  await waitFor(() => expect(generate).toHaveBeenCalledWith({
+    strong_model: 'custom/editor', weak_model: 'custom/editor', mode: 'smoke', tasks: [],
+  }))
+})
+
+it('keeps completed baseline results visible when an editor fails', () => {
+  const { getByText } = render(<RunOverview run={{
+    id: 'deadbeef', created: 1000, finished: 1050, phase: 'failed', model: 'custom', mode: 'standard',
+    strong_model: 'custom/editor', weak_model: 'custom/runner', train: ['a', 'b'], dev: ['c'],
+    error: 'CAHO failed', progress: { stage: 'editing', updated: 1050, baseline_valid: 2, baseline_score: 1,
+      round_index: 1, pool_size: 1, missing_dependency: 'pydantic' },
+  }} busy={false} replay={() => undefined} />)
+  expect(getByText('100%')).toBeTruthy()
+  expect(getByText('1 / 2')).toBeTruthy()
+  expect(getByText(/During this run.*pydantic/)).toBeTruthy()
+  expect(getByText('No result yet')).toBeTruthy()
+})
+
+it('keeps a previous failure in collapsed history while the worker is idle', () => {
+  const previous: HarnessRun = { id: 'aabbccdd', created: 1000, finished: 1050, phase: 'failed', model: 'custom',
+    mode: 'standard', strong_model: 'custom/editor', weak_model: 'custom/runner', train: [], dev: [],
+    error: 'CAHO failed', progress: { stage: 'editing', missing_dependency: 'pydantic' } }
+  runs.push(previous)
+  const form = render(<HarnessApp />)
+  expect(form.getByText('No runs in progress')).toBeTruthy()
+  const record = form.container.querySelector<HTMLDetailsElement>('details.harness-history')
+  expect(record?.open).toBe(false)
+  expect(record?.querySelector('summary')?.textContent).toContain('aabbccdd')
+  runs.push({ ...previous, id: '11223344', phase: 'preparing', finished: undefined, error: undefined, progress: undefined })
+  form.rerender(<HarnessApp />)
+  expect(form.queryByText('No runs in progress')).toBeNull()
+  expect(form.getByText(/Current run.*11223344/)).toBeTruthy()
+  expect(form.container.querySelectorAll('details.harness-history')).toHaveLength(1)
+})
+
+
+it('opens the native chat on generation and from a historic run', async () => {
+  const form = render(<HarnessApp />)
+  fireEvent.change(form.getByLabelText('Data source'), { target: { value: 'appworld' } })
+  fireEvent.click(form.getByText('Start generation'))
+  await waitFor(() => expect(openRunChat).toHaveBeenCalledWith('new-run'))
+  runs.push({ id: 'older', phase: 'done', model: 'custom', mode: 'standard', created: 1,
+    strong_model: 'editor', weak_model: 'runner', train: [], dev: [] })
+  form.rerender(<HarnessApp />)
+  fireEvent.click(form.getByText('Open run conversation'))
+  await waitFor(() => expect(openRunChat).toHaveBeenCalledWith('older'))
+})
+
+it('counts logical records without turning file counts into task counts', async () => {
+  expect(await inspectFile(new File(['name,value\n"a\nb",1\n'], 'sample.csv'))).toEqual({ key: 'table_records', n: 2 })
+  expect(await inspectFile(new File(['{"a":1}\n\n{"a":2}'], 'rows.jsonl'))).toEqual({ key: 'records', n: 2 })
+  expect(await inspectFile(new File(['{"questions":[1,2,3]}'], 'tasks.json'))).toEqual({ key: 'task_entries', n: 3 })
+  expect(await inspectFile(new File(['broken'], 'data.json'))).toBeUndefined()
+})
+
+it('keeps the original goal until the user adopts Coach’s wording', async () => {
+  const { previewGoal } = await import('./source')
+  vi.mocked(previewGoal).mockResolvedValue({ goal: 'Count distinct serial numbers.' })
+  const form = render(<HarnessApp />)
+  fireEvent.change(form.getByLabelText('Data source'), { target: { value: 'appworld' } })
+  const goal = form.getByLabelText('Goal') as HTMLTextAreaElement
+  fireEvent.change(goal, { target: { value: 'Avoid duplicates.' } })
+  fireEvent.click(form.getByText('Ask Coach to restate the goal'))
+  expect(await form.findByText('Count distinct serial numbers.')).toBeTruthy()
+  expect(goal.value).toBe('Avoid duplicates.')
+  fireEvent.click(form.getByText('Use this wording'))
+  expect(goal.value).toBe('Count distinct serial numbers.')
+  fireEvent.click(form.getByText('Start generation'))
+  await waitFor(() => expect(generate).toHaveBeenCalledWith(expect.objectContaining({ optimization_goal: goal.value })))
 })

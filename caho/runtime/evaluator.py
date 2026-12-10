@@ -377,6 +377,9 @@ class AppWorldEvaluator:
                     pass
             todo.append((idx, item, out_path))
 
+        report = getattr(self, "batch_progress", None)
+        if report:
+            report(experiment, len(results), len(items))
         if todo:
             with self._checkout(commit_sha) as wt:
                 pending = list(todo)
@@ -413,6 +416,8 @@ class AppWorldEvaluator:
                         for fut in as_completed(fut_map):
                             idx = fut_map[fut]
                             results[idx] = fut.result()
+                            if report:
+                                report(experiment, len(results), len(items))
                     dirty = sorted(set(worktree_changes(wt)) | set(_diff_tree_stat(before_stat, _snapshot_tree_stat(wt))))
                     if dirty:
                         # Void only traces that executed in this dirty worktree so previously

@@ -22,11 +22,13 @@ if ! setpriv --reuid=65534 --regid=65534 --clear-groups -- test -r "$PWD/caho/ru
     echo 'The isolated editor needs a traversable source checkout. Use the Docker workbench or a dedicated path such as /opt/raven.' >&2
     exit 1
 fi
-if [ ! -x "$data/appworld-venv/bin/python" ]; then
-    uv venv --allow-existing --python 3.11 "$data/appworld-venv"
+if [ "${RAVEN_HARNESS_PREPARE_APPWORLD:-1}" = 1 ]; then
+    if [ ! -x "$data/appworld-venv/bin/python" ]; then
+        uv venv --allow-existing --python 3.11 "$data/appworld-venv"
+    fi
+    uv --no-config pip install --python "$data/appworld-venv/bin/python" 'appworld==0.1.3.post1'
+    .venv/bin/python -m raven.ops.harness_setup "$data"
 fi
-uv --no-config pip install --python "$data/appworld-venv/bin/python" 'appworld==0.1.3.post1'
-.venv/bin/python -m raven.ops.harness_setup "$data"
 npm ci --prefix ui-web --no-audit --no-fund
 npm run --prefix ui-web build
 .venv/bin/python ui-web/build.py

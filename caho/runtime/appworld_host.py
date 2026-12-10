@@ -30,7 +30,7 @@ def subject_source(checkout: Path, model: str = DEFAULT_WEAK) -> Path:
 
 
 def freeze_subject(source: Path, path: Path, model: str = DEFAULT_WEAK) -> Path:
-    from evolver.launch.models import resolve_host_model
+    from raven.ops.harness_models import resolve_host_model
     from raven.config.loader import load_config
 
     config = load_config(source)
@@ -40,9 +40,11 @@ def freeze_subject(source: Path, path: Path, model: str = DEFAULT_WEAK) -> Path:
             raise ValueError(f"The subject configuration must use the selected weak model {model}.")
         return source
     routed, name, section = role_connection(config, model, "weak")
-    defaults = {"provider": name, "model": routed, "temperature": 0.0, "max_tool_iterations": 40}
-    if model == DEFAULT_WEAK:
-        defaults["context_window_tokens"] = 131072
+    defaults = config.agents.defaults.model_dump(exclude_defaults=True, include={
+        "model_overrides", "reasoning_effort", "context_window_tokens", "max_tool_iterations",
+    })
+    defaults.update(provider=name, model=routed, temperature=0.0)
+    defaults.setdefault("max_tool_iterations", 40)
     payload = {
         "providers": {name: section.model_dump(exclude_defaults=True)}, "skill_forge": {"enabled": False},
         "memory": {"backend": None}, "permissions": {"mode": "full", "tools": {"execute": "allow"}},

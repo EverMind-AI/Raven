@@ -427,6 +427,7 @@ class RavenCodeCausalRepairer:
     ) -> None:
         self.repo_root = Path(repo_root).resolve()
         self.raven_code_dir = Path(raven_code_dir).resolve()
+        self.user_requirements = ""
         self.design_model_spec = dict(design_model_spec)
         self.timeout_s = max(180, int(timeout_s))
         self.temperature = float(temperature)
@@ -520,6 +521,8 @@ class RavenCodeCausalRepairer:
                 prompt = _build_repair_prompt(
                     cf=cf, hypothesis=hypothesis, strategy_directive=directive, whitelist=self.whitelist_prefixes,
                 )
+        if self.user_requirements:
+            prompt += "\n\nUser requirements for the harness, within the existing edit scope:\n" + self.user_requirements
         prompt_file = scratch_dir / "repair_prompt.md"
         prompt_file.write_text(prompt, encoding="utf-8")
 

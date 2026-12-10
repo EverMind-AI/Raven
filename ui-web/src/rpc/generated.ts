@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 267 methods, 159 component schemas.
+// 275 methods, 169 component schemas.
 
 /* eslint-disable */
 /**
@@ -3309,10 +3309,109 @@ export interface HarnessRun {
   error?: string;
   strong_model: string;
   weak_model: string;
+  dataset?: string;
+  files?: string[];
+  goal?: string;
+  output?: string;
+  max_rounds?: number;
+  progress?: HarnessProgress;
+  attempt_started?: number;
+  coach_enabled?: boolean;
+  optimization_goal?: string | null;
+  tool_iterations?: number | null;
+  candidates?: number | null;
+  timeline?: HarnessEvent[];
+  controls?: boolean;
+  parent_run?: string;
+  parent_round?: number;
+  parent_version?: string;
+  attempt_name?: string;
+  previous_attempt?: string;
 }
 export interface HarnessTrial {
   task: string;
   passed: boolean;
+}
+export interface HarnessProgress {
+  updated?: number;
+  stage?: string;
+  round_index?: number;
+  baseline_trials?: number;
+  baseline_valid?: number;
+  baseline_score?: number;
+  pool_size?: number;
+  missing_dependency?: string;
+  round_scores?: HarnessRoundScore[];
+}
+export interface HarnessRoundScore {
+  round_index: number;
+  score: number;
+}
+export interface HarnessEvent {
+  phase: string;
+  at: number;
+  round_index?: number | null;
+}
+export interface HarnessCounts {
+  train: number;
+  dev: number;
+}
+export interface HarnessCoachMessage {
+  id: string;
+  kind: 'question' | 'direction' | 'goal';
+  text: string;
+  reply?: string | null;
+  target_round?: number | null;
+  read_round?: number | null;
+}
+export interface HarnessBatch {
+  name: string;
+  completed: number;
+  total: number;
+  round: number;
+  updated: number;
+}
+export interface HarnessEstimate {
+  low: number;
+  high: number;
+  basis: string;
+}
+export interface HarnessExample {
+  task: string;
+  before?: string;
+  after?: string;
+  result: string;
+}
+export interface HarnessRoundReport {
+  index: number;
+  outcome: string;
+  candidates: number;
+  version: string;
+  before?: number;
+  after?: number;
+  heldout?: number;
+  reason?: string;
+  finished?: number;
+  duration?: number;
+  examples: HarnessExample[];
+  compared_candidate?: string;
+  optimization_goal?: string;
+}
+export interface HarnessSample {
+  id: string;
+  phase: string;
+  version: string;
+  task: string;
+  model: string;
+  output?: string;
+  baseline?: string;
+  error?: string;
+  output_error?: string;
+  baseline_error?: string;
+  files: string[];
+  round_index: number;
+  created: number;
+  compare: boolean;
 }
 export interface SessionListParams {
   /**
@@ -7320,13 +7419,25 @@ export interface HarnessListResult {
   setup: string;
   runs: HarnessRun[];
   models: string[];
+  available?: HarnessCounts;
 }
 export interface HarnessStartParams {
   model?: 'deepseek' | 'mixed';
   strong_model?: string;
   weak_model?: string;
   mode: 'smoke' | 'standard';
-  tasks: string[];
+  tasks?: string[];
+  /**
+   * @maxItems 64
+   */
+  files?: string[];
+  goal?: string;
+  max_rounds?: number;
+  train_limit?: number;
+  dev_limit?: number;
+  optimization_goal?: string;
+  candidates?: number;
+  tool_iterations?: number | null;
 }
 export interface HarnessStartResult {
   id: string;
@@ -7336,6 +7447,84 @@ export interface HarnessTryParams {
 }
 export interface HarnessTryResult {
   id: string;
+}
+export interface HarnessCoachReadParams {
+  id: string;
+}
+export interface HarnessCoachReadResult {
+  messages: HarnessCoachMessage[];
+  next_round?: number | null;
+}
+export interface HarnessCoachSendParams {
+  id: string;
+  request_id: string;
+  kind: 'question' | 'direction' | 'goal';
+  text: string;
+  expected_round?: number;
+}
+export interface HarnessCoachSendResult {
+  messages: HarnessCoachMessage[];
+  next_round?: number | null;
+}
+export interface HarnessChatOpenParams {
+  id: string;
+}
+export interface HarnessChatOpenResult {
+  id: string;
+  title: string;
+}
+export interface HarnessRunInspectParams {
+  id: string;
+}
+export interface HarnessRunInspectResult {
+  rounds: HarnessRoundReport[];
+  eta?: HarnessEstimate;
+  command?: string;
+  stop_after?: number;
+  batch?: HarnessBatch;
+  samples?: HarnessSample[];
+}
+export interface HarnessRunControlParams {
+  id: string;
+  action: 'pause' | 'resume' | 'stop' | 'after_round' | 'undo_after';
+}
+export interface HarnessRunControlResult {
+  id: string;
+}
+export interface HarnessRunForkParams {
+  id: string;
+  round_index: number;
+  max_rounds: number;
+  optimization_goal?: string;
+}
+export interface HarnessRunForkResult {
+  id: string;
+}
+export interface HarnessSampleStartParams {
+  id: string;
+  request_id: string;
+  round_index: number;
+  task?: string;
+  /**
+   * @maxItems 64
+   */
+  files?: string[];
+  compare?: boolean;
+}
+export interface HarnessSampleStartResult {
+  id: string;
+}
+export interface HarnessGoalPreviewParams {
+  model: string;
+  task: string;
+  goal: string;
+  /**
+   * @maxItems 64
+   */
+  files?: string[];
+}
+export interface HarnessGoalPreviewResult {
+  goal: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -7611,6 +7800,14 @@ export interface RpcMethods {
   'harness.list': { params: HarnessListParams; result: HarnessListResult };
   'harness.start': { params: HarnessStartParams; result: HarnessStartResult };
   'harness.try': { params: HarnessTryParams; result: HarnessTryResult };
+  'harness.coach.read': { params: HarnessCoachReadParams; result: HarnessCoachReadResult };
+  'harness.coach.send': { params: HarnessCoachSendParams; result: HarnessCoachSendResult };
+  'harness.chat.open': { params: HarnessChatOpenParams; result: HarnessChatOpenResult };
+  'harness.run.inspect': { params: HarnessRunInspectParams; result: HarnessRunInspectResult };
+  'harness.run.control': { params: HarnessRunControlParams; result: HarnessRunControlResult };
+  'harness.run.fork': { params: HarnessRunForkParams; result: HarnessRunForkResult };
+  'harness.sample.start': { params: HarnessSampleStartParams; result: HarnessSampleStartResult };
+  'harness.goal.preview': { params: HarnessGoalPreviewParams; result: HarnessGoalPreviewResult };
 }
 
 /** The literal union of callable method names. */
@@ -7683,7 +7880,15 @@ export const RPC_METHODS = [
   "fs.read",
   "fs.reveal",
   "fs.upload",
+  "harness.chat.open",
+  "harness.coach.read",
+  "harness.coach.send",
+  "harness.goal.preview",
   "harness.list",
+  "harness.run.control",
+  "harness.run.fork",
+  "harness.run.inspect",
+  "harness.sample.start",
   "harness.start",
   "harness.try",
   "image.attach",

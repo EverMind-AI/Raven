@@ -1,38 +1,74 @@
-/* Configure, monitor, download and try AppWorld harnesses. */
+/* Configure, monitor, download and try generated harnesses. */
 import { useState, useSyncExternalStore } from 'react'
+
+import { ModelPicker } from '../../components/ModelPicker'
+import { TwoPaneFoot, TwoPaneSection } from '../../components/TwoPane'
 import { t } from '../../i18n/t'
-import * as page from '../../state/page'
 import * as lang from '../../state/lang'
-import { generate, tryPackage } from './source'
+import * as page from '../../state/page'
+import { isOpen, openSection, subscribeOpen } from '../../state/settings'
+import { DatasetDetails } from './DatasetDetails'
+import { isRunning, RunOverview, runName, statusKey } from './RunOverview'
+import { generate, openRunChat, previewGoal, tryPackage, uploadDataset } from './source'
 import { useHistory } from './store'
-import { openSection } from '../../state/settings'
+
 import type { HarnessStartParams } from './types'
 import './styles.css'
 
 const label = (key: string) => t('gui.harness.' + key)
-const percent = (n?: number) => n === undefined ? '—' : Math.round(n * 1000) / 10 + '%'
-const defaultStrong = 'tokrouter/gpt-6.2-sol'
-const defaultWeak = 'deepseek/deepseek-flash'
-const modelName = (model: string) => {
-  if (model === defaultStrong) return 'GPT-6.2-Sol (TokRouter)'
-  if (model === defaultWeak) return 'DeepSeek Flash'
-  return model
+function RoleField({ title, value, models, pick }: {
+  title: string; value: string; models: string[]; pick: (model: string) => void
+}) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const groups = new Map<string, string[]>()
+  for (const model of models) {
+    const name = model.split('/')[0] || model
+    if (!groups.has(name)) groups.set(name, [])
+    groups.get(name)?.push(model)
+  }
+  return <div className="harness-role">
+    <span>{title}</span>
+    <button type="button" className="mini" aria-label={title} aria-expanded={Boolean(anchor)}
+      disabled={!models.length} onClick={e => setAnchor(e.currentTarget)}>{value || '—'}</button>
+    {anchor && <ModelPicker title={title} anchor={anchor} allowTyped={false} emptyNote={label('need_models')}
+      providers={Array.from(groups, ([id, items]) => ({ id, name: id, models: items }))}
+      current={{ model: value, provider: value.split('/')[0] || '' }} onClose={() => setAnchor(null)}
+      onPick={model => { pick(model); setAnchor(null) }} />}
+  </div>
 }
 
 export function HarnessApp() {
   const open = useSyncExternalStore(page.subscribe, page.get) === 'harnessPage'
   useSyncExternalStore(lang.subscribe, lang.get)
-  const [strongModel, setStrongModel] = useState(defaultStrong)
-  const [weakModel, setWeakModel] = useState(defaultWeak)
+  const settingsOpen = useSyncExternalStore(subscribeOpen, isOpen)
+  const [objective, setObjective] = useState('')
+  const [proposal, setProposal] = useState<{ input: string; text: string }>()
+  const [previewing, setPreviewing] = useState(false)
+  const [candidates, setCandidates] = useState(3)
+  const [toolLimit, setToolLimit] = useState('')
+  const [strong, setStrong] = useState('')
+  const [weak, setWeak] = useState('')
+  const [dataset, setDataset] = useState('files')
   const [mode, setMode] = useState<HarnessStartParams['mode']>('smoke')
-  const [tasks, setTasks] = useState<string[]>([])
+  const [files, setFiles] = useState<File[]>([])
+  const [goal, setGoal] = useState('')
+  const [ids, setIds] = useState('')
+  const [rounds, setRounds] = useState(1)
+  const [train, setTrain] = useState(12)
+  const [dev, setDev] = useState(6)
   const [revision, setRevision] = useState(0)
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState('')
-  const { data, error } = useHistory(open, revision)
-  const models = [...new Set([defaultStrong, defaultWeak, ...(data?.models ?? []), strongModel, weakModel])]
-  const options = models.map(m => <option key={m} value={m}>{modelName(m)}</option>)
-  const busy = pending || !data || Boolean(data.setup) || data.runs.some(r => !['done', 'failed'].includes(r.phase))
+  const { data, error } = useHistory(open && !settingsOpen, revision)
+  const models = data?.models ?? []
+  const strongModel = models.includes(strong) ? strong : models[0] ?? ''
+  const weakModel = models.includes(weak) ? weak : models[0] ?? ''
+  const custom = dataset === 'files'
+  const activeRun = data?.runs.find(isRunning)
+  const historyRuns = data?.runs.filter(r => r.id !== activeRun?.id) ?? []
+  const busy = pending || !data || data.runs.some(isRunning)
+  const setup = custom ? '' : data?.setup
+  const ready = !busy && !setup && strongModel && weakModel && (!custom || (files.length && goal.trim()))
   async function act(action: () => Promise<unknown>) {
     setPending(true)
     setProblem('')
@@ -40,57 +76,88 @@ export function HarnessApp() {
     catch (e) { setProblem(String(e)) }
     finally { setPending(false) }
   }
-  const count = Math.min(tasks.length || Infinity, mode === 'smoke' ? 3 : 12)
+  const task = custom ? goal : 'AppWorld'
+  const names = files.map(f => f.name)
+  const previewInput = JSON.stringify([strongModel, dataset, task, objective, names])
+  async function preview() {
+    setPreviewing(true); setProblem('')
+    try { const r = await previewGoal(strongModel, task, objective, names); setProposal({ input: previewInput, text: r.goal }) }
+    catch (e) { setProblem(String(e)) }
+    finally { setPreviewing(false) }
+  }
+  async function start() {
+    const roles = { strong_model: strongModel, weak_model: weakModel, ...(objective.trim() ? { optimization_goal: objective.trim() } : {}) }
+    if (custom) {
+      const result = await generate({ ...roles, mode: 'standard', files: await uploadDataset(files), goal, max_rounds: rounds,
+        ...(toolLimit ? { tool_iterations: Number(toolLimit) } : {}) })
+      await openRunChat(result.id)
+    } else {
+      const tasks = ids.trim().split(/\s+/).filter(Boolean)
+      const limits = mode === 'standard' ? { max_rounds: rounds, train_limit: train, dev_limit: dev, candidates } : {}
+      await openRunChat((await generate({ ...roles, mode, tasks, ...limits })).id)
+    }
+  }
+  const chosen = new Set(ids.trim().split(/\s+/).filter(Boolean)).size
   return <div className="harness-workbench">
-    <form className="harness-form" onSubmit={e => { e.preventDefault(); void act(() => generate({ strong_model: strongModel, weak_model: weakModel, mode, tasks })) }}>
+    {error && <p className="harness-refresh-error" role="alert">{label('refresh_error')} {error}</p>}
+    {activeRun && <RunOverview run={activeRun} busy={busy} replay={() => void act(() => tryPackage(activeRun.id))} />}
+    {activeRun && <button className="mini harness-enter" disabled={pending} onClick={() => void act(() => openRunChat(activeRun.id))}>{label('open_session')}</button>}
+    {data && !activeRun && !error && <p className="harness-idle" role="status">{label('idle')}</p>}
+    <form className="harness-form" onSubmit={e => { e.preventDefault(); if (ready) void act(start) }}>
       <h3>{label('generate')}</h3>
-      <label>{label('dataset')}<input type="file" accept=".txt,text/plain" disabled={pending} onChange={e => {
-        const input = e.currentTarget
-        const file = input.files?.[0]
-        setTasks([])
-        if (!file) return
-        void act(async () => {
-          try {
-            if (file.size > 65536) throw Error(label('badfile'))
-            const ids = [...new Set((await file.text()).trim().split(/\s+/).filter(Boolean))]
-            if (!ids.length) throw Error(label('badfile'))
-            setTasks(ids)
-          } catch (ex) { input.value = ''; throw ex }
-        })
-      }} /></label>
-      <small>{label('dataset_hint')}</small>
-      <label>{label('template')}<select disabled><option>Raven · AppWorld</option></select></label>
-      <button type="button" className="mini" onClick={() => openSection('provider')}>{label('configure')}</button>
-      <label>{label('strong_model')}<select value={strongModel} onChange={e => setStrongModel(e.target.value)}>{options}</select></label>
-      <label>{label('weak_model')}<select value={weakModel} onChange={e => setWeakModel(e.target.value)}>{options}</select></label>
-      <label>{label('preset')}<select value={mode} onChange={e => setMode(e.target.value as typeof mode)}>
-        <option value="smoke">{label('smoke')}</option><option value="standard">{label('standard')}</option>
-      </select></label>
-      <small>{t('gui.harness.plan', { count, rounds: mode === 'smoke' ? 1 : 2, dev: mode === 'smoke' ? 0 : 6 })}</small>
-      <button className="mini gold" disabled={busy}>{label('start')}</button>
-      {(problem || error || data?.setup) && <p role="alert">{problem || error || data?.setup}</p>}
+      <TwoPaneSection label={label('dataset')}>
+        <select className="sel" aria-label={label('dataset')} value={dataset} onChange={e => { setDataset(e.target.value); setFiles([]); setProblem('') }}>
+          <option value="files">{label('files')}</option><option value="appworld">AppWorld</option>
+        </select>
+        {custom ? <>
+          <label>{label('inputs')}<input type="file" multiple onChange={e => setFiles(Array.from(e.target.files ?? []))} /></label>
+          <DatasetDetails files={files} />
+          <label>{label('goal')}<textarea required rows={3} maxLength={16000} value={goal} onChange={e => setGoal(e.target.value)} /></label>
+        </> : <label>{label('ids')}<textarea rows={2} value={ids} onChange={e => setIds(e.target.value)} />
+          <input type="file" aria-label={label('ids')} onChange={e => {
+            const file = e.target.files?.[0]
+            if (file) void act(async () => setIds(await file.text()))
+          }} /></label>}
+        <label>{label('objective')}<textarea rows={2} maxLength={4000} placeholder={label('objective_hint')}
+          value={objective} onChange={e => setObjective(e.target.value)} /></label>
+        <button type="button" className="mini" disabled={previewing || !strongModel || !(goal.trim() || objective.trim() || !custom)}
+          onClick={() => void preview()}>{label(previewing ? 'reading_goal' : 'review_goal')}</button>
+        {proposal?.input === previewInput && <div className="harness-preview"><strong>{label('coach_proposal')}</strong>
+          <p>{proposal.text}</p><button type="button" className="mini" onClick={() => { setObjective(proposal.text); setProposal(undefined) }}>{label('use_goal')}</button></div>}
+        {!custom && data?.available && <div className="harness-preview"><strong>{t('gui.harness.available', { ...data.available })}</strong>
+          <p>{t('gui.harness.planned', { train: Math.min(data.available.train, chosen || Infinity, mode === 'smoke' ? 3 : train),
+            dev: mode === 'smoke' ? 0 : Math.min(data.available.dev, dev) })}</p></div>}
+      </TwoPaneSection>
+      <TwoPaneSection label={label('models')} act={<button className="mini ghost" type="button" onClick={() => openSection('provider')}>{label('configure')}</button>}>
+        <RoleField title={label('strong_model')} value={strongModel} models={models} pick={setStrong} />
+        <RoleField title={label('weak_model')} value={weakModel} models={models} pick={setWeak} />
+        {!models.length && data && <small>{label('need_models')}</small>}
+      </TwoPaneSection>
+      <TwoPaneSection label={label('settings')}>
+        {!custom && <label>{label('preset')}<select className="sel" value={mode} onChange={e => {
+          setMode(e.target.value as typeof mode); setRounds(e.target.value === 'standard' ? 2 : 1)
+        }}><option value="smoke">{label('smoke')}</option><option value="standard">{label('standard')}</option></select></label>}
+        {(custom || mode === 'standard') && <label>{label('round_limit')}<input required type="number" min={1} max={50} value={rounds || ''} onChange={e => setRounds(Number(e.target.value))} /></label>}
+        {!custom && mode === 'standard' && <div className="harness-limits">
+          <label>{label('train_limit')}<input required type="number" min={1} value={train || ''} onChange={e => setTrain(Number(e.target.value))} /></label>
+          <label>{label('dev_limit')}<input required type="number" min={0} value={dev} onChange={e => setDev(Number(e.target.value))} /></label>
+        </div>}
+        <details className="harness-advanced"><summary>{label('advanced')}</summary>
+          {custom && <label>{label('tool_limit')}<input type="number" min={2} max={200} placeholder={label('provider_default')} value={toolLimit} onChange={e => setToolLimit(e.target.value)} /></label>}
+          {!custom && mode === 'standard' && <label>{label('candidate_limit')}<input required type="number" min={1} max={8} value={candidates || ''} onChange={e => setCandidates(Number(e.target.value))} /></label>}
+        </details>
+        {!custom && mode === 'smoke' && !data?.available && <small>{t('gui.harness.plan', { count: 3, rounds: 1, dev: 0 })}</small>}
+      </TwoPaneSection>
+      <TwoPaneFoot><button className="mini go" disabled={!ready}>{label(pending ? 'preparing' : 'start')}</button></TwoPaneFoot>
+      {(problem || setup) && <p role="alert">{problem || setup}</p>}
     </form>
     <section className="harness-runs"><h3>{label('runs')}</h3>
-      {data?.runs.length === 0 && <p>{label('empty')}</p>}
-      {data?.runs.map(r => <article className="harness-result" key={r.id}>
-        <div><strong>{label(r.phase)}</strong> · {label(r.mode)}</div>
-        <small>{new Date(r.created * 1000).toLocaleString()} · {r.id.slice(0, 8)}</small>
-        <dl><dt>{label('strong_model')}</dt><dd>{modelName(r.strong_model)}</dd>
-          <dt>{label('weak_model')}</dt><dd>{modelName(r.weak_model)}</dd></dl>
-        {r.error && <p role="alert">{r.error}</p>}
-        {r.sha256 && <>
-          <p><strong>{label(r.selected === r.base ? 'retained' : 'promoted')}</strong></p>
-          <dl><dt>{label('baseline_score')}</dt><dd>{percent(r.baseline)}</dd>
-            <dt>{label('final_score')}</dt><dd>{percent(r.score)}</dd>
-            <dt>{label('baseline_valid')}</dt><dd>{r.valid}</dd>
-            <dt>{label('heldout_score')}</dt><dd>{percent(r.heldout)}</dd></dl>
-          {(r.changed?.length ?? 0) > 0 && <p>{r.changed?.join(', ')}</p>}
-          <small>SHA-256 · {r.sha256}</small>
-          <div className="harness-actions"><a className="mini" href={'/harness/download/' + r.id} download>{label('download')}</a>
-            <button className="mini" disabled={busy} onClick={() => void act(() => tryPackage(r.id))}>{label('try')}</button></div>
-          {r.trial && <p>{r.trial.task} · {label(r.trial.passed ? 'passed' : 'missed')}</p>}
-        </>}
-      </article>)}
+      {data && !historyRuns.length && <p>{label(activeRun ? 'no_earlier' : 'empty')}</p>}
+      {historyRuns.map(r => <details className="harness-history" key={r.id}>
+        <summary>{runName(r)} · {label(statusKey(r))} <small>{new Date(r.created * 1000).toLocaleString()} · {r.id.slice(0, 8)}</small></summary>
+        <button type="button" className="mini" disabled={pending} onClick={() => void act(() => openRunChat(r.id))}>{label('open_session')}</button>
+        <RunOverview run={r} busy={busy} replay={() => void act(() => tryPackage(r.id))} />
+      </details>)}
     </section>
   </div>
 }

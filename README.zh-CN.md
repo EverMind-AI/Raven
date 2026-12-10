@@ -325,7 +325,7 @@ raven web
 
 ### 在本机运行 Harness 工坊
 
-克隆工坊分支后，在仓库根目录运行下面的命令。首次启动会自动下载 AppWorld 题库和评分环境。打开终端里的一次性登录链接，在 Raven 配置模型服务商，再进入 **更多 → Harness 工坊**。强模型负责分析失败、修改 Harness，默认选用经 TokRouter 接入的 GPT-6.2-Sol。弱模型负责运行 Harness，默认选用 DeepSeek Flash。两者可以分别选择，由 AppWorld 判分。[安装与使用说明](docs/harness-workbench.md)
+在仓库根目录执行下方命令，打开终端中的一次性登录链接。在 Raven 配置模型后进入 **更多 → Harness 工坊**，上传自己的数据并描述任务，分别选择生成指令和执行任务的模型。需要模拟器评分时可选择 AppWorld。[安装与使用说明](docs/harness-workbench.md)
 
 ```sh
 docker compose -f docker/harness.compose.yml up --build

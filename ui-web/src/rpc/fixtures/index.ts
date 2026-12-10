@@ -70,6 +70,14 @@ export function demoFixtures(env: FixtureEnv): Fixtures {
 
   return {
     'harness.list': () => ({ setup: 'Open the live gateway to generate a harness.', models: [], runs: [] }),
+    'harness.run.inspect': () => ({ rounds: [] }),
+    'harness.run.control': p => ({ id: p.id }),
+    'harness.goal.preview': p => ({ goal: p.goal || p.task }),
+    'harness.sample.start': () => ({ id: 'offline' }),
+    'harness.run.fork': () => ({ id: 'offline' }),
+    'harness.chat.open': p => ({ id: 'tui:harness-' + p.id, title: 'Coach' }),
+    'harness.coach.read': () => ({ messages: [], next_round: null }),
+    'harness.coach.send': () => ({ messages: [], next_round: null }),
     'harness.start': () => ({ id: 'offline' }),
     'harness.try': () => ({ id: 'offline' }),
     ...createSettings(env, ext).fixtures,

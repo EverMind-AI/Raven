@@ -31,6 +31,7 @@ import { resume as dagResume, run as dagOpen, saved as dagSaved } from '../../fe
 import * as desk from '../../features/desk/store'
 import * as agents from '../../features/subagents/store'
 import { isImportedKey } from '../../lib/imported'
+import { returnAfterSignin } from '../../features/harness/recovery'
 import { only } from '../../lib/persist'
 import { current, onChange } from '../../lib/session'
 import { ds } from '../sources'
@@ -210,6 +211,8 @@ export async function refreshDag(key: string): Promise<void> {
  * nothing, which is right: it has no conversation to come back to. */
 const OPEN = only<{ id: string }>('open', 1)
 
+export const lastOpen = () => OPEN.read()?.id
+
 export function watch(): void {
   onChange((id) => {
     /* A draft is cleared rather than recorded: the reader asking for a new task
@@ -229,6 +232,6 @@ export function watch(): void {
  * for. The decision lives here rather than in the boot sequence so it can be
  * tested; the boot layer only acts on it. */
 export function landing(ids: string[]): string | null {
-  const id = OPEN.read()?.id
+  const id = returnAfterSignin() ?? lastOpen()
   return id && ids.includes(id) ? id : null
 }

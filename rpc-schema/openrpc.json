@@ -13127,6 +13127,9 @@
               "items": {
                 "type": "string"
               }
+            },
+            "available": {
+              "$ref": "#/components/schemas/HarnessCounts"
             }
           },
           "required": [
@@ -13181,12 +13184,85 @@
         },
         {
           "name": "tasks",
-          "required": true,
+          "required": false,
           "schema": {
             "items": {
               "type": "string"
             },
             "type": "array"
+          }
+        },
+        {
+          "name": "files",
+          "required": false,
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64
+          }
+        },
+        {
+          "name": "goal",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "maxLength": 16000
+          }
+        },
+        {
+          "name": "max_rounds",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        {
+          "name": "train_limit",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        {
+          "name": "dev_limit",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        {
+          "name": "optimization_goal",
+          "required": false,
+          "schema": {
+            "maxLength": 4000,
+            "type": "string"
+          }
+        },
+        {
+          "name": "candidates",
+          "required": false,
+          "schema": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "tool_iterations",
+          "required": false,
+          "schema": {
+            "maximum": 200,
+            "minimum": 2,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         }
       ],
@@ -13232,6 +13308,429 @@
             "id"
           ],
           "type": "object"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "harness.coach.read",
+      "summary": "Read the conversation for a Harness run.",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessCoachResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "messages": {
+              "items": {
+                "$ref": "#/components/schemas/HarnessCoachMessage"
+              },
+              "type": "array"
+            },
+            "next_round": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "messages"
+          ],
+          "type": "object"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "harness.coach.send",
+      "summary": "Ask the run Coach or queue an editor requirement.",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "request_id",
+          "required": true,
+          "schema": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        {
+          "name": "kind",
+          "required": true,
+          "schema": {
+            "enum": [
+              "question",
+              "direction",
+              "goal"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        {
+          "name": "expected_round",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessCoachResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "messages": {
+              "items": {
+                "$ref": "#/components/schemas/HarnessCoachMessage"
+              },
+              "type": "array"
+            },
+            "next_round": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "messages"
+          ],
+          "type": "object"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "harness.chat.open",
+      "summary": "Open or resume the native Coach conversation for this run.",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessChatOpenResult",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ]
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "harness.run.inspect",
+      "summary": "Read evidence, batch progress and an estimate for a single generation.",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessInspectResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "rounds": {
+              "items": {
+                "$ref": "#/components/schemas/HarnessRoundReport"
+              },
+              "type": "array"
+            },
+            "eta": {
+              "$ref": "#/components/schemas/HarnessEstimate"
+            },
+            "command": {
+              "type": "string"
+            },
+            "stop_after": {
+              "type": "integer"
+            },
+            "batch": {
+              "$ref": "#/components/schemas/HarnessBatch"
+            },
+            "samples": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/HarnessSample"
+              }
+            }
+          },
+          "required": [
+            "rounds"
+          ],
+          "type": "object"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "harness.run.control",
+      "summary": "Request a generation control.",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "action",
+          "required": true,
+          "schema": {
+            "enum": [
+              "pause",
+              "resume",
+              "stop",
+              "after_round",
+              "undo_after"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessJobResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "harness.run.fork",
+      "summary": "Start a new generation from a completed round.",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "round_index",
+          "required": true,
+          "schema": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "max_rounds",
+          "required": true,
+          "schema": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "optimization_goal",
+          "required": false,
+          "schema": {
+            "maxLength": 4000,
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessJobResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "harness.sample.start",
+      "summary": "Test a saved Harness round on a new sample.",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "request_id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          }
+        },
+        {
+          "name": "round_index",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        {
+          "name": "task",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "maxLength": 16000
+          }
+        },
+        {
+          "name": "files",
+          "required": false,
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64
+          }
+        },
+        {
+          "name": "compare",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessJobResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        }
+      },
+      "errors": []
+    },
+    {
+      "name": "harness.goal.preview",
+      "summary": "Restate the intended goal before generation.",
+      "params": [
+        {
+          "name": "model",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "task",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "maxLength": 16000
+          }
+        },
+        {
+          "name": "goal",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        {
+          "name": "files",
+          "required": false,
+          "schema": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessGoalPreviewResult",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "goal": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "goal"
+          ]
         }
       },
       "errors": []
@@ -20737,6 +21236,75 @@
           },
           "weak_model": {
             "type": "string"
+          },
+          "dataset": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "goal": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "max_rounds": {
+            "type": "integer"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/HarnessProgress"
+          },
+          "attempt_started": {
+            "type": "number"
+          },
+          "coach_enabled": {
+            "type": "boolean"
+          },
+          "optimization_goal": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_iterations": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "candidates": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "timeline": {
+            "items": {
+              "$ref": "#/components/schemas/HarnessEvent"
+            },
+            "type": "array"
+          },
+          "controls": {
+            "type": "boolean"
+          },
+          "parent_run": {
+            "type": "string"
+          },
+          "parent_round": {
+            "type": "integer"
+          },
+          "parent_version": {
+            "type": "string"
+          },
+          "attempt_name": {
+            "type": "string"
+          },
+          "previous_attempt": {
+            "type": "string"
           }
         },
         "required": [
@@ -20767,6 +21335,326 @@
           "passed"
         ],
         "type": "object"
+      },
+      "HarnessProgress": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "type": "number"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "round_index": {
+            "type": "integer"
+          },
+          "baseline_trials": {
+            "type": "integer"
+          },
+          "baseline_valid": {
+            "type": "integer"
+          },
+          "baseline_score": {
+            "type": "number"
+          },
+          "pool_size": {
+            "type": "integer"
+          },
+          "missing_dependency": {
+            "type": "string"
+          },
+          "round_scores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HarnessRoundScore"
+            }
+          }
+        }
+      },
+      "HarnessCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "train": {
+            "type": "integer"
+          },
+          "dev": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "train",
+          "dev"
+        ],
+        "type": "object"
+      },
+      "HarnessEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "phase": {
+            "type": "string"
+          },
+          "at": {
+            "type": "number"
+          },
+          "round_index": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "phase",
+          "at"
+        ],
+        "type": "object"
+      },
+      "HarnessCoachMessage": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "question",
+              "direction",
+              "goal"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "reply": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_round": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "read_round": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "text"
+        ],
+        "type": "object"
+      },
+      "HarnessRoundScore": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "round_index": {
+            "type": "integer"
+          },
+          "score": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "round_index",
+          "score"
+        ]
+      },
+      "HarnessBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "completed": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "round": {
+            "type": "integer"
+          },
+          "updated": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "name",
+          "completed",
+          "total",
+          "round",
+          "updated"
+        ],
+        "type": "object"
+      },
+      "HarnessEstimate": {
+        "additionalProperties": false,
+        "properties": {
+          "low": {
+            "type": "integer"
+          },
+          "high": {
+            "type": "integer"
+          },
+          "basis": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "low",
+          "high",
+          "basis"
+        ],
+        "type": "object"
+      },
+      "HarnessExample": {
+        "additionalProperties": false,
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "result"
+        ],
+        "type": "object"
+      },
+      "HarnessRoundReport": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "candidates": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          },
+          "before": {
+            "type": "number"
+          },
+          "after": {
+            "type": "number"
+          },
+          "heldout": {
+            "type": "number"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "finished": {
+            "type": "number"
+          },
+          "duration": {
+            "type": "number"
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/HarnessExample"
+            },
+            "type": "array"
+          },
+          "compared_candidate": {
+            "type": "string"
+          },
+          "optimization_goal": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "outcome",
+          "candidates",
+          "version",
+          "examples"
+        ],
+        "type": "object"
+      },
+      "HarnessSample": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "baseline": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "output_error": {
+            "type": "string"
+          },
+          "baseline_error": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "round_index": {
+            "type": "integer"
+          },
+          "created": {
+            "type": "number"
+          },
+          "compare": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "phase",
+          "version",
+          "task",
+          "model",
+          "files",
+          "round_index",
+          "created",
+          "compare"
+        ]
       }
     },
     "errors": {

@@ -7853,11 +7853,57 @@ class HarnessStartParams(_StrictParams):
     strong_model: str | None = None
     weak_model: str | None = None
     mode: Literal["smoke", "standard"]
-    tasks: list[str]
+    tasks: list[str] = Field(default_factory=list)
+    files: list[str] = Field(default_factory=list, max_length=64)
+    goal: str = Field("", max_length=16000)
+    max_rounds: int | None = Field(None, ge=1, le=50)
+    optimization_goal: str = Field("", max_length=4000)
+    candidates: int = Field(3, ge=1, le=8)
+    tool_iterations: int | None = Field(None, ge=2, le=200)
+    train_limit: int = Field(12, ge=1)
+    dev_limit: int = Field(6, ge=0)
+
+
+class HarnessCounts(_Strict):
+    train: int
+    dev: int
+
+
+class HarnessEvent(_Strict):
+    phase: str
+    at: float
+    round_index: int | None = None
+
+
+class HarnessCoachMessage(_Strict):
+    id: str
+    kind: Literal["question", "direction", "goal"]
+    text: str
+    reply: str | None = None
+    target_round: int | None = None
+    read_round: int | None = None
+
+
+class HarnessCoachResult(_Strict):
+    messages: list[HarnessCoachMessage]
+    next_round: int | None = None
+
+
+class HarnessCoachSendParams(_StrictParams):
+    expected_round: int | None = Field(None, ge=1, le=50)
+    id: str
+    request_id: str = Field(min_length=1, max_length=100)
+    kind: Literal["question", "direction", "goal"]
+    text: str = Field(min_length=1, max_length=4000)
 
 
 class HarnessTryParams(_StrictParams):
     id: str
+
+
+class HarnessChatOpenResult(_Strict):
+    id: str
+    title: str
 
 
 class HarnessJobResult(_Strict):
@@ -7869,7 +7915,132 @@ class HarnessTrial(_Strict):
     passed: bool
 
 
+class HarnessExample(_Strict):
+    task: str
+    before: str | None = None
+    after: str | None = None
+    result: str
+
+
+class HarnessRoundReport(_Strict):
+    optimization_goal: str | None = None
+    compared_candidate: str | None = None
+    index: int
+    outcome: str
+    candidates: int
+    version: str
+    before: float | None = None
+    after: float | None = None
+    heldout: float | None = None
+    reason: str | None = None
+    finished: float | None = None
+    duration: float | None = None
+    examples: list[HarnessExample]
+
+
+class HarnessEstimate(_Strict):
+    low: int
+    high: int
+    basis: str
+
+
+class HarnessBatch(_Strict):
+    name: str
+    completed: int
+    total: int
+    round: int
+    updated: float
+
+
+class HarnessGoalPreviewParams(_StrictParams):
+    model: str
+    task: str = Field(max_length=16000)
+    goal: str = Field(max_length=4000)
+    files: list[str] = Field(default_factory=list, max_length=64)
+
+
+class HarnessGoalPreviewResult(_Strict):
+    goal: str
+
+
+class HarnessSampleParams(_StrictParams):
+    id: str
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    round_index: int = Field(ge=1, le=50)
+    task: str = Field("", max_length=16000)
+    files: list[str] = Field(default_factory=list, max_length=64)
+    compare: bool = False
+
+
+class HarnessSample(_Strict):
+    id: str
+    phase: str
+    created: float
+    round_index: int
+    version: str
+    task: str
+    files: list[str]
+    compare: bool
+    model: str
+    output: str | None = None
+    baseline: str | None = None
+    output_error: str | None = None
+    baseline_error: str | None = None
+    error: str | None = None
+
+
+class HarnessInspectResult(_Strict):
+    samples: list[HarnessSample] = Field(default_factory=list)
+    rounds: list[HarnessRoundReport]
+    eta: HarnessEstimate | None = None
+    command: str | None = None
+    stop_after: int | None = None
+    batch: HarnessBatch | None = None
+
+
+class HarnessControlParams(_StrictParams):
+    id: str
+    action: Literal["pause", "resume", "stop", "after_round", "undo_after"]
+
+
+class HarnessForkParams(_StrictParams):
+    id: str
+    round_index: int = Field(ge=1)
+    max_rounds: int = Field(ge=1, le=50)
+    optimization_goal: str = Field("", max_length=4000)
+
+
+class HarnessRoundScore(_Strict):
+    round_index: int
+    score: float
+
+
+class HarnessProgress(_Strict):
+    round_scores: list[HarnessRoundScore] = Field(default_factory=list)
+    updated: float | None = None
+    stage: str | None = None
+    round_index: int | None = None
+    baseline_trials: int | None = None
+    baseline_valid: int | None = None
+    baseline_score: float | None = None
+    pool_size: int | None = None
+    missing_dependency: str | None = None
+
+
 class HarnessRun(_Strict):
+    controls: bool = False
+    parent_run: str | None = None
+    parent_round: int | None = None
+    parent_version: str | None = None
+    attempt_name: str | None = None
+    previous_attempt: str | None = None
+    coach_enabled: bool = False
+    optimization_goal: str | None = None
+    tool_iterations: int | None = None
+    candidates: int | None = None
+    timeline: list[HarnessEvent] = Field(default_factory=list)
+    progress: HarnessProgress | None = None
+    attempt_started: float | None = None
     id: str
     phase: str
     model: str
@@ -7888,12 +8059,18 @@ class HarnessRun(_Strict):
     heldout: float | None = None
     changed: list[str] | None = None
     sha256: str | None = None
+    dataset: str | None = None
+    files: list[str] | None = None
+    goal: str | None = None
+    output: str | None = None
+    max_rounds: int | None = None
     rounds: int | None = None
     trial: HarnessTrial | None = None
     error: str | None = None
 
 
 class HarnessListResult(_Strict):
+    available: HarnessCounts | None = None
     setup: str
     models: list[str]
     runs: list[HarnessRun]
@@ -8050,6 +8227,14 @@ METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "trajectory.block": (TrajectoryBlockParams, TrajectoryBlockResult),
     "harness.list": (HarnessListParams, HarnessListResult),
     "harness.start": (HarnessStartParams, HarnessJobResult),
+    "harness.goal.preview": (HarnessGoalPreviewParams, HarnessGoalPreviewResult),
+    "harness.sample.start": (HarnessSampleParams, HarnessJobResult),
+    "harness.run.inspect": (HarnessTryParams, HarnessInspectResult),
+    "harness.run.control": (HarnessControlParams, HarnessJobResult),
+    "harness.run.fork": (HarnessForkParams, HarnessJobResult),
+    "harness.chat.open": (HarnessTryParams, HarnessChatOpenResult),
+    "harness.coach.read": (HarnessTryParams, HarnessCoachResult),
+    "harness.coach.send": (HarnessCoachSendParams, HarnessCoachResult),
     "harness.try": (HarnessTryParams, HarnessJobResult),
     "trajectory.turns": (TrajectoryTurnsParams, TrajectoryTurnsResult),
     "trajectory.export": (TrajectoryExportParams, TrajectoryExportResult),

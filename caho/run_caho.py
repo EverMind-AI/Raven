@@ -12,6 +12,7 @@ Supports:
 
 from __future__ import annotations
 
+import time
 import argparse
 import hashlib
 import json
@@ -524,6 +525,16 @@ def run_caho(
     adv_pool = AdversarialPool(work_dir / "adv_pool.json", max_size=int(hp.get("n_adv_max", len(train_ids) // 2)))
 
     with _evaluation_backend(cfg, work_dir, conc, base_port, dataset) as (evaluator, pool):
+        coach_dir = Path(hp["coach_directory"]) if hp.get("coach_directory") else None
+        if coach_dir:
+            from raven.ops import harness_control, harness_rounds
+            from raven.ops.harness_jobs import write
+
+            def batch_progress(name, completed, total):
+                write(coach_dir / "batch.json", dict(name=name, completed=completed, total=total, updated=time.time(),
+                                                     round=harness_control.state(coach_dir).get("round", 0)))
+
+            evaluator.batch_progress = batch_progress
         red_budget = 2 if smoke else int(hp.get("b_red", 8))
         if dataset is not None:
             from caho.runtime.spreadsheet.red_team import WorkbookRedTeam
@@ -651,7 +662,17 @@ def run_caho(
 
         # Main Red/Blue evolution loop
         for round_idx in range(state.current_round + 1, max_rounds + 1):
+            if coach_dir and not harness_control.begin(coach_dir, round_idx):
+                break
+            if coach_dir:
+                round_started = time.time()
+                previous_traces, previous_score = clean_traces.copy(), 1 - state.clean_loss
             print(f"\n[caho] ===== ROUND {round_idx}/{max_rounds} (ablation={ablation}, H={state.current_harness_id}) =====", flush=True)
+            if hp.get("coach_directory"):
+                from raven.ops.harness_coach import round_input
+
+                settings = round_input(Path(hp["coach_directory"]), round_idx, hp.get("optimization_goal", ""))
+                repairer.user_requirements = "\n".join(filter(None, (settings["goal"], settings["direction"])))
             round_dir = work_dir / f"round_{round_idx:02d}"
             round_dir.mkdir(parents=True, exist_ok=True)
             round_frozen = TokenUsage()
@@ -711,6 +732,9 @@ def run_caho(
                 attempts=state.repair_task_attempts,
             )
             if not failures:
+                if coach_dir:
+                    harness_rounds.native_round(coach_dir, work_dir, round_idx, round_started, state,
+                                                previous_traces, {}, None, [], None, previous_score)
                 print("[caho] no verified failing training targets available; stopping early.", flush=True)
                 break
             targets = localize_targets(
@@ -920,6 +944,11 @@ def run_caho(
                     "round_frozen_usage": round_frozen.to_dict(),
                 },
             )
+
+            if coach_dir:
+                harness_rounds.native_round(coach_dir, work_dir, round_idx, round_started, state,
+                                            previous_traces, clean_traces, decision, candidates,
+                                            blind_test_acc, previous_score)
 
     print(
         f"\n[caho] finished {state.current_round} rounds: final={state.current_harness_id} "

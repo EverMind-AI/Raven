@@ -11946,8 +11946,8 @@
       "zh": "生成 Harness"
     },
     "gui.harness.dataset": {
-      "en": "AppWorld training list (.txt)",
-      "zh": "AppWorld 训练题清单（.txt）"
+      "en": "Data source",
+      "zh": "数据来源"
     },
     "gui.harness.configure": {
       "en": "Model provider settings",
@@ -14892,6 +14892,642 @@
     "gui.skillsTools.update": {
       "en": "Update",
       "zh": "更新"
+    },
+    "gui.harness.files": {
+      "en": "My dataset",
+      "zh": "自己的数据"
+    },
+    "gui.harness.inputs": {
+      "en": "Dataset files",
+      "zh": "数据文件"
+    },
+    "gui.harness.goal": {
+      "en": "What should the worker do with these files?",
+      "zh": "执行模型需要如何处理这些文件？"
+    },
+    "gui.harness.ids": {
+      "en": "Training IDs (optional)",
+      "zh": "训练题 ID（可选）"
+    },
+    "gui.harness.models": {
+      "en": "Models",
+      "zh": "模型"
+    },
+    "gui.harness.need_models": {
+      "en": "Connect a text model in provider settings.",
+      "zh": "请先在模型服务商设置中连接文本模型。"
+    },
+    "gui.harness.settings": {
+      "en": "Run settings",
+      "zh": "运行设置"
+    },
+    "gui.harness.round_limit": {
+      "en": "Maximum rounds",
+      "zh": "最大轮数"
+    },
+    "gui.harness.train_limit": {
+      "en": "Training tasks",
+      "zh": "训练题数"
+    },
+    "gui.harness.dev_limit": {
+      "en": "Held-out tasks",
+      "zh": "留出题数"
+    },
+    "gui.harness.output": {
+      "en": "Worker output",
+      "zh": "执行模型输出"
+    },
+    "gui.harness.current_run": {
+      "en": "Current run",
+      "zh": "当前运行"
+    },
+    "gui.harness.run_result": {
+      "en": "Run result",
+      "zh": "运行结果"
+    },
+    "gui.harness.running": {
+      "en": "Running",
+      "zh": "运行中"
+    },
+    "gui.harness.replay_failed": {
+      "en": "Trial failed",
+      "zh": "试用失败"
+    },
+    "gui.harness.elapsed": {
+      "en": "Elapsed {time}",
+      "zh": "已用时 {time}"
+    },
+    "gui.harness.activity": {
+      "en": "Last worker activity {at}",
+      "zh": "工作进程最近活动 {at}"
+    },
+    "gui.harness.started": {
+      "en": "Started {at}",
+      "zh": "开始于 {at}"
+    },
+    "gui.harness.seconds": {
+      "en": "{n}s",
+      "zh": "{n} 秒"
+    },
+    "gui.harness.minutes": {
+      "en": "{m}m {s}s",
+      "zh": "{m} 分 {s} 秒"
+    },
+    "gui.harness.current_stage": {
+      "en": "Current step",
+      "zh": "当前步骤"
+    },
+    "gui.harness.failed_stage": {
+      "en": "Stopped while",
+      "zh": "出错步骤"
+    },
+    "gui.harness.run_round": {
+      "en": "Iteration",
+      "zh": "迭代轮次"
+    },
+    "gui.harness.round_plan": {
+      "en": "Up to {n}",
+      "zh": "最多 {n} 轮"
+    },
+    "gui.harness.training": {
+      "en": "Training tasks",
+      "zh": "训练题数"
+    },
+    "gui.harness.unreported": {
+      "en": "No result yet",
+      "zh": "暂无成绩"
+    },
+    "gui.harness.not_planned": {
+      "en": "Not scheduled",
+      "zh": "未安排"
+    },
+    "gui.harness.valid_trials": {
+      "en": "{n} valid trials",
+      "zh": "{n} 次有效测评"
+    },
+    "gui.harness.baseline_count": {
+      "en": "{count} / {total} recorded",
+      "zh": "已记录 {count} / {total}"
+    },
+    "gui.harness.heldout_count": {
+      "en": "{n} held-out tasks",
+      "zh": "共 {n} 道留出题"
+    },
+    "gui.harness.verified_cases": {
+      "en": "Verified failure cases in the test pool · {n}",
+      "zh": "测试池中已验证的失败变体 · {n} 个"
+    },
+    "gui.harness.editor_dependency": {
+      "en": "During this run, the isolated editor could not start because it could not load {name}.",
+      "zh": "这次运行中，隔离编辑器因无法加载 {name} 而未能启动。"
+    },
+    "gui.harness.diagnostics": {
+      "en": "Technical details",
+      "zh": "技术详情"
+    },
+    "gui.harness.run_details": {
+      "en": "Models and run details",
+      "zh": "模型与运行详情"
+    },
+    "gui.harness.no_earlier": {
+      "en": "No earlier runs.",
+      "zh": "暂无更早的运行记录。"
+    },
+    "gui.harness.refresh_error": {
+      "en": "Could not refresh run status. Retrying automatically.",
+      "zh": "运行状态刷新失败，正在自动重试。"
+    },
+    "gui.harness.file_editing": {
+      "en": "Reading files and drafting instructions",
+      "zh": "读取文件并生成执行指令"
+    },
+    "gui.harness.file_evaluating": {
+      "en": "Running the instructions on the dataset",
+      "zh": "用生成的指令处理数据集"
+    },
+    "gui.harness.workflow": {
+      "en": "Run steps",
+      "zh": "运行步骤"
+    },
+    "gui.harness.measure": {
+      "en": "Baseline",
+      "zh": "基线评测"
+    },
+    "gui.harness.iterate": {
+      "en": "Improve and evaluate",
+      "zh": "迭代与验证"
+    },
+    "gui.harness.package_step": {
+      "en": "Package",
+      "zh": "生成包"
+    },
+    "gui.harness.file_iterate": {
+      "en": "Generate and execute instructions",
+      "zh": "生成并运行指令"
+    },
+    "gui.harness.idle": {
+      "en": "No runs in progress",
+      "zh": "当前没有正在运行的任务"
+    },
+    "gui.harness.workbench": {
+      "en": "Workbench",
+      "zh": "工作台"
+    },
+    "gui.harness.run_session": {
+      "en": "Run conversation",
+      "zh": "运行会话"
+    },
+    "gui.harness.open_session": {
+      "en": "Open run conversation",
+      "zh": "进入运行会话"
+    },
+    "gui.harness.loading_run": {
+      "en": "Loading run…",
+      "zh": "正在读取运行记录…"
+    },
+    "gui.harness.milestones": {
+      "en": "Stage history",
+      "zh": "阶段记录"
+    },
+    "gui.harness.numbered_round": {
+      "en": "Round {n}",
+      "zh": "第 {n} 轮"
+    },
+    "gui.harness.coach_intro": {
+      "en": "Ask about results or send a requirement for an upcoming round.",
+      "zh": "可以询问本次运行的结果，也可以给下一轮编辑提出要求。"
+    },
+    "gui.harness.your_question": {
+      "en": "Your question",
+      "zh": "你的提问"
+    },
+    "gui.harness.your_direction": {
+      "en": "Your requirement",
+      "zh": "你的修改要求"
+    },
+    "gui.harness.was_read": {
+      "en": "Read at the start of round {n}",
+      "zh": "第 {n} 轮开始时已读取"
+    },
+    "gui.harness.queued": {
+      "en": "Queued for round {n}",
+      "zh": "等待第 {n} 轮读取"
+    },
+    "gui.harness.unread": {
+      "en": "Run ended before delivery",
+      "zh": "运行结束，未读取"
+    },
+    "gui.harness.message_type": {
+      "en": "Message type",
+      "zh": "消息类型"
+    },
+    "gui.harness.ask": {
+      "en": "Ask Coach",
+      "zh": "向 Coach 提问"
+    },
+    "gui.harness.direction": {
+      "en": "Send an editor requirement",
+      "zh": "给下一轮提要求"
+    },
+    "gui.harness.message": {
+      "en": "Message",
+      "zh": "消息"
+    },
+    "gui.harness.delivery": {
+      "en": "New requirements can reach round {n}.",
+      "zh": "现在提交的要求可从第 {n} 轮开始生效。"
+    },
+    "gui.harness.questions_only": {
+      "en": "You can ask about this run. No upcoming round can take new requirements.",
+      "zh": "可以继续询问这次运行的情况，当前没有可接收新要求的轮次。"
+    },
+    "gui.harness.send": {
+      "en": "Send",
+      "zh": "发送"
+    },
+    "gui.harness.sending": {
+      "en": "Sending…",
+      "zh": "发送中…"
+    },
+    "gui.harness.records": {
+      "en": "{n} records",
+      "zh": "{n} 条记录"
+    },
+    "gui.harness.table_records": {
+      "en": "{n} rows including the first row",
+      "zh": "{n} 行记录（含首行）"
+    },
+    "gui.harness.task_entries": {
+      "en": "{n} task entries",
+      "zh": "{n} 个题目条目"
+    },
+    "gui.harness.unknown_count": {
+      "en": "Task count unknown",
+      "zh": "题数未知"
+    },
+    "gui.harness.inspecting": {
+      "en": "Reading structure…",
+      "zh": "正在读取结构…"
+    },
+    "gui.harness.source_size": {
+      "en": "{n} files · {size}",
+      "zh": "共 {n} 个文件 · {size}"
+    },
+    "gui.harness.available": {
+      "en": "Installed · {train} training tasks and {dev} held-out tasks",
+      "zh": "已安装 · 训练集 {train} 题，留出集 {dev} 题"
+    },
+    "gui.harness.planned": {
+      "en": "This run · up to {train} training and {dev} held-out tasks",
+      "zh": "本次计划 · 最多 {train} 道训练题、{dev} 道留出题"
+    },
+    "gui.harness.advanced": {
+      "en": "Advanced settings",
+      "zh": "高级设置"
+    },
+    "gui.harness.objective": {
+      "en": "Goal",
+      "zh": "目标"
+    },
+    "gui.harness.tool_limit": {
+      "en": "Maximum model turns per file task",
+      "zh": "每次文件任务的模型交互上限"
+    },
+    "gui.harness.provider_default": {
+      "en": "Use Raven’s configured limit",
+      "zh": "使用 Raven 配置的上限"
+    },
+    "gui.harness.candidate_limit": {
+      "en": "Maximum candidate edits per round",
+      "zh": "每轮最多生成的候选修改数"
+    },
+    "gui.harness.stopped": {
+      "en": "Stopped by user",
+      "zh": "用户已停止"
+    },
+    "gui.harness.stopped_stage": {
+      "en": "Stopped during",
+      "zh": "停止时所在阶段"
+    },
+    "gui.harness.round_score": {
+      "en": "Round {n} · training score {score}",
+      "zh": "第 {n} 轮 · 训练得分 {score}"
+    },
+    "gui.harness.direction_prefix": {
+      "en": "Next round:",
+      "zh": "下一轮："
+    },
+    "gui.harness.outcome_accepted": {
+      "en": "Selected a new version, {version}, from {n} candidate edits.",
+      "zh": "本轮产生 {n} 个候选，采纳了新版本 {version}。"
+    },
+    "gui.harness.outcome_retained": {
+      "en": "Reviewed {n} candidate edits. Kept {version}.",
+      "zh": "本轮产生 {n} 个候选，均未采纳，沿用 {version}。"
+    },
+    "gui.harness.outcome_no_target": {
+      "en": "No verified failing training case was found. Kept {version} and finished early.",
+      "zh": "没有发现可验证的失败训练样例，保留 {version}，提前结束。"
+    },
+    "gui.harness.outcome_ungraded": {
+      "en": "Saved {version} and its output. Quality has no independent score for this file task.",
+      "zh": "已保存 {version} 和本轮输出。此文件任务没有独立评分，效果请查看输出对照。"
+    },
+    "gui.harness.score_up": {
+      "en": "Improved",
+      "zh": "上升"
+    },
+    "gui.harness.score_flat": {
+      "en": "Unchanged",
+      "zh": "持平"
+    },
+    "gui.harness.score_down": {
+      "en": "Decreased",
+      "zh": "下降"
+    },
+    "gui.harness.compare_examples": {
+      "en": "Compare observations",
+      "zh": "查看样例对照"
+    },
+    "gui.harness.before": {
+      "en": "Before",
+      "zh": "上一版本"
+    },
+    "gui.harness.after": {
+      "en": "After",
+      "zh": "本轮版本"
+    },
+    "gui.harness.no_observation": {
+      "en": "No observation recorded",
+      "zh": "无观测记录"
+    },
+    "gui.harness.no_examples": {
+      "en": "This older run has no saved example pairs.",
+      "zh": "该历史记录未保存样例对照。"
+    },
+    "gui.harness.example_fixed": {
+      "en": "Now passing",
+      "zh": "由失败转为通过"
+    },
+    "gui.harness.example_regressed": {
+      "en": "Now failing",
+      "zh": "由通过转为失败"
+    },
+    "gui.harness.example_still_pass": {
+      "en": "Passed both",
+      "zh": "前后均通过"
+    },
+    "gui.harness.example_still_fail": {
+      "en": "Failed both",
+      "zh": "前后均失败"
+    },
+    "gui.harness.example_previous_pass": {
+      "en": "Previously passed",
+      "zh": "此前通过"
+    },
+    "gui.harness.example_previous_fail": {
+      "en": "Previously failed",
+      "zh": "此前失败"
+    },
+    "gui.harness.example_unavailable": {
+      "en": "Incomplete evaluation",
+      "zh": "评测不完整"
+    },
+    "gui.harness.example_ungraded": {
+      "en": "Worker output excerpt",
+      "zh": "执行模型输出节选"
+    },
+    "gui.harness.eta_run": {
+      "en": "Whole run · about {low}–{high} min remaining",
+      "zh": "整次运行预计还需 {low}–{high} 分钟"
+    },
+    "gui.harness.eta_observed": {
+      "en": "Based on completed rounds in this run",
+      "zh": "根据本次已完成轮次估算"
+    },
+    "gui.harness.eta_history": {
+      "en": "Based on earlier comparable rounds",
+      "zh": "根据相近历史轮次估算"
+    },
+    "gui.harness.eta_rough": {
+      "en": "Rough planning estimate",
+      "zh": "初步估算，待实测校准"
+    },
+    "gui.harness.last_batch": {
+      "en": "Latest batch {name} · {n}/{total} trials returned · {at}",
+      "zh": "最近一批 {name} · 已返回 {n}/{total} 次评测 · {at}"
+    },
+    "gui.harness.file_progress": {
+      "en": "Completed {completed} of {total} file rounds",
+      "zh": "文件任务已完成 {completed}/{total} 轮"
+    },
+    "gui.harness.round_incomplete": {
+      "en": "The interrupted round has no complete result.",
+      "zh": "中断轮次尚无完整结果。"
+    },
+    "gui.harness.earlier_notes": {
+      "en": "Earlier Coach summaries",
+      "zh": "之前的 Coach 小结"
+    },
+    "gui.harness.pause": {
+      "en": "Pause generation",
+      "zh": "暂停运行"
+    },
+    "gui.harness.stop": {
+      "en": "Stop now",
+      "zh": "立即停止"
+    },
+    "gui.harness.paused": {
+      "en": "Paused",
+      "zh": "已暂停"
+    },
+    "gui.harness.resume": {
+      "en": "Resume run",
+      "zh": "恢复运行"
+    },
+    "gui.harness.confirm_pause": {
+      "en": "Interrupt in-flight work and save completed rounds? Resuming may repeat work in the unfinished round.",
+      "zh": "暂停会中断正在执行的工作并保留已完成的轮次。恢复后可能需要重做未完成轮次中的任务。确认暂停？"
+    },
+    "gui.harness.confirm_stop": {
+      "en": "End this run now? Completed versions remain available. The unfinished round cannot be resumed in this run.",
+      "zh": "确认立即结束本次运行？已完成的版本会保留。停止后不能在原运行中恢复未完成的轮次。"
+    },
+    "gui.harness.pause_info": {
+      "en": "Completed rounds are saved. Resume will retry unfinished work.",
+      "zh": "已保存完成的轮次。恢复后会重新执行未完成的工作。"
+    },
+    "gui.harness.after_round": {
+      "en": "Stop after this round",
+      "zh": "本轮结束后停止"
+    },
+    "gui.harness.undo_after": {
+      "en": "Cancel stop after round {n}",
+      "zh": "撤销第 {n} 轮后停止"
+    },
+    "gui.harness.pending_pause": {
+      "en": "Pausing the worker…",
+      "zh": "正在暂停工作进程…"
+    },
+    "gui.harness.pending_stop": {
+      "en": "Stopping the worker…",
+      "zh": "正在停止工作进程…"
+    },
+    "gui.harness.fork": {
+      "en": "Continue from a round",
+      "zh": "从指定轮次继续"
+    },
+    "gui.harness.start_version": {
+      "en": "Starting version",
+      "zh": "起始版本"
+    },
+    "gui.harness.new_rounds": {
+      "en": "Maximum new rounds",
+      "zh": "新运行最多轮数"
+    },
+    "gui.harness.fork_start": {
+      "en": "Start a new run from this version",
+      "zh": "从此版本开始新运行"
+    },
+    "gui.harness.fork_busy": {
+      "en": "Available when the worker is free.",
+      "zh": "工作进程空闲后可开始。"
+    },
+    "gui.harness.lineage": {
+      "en": "From run {run}, round {n} · {version}",
+      "zh": "来自运行 {run} 的第 {n} 轮 · {version}"
+    },
+    "gui.harness.candidate_output": {
+      "en": "Rejected candidate · {id}",
+      "zh": "未采纳候选 · {id}"
+    },
+    "gui.harness.ended_at_round": {
+      "en": "Finished at the requested round ({n}).",
+      "zh": "已在指定的第 {n} 轮结束。"
+    },
+    "gui.harness.objective_hint": {
+      "en": "Optional. What matters most to you? For example, count each serial number only once.",
+      "zh": "可选。你最希望做好什么？例如，同一台电脑按序列号只算一次。"
+    },
+    "gui.harness.last_seen": {
+      "en": "Last confirmed at {at}: {status}.",
+      "zh": "上次确认于 {at}，当时为「{status}」。"
+    },
+    "gui.harness.socket_offline": {
+      "en": "Signed in. The page cannot connect to the service. Reload to reconnect.",
+      "zh": "登录仍有效。页面连接中断，刷新可重新连接。"
+    },
+    "gui.harness.signin": {
+      "en": "Sign in again to see the latest status. Get a fresh link with {command}",
+      "zh": "重新登录后可查看最新状态。在终端运行 {command} 获取新链接。"
+    },
+    "gui.harness.edit_goal": {
+      "en": "Edit goal",
+      "zh": "修改目标"
+    },
+    "gui.harness.current_goal": {
+      "en": "Goal in effect: {goal}",
+      "zh": "本轮采用的目标：{goal}"
+    },
+    "gui.harness.pending_goal": {
+      "en": "Goal queued for round {n}: {goal}",
+      "zh": "第 {n} 轮待采用的目标：{goal}"
+    },
+    "gui.harness.goal_for": {
+      "en": "Goal from round {n}",
+      "zh": "从第 {n} 轮开始采用的目标"
+    },
+    "gui.harness.save_goal": {
+      "en": "Save for this round",
+      "zh": "保存到指定轮次"
+    },
+    "gui.harness.cancel": {
+      "en": "Cancel",
+      "zh": "取消"
+    },
+    "gui.harness.purpose_question": {
+      "en": "Ask Coach · discuss this run",
+      "zh": "问 Coach · 讨论这次运行"
+    },
+    "gui.harness.purpose_edit": {
+      "en": "Editor requirement · expected in round {n}",
+      "zh": "修改要求 · 预计第 {n} 轮读取"
+    },
+    "gui.harness.purpose_unavailable": {
+      "en": "Editor requirement · no upcoming round",
+      "zh": "修改要求 · 当前没有可接收的轮次"
+    },
+    "gui.harness.cancel_requirement": {
+      "en": "Switch to question",
+      "zh": "改为提问"
+    },
+    "gui.harness.sample_title": {
+      "en": "Try a new sample",
+      "zh": "用新样例试跑"
+    },
+    "gui.harness.sample_version": {
+      "en": "Version to test",
+      "zh": "试跑版本"
+    },
+    "gui.harness.sample_files": {
+      "en": "New files",
+      "zh": "新样例文件"
+    },
+    "gui.harness.sample_task": {
+      "en": "New task (leave blank to reuse the original task with new files)",
+      "zh": "新任务（上传新文件后可留空，沿用原任务）"
+    },
+    "gui.harness.sample_appworld": {
+      "en": "New AppWorld task ID",
+      "zh": "新的 AppWorld 题目 ID"
+    },
+    "gui.harness.sample_compare": {
+      "en": "Also run the baseline on this sample (one extra run)",
+      "zh": "用基线再跑一次相同样例（增加一次执行）"
+    },
+    "gui.harness.sample_start": {
+      "en": "Run sample",
+      "zh": "开始试跑"
+    },
+    "gui.harness.sample_baseline": {
+      "en": "Baseline",
+      "zh": "基线版本"
+    },
+    "gui.harness.sample_done": {
+      "en": "Completed",
+      "zh": "试跑完成"
+    },
+    "gui.harness.sample_failed": {
+      "en": "Trial error",
+      "zh": "试跑遇到错误"
+    },
+    "gui.harness.sample_running": {
+      "en": "Running sample…",
+      "zh": "试跑中…"
+    },
+    "gui.harness.sample_pass": {
+      "en": "Passed",
+      "zh": "通过"
+    },
+    "gui.harness.sample_fail": {
+      "en": "Did not pass",
+      "zh": "未通过"
+    },
+    "gui.harness.reading_goal": {
+      "en": "Coach is reading…",
+      "zh": "Coach 正在阅读…"
+    },
+    "gui.harness.review_goal": {
+      "en": "Ask Coach to restate the goal",
+      "zh": "让 Coach 复述目标"
+    },
+    "gui.harness.coach_proposal": {
+      "en": "Coach’s proposed goal",
+      "zh": "Coach 对目标的理解"
+    },
+    "gui.harness.use_goal": {
+      "en": "Use this wording",
+      "zh": "采用此表述"
     }
   }
 }

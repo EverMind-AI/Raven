@@ -246,7 +246,10 @@ export function goPaint(): void {
      itself ask for. */
   plusDraw()
   const ta = field()
-  if (ta) ta.placeholder = placeholder()
+  if (ta) {
+    ta.placeholder = placeholder()
+    if (currentSession()?.startsWith('tui:harness-')) ta.dispatchEvent(new Event('composer-paint'))
+  }
   const b = el<HTMLButtonElement>('go')
   if (!b) return
   if (turn.busy() && turn.cancellable()) {

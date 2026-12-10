@@ -1,4 +1,4 @@
-"""Durable Coach runs for the AppWorld harness workbench."""
+"""Durable file-dataset and AppWorld runs for the Harness workbench."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,12 +14,18 @@ import time
 import uuid
 from pathlib import Path
 
+from raven.ops.harness_progress import milestone, progress
 from raven.ops.harness_models import DEFAULT_STRONG, DEFAULT_WEAK, model_options, role_connection, role_models
 
 ROOT = Path(__file__).resolve().parents[2]
 ID = re.compile(r"[0-9a-f]{32}")
+
+
 def runs() -> Path:
-    return Path(os.environ.get("RAVEN_HARNESS_RUNS") or ROOT / ".harness-runs").resolve()
+    from raven.home import raven_home
+
+    default = ROOT / ".harness-runs" if (ROOT / ".git").exists() else raven_home() / "harness/runs"
+    return Path(os.environ.get("RAVEN_HARNESS_RUNS") or default).resolve()
 
 
 def environment() -> Path:
@@ -47,13 +54,22 @@ def write(path: Path, value: dict) -> None:
     os.replace(fp.name, path)
 
 
+def save_job(directory: Path, record: dict) -> None:
+    phase = record["phase"]
+    index = record.get("rounds") if record.get("dataset") == "files" else record.get("progress", {}).get("round_index")
+    events = record.setdefault("timeline", [])
+    if not events or (events[-1]["phase"], events[-1].get("round_index")) != (phase, index):
+        events.append(dict(phase=phase, at=time.time(), round_index=index))
+    write(directory / "job.json", record)
+
+
 def lookup(job: str) -> Path:
     if not isinstance(job, str) or not ID.fullmatch(job) or not (runs() / job / "job.json").is_file():
         raise ValueError("Unknown harness run")
     return runs() / job
 
 
-def task_ids(data: Path, uploaded: list[str], mode: str) -> tuple[list[str], list[str]]:
+def task_ids(data: Path, uploaded: list[str], mode: str, train_limit=12, dev_limit=6) -> tuple[list[str], list[str]]:
     train = split_path(data, "train").read_text().split()
     dev = split_path(data, "dev").read_text().split()
     if (not isinstance(uploaded, list) or len(uploaded) > len(train)
@@ -62,7 +78,7 @@ def task_ids(data: Path, uploaded: list[str], mode: str) -> tuple[list[str], lis
     chosen = list(dict.fromkeys(uploaded or train))
     if not chosen or not dev or set(chosen).intersection(dev):
         raise ValueError("Expected nonempty, disjoint AppWorld training and held-out splits")
-    return (chosen[:3], []) if mode == "smoke" else (chosen[:12], dev[:6])
+    return (chosen[:3], []) if mode == "smoke" else (chosen[:train_limit], dev[:dev_limit])
 
 
 def _lock():
@@ -74,60 +90,153 @@ def _lock():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         lock.close()
-        raise ValueError("The AppWorld worker is busy") from None
+        raise ValueError("The Harness worker is busy") from None
     return lock
 
 
-def launch(model=None, mode="smoke", tasks=None, *, strong_model=None, weak_model=None, trial=None) -> dict:
+def launch(model=None, mode="smoke", tasks=None, *, strong_model=None, weak_model=None, trial=None,
+           files=None, goal="", max_rounds=None, train_limit=12, dev_limit=6,
+           optimization_goal="", candidates=3, tool_iterations=None, resume=None, parent=None, start_round=None) -> dict:
     from raven.config.loader import load_config
-
-    data = environment()
-    from caho.runtime.appworld_host import freeze_subject, subject_source
 
     if model not in (None, "deepseek", "mixed") or mode not in ("smoke", "standard"):
         raise ValueError("Unknown model or evaluation preset")
     with _lock() as lock:
-        if trial is None:
-            strong_model, weak_model = role_models(dict(model=model, strong_model=strong_model, weak_model=weak_model))
+        if resume:
+            directory = lookup(resume)
+            from raven.ops.harness_control import locked, state
+
+            with locked(directory):
+                record = status(directory)
+                if record["phase"] != "paused":
+                    raise ValueError("Only a paused generation can resume.")
+                record["previous_attempt"] = record.get("attempt_name", directory.name)
+                record["attempt_name"] = f"{directory.name}-{uuid.uuid4().hex[:8]}"
+                record.pop("finished", None)
+                record.pop("progress", None)
+                control = state(directory)
+                control.pop("command", None)
+                control.pop("started", None)
+                write(directory / "control.json", control)
+                record["phase"] = "preparing"
+                save_job(directory, record)
+            _, weak_model = role_models(record)
+        elif parent:
+            from raven.ops.harness_rounds import selected
+
+            origin = lookup(parent)
+            original = status(origin)
+            seed = selected(origin, original, start_round)
+            strong_model, weak_model = role_models(original)
             config = load_config()
-            options = model_options(config)
-            if strong_model not in options or weak_model not in options:
-                raise ValueError("Select a configured text model for each harness role.")
             role_connection(config, strong_model, "strong")
-            train, dev = task_ids(data, [] if tasks is None else tasks, mode)
+            role_connection(config, weak_model, "weak")
+            directory = runs() / uuid.uuid4().hex
+            directory.mkdir(mode=0o700)
+            record = {k: original[k] for k in ("model", "mode", "train", "dev", "dataset", "goal", "files",
+                      "candidates", "tool_iterations", "optimization_goal", "max_rounds") if k in original}
+            record.update(id=directory.name, created=time.time(), parent_run=parent, parent_round=start_round,
+                          parent_version=seed["report"]["version"], controls=True, coach_enabled=True,
+                          strong_model=strong_model, weak_model=weak_model)
+            from raven.ops.harness_coach import goal_at
+
+            record["optimization_goal"] = goal_at(origin, original, start_round)
+            record.setdefault("candidates", 1 if record["mode"] == "smoke" else 3)
+            if optimization_goal.strip():
+                record["optimization_goal"] = optimization_goal.strip()
+            if max_rounds:
+                record["max_rounds"] = max_rounds
+                if max_rounds > 1 and record["mode"] == "smoke":
+                    record["mode"] = "standard"
+            if "sha" in seed:
+                record["base"] = seed["sha"]
+        elif trial is None:
+            config = load_config()
+            if model:
+                strong_model, weak_model = role_models(dict(model=model, strong_model=strong_model, weak_model=weak_model))
+            elif not strong_model or not weak_model:
+                options = model_options(config)
+                if not options:
+                    raise ValueError("Connect a text model in Raven model provider settings.")
+                strong_model, weak_model = strong_model or options[0], weak_model or options[0]
+            role_connection(config, strong_model, "strong")
+            dataset = bool(files)
+            if goal.strip() and not dataset:
+                raise ValueError("Select at least one file for the dataset.")
+            if not dataset and mode == "smoke" and max_rounds not in (None, 1):
+                raise ValueError("Quick trial runs one round. Use standard evaluation for more rounds.")
+            if dataset:
+                role_connection(config, weak_model, "weak")
+                if tasks or not goal.strip():
+                    raise ValueError("Supply the task goal for the uploaded files.")
+                train, dev = [], []
+            else:
+                train, dev = task_ids(environment(), tasks or [], mode, train_limit, dev_limit)
             directory = runs() / uuid.uuid4().hex
             directory.mkdir(mode=0o700)
             preset = "custom"
             if weak_model == DEFAULT_WEAK:
                 preset = {DEFAULT_STRONG: "mixed", DEFAULT_WEAK: "deepseek"}.get(strong_model, "custom")
             record = dict(id=directory.name, model=preset, strong_model=strong_model, weak_model=weak_model,
-                          mode=mode, train=train, dev=dev, created=time.time())
+                          mode=mode, train=train, dev=dev, created=time.time(), coach_enabled=True, controls=True,
+                          optimization_goal=optimization_goal.strip())
+            if dataset and tool_iterations is not None:
+                record["tool_iterations"] = tool_iterations
+            if not dataset:
+                record["candidates"] = 1 if mode == "smoke" else candidates
+            if max_rounds is not None:
+                record["max_rounds"] = max_rounds
+            if dataset:
+                record.update(dataset="files", files=files, goal=goal.strip(), max_rounds=max_rounds or 1)
         else:
             directory = lookup(trial)
             record = status(directory)
             if record["phase"] != "done":
                 raise ValueError("Finish generation before trying this harness")
             _, weak_model = role_models(record)
+        if trial:
+            record.pop("error", None)
+            record["progress"] = {"stage": "trying"}
+            record["attempt_started"] = time.time()
         record["phase"] = "trying" if trial else "preparing"
-        write(directory / "job.json", record)
+        save_job(directory, record)
         try:
-            subject_path = freeze_subject(subject_source(ROOT, weak_model), directory / "subject.json", weak_model)
+            env = {**os.environ, "RAVEN_HARNESS_RUNS": str(directory.parent)}
+            if record.get("dataset") == "files":
+                if parent:
+                    shutil.copytree(origin / "inputs", directory / "inputs")
+                    write(directory / "seed.json", {k: seed[k] for k in ("instructions", "output")})
+                elif not trial and not resume:
+                    from raven.ops.harness_dataset import snapshot_uploads
+
+                    snapshot_uploads(Path(config.workspace_path), files, directory / "inputs")
+            else:
+                from caho.runtime.appworld_host import freeze_subject, subject_source
+
+                subject_path = directory / "subject.json"
+                if parent:
+                    shutil.copyfile(origin / "subject.json", subject_path)
+                    subject_path.chmod(0o600)
+                elif not resume:
+                    subject_path = freeze_subject(subject_source(ROOT, weak_model), subject_path, weak_model)
+                env.update(RAVEN_HARNESS_APPWORLD=str(environment()), RAVEN_HARNESS_SUBJECT=str(subject_path))
             with (directory / "worker.log").open("ab") as log:
-                env = {**os.environ, "RAVEN_HARNESS_RUNS": str(directory.parent),
-                       "RAVEN_HARNESS_APPWORLD": str(data), "RAVEN_HARNESS_SUBJECT": str(subject_path)}
-                subprocess.Popen([sys.executable, "-m", "raven.ops.harness_jobs", directory.name],
+                entry = [sys.executable, "-m", "raven.ops.harness_jobs", directory.name]
+                if record.get("controls") and not trial:
+                    entry.append("supervise")
+                subprocess.Popen(entry,
                                  cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                  start_new_session=True, pass_fds=(lock.fileno(),))
         except (OSError, ValueError) as exc:
-            record.update(phase="done" if trial else "failed", error=str(exc))
-            write(directory / "job.json", record)
+            record.update(phase="done" if trial else "paused" if resume else "failed", error=str(exc))
+            save_job(directory, record)
             raise
     return record
 
 
 def status(directory: Path) -> dict:
     record = json.loads((directory / "job.json").read_bytes())
-    if record["phase"] not in ("done", "failed"):
+    if record["phase"] not in ("done", "failed", "paused", "stopped"):
         try:
             lock = _lock()
         except ValueError:
@@ -135,9 +244,9 @@ def status(directory: Path) -> dict:
         else:
             with lock:
                 record = json.loads((directory / "job.json").read_bytes())
-                if record["phase"] not in ("done", "failed"):
+                if record["phase"] not in ("done", "failed", "paused", "stopped"):
                     record.update(phase="done" if "sha256" in record else "failed", error="Worker interrupted")
-                    write(directory / "job.json", record)
+                    save_job(directory, record)
     return record
 
 
@@ -145,15 +254,21 @@ def history() -> dict:
     from raven.config.loader import load_config
 
     try:
-        environment()
+        data = environment()
+        counts = {s: len(set(split_path(data, s).read_text().split())) for s in ("train", "dev")}
         setup = ""
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
+        counts = None
         setup = str(exc)
     entries = sorted(runs().glob("*/job.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    records = [status(p.parent) for p in entries if ID.fullmatch(p.parent.name)]
-    for record in records:
-        record["strong_model"], record["weak_model"] = role_models(record)
-    return {"setup": setup, "models": model_options(load_config()), "runs": records}
+    records = []
+    for entry in entries:
+        if ID.fullmatch(entry.parent.name):
+            record = status(entry.parent)
+            record["strong_model"], record["weak_model"] = role_models(record)
+            record["progress"] = progress(entry.parent, record)
+            records.append(record)
+    return {"setup": setup, **({"available": counts} if counts else {}), "models": model_options(load_config()), "runs": records}
 
 
 def generate(directory: Path, record: dict) -> None:
@@ -163,37 +278,48 @@ def generate(directory: Path, record: dict) -> None:
     from raven.home import get_config_path
 
     strong, weak = role_models(record)
-    data, subject = environment(), subject_source(ROOT, weak)
-    template = "appworld_dsflash_ravengeneral" if strong == DEFAULT_WEAK else "appworld_dsflash_gpt62_ravengeneral"
-    cfg = load_caho_config(ROOT / f"caho/configs/{template}.yaml")
+    data = environment()
+    subject = subject_source(ROOT, weak)
+    from raven.config.loader import load_config
+
+    defaults = load_config().agents.defaults
+    cfg = load_caho_config(ROOT / "caho/configs/appworld_dsflash_ravengeneral.yaml")
     for role in ("meta_model", "editor"):
         cfg[role]["model"] = strong
-        if strong not in (DEFAULT_STRONG, DEFAULT_WEAK):
-            cfg[role].pop("reasoning_effort", None)
-    sha = git_ops.get_current_sha(ROOT)
+        cfg[role]["reasoning_effort"] = defaults.reasoning_effort
+    sha = record.get("base") or git_ops.get_current_sha(ROOT)
     # Source checkouts can carry an uncommitted template. Freeze only the named
     # AppWorld entry point, using the same Git snapshot mechanism as CAHO.
     name = "benchmarks/appworld/agent_cli.py"
     code = (ROOT / name).read_bytes()
-    if git_ops.read_file_at(ROOT, sha, name) != code:
+    if not record.get("base") and git_ops.read_file_at(ROOT, sha, name) != code:
         sha, _ = git_ops.commit_files_as_child(ROOT, sha, {name: code}, "AppWorld workbench template")
-    cfg.update(repo_root=str(ROOT), base_sha=sha, work_dir=str(directory / record["id"]))
+    if record.get("controls"):
+        git_ops.create_ref(ROOT, f"refs/caho/{record['id']}/base", sha)
+    cfg.update(repo_root=str(ROOT), base_sha=sha, work_dir=str(directory / record.get("attempt_name", record["id"])))
     for split in ("train", "dev"):
         (directory / split).write_text("\n".join(record[split]) + "\n")
     cfg["subject"].update(appworld_data_root=str(data), runtime_config=str(subject), conc=3,
                           train_task_file=str(directory / "train"), test_task_file=str(directory / "dev"))
     cfg["editor"]["raven_code_dir"] = str(ROOT / "agents/raven-code")
     cfg["isolation"]["sealed_paths"] = [str(directory), str(data), str(subject), str(get_config_path())]
-    cfg["caho"]["max_rounds"] = 2 if record["mode"] == "standard" else 1
+    cfg["caho"]["max_rounds"] = record.get("max_rounds", 2 if record["mode"] == "standard" else 1)
+    if record.get("coach_enabled"):
+        cfg["caho"].update(coach_directory=str(directory), optimization_goal=record["optimization_goal"])
+        cfg["editor"]["k_candidates"] = record["candidates"]
     config = directory / "native.json"
-    write(config, cfg)
     smoke = record["mode"] == "smoke"
-    work = directory / (record["id"] + ("_smoke" if smoke else ""))
+    from raven.ops.harness_rounds import checkpoints, report_at, restore_native, work_path
+
+    work = work_path(directory, record)
+    if record.get("previous_attempt"):
+        restored = restore_native(directory, record, work)
+        if restored.get("outcome") == "no_target":
+            cfg["caho"]["max_rounds"] = restored["index"]
+    write(config, cfg)
     cmd = [sys.executable, "-u", "-m", "caho.run_caho", "--config", str(config)]
-    stages = {"[caho] baseline": "analyzing", "[caho:red]": "analyzing", "[caho:repair]": "evaluating",
-              "[caho:gate]": "evaluating", "[caho:blind]": "heldout", "[caho:blue]": "editing"}
     record.update(phase="baseline", base=sha)
-    write(directory / "job.json", record)
+    save_job(directory, record)
     failure = "See the private worker.log for diagnostics."
     with subprocess.Popen(cmd + (["--smoke"] if smoke else []), stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace") as proc:
@@ -201,10 +327,11 @@ def generate(directory: Path, record: dict) -> None:
             print(line.rstrip(), flush=True)
             if re.match(r"^[\w.]+(?:Error|Exception): ", line):
                 failure = line.strip()
-            for marker, stage in stages.items():
-                if line.startswith(marker) and stage != record["phase"]:
-                    record["phase"] = stage
-                    write(directory / "job.json", record)
+            update = milestone(line)
+            if update:
+                record.setdefault("progress", {}).update(update)
+                record["phase"] = update.get("stage", record["phase"])
+                save_job(directory, record)
         if proc.wait():
             raise RuntimeError(f"CAHO failed. {failure}")
     state = json.loads((work / "state.json").read_bytes())
@@ -218,6 +345,14 @@ def generate(directory: Path, record: dict) -> None:
     record.update(phase="done", selected=selected, sha256=digest, changed=changes.splitlines(),
                   baseline=sum(bool(t["success"]) for t in valid) / len(valid), valid=len(valid),
                   score=1-state["clean_loss"], rounds=state["current_round"])
+    saved = checkpoints(directory)
+    if saved:
+        record["rounds"] = report_at(saved[-1])["index"]
+        for path in reversed(saved):
+            measured = report_at(path).get("heldout")
+            if measured is not None:
+                record["heldout"] = measured
+                break
     telemetry = work / "telemetry.jsonl"
     if telemetry.exists():
         summaries = [json.loads(line) for line in telemetry.read_text().splitlines()]
@@ -253,7 +388,7 @@ def package(directory: Path, record: dict, selected: str) -> str:
         return digest
 
 
-def try_package(directory: Path, record: dict) -> None:
+def try_package(directory: Path, record: dict, *, task=None, archive=None, subject=None) -> None:
     import asyncio
     import tarfile
     from caho.runtime.appworld_host import freeze_subject, subject_source
@@ -261,12 +396,13 @@ def try_package(directory: Path, record: dict) -> None:
     from raven.agent.subagent.vendored_agents import discover_product_rows
 
     _, weak = role_models(record)
-    data, subject = environment(), subject_source(ROOT, weak)
-    task = record["train"][0]
+    data = environment()
+    subject = subject or subject_source(ROOT, weak)
+    task = task or record["train"][0]
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         home = Path(tmp) / ("appworld-" + record["id"][:12])
         home.mkdir()
-        with (directory / "harness.tar.gz").open("rb") as fp:
+        with (archive or directory / "harness.tar.gz").open("rb") as fp:
             if hashlib.file_digest(fp, "sha256").hexdigest() != record["sha256"]:
                 raise ValueError("Package checksum mismatch")
             fp.seek(0)
@@ -288,19 +424,30 @@ def worker(job: str) -> int:
     trial = record["phase"] == "trying"
     record.pop("error", None)
     try:
-        (try_package if trial else generate)(directory, record)
+        if record.get("dataset") == "files":
+            import asyncio
+            from raven.ops import harness_dataset
+
+            asyncio.run((harness_dataset.replay if trial else harness_dataset.generate)(directory, record))
+        else:
+            (try_package if trial else generate)(directory, record)
         return 0
     except Exception as exc:
         import traceback
         from raven.providers.call_record import scrub_credentials
 
         traceback.print_exc()
+        record.setdefault("progress", {}).setdefault("stage", record["phase"])
         record.update(phase="done" if trial else "failed", error=scrub_credentials(str(exc))[:300])
         return 1
     finally:
         record["finished"] = time.time()
-        write(directory / "job.json", record)
+        save_job(directory, record)
 
 
 if __name__ == "__main__":
+    if sys.argv[2:] == ["supervise"]:
+        from raven.ops.harness_control import supervise
+
+        sys.exit(supervise(sys.argv[1]))
     sys.exit(worker(sys.argv[1]))

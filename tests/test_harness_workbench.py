@@ -130,7 +130,7 @@ def test_official_splits_and_web_provider_work_on_first_install(tmp_path, monkey
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Worker uses POSIX advisory locks")
 @pytest.mark.parametrize(("params", "strong", "weak"), [
-    ({}, "tokrouter/gpt-6.2-sol", "deepseek/deepseek-flash"),
+    ({"model": "mixed"}, "tokrouter/gpt-6.2-sol", "deepseek/deepseek-flash"),
     ({"strong_model": "deepseek/deepseek-flash", "weak_model": "custom/runner"}, "deepseek/deepseek-flash", "custom/runner"),
     ({"strong_model": "custom/runner", "weak_model": "tokrouter/gpt-6.2-sol"}, "custom/runner", "tokrouter/gpt-6.2-sol"),
     ({"model": "deepseek"}, "deepseek/deepseek-flash", "deepseek/deepseek-flash"),
@@ -222,6 +222,179 @@ def test_incomplete_download_can_be_retried(tmp_path, monkeypatch):
     assert not (tmp_path / "data").exists()
 
 
+def test_dataset_generation_and_replay_through_model_provider(tmp_path, monkeypatch):
+    """Two configured roles read an unknown extension over the tool-call protocol."""
+    import asyncio
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from raven.ops import harness_dataset
+
+    seen = []
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            model = payload["model"]
+            seen.append(model)
+            messages = payload["messages"]
+            if messages[-1]["role"] == "tool":
+                assert "sample-material" in messages[-1]["content"]
+                message = {"role": "assistant", "content": "Summarize the dataset." if "editor" in model else "Read one sample."}
+                finish = "stop"
+            else:
+                message = {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "read1", "type": "function", "function": {"name": "read_dataset",
+                    "arguments": json.dumps({"name": "sample.records"})},
+                }]}
+                finish = "tool_calls"
+            response = json.dumps({"id": "fixture", "object": "chat.completion", "created": 1, "model": model,
+                                   "choices": [{"index": 0, "message": message, "finish_reason": finish}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+        monkeypatch.setenv("RAVEN_HARNESS_RUNS", str(tmp_path / "runs"))
+        workspace = tmp_path / "workspace"
+        uploads = workspace / "uploads"
+        uploads.mkdir(parents=True)
+        (uploads / "sample.records").write_bytes(b"sample-material")
+        jobs.write(tmp_path / "config.json", {"agents": {"defaults": {"workspace": str(workspace)}}, "providers": {
+            "custom": {"apiBase": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "fixture",
+                       "models": ["editor", "runner"], "protocol": "chat"},
+        }})
+        with monkeypatch.context() as patch:
+            patch.setattr(jobs.subprocess, "Popen", lambda *a, **kw: None)
+            record = jobs.launch(strong_model="custom/editor", weak_model="custom/runner",
+                                 files=["uploads/sample.records"], goal="Read the sample", max_rounds=2)
+        directory = jobs.lookup(record["id"])
+        (uploads / "sample.records").write_text("changed after submission")
+        assert jobs.worker(record["id"]) == 0, jobs.status(directory)
+        record = jobs.status(directory)
+        assert record["output"] == "Read one sample." and record["rounds"] == 2
+        with tarfile.open(directory / "harness.tar.gz") as archive:
+            assert set(archive.getnames()) == {"subagent.json", "harness-version.json", "run.py"}
+            archive.extractall(tmp_path / "agent", filter="data")
+        asyncio.run(harness_dataset.replay(directory, record))
+        assert record["output"] == "Read one sample."
+        (uploads / "sample.records").write_bytes(b"sample-material")
+        request = json.dumps({"files": record["files"], "task": record["goal"]})
+        result = subprocess.run([sys.executable, str(tmp_path / "agent/run.py"), request],
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert "Read one sample." in result.stdout
+        assert [m.split("/")[-1] for m in seen] == ["editor", "editor", "runner", "runner"] * 2 + ["runner"] * 4
+        from raven.ops import harness_samples
+        from tests.test_harness_round_controls import eventually
+        original = (directory / "job.json").read_bytes()
+        (uploads / "sample.records").write_bytes(b"new sample-material")
+        args = (record["id"], "1" * 32, 1, "Read this new file", ["uploads/sample.records"], True)
+        receipt = harness_samples.start(*args)
+        assert harness_samples.start(*args) == receipt
+        eventually(lambda: harness_samples.history(directory)[0]["phase"] != "running")
+        trial, = harness_samples.history(directory)
+        assert trial["phase"] == "done", trial
+        assert trial["output"] == trial["baseline"] == "Read one sample."
+        assert trial["version"] == "R1"
+        assert (directory / "samples" / receipt["id"] / "inputs/sample.records").read_bytes() == b"new sample-material"
+        assert (directory / "inputs/sample.records").read_bytes() == b"sample-material"
+        assert (directory / "job.json").read_bytes() == original
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_dataset_snapshots_only_uploaded_regular_files(tmp_path):
+    from raven.ops.harness_dataset import snapshot_uploads
+
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    secret = tmp_path / "private"
+    secret.write_text("outside")
+    (uploads / "link").symlink_to(secret)
+    for index, ref in enumerate(("uploads/link", "uploads/../private", str(secret))):
+        with pytest.raises((ValueError, OSError)):
+            snapshot_uploads(tmp_path, [ref], tmp_path / str(index))
+
+
+@pytest.mark.asyncio
+async def test_dataset_views_cover_spreadsheets_pictures_and_unrecognized_bytes(tmp_path):
+    from tests.test_knowledge_parser_excel import _xlsx
+    from PIL import Image
+    from raven.ops.harness_dataset import DatasetReader
+
+    sheet = tmp_path / "table.xlsx"
+    sheet.write_bytes(_xlsx({"Samples": [["Category", "Count"], ["widgets", "12"]]}))
+    photo = tmp_path / "photo.rawfile"
+    Image.new("RGB", (3, 4)).save(photo, format="JPEG")
+    binary = tmp_path / "bytes"
+    binary.write_bytes(bytes(range(256)))
+    note = tmp_path / "encoded.note"
+    note.write_text("inventory", encoding="utf-16")
+    reader = DatasetReader({p.name: p for p in [sheet, photo, binary, note]})
+    assert await reader.read(note.name, 3) == "entory"
+    assert "widgets" in await reader.read(sheet.name)
+    image, = await reader.read(photo.name, view="image")
+    assert image["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert await reader.read(binary.name, 250, view="hex") == "fafbfcfdfeff"
+
+
+def test_configured_keyless_provider_is_available_to_both_roles(tmp_path, monkeypatch):
+    from raven.config.loader import load_config
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    jobs.write(tmp_path / "config.json", {
+        "providers": {"ollama": {"apiBase": "http://localhost:11434", "models": ["runner", "editor"]}},
+        "agents": {"defaults": {"provider": "ollama", "model": "ollama/runner"}},
+    })
+    config = load_config()
+    options = jobs.model_options(config)
+    assert options[0] == "ollama-chat/runner"
+    assert "ollama-chat/editor" in options
+    for role in ("strong", "weak"):
+        assert jobs.role_connection(config, "runner", role)[:2] == ("ollama-chat/runner", "ollama_chat")
+
+
+def test_partial_progress_survives_an_editor_failure_in_an_existing_run(tmp_path):
+    from raven.ops.harness_progress import progress
+
+    record = {"phase": "failed", "mode": "standard"}
+    jobs.write(tmp_path / "job.json", record)
+    (tmp_path / "worker.log").write_text(
+        "[caho] baseline H_0: clean_acc=100.0% (K=1, valid=12/12, infra_excluded=0)\n"
+        "[caho] ===== ROUND 1/2 (ablation=none, H=H_0) =====\n"
+        "[caho:red] flips=1, admitted=1, pool=1\n[caho:blue] target=private-description\n"
+        "RuntimeError: All Raven-Code editors exited 1 without a patch: ModuleNotFoundError: pydantic\n"
+    )
+    snapshot = progress(tmp_path, record)
+    assert snapshot.pop("updated") > 0
+    assert snapshot == dict(stage="editing", round_index=1, baseline_trials=12, baseline_valid=12,
+                            baseline_score=1, pool_size=1, missing_dependency="pydantic")
+
+
+def test_live_baseline_counts_completed_traces_and_keeps_zero_scores(tmp_path):
+    from raven.ops.harness_progress import milestone, progress
+
+    record = {"phase": "baseline", "mode": "smoke"}
+    jobs.write(tmp_path / "job.json", record)
+    anchors = tmp_path / (tmp_path.name + "_smoke") / "clean_anchors/H_0"
+    anchors.mkdir(parents=True)
+    (anchors / "clean_a_k0.json").touch()
+    (anchors / "clean_b_k0.tmp").touch()
+    assert progress(tmp_path, record)["baseline_trials"] == 1
+    assert milestone("[caho] baseline H_0: clean_acc=0.0% (K=1, valid=1/1)")["baseline_score"] == 0
+
+
 @pytest.mark.skipif(sys.platform != "linux" or os.geteuid() != 0, reason="Needs Linux editor UID")
 def test_cached_editor_runtime_repairs_a_stale_package_path():
     import sysconfig
@@ -239,3 +412,148 @@ def test_cached_editor_runtime_repairs_a_stale_package_path():
         link.write_text("/expired-build-environment\n")
         assert ensure_sandbox_python(Path(root), host_purelib=dependencies) == python
         subprocess.run(PrivSep().wrap([str(python), "-c", "from pydantic import ValidationError"]), check=True)
+
+
+def test_coach_delivers_at_round_boundary_and_reopens_after_completion(tmp_path, monkeypatch):
+    import asyncio
+    from raven.ops import harness_coach as coach, harness_dataset
+
+    monkeypatch.setenv("RAVEN_HARNESS_RUNS", str(tmp_path))
+    job = "c" * 32
+    directory = tmp_path / job
+    directory.mkdir()
+    (directory / "inputs").mkdir()
+    (directory / "inputs/sample.dat").write_text("example")
+    record = dict(id=job, strong_model="custom/editor", weak_model="custom/runner", train=[], dev=[],
+                  phase="preparing", dataset="files", mode="standard", max_rounds=2,
+                  goal="Summarize", optimization_goal="Use plain language", tool_iterations=5, coach_enabled=True)
+    jobs.save_job(directory, record)
+    requests = []
+
+    async def respond(model, instructions, task, reader, **kwargs):
+        if not reader.files:
+            assert '"phase": "done"' in task and not kwargs
+            return "Two rounds finished."
+        assert kwargs["tool_iterations"] == 5
+        if model.endswith("editor"):
+            requests.append(task)
+            if len(requests) == 1:
+                first = await coach.send(job, "direction", "Include units", "unique")
+                duplicate = await coach.send(job, "direction", "Include units", "unique")
+                assert first == duplicate
+                assert first["messages"][0]["target_round"] == 2
+                assert "read_round" not in first["messages"][0]
+            else:
+                with pytest.raises(ValueError, match="upcoming"):
+                    await coach.send(job, "direction", "Too late", "other")
+        return "summary"
+
+    monkeypatch.setattr(harness_dataset, "run_model", respond)
+    with jobs._lock():
+        asyncio.run(harness_dataset.generate(directory, record))
+        jobs.save_job(directory, record)
+    assert "Include units" not in requests[0] and "Include units" in requests[1]
+    assert all("Use plain language" in request for request in requests)
+    result = asyncio.run(coach.send(job, "question", "How did it go?", "question"))
+    assert result["messages"][0]["read_round"] == 2
+    assert result["messages"][1]["reply"] == "Two rounds finished."
+    assert result["next_round"] is None and coach.read(job) == result
+    assert [e["phase"] for e in record["timeline"]] == [
+        "preparing", "editing", "evaluating", "editing", "evaluating", "done",
+    ]
+
+
+def test_native_coach_restores_history_and_routes_normal_chat_turns(tmp_path, monkeypatch):
+    import asyncio
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from raven.agent.loop.turn_path import TurnPathMixin
+    from raven.ops import harness_chat, harness_coach, harness_dataset
+    from raven.session.manager import SessionManager
+    from raven.spine.message import ChatType, Source
+    from raven.spine.turn import Origin, TurnRequest
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    monkeypatch.setenv("RAVEN_HARNESS_RUNS", str(tmp_path / "runs"))
+    job = "a" * 32
+    directory = jobs.runs() / job
+    directory.mkdir(parents=True)
+    jobs.save_job(directory, dict(id=job, train=[], dev=[], phase="editing", mode="standard",
+                                  model="custom", strong_model="custom/editor", weak_model="custom/worker",
+                                  max_rounds=2, coach_enabled=True))
+    manager = SessionManager(tmp_path / "workspace")
+    runner = SimpleNamespace(sessions=manager, hooks=[], _now_fn=datetime.now)
+
+    async def answer(model, system, prompt, files):
+        assert model == "custom/editor" and '"phase": "editing"' in prompt
+        return "The editor is working."
+
+    async def turn(text, turn_id):
+        req = TurnRequest(origin=Origin.USER, source=Source("tui", "test", "user", ChatType.DM),
+                          conversation=key, text=text, turn_id=turn_id)
+        result, _ = await TurnPathMixin._process_message(runner, req, origin=Origin.USER)
+        return result
+
+    monkeypatch.setattr(harness_dataset, "run_model", answer)
+    with jobs._lock():
+        asyncio.run(harness_coach.send(job, "question", "Earlier question", "old"))
+        key = harness_chat.open_chat(manager, job)["id"]
+        assert key == "tui:harness-" + job
+        assert asyncio.run(turn("How is it going?", "ask")) == "The editor is working."
+        asyncio.run(turn("Next round: Include units", "direction"))
+        assert harness_coach.begin_round(directory, 1) == "Include units"
+        restored = SessionManager(tmp_path / "workspace")
+        assert harness_chat.open_chat(restored, job)["id"] == key
+        users = [m["content"] for m in restored.peek(key).messages if m["role"] == "user"]
+        assert users == ["Earlier question", "How is it going?", "Next round: Include units"]
+
+
+def test_round_goals_replace_at_a_boundary_and_are_frozen_on_retry(tmp_path, monkeypatch):
+    import asyncio
+    from raven.ops import harness_coach as coach
+
+    monkeypatch.setenv("RAVEN_HARNESS_RUNS", str(tmp_path))
+    job = "4" * 32
+    run = tmp_path / job
+    run.mkdir()
+    record = dict(id=job, phase="paused", mode="standard", max_rounds=3, coach_enabled=True,
+                  optimization_goal="Original priority")
+    jobs.write(run / "job.json", record)
+    first = coach.round_input(run, 1, record["optimization_goal"])
+    for n, goal in enumerate(("Count rows", "Count unique serial numbers")):
+        asyncio.run(coach.send(job, "goal", goal, str(n), expected_round=2))
+    assert coach.round_input(run, 1, "Something else") == first
+    assert coach.round_input(run, 2, "Original priority")["goal"] == "Count unique serial numbers"
+    with pytest.raises(ValueError, match="started"):
+        asyncio.run(coach.send(job, "goal", "arrived late", "late", expected_round=2))
+    assert coach.goal_at(run, record, 1) == "Original priority"
+    assert coach.goal_at(run, record, 2) == "Count unique serial numbers"
+    assert coach.round_input(run, 3, "Original priority")["goal"] == "Count unique serial numbers"
+
+
+def test_new_appworld_sample_uses_same_task_and_versioned_packages(tmp_path, monkeypatch):
+    from raven.ops import harness_samples as samples, harness_rounds as rounds
+
+    directory = tmp_path / "run"
+    directory.mkdir()
+    row = dict(id="f" * 32, train=["old"], dev=[], phase="done", base="initial-sha", selected="selected-sha",
+               sha256="final-digest", strong_model="editor", weak_model="worker")
+    jobs.write(directory / "job.json", row)
+    rounds.publish(directory, 1, 1, dict(version="H_1", outcome="accepted", examples=[], candidates=1), sha=row["selected"])
+    sample = directory / "samples/test"
+    sample.mkdir(parents=True)
+    jobs.write(sample / "result.json", dict(id="test", created=1, phase="running", task="1abcdef_1",
+                                             round_index=1, compare=True, files=[], model="worker"))
+    calls = []
+    monkeypatch.setattr(jobs, "package", lambda stage, record, sha: "digest-" + sha)
+    def trial(stage, record, *, task, archive, subject):
+        calls.append((task, record["sha256"], archive.parent))
+        record["trial"] = dict(task=task, passed=len(calls) == 1)
+    monkeypatch.setattr(jobs, "try_package", trial)
+    samples.execute(directory, sample)
+    result = samples.history(directory)[0]
+    assert result["phase"] == "done" and result["output"] == "true" and result["baseline"] == "false"
+    assert calls[0] == ("1abcdef_1", "final-digest", directory)
+    assert calls[1][:2] == ("1abcdef_1", "digest-initial-sha")
+    assert rounds.load(directory / "job.json") == row

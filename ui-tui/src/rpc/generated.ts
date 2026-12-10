@@ -3948,6 +3948,24 @@ export interface HarnessRun {
   error?: string;
   strong_model: string;
   weak_model: string;
+  dataset?: string;
+  files?: string[];
+  goal?: string;
+  output?: string;
+  max_rounds?: number;
+  progress?: HarnessProgress;
+  attempt_started?: number;
+  coach_enabled?: boolean;
+  optimization_goal?: string | null;
+  tool_iterations?: number | null;
+  candidates?: number | null;
+  timeline?: HarnessEvent[];
+  controls?: boolean;
+  parent_run?: string;
+  parent_round?: number;
+  parent_version?: string;
+  attempt_name?: string;
+  previous_attempt?: string;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -3956,6 +3974,127 @@ export interface HarnessRun {
 export interface HarnessTrial {
   task: string;
   passed: boolean;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessProgress".
+ */
+export interface HarnessProgress {
+  updated?: number;
+  stage?: string;
+  round_index?: number;
+  baseline_trials?: number;
+  baseline_valid?: number;
+  baseline_score?: number;
+  pool_size?: number;
+  missing_dependency?: string;
+  round_scores?: HarnessRoundScore[];
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessRoundScore".
+ */
+export interface HarnessRoundScore {
+  round_index: number;
+  score: number;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessEvent".
+ */
+export interface HarnessEvent {
+  phase: string;
+  at: number;
+  round_index?: number | null;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessCounts".
+ */
+export interface HarnessCounts {
+  train: number;
+  dev: number;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessCoachMessage".
+ */
+export interface HarnessCoachMessage {
+  id: string;
+  kind: 'question' | 'direction' | 'goal';
+  text: string;
+  reply?: string | null;
+  target_round?: number | null;
+  read_round?: number | null;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessBatch".
+ */
+export interface HarnessBatch {
+  name: string;
+  completed: number;
+  total: number;
+  round: number;
+  updated: number;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessEstimate".
+ */
+export interface HarnessEstimate {
+  low: number;
+  high: number;
+  basis: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessExample".
+ */
+export interface HarnessExample {
+  task: string;
+  before?: string;
+  after?: string;
+  result: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessRoundReport".
+ */
+export interface HarnessRoundReport {
+  index: number;
+  outcome: string;
+  candidates: number;
+  version: string;
+  before?: number;
+  after?: number;
+  heldout?: number;
+  reason?: string;
+  finished?: number;
+  duration?: number;
+  examples: HarnessExample[];
+  compared_candidate?: string;
+  optimization_goal?: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessSample".
+ */
+export interface HarnessSample {
+  id: string;
+  phase: string;
+  version: string;
+  task: string;
+  model: string;
+  output?: string;
+  baseline?: string;
+  error?: string;
+  output_error?: string;
+  baseline_error?: string;
+  files: string[];
+  round_index: number;
+  created: number;
+  compare: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -9626,6 +9765,7 @@ export interface HarnessListResult {
   setup: string;
   runs: HarnessRun[];
   models: string[];
+  available?: HarnessCounts;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -9636,7 +9776,18 @@ export interface HarnessStartParams {
   strong_model?: string;
   weak_model?: string;
   mode: 'smoke' | 'standard';
-  tasks: string[];
+  tasks?: string[];
+  /**
+   * @maxItems 64
+   */
+  files?: string[];
+  goal?: string;
+  max_rounds?: number;
+  train_limit?: number;
+  dev_limit?: number;
+  optimization_goal?: string;
+  candidates?: number;
+  tool_iterations?: number | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -9658,6 +9809,148 @@ export interface HarnessTryParams {
  */
 export interface HarnessTryResult {
   id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessCoachReadParams".
+ */
+export interface HarnessCoachReadParams {
+  id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessCoachReadResult".
+ */
+export interface HarnessCoachReadResult {
+  messages: HarnessCoachMessage[];
+  next_round?: number | null;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessCoachSendParams".
+ */
+export interface HarnessCoachSendParams {
+  id: string;
+  request_id: string;
+  kind: 'question' | 'direction' | 'goal';
+  text: string;
+  expected_round?: number;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessCoachSendResult".
+ */
+export interface HarnessCoachSendResult {
+  messages: HarnessCoachMessage[];
+  next_round?: number | null;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessChatOpenParams".
+ */
+export interface HarnessChatOpenParams {
+  id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessChatOpenResult".
+ */
+export interface HarnessChatOpenResult {
+  id: string;
+  title: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessRunInspectParams".
+ */
+export interface HarnessRunInspectParams {
+  id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessRunInspectResult".
+ */
+export interface HarnessRunInspectResult {
+  rounds: HarnessRoundReport[];
+  eta?: HarnessEstimate;
+  command?: string;
+  stop_after?: number;
+  batch?: HarnessBatch;
+  samples?: HarnessSample[];
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessRunControlParams".
+ */
+export interface HarnessRunControlParams {
+  id: string;
+  action: 'pause' | 'resume' | 'stop' | 'after_round' | 'undo_after';
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessRunControlResult".
+ */
+export interface HarnessRunControlResult {
+  id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessRunForkParams".
+ */
+export interface HarnessRunForkParams {
+  id: string;
+  round_index: number;
+  max_rounds: number;
+  optimization_goal?: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessRunForkResult".
+ */
+export interface HarnessRunForkResult {
+  id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessSampleStartParams".
+ */
+export interface HarnessSampleStartParams {
+  id: string;
+  request_id: string;
+  round_index: number;
+  task?: string;
+  /**
+   * @maxItems 64
+   */
+  files?: string[];
+  compare?: boolean;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessSampleStartResult".
+ */
+export interface HarnessSampleStartResult {
+  id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessGoalPreviewParams".
+ */
+export interface HarnessGoalPreviewParams {
+  model: string;
+  task: string;
+  goal: string;
+  /**
+   * @maxItems 64
+   */
+  files?: string[];
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessGoalPreviewResult".
+ */
+export interface HarnessGoalPreviewResult {
+  goal: string;
 }
 
 // ---- Schema-name aliases for structurally-deduplicated types ----

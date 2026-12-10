@@ -259,7 +259,7 @@ def register_aligned_methods_except_system(
     register_bugreport_methods(dispatcher, agent_loop_factory=agent_loop_factory)
     # imported.* plus the guard that keeps every write off an Imported Session.
     register_imported_methods(dispatcher)
-    register_harness_methods(dispatcher)
+    register_harness_methods(dispatcher, agent_loop_factory=agent_loop_factory)
     register_knowledge_methods(dispatcher)
     # playbooks.* -- read-only view of the two-layer playbook library, so the
     # page can list what is stored and read one whole spec. Registered

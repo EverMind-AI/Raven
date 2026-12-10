@@ -147,7 +147,9 @@ async def test_health_and_auth_page_stay_open(gateway_client) -> None:
     for either would make signing in impossible.
     """
     _, client = gateway_client
-    assert (await client.get("/health")).status == 200
+    health = await client.get("/health")
+    assert health.status == 200 and (await health.json())["authenticated"] is False
+    assert health.headers["Cache-Control"] == "no-store"
     assert (await client.get("/auth")).status == 200
 
 
@@ -164,6 +166,7 @@ async def test_an_already_signed_in_browser_is_sent_back_to_the_app(gateway_clie
     resp = await client.post("/auth/exchange", json={"nonce": gateway.mint_nonce()})
     assert resp.status == 200
 
+    assert (await (await client.get("/health")).json())["authenticated"] is True
     auth = await client.get("/auth")
     assert auth.status == 200
     assert auth.url.path == "/", "a signed-in browser must be redirected to the app, not shown the sign-in page"
@@ -1166,3 +1169,16 @@ async def test_the_app_sweeps_import_staging_and_stops_the_runner(tmp_path, monk
     finally:
         await client.close()
     assert stopped == [30]
+
+
+def test_harness_proxy_cookie_uses_published_port(monkeypatch):
+    from aiohttp.test_utils import make_mocked_request
+    from raven.rpc.transports.ws import WsGateway, cookie_name
+
+    monkeypatch.setenv("RAVEN_WEB_SIGNIN_METHOD", "harness-compose")
+    proxied = make_mocked_request("GET", "/health", headers={"Host": "localhost"})
+    for published in (18793, 18794):
+        monkeypatch.setenv("RAVEN_WEB_PORT", str(published))
+        gateway = WsGateway()
+        gateway.port = 18792
+        assert gateway._cookie_name(proxied) == cookie_name(published)
