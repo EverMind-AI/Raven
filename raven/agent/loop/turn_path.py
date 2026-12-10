@@ -1974,8 +1974,8 @@ class TurnPathMixin:
         # rather than from the override: overriding the phase only says a hook
         # watches it, and eval_engine's judge overrides it, awaits an LLM call
         # inside it, and promises never to interrupt the reply.
-        holds_drafts = one_shot_budget is not None or (
-            hook_ctx is not None and any(getattr(hook, "rolls_back_iterations", False) for hook in self.hooks)
+        holds_drafts = hook_ctx is not None and any(
+            getattr(hook, "rolls_back_iterations", False) for hook in self.hooks
         )
         iter_msg_base = 0
         pending_gen_overrides: dict[str, Any] | None = None
@@ -3621,12 +3621,6 @@ class TurnPathMixin:
                         _stamp_context_used(messages, response, measured_parts)
                         break
                 else:
-                    # No hook read this reply, so nothing can still take it back: a
-                    # draft held because the budget wants the answer on record goes
-                    # out here, as the hook branch above releases it, before the
-                    # silence rule settles what may be a marker.
-                    if draft is not None:
-                        await draft.release()
                     await _settle_silence(silence_gate, silent=ends_silent, dropped_marker=dropped_marker)
 
                 if kind is ReplyKind.NETWORK_CUT and action is RecoveryAction.COMPLETE and not ends_silent:
