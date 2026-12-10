@@ -1,4 +1,5 @@
-/* The hover pill: which control is being pointed at, and where its label goes.
+/* The hover pill: which control is being pointed at or focused, and where its
+ * label goes.
  *
  * One element for the whole window, because a pill drawn inside the control's
  * own parent was clipped by every panel edge it reached and covered by the
@@ -102,12 +103,33 @@ export function hide(): void {
   if (pill) pill.dataset.on = 'false'
 }
 
-/** The pointer entering anything: the pill follows whatever declares a label. */
-export function follow(event: Event): void {
-  const target = event.target as Element | null
-  const next = target?.closest ? target.closest<HTMLElement>('[data-tip]') : null
+function tipTarget(target: EventTarget | null): HTMLElement | null {
+  const el = target as Element | null
+  return el?.closest ? el.closest<HTMLElement>('[data-tip]') : null
+}
+
+function show(next: HTMLElement | null): void {
   if (next === hovered) return
   if (next) { hovered = next; place() } else hide()
+}
+
+/** The pointer entering anything: the pill follows whatever declares a label. */
+export function follow(event: Event): void {
+  show(tipTarget(event.target))
+}
+
+/* Keyboard focus reaches the same control through focusin/focusout, which
+   bubble to the document the way pointerover does. Focus only raises a label:
+   landing on a control without one must not lower a pill the pointer raised. */
+export function focus(event: Event): void {
+  const next = tipTarget(event.target)
+  if (next) show(next)
+}
+
+export function blur(event: Event): void {
+  const target = event.target as Element | null
+  if (!hovered || !target || !hovered.contains(target)) return
+  hide()
 }
 
 /* A control that rewrites its own label while the pointer is on it -- the copy

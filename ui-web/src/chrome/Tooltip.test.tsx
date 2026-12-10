@@ -9,7 +9,7 @@ import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { _resetForTests as resetLayers } from '../state/portals'
-import { _resetForTests as resetTip, follow, hide, mount, watch } from '../state/tooltip'
+import { _resetForTests as resetTip, blur, focus, follow, hide, mount, watch } from '../state/tooltip'
 import { Tooltip } from './Tooltip'
 
 const pill = (): HTMLElement => document.querySelector('.tipp') as HTMLElement
@@ -46,10 +46,14 @@ function setup(): void {
   render(<Tooltip />)
   mount()
   document.addEventListener('pointerover', follow)
+  document.addEventListener('focusin', focus)
+  document.addEventListener('focusout', blur)
 }
 
 afterEach(() => {
   document.removeEventListener('pointerover', follow)
+  document.removeEventListener('focusin', focus)
+  document.removeEventListener('focusout', blur)
   cleanup()
   resetTip()
   resetLayers()
@@ -193,5 +197,32 @@ describe('the hover pill', () => {
     document.body.appendChild(bare)
     point(bare)
     expect(pill().dataset.on).toBe('false')
+  })
+
+  it('shows the label when a link takes keyboard focus and hides it when focus leaves', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().textContent).toBe('https://example.com/a')
+    expect(pill().dataset.on).toBe('true')
+    link.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    expect(pill().dataset.on).toBe('false')
+  })
+
+  it('leaves a pointed-at label up when focus lands on a control without one', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.on).toBe('true')
   })
 })
