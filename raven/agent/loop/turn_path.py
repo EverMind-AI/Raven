@@ -808,8 +808,8 @@ _TURN_TRANSIENT_KEYS = ("_recovery_synthetic", ATTACHED_IMAGE_KEY)
 # value the pair was given. A key rather than the row's identity: the window
 # passes rewrite a message as a ``dict(m)`` copy, which keeps this mark, and a
 # rollback that could not find the start of the pair would leave the rejected
-# prefix in the re-sample. The value is per pair, so an older pair the model
-# already acted on is not swept in with the current one.
+# prefix in the re-sample. The value is per continuation chain, so an older
+# chain the model already acted on is not swept in with the current one.
 _CUT_SCAFFOLD_KEY = "_cut_scaffold"
 
 # Tells a wrap-up call that named no cap from one whose turn is explicitly
@@ -1871,8 +1871,9 @@ class TurnPathMixin:
         # continuation drops the pair with the rejected prefix, or the re-sample
         # reads the rejected draft back as context. The mark, not the row's
         # identity, is what is found: a window pass that rewrote the row as a
-        # copy keeps it. One value per pair, so a pair the model already acted on
-        # keeps its own older mark and is not swept in with the current one.
+        # copy keeps it. One value per continuation chain, so a chain the model
+        # already acted on keeps its own older mark and is not swept in with the
+        # current one.
         cut_scaffold_mark: str | None = None
         # The first resend of an empty streamed reply asks without streaming (``unstreamed_next``),
         # once a turn (``unstreamed_spent``): a stream can come back empty where the same call made
