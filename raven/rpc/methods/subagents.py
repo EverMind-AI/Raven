@@ -641,7 +641,10 @@ def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine
     former one (``Kiro CLI``), or the key itself, each read case- and
     space-insensitively -- while the add now proposes ``Kiro``, so the schema's
     duplicate-name check alone cannot see them as one entry. A row that runs on a
-    registered machine is not judged here: the preset it holds, it holds there.
+    registered machine is not judged by a local add: the preset it holds, it
+    holds there. A machine add judges the rows there by their provenance
+    `preset` field alone, the way the add recorded them; a hand-written row that
+    names the preset only in its display name is not refused here.
     """
     for row in existing:
         if str(row.get("machine") or "").strip() != machine:
@@ -763,9 +766,12 @@ def _holds_preset(row: Any, preset_key: str) -> bool:
     field names the preset, or its name resolves to it the way an add resolves a
     selector -- the display name the preset ships under, a former one
     (``Kiro CLI``), or the key itself, each read case- and space-insensitively
-    (``kiro``, ``KIRO``, `` Kiro ``). The roster, the add's duplicate guard and
-    the machines sheet all read this predicate, so what is offered, what is
-    refused and what is marked as already connected cannot drift apart.
+    (``kiro``, ``KIRO``, `` Kiro ``). The roster, the local add's duplicate guard
+    and the machines sheet read this predicate, so a local row cannot be offered
+    while a local add refuses it, or be marked differently by the sheet. A
+    machine add does not read it: it compares the row's provenance `preset`
+    field alone, so a hand-written row on a machine that names the preset only
+    here is marked on the sheet without being refused there.
     """
     return _row_field(row, "preset") == preset_key or _preset_key(_row_field(row, "name")) == preset_key
 
@@ -2230,8 +2236,11 @@ async def subagents_presets(params: dict) -> dict:
             continue
         name = str(preset.get("name") or key)
         # The roster's own predicate, so a row saved under a former display name is
-        # reported as holding the preset here too -- the add refuses it, and this
-        # form must not grey it differently.
+        # reported as holding the preset here too -- a local add refuses it. A
+        # machine row is reported by the same rule, while a machine add compares
+        # the provenance `preset` field alone: a hand-written machine row that
+        # names the preset only here is reported as holding it without that add
+        # refusing it.
         holders = [c for c in configured if _holds_preset(c, key)]
         # (machine, switched on, entry name) per holder: a machine's entry that
         # is switched off still holds the machine for the add's duplicate rule,
