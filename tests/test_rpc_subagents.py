@@ -194,6 +194,10 @@ async def test_a_preset_is_withheld_when_a_configured_row_holds_its_former_name(
     # The rule withholds one preset, not the group.
     assert "OpenClaw" in names
 
+    async def _never(cfg: object) -> object:
+        pytest.fail("the duplicate is refused before the agent is pinged")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _never)
     with pytest.raises(ConfigValidationError) as caught:
         await subagents_add({"preset": "kiro"})
     assert caught.value.data == {"field": "name", "existing": "Kiro CLI"}
