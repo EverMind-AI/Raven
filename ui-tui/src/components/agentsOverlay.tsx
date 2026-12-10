@@ -771,14 +771,7 @@ function Detail({
       </Box>
 
       {conversation ? (
-        <InstanceConversation
-          cols={cols}
-          live={live}
-          rpc={rpc}
-          scope={item.id}
-          t={t}
-          target={conversation.target}
-        />
+        <InstanceConversation cols={cols} live={live} rpc={rpc} scope={item.id} t={t} target={conversation.target} />
       ) : item.liveRef ? (
         <LiveTranscript
           cols={cols}
@@ -1170,8 +1163,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   // Whether the addressed instance is mid-turn now, from the live row and the
   // registry signal (see `isTargetWorking`).
   const rowWorking = targetIsCurrent && (selected?.item.status === 'running' || selected?.item.status === 'queued')
-  const conversationWorking =
-    conversation !== null && (rowWorking || isTargetWorking(direct, conversation.target))
+  const conversationWorking = conversation !== null && (rowWorking || isTargetWorking(direct, conversation.target))
 
   const cols = stdout?.columns ?? 80
   const rowsH = Math.max(8, (stdout?.rows ?? 24) - 10)
@@ -1343,9 +1335,9 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     }
 
     const deliver = (text: string, note?: string) => {
-      appendDirectMessage(key, { role: 'user', text })
       sendDirect(target, text)
         .then(() => {
+          appendDirectMessage(key, { role: 'user', text })
           // Only a resolved send counts as sent; a refused one must not claim
           // the words left the composer.
           if (note !== undefined) {

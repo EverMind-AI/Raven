@@ -20,8 +20,8 @@ import { bindDirectSender, resetDirectSender } from '../app/directSend.js'
 import { applyDagEvent, applySubagentStatus, resetLiveAgents } from '../app/liveAgentsStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { AgentsOverlay } from '../components/agentsOverlay.js'
-import { stripAnsi } from '../lib/text.js'
 import { DEFAULT_THEME } from '../theme.js'
+import { TerminalScreen } from './support/terminalScreen.js'
 
 const delay = (ms: number) => new Promise(r => setTimeout(r, ms))
 
@@ -110,12 +110,12 @@ const mount = (
   const stdout = new PassThrough()
   const stdin = new PassThrough()
   const stderr = new PassThrough()
-  let out = ''
+  const terminal = new TerminalScreen(120, 40)
   Object.assign(stdout, { columns: 120, isTTY: true, rows: 40 })
   Object.assign(stdin, { isTTY: true, ref: () => {}, setRawMode: () => {}, unref: () => {} })
   Object.assign(stderr, { isTTY: true })
   stdout.on('data', c => {
-    out += c.toString()
+    terminal.write(c.toString())
   })
 
   const inst = renderSync(
@@ -132,7 +132,7 @@ const mount = (
   return {
     calls,
     releaseSteer: (status: 'injected' | 'no_turn' | 'reject' | 'unsupported') => releaseSteer(status),
-    screen: () => out,
+    screen: () => terminal.text(),
     type: async (s: string) => {
       stdin.write(s)
       await delay(80)
@@ -445,7 +445,7 @@ describe('the detail pane composer', () => {
     await delay(900)
 
     // The record the settled read carried is what the pane draws now.
-    expect(stripAnsi(app.screen())).toContain('the landed reply')
+    expect(app.screen()).toContain('the landed reply')
     const reads = app.calls.filter(c => c.method === 'subagents.instance.history').length
     await delay(900)
     expect(app.calls.filter(c => c.method === 'subagents.instance.history').length).toBe(reads)
@@ -597,7 +597,9 @@ describe('the detail pane composer', () => {
 
     await app.type('stale')
     await delay(100)
-    await app.type('\x7f'.repeat(5))
+    for (let i = 0; i < 5; i++) {
+      await app.type('\x7f')
+    }
     await delay(150)
     moveWrite()
     await delay(150)
@@ -750,6 +752,7 @@ describe('the detail pane composer', () => {
 
     expect(sent).toHaveLength(1)
     expect(app.screen()).toContain('send failed: turn already in progress')
+    expect(getDirectTranscript(directKey('Coder', 'h1')).filter(m => m.role === 'user')).toEqual([])
 
     // The refused words are back in the composer, addressed to the same
     // instance, so Enter offers them again.
