@@ -273,7 +273,8 @@ class CodeParticipant(AgentParticipant):
         self._verification_requested = True
         # Marked synthetic like the loop's own recovery rows: this is an
         # instruction for the re-sample, not something the reader said, so it
-        # must not be filed into the session and replayed on a later turn.
+        # is not filed as a reader message. It still rides the preceding kept
+        # row's wire_after, so a later turn replays it as scaffolding.
         return Resample(
             "deliverable verification is due",
             inject=[
