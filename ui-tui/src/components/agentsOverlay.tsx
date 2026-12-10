@@ -1393,9 +1393,10 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     // Anything handed back lands only while this submit still owns the
     // composer; a draft typed or a pane opened since then keeps its text. The
     // status line and the scroll are part of that answer: a late one must not
-    // land in a pane the user has since opened. The pane id is checked as well
-    // as the epoch, because the epoch for a navigation is bumped by an effect
-    // that may not have run yet.
+    // land in a pane the user has since opened. The pane id is compared as well
+    // as the epoch because a status reorder moves another row under a cursor
+    // that did not move: no navigation happened, so neither token moved, while
+    // the row -- and with it the transcript -- on screen changed.
     const stillOurs = () => draftEpochRef.current === epoch && screenIdRef.current === submittedFrom
 
     const restore = () => {
