@@ -910,6 +910,12 @@ function popOpen(on: boolean): void {
 
 export const slashIsOpen = (): boolean => get().slashOpen
 
+/* page.css's `--exit` for `.pop` is 150ms, and the palette is still on screen
+   for it after `data-open` goes false. Clearing the rows in the same task left
+   that frame an empty shell, so the rows outlive the flag by the transition. */
+const SLASH_EXIT_MS = 150
+let slashExit: ReturnType<typeof setTimeout> | null = null
+
 export function drawSlash(term: string): void {
   const q = term.slice(1).toLowerCase()
   const rows = source().slash.filter((x) => (!x.when || x.when())
@@ -919,13 +925,20 @@ export function drawSlash(term: string): void {
     closeSlash()
     return
   }
+  if (slashExit) { clearTimeout(slashExit); slashExit = null }
   popOpen(true)
   set({ slashRows: rows, slashSel: 0, slashOpen: true })
 }
 
 export function closeSlash(): void {
   popOpen(false)
-  if (get().slashOpen || get().slashRows.length) set({ slashOpen: false, slashRows: [] })
+  if (!get().slashOpen) return
+  set({ slashOpen: false })
+  if (slashExit) clearTimeout(slashExit)
+  slashExit = setTimeout(() => {
+    slashExit = null
+    set({ slashRows: [] })
+  }, SLASH_EXIT_MS)
 }
 
 export function moveSlash(d: number): void {
@@ -1129,10 +1142,12 @@ export function fieldKeydown(e: KeyboardEvent): void {
 export function _resetForTests(): void {
   if (liveTick) clearInterval(liveTick)
   if (draftTick) clearTimeout(draftTick)
+  if (slashExit) clearTimeout(slashExit)
   liveTick = null
   liveT0 = 0
   draftOwner = null
   draftTick = null
+  slashExit = null
   manualHeight = null
   jumpReset()
   trays.clear()
