@@ -934,30 +934,40 @@ describe('the detail pane composer', () => {
       updateNode('write', 'old', 'alpha', 'running')
       updateNode('read', 'new', 'beta', 'running')
       const app = mount(status, 'run-1/write', { history: () => ({ turns: longTurns() }), holdSteer: true })
-      await delay(150)
 
-      await app.type('first words')
-      await app.type('\r')
-      await delay(100)
+      try {
+        await delay(150)
 
-      // Leave the pane and open the sibling while the answer is in flight. Its
-      // transcript is tall, so a scroll to the bottom would move the marked
-      // turn out of view.
-      await app.type('\t')
-      await app.type('h')
-      await delay(80)
-      await app.type('j')
-      await app.type('\r')
-      await delay(250)
-      expect(app.screen()).toContain('top-of-the-sibling')
+        await app.type('first words')
+        await app.type('\r')
+        await delay(100)
 
-      app.releaseSteer(status)
-      await delay(200)
+        // Leave the pane and open the sibling while the answer is in flight. Its
+        // transcript is tall, and a pane opened on it lands at the bottom, so
+        // scroll it back to the top first: only from there would a scroll to the
+        // bottom move the marked turn out of view.
+        await app.type('\t')
+        await app.type('h')
+        await delay(80)
+        await app.type('j')
+        await app.type('\r')
+        await delay(250)
+        await app.type('\t')
+        await app.type('g')
+        await delay(100)
+        expect(app.screen()).toContain('top-of-the-sibling')
 
-      // The late answer belongs to the pane the draft was typed in; it must not
-      // scroll the pane opened since.
-      expect(app.screen()).toContain('top-of-the-sibling')
-      app.unmount()
+        app.releaseSteer(status)
+        await delay(200)
+
+        // The late answer belongs to the pane the draft was typed in; it must not
+        // scroll the pane opened since.
+        expect(app.screen()).toContain('top-of-the-sibling')
+      } finally {
+        // A failing assertion must not leave this overlay polling: its store
+        // writes land in the next case's transcript.
+        app.unmount()
+      }
     }
   )
 
@@ -969,25 +979,28 @@ describe('the detail pane composer', () => {
       throw new Error('turn already in progress')
     })
     const app = mount('no_turn')
-    await delay(150)
+    try {
+      await delay(150)
 
-    await app.type('carry on')
-    await app.type('\r')
-    await delay(150)
+      await app.type('carry on')
+      await app.type('\r')
+      await delay(150)
 
-    expect(sent).toHaveLength(1)
-    expect(app.screen()).toContain('send failed: turn already in progress')
-    expect(getDirectTranscript(directKey('Coder', 'h1')).filter(m => m.role === 'user')).toEqual([])
+      expect(sent).toHaveLength(1)
+      expect(app.screen()).toContain('send failed: turn already in progress')
+      expect(getDirectTranscript(directKey('Coder', 'h1')).filter(m => m.role === 'user')).toEqual([])
 
-    // The refused words are back in the composer, addressed to the same
-    // instance, so Enter offers them again.
-    await app.type('\r')
-    await delay(150)
+      // The refused words are back in the composer, addressed to the same
+      // instance, so Enter offers them again.
+      await app.type('\r')
+      await delay(150)
 
-    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
-    expect(steers).toHaveLength(2)
-    expect(steers[1]?.params).toEqual({ agent: 'Coder', handle: 'h1', session_key: 's1', text: 'carry on' })
-    app.unmount()
+      const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+      expect(steers).toHaveLength(2)
+      expect(steers[1]?.params).toEqual({ agent: 'Coder', handle: 'h1', session_key: 's1', text: 'carry on' })
+    } finally {
+      app.unmount()
+    }
   })
 
   it('keeps the draft when the steer answer is not one the contract defines', async () => {
