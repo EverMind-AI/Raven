@@ -56,9 +56,14 @@ export const DIRECT_STEP_POLL_MS = 400
 // The two paths spend the budget at different rates, both at the poll interval:
 // a run of unanswerable live reads is one call per tick, about six seconds in
 // all, while a landing that keeps failing costs a live read and the settled read
-// it owes, about twelve. Either way it is long enough to ride out a dropped call
-// or a reattaching gateway, and short enough that a record nothing can open does
-// not leave the pane polling forever over a snapshot nothing will replace.
+// it owes -- two calls per tick, but still about six seconds. It doubles the
+// calls, not the wall clock: the settled read runs inside the same cycle, and
+// `stopped` only keeps the interval from opening a second read while it is out.
+// Only a settled read slower than the interval pushes each cycle to the next
+// tick, and that worst case runs to about twelve seconds. Either way it is long
+// enough to ride out a dropped call or a reattaching gateway, and short enough
+// that a record nothing can open does not leave the pane polling forever over a
+// snapshot nothing will replace.
 export const DIRECT_FOLLOW_MAX_UNANSWERED_READS = 15
 
 // One `dag.node` per running-or-expanded node per tick, so a little slower than
