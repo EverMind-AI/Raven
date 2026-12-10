@@ -3534,6 +3534,9 @@ class TurnPathMixin:
                     if _hook_rollback(decision):
                         if draft is not None:
                             draft.discard()
+                        # The hook rejected the joined answer: the released prefix goes
+                        # with it, or the re-sample would join the rejected draft back in.
+                        recovery.parts.clear()
                         continue
                     if draft is not None:
                         # A reply a hook replaced reaches the reader as replaced: a streamed
