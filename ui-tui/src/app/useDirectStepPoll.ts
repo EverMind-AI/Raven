@@ -209,9 +209,21 @@ export const useDirectStepPoll = (
       // The run outlived the registry row: keep reading until it lands.
       if (hasLive === true) {
         setFollow({ key: viewKey, live: true })
-      } else if (hasLive === false) {
-        setFollow(null)
+        return
       }
+
+      // A read that could not answer is the last one this pane will get: the
+      // poll stopped with the work, and neither a spawn nor a DAG node brings a
+      // `message.complete` addressed here. Ending on it left the last live
+      // snapshot on screen for good, so it arms the continuation instead --
+      // which reads again, lands the turn when a read answers, and stops after
+      // its bound when the record never answers.
+      if (hasLive === null) {
+        setFollow({ key: viewKey, live: true })
+        return
+      }
+
+      setFollow(null)
     })
 
     return () => {

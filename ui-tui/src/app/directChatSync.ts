@@ -145,7 +145,11 @@ const replaceRows = (key: string, next: Msg[]) => {
  * restart -- they are deliberately absent from the session transcript.
  *
  * Returns whether the read still carried a running turn (`true`), carried none
- * (`false`), or could not answer (`null`: no session, skipped, or failed). A
+ * (`false`), or could not answer (`null`). A settled read that finds an empty
+ * record while rows are on screen answers `false` too: it looked, found no
+ * running turn, and declined to replace rows that record cannot account for, so
+ * a caller must not go on polling for it. `null` is a missing session, a read
+ * the enter guard skipped, a result carrying no turns, or a failed call. A
  * caller following a run that left the registry before it ended uses this to
  * keep reading even though the view no longer reads as working, and to know
  * when the turn has landed.
@@ -175,9 +179,11 @@ export const fetchDirectHistory = async (
 
     // A settled read that finds no record cannot correct anything: the rows on
     // screen came from somewhere, and an empty file is not a better account of
-    // the conversation than they are.
+    // the conversation than they are. It answered, so it reports no running
+    // turn rather than "could not answer": a caller that kept polling for this
+    // record would be waiting for rows it does not have.
     if (read === 'settled' && r.turns.length === 0 && getDirectTranscript(key).length > 0) {
-      return null
+      return false
     }
 
     const { live, settled } = splitLive(r.turns)
@@ -252,6 +258,12 @@ export const bindInstanceRefresh = (rpc: Rpc, getSid: () => null | string) => {
  * never shown: the only read was on entering the view, and it declines to
  * replace a transcript that already holds something -- which a turn that just
  * ran always does.
+ *
+ * Its answer is discarded rather than followed, and a failure here needs no
+ * retry of its own: the same end of turn clears the view's working state, so
+ * the read `useDirectStepPoll` makes on that transition lands the transcript
+ * for the view on screen -- arming a continuation when it cannot answer -- and
+ * a view that is not mounted is corrected by its settled read on entering it.
  */
 export const settleDirectHistory = (target: DirectTargetRef): void => {
   if (boundRpc === null) {

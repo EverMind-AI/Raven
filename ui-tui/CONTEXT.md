@@ -138,7 +138,8 @@ original instance, and only the send lane (send or steer) is decided against tha
 instance when the draft is submitted. A watched run whose registry row disappears before
 its turn ends is still read: while a read reports the turn running the pane keeps polling
 -- although it no longer reads as working -- until a read reports none; the settled read
-that follows replaces the transcript. A run of reads that cannot answer is bounded: after
+that follows replaces the transcript, and one that cannot answer arms the same continuation
+rather than leaving its last snapshot. A run of reads that cannot answer is bounded: after
 `DIRECT_FOLLOW_MAX_UNANSWERED_READS` consecutive failures the continuation makes one last
 settled read: one that still reports the turn running re-arms the follow, one that answers
 with no running turn settles the transcript and stops, and one that cannot answer keeps what
