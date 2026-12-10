@@ -65,6 +65,21 @@ function bounds(anchor: Element): { top: number; left: number; right: number; bo
 const TALL = 400
 const SHALLOW = 0.65
 
+/* Where `top: 0; left: 0` lands. The panel's own entrance is running on the
+ * frame this is read, and a rect taken through that scale and shift folds the
+ * frame's correction into the inline offsets below, which outlive the
+ * animation; `!important` is what takes the animation's transform out of the
+ * reading -- author-important outranks the animation origin, so only the sample
+ * changes and the panel still animates from its first frame. The dialog's own
+ * transform stays in, because it is what makes a fixed box resolve against the
+ * card rather than the window. */
+function parkedAt(pop: HTMLElement): { top: number; left: number } {
+  pop.style.setProperty('transform', 'none', 'important')
+  const rect = pop.getBoundingClientRect()
+  pop.style.removeProperty('transform')
+  return { top: rect.top, left: rect.left }
+}
+
 export function anchorRow(pop: HTMLElement, anchor: HTMLElement): void {
   const at = anchor.getBoundingClientRect()
   const box = bounds(anchor)
@@ -75,7 +90,7 @@ export function anchorRow(pop: HTMLElement, anchor: HTMLElement): void {
   pop.style.bottom = 'auto'
   pop.style.top = '0'
   pop.style.left = '0'
-  const origin = pop.getBoundingClientRect()
+  const origin = parkedAt(pop)
   const w = Math.max(320, Math.min(560, box.right - 20 - at.left))
   const below = vh - at.bottom - 14
   const above = at.top - 14
