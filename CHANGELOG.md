@@ -615,8 +615,8 @@ All notable changes to Raven are documented here.
 
 - The Mira adapter returns a turn to Mira's default route when the model it
   would name has no route in the menu: the selected model left the menu, the
-  menu does not list its default model, or a restored session's menu could not
-  be read. A route-prefixed choice the menu no longer lists is sent as the
+  menu does not list its default model, or a restored session whose menu could
+  not be read. A route-prefixed choice the menu no longer lists is sent as the
   model id behind the prefix. A default the catalog itself marks as a platform
   model keeps that route. This covers a dropped `own:` choice and a refreshed
   menu with no relay model at all.
