@@ -2871,11 +2871,10 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 /* A sentence rather than a name: wrapped at a reading width, set a little
    looser, instead of one line across the window (state/tooltip.ts). */
 .tipp[data-wrap="true"] { white-space: normal; max-width: 240px; line-height: 1.5; padding: 5px 8px; text-align: left; }
-/* Raised by keyboard focus rather than by the pointer: a reader who cannot
-   hover has no second way to read an address the pill cuts, and a url has no
-   space to break at, so this pill wraps and carries the whole label. A control
-   that already asks for a sentence keeps its own reading width
-   (state/tooltip.ts). */
+/* Raised by focus rather than by the pointer: a reader who cannot hover has no
+   second way to read an address the pill cuts, and a url has no space to break
+   at, so this pill wraps and carries the whole label. A control that already
+   asks for a sentence keeps its own reading width (state/tooltip.ts). */
 .tipp[data-focus="true"]:not([data-wrap="true"]) {
   white-space: normal; overflow-wrap: anywhere; text-align: left;
   max-width: min(360px, calc(100vw - 16px));

@@ -199,7 +199,7 @@ describe('the hover pill', () => {
     expect(pill().dataset.on).toBe('false')
   })
 
-  it('shows the label when a link takes keyboard focus and hides it when focus leaves', () => {
+  it('shows the label when a link takes focus and hides it when focus leaves', () => {
     setup()
     const link = document.createElement('a')
     link.href = 'https://example.com/a'
@@ -239,7 +239,7 @@ describe('the hover pill', () => {
     expect(pill().textContent).toBe('Expand workspace')
   })
 
-  it('keeps a keyboard-raised label while the pointer crosses something without one', () => {
+  it('keeps a focus-raised label while the pointer crosses something without one', () => {
     setup()
     const link = document.createElement('a')
     link.href = 'https://example.com/a'
@@ -253,14 +253,14 @@ describe('the hover pill', () => {
     document.body.appendChild(bare)
     point(bare)
     /* The pointer was never on this label, so leaving it says nothing about
-       the reader's focus -- and the label stays the keyboard's, which is what
-       lets it wrap for a reader who cannot hover. */
+       the reader's focus -- and the label stays the focus claim's, which is
+       what lets it wrap for a reader who cannot hover. */
     expect(pill().dataset.on).toBe('true')
     expect(pill().textContent).toBe('https://example.com/a')
     expect(pill().dataset.focus).toBe('true')
   })
 
-  it('keeps a keyboard-raised label when the page scrolls under it', () => {
+  it('keeps a focus-raised label when the page scrolls under it', () => {
     setup()
     const link = document.createElement('a')
     link.href = 'https://example.com/a'

@@ -67,7 +67,9 @@ function shown(): HTMLElement | null {
 function place(): void {
   const el = shown()
   if (!el) { lower(); return }
-  set({ host: get().host, text: el.dataset.tip })
+  const text = el.dataset.tip
+  if (!text) { lower(); return }
+  set({ host: get().host, text })
   const pill = get().host
   if (!pill) return
   /* A label that is a sentence wraps to a fixed width instead of running the
@@ -128,8 +130,7 @@ function lower(): void {
 }
 
 /** The pointer's claim on the label ends -- it left the control, or the page
- * scrolled under it. A focused control keeps its label: the keyboard did not
- * move. */
+ * scrolled under it. A focused control keeps its label: focus did not move. */
 export function hide(): void {
   pointed = null
   byPointer = true
@@ -151,10 +152,12 @@ export function follow(event: Event): void {
   place()
 }
 
-/* Keyboard focus reaches the same control through focusin/focusout, which
-   bubble to the document the way pointerover does. A control taking focus
-   speaks for the pill; landing where there is no label says nothing about the
-   pointer's claim, which stands. */
+/* Focus reaches the same control through focusin/focusout, which bubble to the
+   document the way pointerover does. Every focus counts, not only the
+   keyboard's: a control focused by a click keeps its label after the pointer
+   leaves, until focus moves. A control taking focus speaks for the pill;
+   landing where there is no label says nothing about the pointer's claim,
+   which stands. */
 export function focus(event: Event): void {
   const next = tipTarget(event.target)
   if (next === focused) return
@@ -163,8 +166,8 @@ export function focus(event: Event): void {
   place()
 }
 
-/* Leaving focus lowers the pill only when the control losing it is the one the
-   pill is about; a pointer still resting there keeps its label. */
+/* Leaving focus clears the focus claim only when the control losing it is the
+   one holding it; a pointer still resting there keeps its label. */
 export function blur(event: Event): void {
   const target = event.target as Element | null
   if (!focused || !target || !focused.contains(target)) return
@@ -172,7 +175,7 @@ export function blur(event: Event): void {
   place()
 }
 
-/* A control that rewrites its own label while the pointer is on it -- the copy
+/* A control that rewrites its own label while the pill is about it -- the copy
    button's "copied" flash -- keeps the visible pill in step. */
 export function watch(): void {
   new MutationObserver(() => { if (focused || pointed) place() })
