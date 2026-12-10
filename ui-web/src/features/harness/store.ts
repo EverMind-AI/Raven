@@ -1,6 +1,7 @@
 /* Poll only while the workbench is open; detach stale requests on navigation. */
 import { useEffect, useState } from 'react'
 
+import { isRunning } from './runState'
 import { history } from './source'
 
 import type { HarnessListResult } from './types'
@@ -16,7 +17,7 @@ export function useHistory(active: boolean, revision: number) {
       let delay = 3000
       try {
         const result = await history()
-        if (!result.runs.some(run => !['done', 'failed', 'stopped', 'paused'].includes(run.phase))) delay = 15000
+        if (!result.runs.some(isRunning)) delay = 15000
         if (!disposed) { setData(result); setError('') }
       } catch (e) {
         if (!disposed) setError(String(e))

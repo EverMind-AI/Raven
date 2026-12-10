@@ -62,3 +62,6 @@
 .harness-purpose { display: flex; gap: 8px; align-items: center; padding: 4px 12px; color: var(--muted); font: 12px var(--sans); }
 .harness-samples .harness-form, .harness-chat-status form { gap: 8px; }
 .harness-samples input[type=checkbox] { width: auto; }
+
+.harness-history > .harness-activity { margin-block: 10px; }
+.harness-fork-unavailable { color: var(--muted); }

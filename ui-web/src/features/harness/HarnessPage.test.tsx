@@ -14,7 +14,7 @@ import type { HarnessRun } from './types'
 const runs: HarnessRun[] = []
 vi.mock('./store', () => ({ useHistory: () => ({ data: { setup: '', models: ['custom/editor', 'custom/runner'], runs }, error: '' }) }))
 vi.mock('./source', () => ({ generate: vi.fn().mockResolvedValue({ id: 'new-run' }),
-  previewGoal: vi.fn(), readCoach: vi.fn().mockResolvedValue({ messages: [], next_round: 2 }), openRunChat: vi.fn(), tryPackage: vi.fn(), uploadDataset: vi.fn().mockResolvedValue(['uploads/raw.unknown']) }))
+  inspectRun: vi.fn(async () => ({ rounds: [] })), previewGoal: vi.fn(), readCoach: vi.fn().mockResolvedValue({ messages: [], next_round: 2 }), openRunChat: vi.fn(), tryPackage: vi.fn(), uploadDataset: vi.fn().mockResolvedValue(['uploads/raw.unknown']) }))
 
 afterEach(() => { cleanup(); sessionStorage.clear(); runs.length = 0; resetTranslator(); vi.clearAllMocks() })
 
@@ -109,4 +109,21 @@ it('keeps the original goal until the user adopts Coach’s wording', async () =
   expect(goal.value).toBe('Count distinct serial numbers.')
   fireEvent.click(form.getByText('Start generation'))
   await waitFor(() => expect(generate).toHaveBeenCalledWith(expect.objectContaining({ optimization_goal: goal.value })))
+})
+
+
+it('keeps a stopped generation out of current runs and shows the last working stage', () => {
+  const stopped: HarnessRun = { id: '4512b1bc', phase: 'stopped', model: 'custom', mode: 'smoke',
+    created: 1000, finished: 1131, strong_model: 'editor', weak_model: 'runner', train: [], dev: [],
+    progress: { stage: 'stopped' }, timeline: [{ phase: 'analyzing', at: 1050 }, { phase: 'stopped', at: 1131 }] }
+  runs.push(stopped)
+  const ui = render(<HarnessApp />)
+  expect(ui.getByText('No runs in progress')).toBeTruthy()
+  expect(ui.getByText('Elapsed 2m 11s')).toBeTruthy()
+  expect(ui.getByText('Stopped during').parentElement?.textContent).toContain('Analyzing failures')
+  expect(ui.queryByText('Running')).toBeNull()
+  runs[0] = { ...stopped, phase: 'analyzing', error: 'Stopped at user request' }
+  ui.rerender(<HarnessApp />)
+  expect(ui.getByText('No runs in progress')).toBeTruthy()
+  expect(ui.queryByText('Running')).toBeNull()
 })

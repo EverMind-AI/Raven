@@ -15528,6 +15528,18 @@
     "gui.harness.use_goal": {
       "en": "Use this wording",
       "zh": "采用此表述"
+    },
+    "gui.harness.paused_stage": {
+      "en": "Paused during",
+      "zh": "暂停时所在阶段"
+    },
+    "gui.harness.fork_waiting": {
+      "en": "Available once a round has saved its version.",
+      "zh": "完成一轮并保存版本后可用。"
+    },
+    "gui.harness.fork_no_round": {
+      "en": "This run has no saved round to continue from.",
+      "zh": "本次运行没有已保存的轮次版本。"
     }
   }
 }

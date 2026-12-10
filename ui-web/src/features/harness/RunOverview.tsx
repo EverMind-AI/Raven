@@ -1,24 +1,26 @@
 /* The current run and its observed milestones, including partially completed runs. */
 import { t } from '../../i18n/t'
 
+import { isRunning, lastWorkingStage, statusKey } from './runState'
+export { isRunning, statusKey } from './runState'
+
+import type { ReactNode } from 'react'
 import type { HarnessRun } from './types'
 
 const msg = (key: string, args?: Record<string, unknown>) => t('gui.harness.' + key, args)
 const pct = (score: number) => Math.round(score * 1000) / 10 + '%'
-export const isRunning = (r: HarnessRun) => !['done', 'failed', 'stopped', 'paused'].includes(r.phase)
-export const statusKey = (r: HarnessRun) => r.error === 'Stopped at user request' ? 'stopped'
-  : r.error && r.progress?.stage === 'trying' ? 'replay_failed' : r.phase
 export const runName = (r: HarnessRun) => r.dataset === 'files' ? r.goal || msg('files') : 'AppWorld · ' + msg(r.mode)
 const clock = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString()
 const duration = (seconds: number) => seconds < 60 ? msg('seconds', { n: seconds })
   : msg('minutes', { m: Math.floor(seconds / 60), s: seconds % 60 })
 
-export function RunOverview({ run: r, busy, replay }: { run: HarnessRun; busy: boolean; replay: () => void }) {
+export function RunOverview({ run: r, busy, replay, children }: { run: HarnessRun; busy: boolean; replay: () => void; children?: ReactNode }) {
   const running = isRunning(r)
   const custom = r.dataset === 'files'
   const p = r.progress
   const replaying = r.phase === 'trying' || p?.stage === 'trying'
-  const stage = running ? r.phase : p?.stage
+  const state = statusKey(r)
+  const stage = running ? r.phase : lastWorkingStage(r)
   const limit = r.max_rounds ?? (r.mode === 'standard' ? 2 : 1)
   const round = custom ? r.rounds : p?.round_index ?? r.rounds
   const score = r.baseline ?? p?.baseline_score
@@ -35,17 +37,18 @@ export function RunOverview({ run: r, busy, replay }: { run: HarnessRun; busy: b
   return <article className="harness-overview">
     <header className="harness-run-head">
       <div><small>{msg(running ? 'current_run' : 'run_result')} · {r.id.slice(0, 8)}</small><h3>{runName(r)}</h3></div>
-      <span className={'harness-state ' + (running ? 'active' : r.error ? 'error' : '')} role="status">
+      <span className={'harness-state ' + (running ? 'active' : r.error && state !== 'stopped' ? 'error' : '')} role="status">
         {msg(running ? 'running' : statusKey(r))}
       </span>
     </header>
+    {children}
     <div className="harness-run-time">
       <span>{msg('started', { at: new Date(started * 1000).toLocaleString() })}</span>
       {elapsed !== undefined && <span>{msg('elapsed', { time: duration(elapsed) })}</span>}
       {last !== undefined && <span>{msg('activity', { at: clock(last) })}</span>}
     </div>
-    {stageName && (running || r.error) && <p className="harness-stage" aria-live="polite">
-      <strong>{msg(statusKey(r) === 'stopped' ? 'stopped_stage' : r.error && !running ? 'failed_stage' : 'current_stage')}</strong> {stageName}
+    {stageName && (running || r.error || state === 'stopped' || state === 'paused') && <p className="harness-stage" aria-live="polite">
+      <strong>{msg(state === 'stopped' ? 'stopped_stage' : state === 'paused' ? 'paused_stage' : r.error && !running ? 'failed_stage' : 'current_stage')}</strong> {stageName}
     </p>}
     {!replaying && <ol className="harness-steps" aria-label={msg('workflow')}>
       {steps.map(step => <li key={step} aria-current={step === reached ? 'step' : undefined}>{msg(step)}</li>)}

@@ -76,17 +76,6 @@ export function RunActivity({ run, workerBusy, refresh }: { run: HarnessRun; wor
   const waiting = Boolean(pending || data?.command)
   const unfinished = ['stopped', 'paused', 'failed'].includes(run.phase) && (run.rounds ?? run.progress?.round_index ?? 0) > (latest?.index ?? 0)
   return <div className="harness-activity">
-    {run.parent_round != null && <p>{msg('lineage', { run: run.parent_run?.slice(0, 8), n: run.parent_round, version: run.parent_version })}</p>}
-    {active && data?.eta && <p>{msg('eta_run', { ...data.eta })} · {msg('eta_' + data.eta.basis)}</p>}
-    {run.phase === 'done' && data?.stop_after === latest?.index && data?.stop_after != null && <p>{msg('ended_at_round', { n: data.stop_after })}</p>}
-    {run.phase === 'paused' && <p>{msg('pause_info')}</p>}
-    {data?.batch && <p>{msg('last_batch', { name: data.batch.name, n: data.batch.completed, total: data.batch.total,
-      at: new Date(data.batch.updated * 1000).toLocaleTimeString() })}</p>}
-    {run.dataset === 'files' && active && <p>{msg('file_progress', { completed: reports.length, total: run.max_rounds ?? 1 })}</p>}
-    <div aria-live="polite">{latest && <RoundNote key={latest.index} report={latest} />}
-      {unfinished && <p>{msg('round_incomplete')}</p>}</div>
-    {reports.length > 1 && <details><summary>{msg('earlier_notes')} ({reports.length - 1})</summary>
-      {reports.slice(0, -1).map(r => <RoundNote key={r.index} report={r} />)}</details>}
     {run.controls && run.phase !== 'trying' && (active || run.phase === 'paused') && <div className="harness-actions">
       {active && <button type="button" className="mini" disabled={waiting} onClick={() => command(data?.stop_after ? 'undo_after' : 'after_round')}>
         {data?.stop_after ? msg('undo_after', { n: data.stop_after }) : msg('after_round')}</button>}
@@ -95,8 +84,6 @@ export function RunActivity({ run, workerBusy, refresh }: { run: HarnessRun; wor
       <button type="button" className="mini" disabled={waiting} onClick={() => command('stop')}>{msg('stop')}</button>
     </div>}
     {data?.command && active && <p role="status">{msg('pending_' + data.command)}</p>}
-    {run.phase === 'done' && latest && <SampleTrial run={run} rounds={reports} samples={data?.samples ?? []}
-      busy={workerBusy} refresh={refreshed} />}
     {latest && <details><summary>{msg('fork')}</summary>
       <form className="harness-form" onSubmit={e => { e.preventDefault(); void perform(async () => {
         const child = await forkRun(run.id, selected, count, goal)
@@ -109,6 +96,20 @@ export function RunActivity({ run, workerBusy, refresh }: { run: HarnessRun; wor
         {workerBusy && <small>{msg('fork_busy')}</small>}
         <button className="mini go" disabled={pending || workerBusy}>{msg('fork_start')}</button>
       </form></details>}
+    {data && !latest && <p className="harness-fork-unavailable"><b>{msg('fork')}</b> · {msg(active ? 'fork_waiting' : 'fork_no_round')}</p>}
+    {run.parent_round != null && <p>{msg('lineage', { run: run.parent_run?.slice(0, 8), n: run.parent_round, version: run.parent_version })}</p>}
+    {active && data?.eta && <p>{msg('eta_run', { ...data.eta })} · {msg('eta_' + data.eta.basis)}</p>}
+    {run.phase === 'done' && data?.stop_after === latest?.index && data?.stop_after != null && <p>{msg('ended_at_round', { n: data.stop_after })}</p>}
+    {run.phase === 'paused' && <p>{msg('pause_info')}</p>}
+    {data?.batch && <p>{msg('last_batch', { name: data.batch.name, n: data.batch.completed, total: data.batch.total,
+      at: new Date(data.batch.updated * 1000).toLocaleTimeString() })}</p>}
+    {run.dataset === 'files' && active && <p>{msg('file_progress', { completed: reports.length, total: run.max_rounds ?? 1 })}</p>}
+    <div aria-live="polite">{latest && <RoundNote key={latest.index} report={latest} />}
+      {unfinished && <p>{msg('round_incomplete')}</p>}</div>
+    {reports.length > 1 && <details><summary>{msg('earlier_notes')} ({reports.length - 1})</summary>
+      {reports.slice(0, -1).map(r => <RoundNote key={r.index} report={r} />)}</details>}
+    {run.phase === 'done' && latest && <SampleTrial run={run} rounds={reports} samples={data?.samples ?? []}
+      busy={workerBusy} refresh={refreshed} />}
     {(readError || error) && <p role="alert">{error || readError}</p>}
   </div>
 }

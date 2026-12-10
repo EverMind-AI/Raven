@@ -8,11 +8,12 @@ import * as lang from '../../state/lang'
 import * as page from '../../state/page'
 import { isOpen, openSection, subscribeOpen } from '../../state/settings'
 import { DatasetDetails } from './DatasetDetails'
+import { RunActivity } from './RunActivity'
 import { isRunning, RunOverview, runName, statusKey } from './RunOverview'
 import { generate, openRunChat, previewGoal, tryPackage, uploadDataset } from './source'
 import { useHistory } from './store'
 
-import type { HarnessStartParams } from './types'
+import type { HarnessRun, HarnessStartParams } from './types'
 import './styles.css'
 
 const label = (key: string) => t('gui.harness.' + key)
@@ -35,6 +36,19 @@ function RoleField({ title, value, models, pick }: {
       current={{ model: value, provider: value.split('/')[0] || '' }} onClose={() => setAnchor(null)}
       onPick={model => { pick(model); setAnchor(null) }} />}
   </div>
+}
+
+function HistoryRun({ run, visible, busy, pending, enter, replay, refresh }: {
+  run: HarnessRun; visible: boolean; busy: boolean; pending: boolean
+  enter: () => void; replay: () => void; refresh: () => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  return <details className="harness-history" onToggle={e => setExpanded(e.currentTarget.open)}>
+    <summary>{runName(run)} · {label(statusKey(run))} <small>{new Date(run.created * 1000).toLocaleString()} · {run.id.slice(0, 8)}</small></summary>
+    <button type="button" className="mini" disabled={pending} onClick={enter}>{label('open_session')}</button>
+    {visible && expanded && <RunActivity run={run} workerBusy={busy} refresh={refresh} />}
+    <RunOverview run={run} busy={busy} replay={replay} />
+  </details>
 }
 
 export function HarnessApp() {
@@ -100,7 +114,9 @@ export function HarnessApp() {
   const chosen = new Set(ids.trim().split(/\s+/).filter(Boolean)).size
   return <div className="harness-workbench">
     {error && <p className="harness-refresh-error" role="alert">{label('refresh_error')} {error}</p>}
-    {activeRun && <RunOverview run={activeRun} busy={busy} replay={() => void act(() => tryPackage(activeRun.id))} />}
+    {activeRun && <RunOverview run={activeRun} busy={busy} replay={() => void act(() => tryPackage(activeRun.id))}>
+      {open && !settingsOpen && <RunActivity key={activeRun.id} run={activeRun} workerBusy={busy} refresh={() => setRevision(v => v + 1)} />}
+    </RunOverview>}
     {activeRun && <button className="mini harness-enter" disabled={pending} onClick={() => void act(() => openRunChat(activeRun.id))}>{label('open_session')}</button>}
     {data && !activeRun && !error && <p className="harness-idle" role="status">{label('idle')}</p>}
     <form className="harness-form" onSubmit={e => { e.preventDefault(); if (ready) void act(start) }}>
@@ -153,11 +169,9 @@ export function HarnessApp() {
     </form>
     <section className="harness-runs"><h3>{label('runs')}</h3>
       {data && !historyRuns.length && <p>{label(activeRun ? 'no_earlier' : 'empty')}</p>}
-      {historyRuns.map(r => <details className="harness-history" key={r.id}>
-        <summary>{runName(r)} · {label(statusKey(r))} <small>{new Date(r.created * 1000).toLocaleString()} · {r.id.slice(0, 8)}</small></summary>
-        <button type="button" className="mini" disabled={pending} onClick={() => void act(() => openRunChat(r.id))}>{label('open_session')}</button>
-        <RunOverview run={r} busy={busy} replay={() => void act(() => tryPackage(r.id))} />
-      </details>)}
+      {historyRuns.map(r => <HistoryRun key={r.id} run={r} visible={open && !settingsOpen} busy={busy} pending={pending}
+        enter={() => void act(() => openRunChat(r.id))} replay={() => void act(() => tryPackage(r.id))}
+        refresh={() => setRevision(v => v + 1)} />)}
     </section>
   </div>
 }
