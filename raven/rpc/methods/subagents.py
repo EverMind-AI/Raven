@@ -250,12 +250,13 @@ async def _rows(*, probe: bool = True) -> list[dict]:
     # overlay lets its owner edit. What is a presentation collision stays a
     # presentation rule.
     taken_names = {getattr(c, "name", "") for c in configured}
-    # A row holds a preset through `_holds_preset` -- its `preset` field, the name
-    # the preset ships under, or a former display name the add resolves (``Kiro
-    # CLI``) -- so the offer cannot promise a Connect the add would refuse. A row
-    # that runs on a registered machine holds the preset there, not here, which is
-    # why the add's guard skips it too; its NAME still counts above, because two
-    # rows of one name are unusable on any machine.
+    # A row holds a preset through `_holds_preset` -- its `preset` field, or its
+    # name resolved the way an add resolves a selector (the shipped display name,
+    # a former one such as ``Kiro CLI``, or the key itself) -- so the offer
+    # cannot promise a Connect the add would refuse. A row that runs on a
+    # registered machine holds the preset there, not here, which is why the add's
+    # guard skips it too; its NAME still counts above, because two rows of one
+    # name are unusable on any machine.
     local_rows = [c for c in configured if not str(getattr(c, "machine", "") or "").strip()]
     taken_presets = _held_preset_keys(local_rows)
     presets = [
