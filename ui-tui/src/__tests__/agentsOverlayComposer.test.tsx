@@ -1282,6 +1282,73 @@ describe('the detail pane composer', () => {
     }
   })
 
+  it('names the pane change when a refused send can no longer restore the draft', async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({ instances: [row('alpha', 'old', 'completed'), row('beta', 'new')] })
+    applyDagEvent({
+      payload: {
+        nodes: [
+          { depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' },
+          { depends_on: [], id: 'read', instance: 'new', subagent: 'beta' }
+        ],
+        run_id: 'run-1'
+      },
+      type: 'dag.run_started'
+    })
+    updateNode('write', 'old', 'alpha', 'completed')
+    updateNode('read', 'new', 'beta', 'running')
+
+    let rejectSend: (e: Error) => void = () => {}
+
+    bindDirectSender(
+      async () =>
+        await new Promise<void>((_, reject) => {
+          rejectSend = reject
+        })
+    )
+
+    const app = mount('injected', 'run-1/write')
+    try {
+      await delay(150)
+
+      await app.type('first words')
+      await app.type('\r')
+      await delay(100)
+
+      // Leave the pane while the send is still out.
+      await app.type('\t')
+      await app.type('h')
+      await delay(80)
+      await app.type('j')
+      await app.type('\r')
+      await delay(200)
+      expect(app.screen()).toContain('beta/new')
+
+      rejectSend(new Error('transport lost'))
+      await delay(200)
+
+      // The words could not be restored there, so the failure row names the
+      // cause that still holds; the raw error alone would lose the attempt.
+      const noted = getDirectTranscript(directKey('alpha', 'old'))
+      const failure = noted.find(m => m.role === 'system')
+      expect(failure?.text).toContain('send failed: transport lost')
+      expect(failure?.text).toContain('the draft was not restored because the pane changed')
+
+      // The refused send removed its own echo; nothing of the words survives.
+      expect(noted.filter(m => m.role === 'user')).toEqual([])
+
+      // The failure stays in the transcript that asked, not in the pane now on
+      // screen.
+      expect(app.screen()).not.toContain('send failed: transport lost')
+    } finally {
+      app.unmount()
+    }
+  })
+
   it('keeps the draft when the steer answer is not one the contract defines', async () => {
     seed('running')
     const sent: unknown[] = []

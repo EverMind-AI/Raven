@@ -1471,7 +1471,12 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
         })
         .catch((e: Error) => {
           removeDirectMessage(key, echo, echoRevision)
-          appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail: e.message }) })
+          // A refusal can hand the words back only while this submit still owns
+          // the composer; after an edit or a move, name the cause that holds.
+          const detail = stillOurs()
+            ? e.message
+            : `send failed: ${e.message}; the draft was not restored because ${staleReason()}`
+          appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail }) })
           flashIfCurrent(`send failed: ${e.message}`)
           restore()
         })
