@@ -61,11 +61,10 @@ def platform_model(catalog: AgentCatalog) -> str:
     ``route_for`` answers where a value runs, and it answers for a route-prefixed
     copy the menu has dropped as well: that is the route a session still holding
     the copy continues on. Setting a model asks a different question -- the
-    adapter refuses a value its menu does not offer, and the turn then runs on
-    the agent's default -- so a choice has to be one ``offers_model`` names.
-    Mira names a platform-only model by its bare id, so that is tried first; the
-    prefixed copy is the choice only where the menu offers the model as the
-    agent's own, with a platform copy beside it.
+    helper requires a value ``offers_model`` names, so the live turn selects a
+    menu-offered model. Mira names a platform-only model by its bare id, so that
+    is tried first; the prefixed copy is the choice only where the menu offers
+    the model as the agent's own, with a platform copy beside it.
     """
     for choice in (MODEL, f"platform:{MODEL}"):
         if catalog.offers_model(choice) and catalog.route_for(choice) == PLATFORM_ROUTE:

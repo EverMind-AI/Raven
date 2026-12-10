@@ -3762,8 +3762,9 @@ every acp command to it. A **bundled shim** (`BUNDLED_SHIM_PRESETS`) is one Rave
 than fetches: `raven.acp.mirasim` serves an agent Mira runs, as one more client of the
 Mira host running on the machine (its WebSocket protocol), launched on Raven's own
 interpreter (`{PYTHON}`, expanded when the preset is read), so there is no pin; and its probe asks
-after Mira itself rather than an executable (`mirasim_presets.presence`: a host to reach -- a
-loopback port whose token file is there and where something listens, or the socket of a server run
+after Mira itself rather than an executable (`mirasim_presets.presence`: a host to reach -- one
+named in `RAVEN_MIRASIM_HOST` (answered `running` without a reachability check), a loopback port
+whose non-blank token file is there and where something listens, or the socket of a server run
 here over SSH that accepts a connection -- else the launcher Mira writes under its state
 directory, `mirasim` on the login PATH, an SSH-installed server, or token files a stopped host left
 behind). When Mira is installed and its host is stopped, the row tells users to open the app, start
