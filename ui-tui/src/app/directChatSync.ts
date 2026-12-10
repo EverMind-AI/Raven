@@ -62,8 +62,10 @@ export const fetchInstances = async (rpc: Rpc, sessionKey: null | string): Promi
  *
  * `enter`   -- switching into the chat. Skipped when the transcript already
  *              holds something, so it cannot drop a turn that streamed in since.
- * `settled` -- a turn just ended. Replaces everything: the record now holds the
- *              turn whose steps were only a snapshot a moment ago.
+ * `settled` -- a turn just ended. Normally replaces everything: the record now
+ *              holds the turn whose steps were only a snapshot a moment ago.
+ *              A read that still carries the running turn keeps those rows and
+ *              returns `true`, so the caller can follow it to its landing.
  * `live`    -- a turn is running. Splices its steps in without touching the
  *              prompt the user typed or the reply streaming in beside them.
  */
