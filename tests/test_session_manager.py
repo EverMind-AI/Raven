@@ -1038,6 +1038,37 @@ def test_a_turn_meta_does_not_recreate_a_deleted_transcript(tmp_path: Path):
     assert not path.exists(), "a late stamp recreated the transcript a client deleted"
 
 
+def test_a_turn_meta_checks_presence_inside_the_write_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A delete between a stale presence check and the lock must not revive it.
+
+    The outside-lock check passed here because the file was still there when the
+    call started; deleting from inside the write transaction, before the lock is
+    taken, distinguishes the two placements. An outside check appends and
+    recreates the file, while the in-lock check leaves it gone.
+    """
+    from contextlib import contextmanager
+
+    from raven.session.manager import append_turn_meta
+
+    key = "tui:20260610_100000_latemeta_lock"
+    _manager, _session, path = _a_saved_turn(tmp_path, key)
+    real_write_transaction = manager_mod.write_transaction
+    deleted: list[Path] = []
+
+    @contextmanager
+    def delete_before_locking(target: Path):
+        if not deleted:
+            deleted.append(target)
+            target.unlink()
+        with real_write_transaction(target):
+            yield
+
+    monkeypatch.setattr(manager_mod, "write_transaction", delete_before_locking)
+    append_turn_meta(path, [{"row_id": "r1", "keys": {"duration_ms": 3}}], session=None)
+
+    assert not path.exists(), "the append recreated a transcript deleted under the lock"
+
+
 def test_a_cut_that_could_not_be_written_leaves_the_copy_as_it_was(tmp_path: Path, monkeypatch):
     """A failed cut changes nothing: the caller is told False and keeps the copy it had.
 
