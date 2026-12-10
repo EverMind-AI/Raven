@@ -1882,7 +1882,7 @@ def _mutations() -> dict[str, Callable[[TaskGroup], None]]:
         "group.status": lambda g: setattr(g, "status", "completed"),
         "group.created_at": lambda g: setattr(g, "created_at", 1),
         "group.updated_at": lambda g: setattr(g, "updated_at", 1),
-        "group.steps": lambda g: g.steps.pop(),
+        "group.steps": lambda g: setattr(g, "steps", g.steps[:-1]),
         "group.revisions": lambda g: g.revisions.clear(),
         "step.id": lambda g: setattr(g.steps[0], "id", "s_renamed"),
         "step.turn_at": lambda g: setattr(g.steps[0], "turn_at", "T9"),
