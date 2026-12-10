@@ -190,15 +190,18 @@ one-shot 软停需要核心的期限支持。`--usage-dir` 没有这种退路，
 
 外部运行器如果给出时间预算，可以通过 `--timeout` 把剩余秒数传给 Raven-Code。
 启动器会留出一段时间让 agent 继续用工具完成并验证交付物，再保留写入结果的时间。
-到达单次运行期限、且没有已提交 partial answer 的运行返回 `124`：agent 在预算内自行停下，
+到达单次运行期限的运行返回 `124`：agent 在预算内自行停下，
 或启动器在硬边界杀死进程；若此前已归档 `error` 或 `cancelled` 结果，则保留该结果及其
 退出码。除此以外的临时结果（包括 `completed`）会被改写为 `interrupted` 并返回 `124`：
 回合完成了，这次运行没有。
+已提交的回答本身并不豁免这次运行：在 wrap-up 窗口被切断的 continuation 会在已流出的内容上
+结束回合，而期限停止后台、子智能体或 follow-up 工作后也会重标注已完成的回合；两者都以
+`interrupted` 与 `124` 结束。
 期限与被拒操作同时发生时保留 `error_category: actions_refused`，该结果仍可评分。
 已提交的回复仍会输出。
-带已提交 partial answer 的 interrupted continuation 仍可能返回 `0`，需结合 `status`
-（以及 `answer_committed`；该路径的 `stopped_by` 为 null）判断。若运行器也有硬截止时间，
-需预留采集结果的时间。
+带已提交 partial answer 的 interrupted continuation 若不是由时钟结束，仍可能返回 `0`，
+需结合 `status`（以及 `answer_committed`；该路径的 `stopped_by` 为 null）判断。
+若运行器也有硬截止时间，需预留采集结果的时间。
 运行器没有提供预算时，保持 `--timeout 0`。
 
 通过 `--usage-dir PATH` 可以把 token 计数持续写入 `usage-YYYY-MM-DD.jsonl`，
