@@ -264,11 +264,12 @@ def test_a_tab_carries_every_key_the_driver_builds() -> None:
 
     Nothing validates a `browser.tabs` reply at runtime, so a client that
     checked against the published contract would have rejected every one of
-    them over a field the handler always sends.
+    them over a field the handler always sends. The id the driver now sends
+    with each row is the same hazard, so it is validated here too.
     """
     from raven.rpc.models import BrowserTab
 
-    BrowserTab.model_validate({"index": 0, "url": "https://x", "title": "x", "active": True, "loading": True})
+    BrowserTab.model_validate({"id": 0, "index": 0, "url": "https://x", "title": "x", "active": True, "loading": True})
 
 
 # ---------------------------------------------------------------------------

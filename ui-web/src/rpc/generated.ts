@@ -86,6 +86,7 @@ export type TaskKind = 'spawn' | 'dag';
 export type TaskStatus = 'running' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
 
 export interface BrowserTab {
+  id?: number;
   index: number;
   url: string;
   title: string;

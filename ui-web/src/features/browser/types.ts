@@ -5,6 +5,10 @@ export interface UrlRow {
 }
 
 export interface BrowserTabRow {
+  /* Stays with the page when a tab below it closes and the index moves, so a
+     same-url neighbour taking the active slot is still a different tab. Older
+     servers send none. */
+  id?: number
   index: number
   url: string
   title?: string

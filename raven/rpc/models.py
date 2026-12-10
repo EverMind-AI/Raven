@@ -5943,6 +5943,10 @@ class BrowserOpenResult(BrowserPageState):
 
 
 class BrowserTab(_Strict):
+    # Stays with the page when a tab below it closes and its index moves, so a
+    # client can tell "same tab, new position" from "another tab took the slot".
+    # Absent on servers that predate it.
+    id: int | None = None
     index: int
     url: str
     title: str

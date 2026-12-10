@@ -13,7 +13,6 @@ import base64
 import shlex
 import sys
 import time
-from collections import deque
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -924,6 +923,30 @@ async def test_tabs_lists_every_open_page_with_the_active_flag() -> None:
     ]
 
 
+async def test_a_tab_keeps_its_id_when_its_index_moves() -> None:
+    """The id names the page, the index names a slot.
+
+    A client reading only the strip cannot tell "the active tab was closed and
+    a same-url neighbour took its slot" from "a background tab was closed":
+    the active row's index and url are the same in both. The id is what
+    separates them.
+    """
+    b = get_browser()
+    p1, p2 = _FakePage("https://same.test", "A"), _FakePage("https://same.test", "A")
+    _with_pages(b, [p1, p2], active=0)
+
+    first = await b.tabs()
+    second = await b.tabs()
+    assert [t["id"] for t in first] == [t["id"] for t in second], "a listing must not renumber the strip"
+    assert first[0]["id"] != first[1]["id"], "two tabs of one url are still two tabs"
+
+    _with_pages(b, [p2], active=0)
+    after = await b.tabs()
+
+    assert after[0]["id"] == first[1]["id"], "the surviving page keeps the id it was listed with"
+    assert after[0]["index"] == 0
+
+
 async def test_tab_activate_switches_the_shared_page_and_restreams(monkeypatch: pytest.MonkeyPatch) -> None:
     b = get_browser()
     p1, p2 = _FakePage("https://a.test"), _FakePage("https://b.test")
@@ -1668,32 +1691,43 @@ async def test_a_spent_share_does_not_queue_behind_a_woken_waiter() -> None:
     ``locked()`` is false while that waiter is still queued. A spent share must
     not enter an unbounded acquire behind it: the settle after an act reports
     the after-act busy at once instead of waiting for the tool ceiling.
+
+    The window is reached with real tasks rather than by writing the lock's
+    internals: a second caller queues behind the holder, the holder releases
+    without yielding, and the spent share then arrives in that gap.
     """
     from raven.browser.driver import BrowserBusyAfterActError
 
     b = get_browser()
     page = _ActingPage()
     _driving(b, [page])
-    lock: Any = driver_module._act_lock(page)
+    lock = driver_module._act_lock(page)
+
     await lock.acquire()
-    try:
-        woken = asyncio.get_running_loop().create_future()
-        woken.set_result(True)
-        # The state release() leaves before the woken waiter runs: the queue is
-        # non-empty while the held flag is already clear. No public API exposes
-        # that window, so this reads the CPython 3.12 fields directly; those
-        # private names may change in a later Python, so revisit this test when
-        # the interpreter is upgraded.
-        lock._waiters = deque([woken])
-        lock._locked = False
-        started = time.monotonic()
-        with pytest.raises(BrowserBusyAfterActError) as caught:
-            await asyncio.wait_for(b._landed_state(page, deadline=started - 1.0), timeout=0.5)
-        assert "queue share is spent" in str(caught.value)
-        assert time.monotonic() - started < 0.5
-    finally:
-        lock._waiters = None
-        lock._locked = False
+    inside: asyncio.Event = asyncio.Event()
+
+    async def queued() -> None:
+        async with driver_module._locked(lock):
+            inside.set()
+            await asyncio.sleep(0)
+
+    waiter = asyncio.create_task(queued())
+    # One yield lets the waiter reach its acquire and join the queue; it cannot
+    # take the lock, which this task holds.
+    await asyncio.sleep(0)
+    # Released here, with no yield in between: the waiter is woken but has not
+    # resumed, which is exactly the state the spend must not be queued behind.
+    lock.release()
+
+    started = time.monotonic()
+    with pytest.raises(BrowserBusyAfterActError) as caught:
+        await asyncio.wait_for(b._landed_state(page, deadline=started - 1.0), timeout=0.5)
+
+    assert "queue share is spent" in str(caught.value)
+    assert time.monotonic() - started < 0.5
+    await asyncio.wait_for(waiter, timeout=1.0)
+    assert inside.is_set(), "the woken waiter must still get the lock"
+    assert not lock.locked()
 
 
 async def test_a_spent_share_reports_the_settle_as_after_the_act() -> None:
@@ -1963,7 +1997,7 @@ async def test_a_tab_whose_title_cannot_be_read_is_still_listed() -> None:
 
     tabs = await b.tabs()
 
-    assert tabs == [{"index": 0, "url": "https://a.test", "title": "", "active": True, "loading": False}]
+    assert tabs == [{"id": 0, "index": 0, "url": "https://a.test", "title": "", "active": True, "loading": False}]
 
 
 async def test_the_tab_verbs_open_switch_and_close(monkeypatch: pytest.MonkeyPatch) -> None:

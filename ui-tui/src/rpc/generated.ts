@@ -118,6 +118,7 @@ export type TaskStatus = 'running' | 'completed' | 'failed' | 'interrupted' | 'c
  * via the `definition` "BrowserTab".
  */
 export interface BrowserTab {
+  id?: number;
   index: number;
   url: string;
   title: string;

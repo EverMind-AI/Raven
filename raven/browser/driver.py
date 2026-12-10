@@ -395,6 +395,10 @@ class _State:
     # When the reader last acted on any page, so a tool can tell its model that
     # the page it is about to read was changed by a hand other than its own.
     touched: float = 0.0
+    # The next tab id this session hands out. A tab's index moves when a tab
+    # below it closes, so the index cannot say whether the page under the
+    # reader is still the same one; the id can.
+    next_tab_id: int = 0
 
 
 class Browser:
@@ -856,7 +860,8 @@ class Browser:
         return [p for p in ctx.pages if not p.is_closed()]
 
     async def tabs(self, owner: str | None = None) -> list[dict[str, Any]]:
-        """Every open tab, active flag included. Never starts Chromium.
+        """Every open tab: the id that outlives its index, and the active flag.
+        Never starts Chromium.
 
         With an ``owner``, ``yours`` marks the tab bound to it and ``held``
         the tabs another live owner is working in.
@@ -870,6 +875,7 @@ class Browser:
             except Exception:
                 pass
             row: dict[str, Any] = {
+                "id": self._tab_id(p),
                 "index": i,
                 "url": p.url,
                 "title": title,
@@ -1195,6 +1201,22 @@ class Browser:
             if p is page:
                 return i
         return None
+
+    def _tab_id(self, page: Any) -> int:
+        """This tab's id for the session, assigned the first time it is listed.
+
+        The index is a position in the strip and moves when a tab below it
+        closes; a client that reads the strip cannot tell a background close
+        from the active tab being replaced by a same-url neighbour. The id
+        stays with the page, so it can. It is a counter local to this browser
+        session and says nothing about the page's content or its owner.
+        """
+        tab_id = getattr(page, "_raven_tab_id", None)
+        if tab_id is None:
+            tab_id = self._s.next_tab_id
+            self._s.next_tab_id += 1
+            page._raven_tab_id = tab_id
+        return tab_id
 
     async def _history_reach(self, page: Any = None) -> tuple[bool, bool]:
         """(can_back, can_forward) for a tab (the active one by default), via CDP history.

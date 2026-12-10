@@ -560,6 +560,107 @@ describe('browser island, embedded shape (the rpc source)', () => {
     expect(screen.queryByText('the browser page is busy')).toBeNull()
   })
 
+  it('clears the refused-key note when the agent closes the active tab onto a same-url neighbour', async () => {
+    let closed = false
+    /* The id is what the strip cannot show: closing the active tab moves tab 1
+       into slot 0, so the index and the url are unchanged while the page under
+       the reader is a different one. */
+    const tabsNow = () =>
+      closed
+        ? [{ id: 1, index: 0, url: 'https://example.com/a', active: true }]
+        : [
+            { id: 0, index: 0, url: 'https://example.com/a', active: true },
+            { id: 1, index: 1, url: 'https://example.com/a' },
+          ]
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      tabs: async (p) =>
+        p.action === 'list'
+          ? { started: true, tabs: tabsNow() }
+          : { started: true, url: 'https://example.com/a', tabs: tabsNow() },
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    /* The agent closes the active tab; the note was refused on the page that
+       just went away, even though the slot and the url are the same. */
+    closed = true
+    await act(async () => {
+      await store.tabsSync()
+    })
+    expect(screen.queryByText('the browser page is busy')).toBeNull()
+  })
+
+  it('keeps the refused-key note when the agent closes a background tab with the same url', async () => {
+    let closed = false
+    const tabsNow = () =>
+      closed
+        ? [{ id: 0, index: 0, url: 'https://example.com/a', active: true }]
+        : [
+            { id: 0, index: 0, url: 'https://example.com/a', active: true },
+            { id: 1, index: 1, url: 'https://example.com/a' },
+          ]
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      tabs: async (p) =>
+        p.action === 'list'
+          ? { started: true, tabs: tabsNow() }
+          : { started: true, url: 'https://example.com/a', tabs: tabsNow() },
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    /* The active page never moved, so the note still describes what is shown. */
+    closed = true
+    await act(async () => {
+      await store.tabsSync()
+    })
+    expect(screen.getByText('the browser page is busy')).toBeTruthy()
+  })
+
+  it('folds the stale page away when a tab action finds the browser unavailable', async () => {
+    const listed = [{ id: 0, index: 0, url: 'https://example.com/a', title: 'Example', active: true }]
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a', title: 'Example' }),
+      tabs: async (p) =>
+        p.action === 'list'
+          ? { started: true, url: 'https://example.com/a', tabs: listed }
+          : { ok: false, error: 'playwright is not installed', available: false },
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      await store.tabsAct('close', { index: 1 })
+    })
+    /* An unavailable browser is not a refused tab action: there is no page
+       left, so the stage folds away and the panel says why, instead of
+       keeping a stale screenshot behind a passing note. */
+    expect(store.get().avail).toBe(false)
+    expect(store.get().started).toBe(false)
+    expect(store.get().url).toBe('')
+    expect(store.get().tabs).toEqual([])
+    expect(store.get().inputNote).toBe('')
+    expect(screen.queryByText('playwright is not installed')).toBeTruthy()
+    expect(document.getElementById('wsBody')!.querySelector('.bstage')).toBeNull()
+  })
+
   it('keeps its rendered shape', async () => {
     chromium({
       frame: async () => ({ started: true, url: 'https://example.com/a', title: 'Example' }),

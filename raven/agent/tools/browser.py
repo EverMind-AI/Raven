@@ -256,8 +256,12 @@ class _BrowserTool(Tool):
         return ToolResult(model_text=text, display_text=merged.get("title") or merged.get("url") or "")
 
     async def _guard(self, coro, *, reads_only: bool | None = None):
-        from raven.browser import BrowserBusyError, BrowserUnavailableError
-        from raven.browser.driver import BrowserBusyAfterActError, BrowserBusyTabCreatedError
+        from raven.browser import (
+            BrowserBusyAfterActError,
+            BrowserBusyError,
+            BrowserBusyTabCreatedError,
+            BrowserUnavailableError,
+        )
 
         try:
             return await coro

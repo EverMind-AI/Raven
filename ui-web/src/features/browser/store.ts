@@ -160,6 +160,16 @@ const gone = (e: unknown): boolean =>
 const detail = (e: unknown): string =>
   ((e as { data?: { detail?: string } })?.data?.detail) || (e as Error)?.message || String(e)
 
+/* Which tab a strip row is. The index alone cannot answer: closing the active
+   tab moves its neighbour into the same slot, and a same-url neighbour leaves
+   both the index and the url unchanged. The driver's id stays with the page,
+   so it is the whole answer when the server sends one; an older server sends
+   none, and then the row's position and url are all there is. */
+const tabIdentity = (tab: BrowserTabRow | undefined): string => {
+  if (!tab) return ''
+  return tab.id !== undefined ? `id:${tab.id}` : `row:${tab.index}:${tab.url}`
+}
+
 function b64Blob(b64: string): Blob {
   const s = atob(b64)
   const u = new Uint8Array(s.length)
@@ -349,8 +359,10 @@ export async function tabsSync(): Promise<void> {
       const p: Partial<BrowserState> = { tabs }
       /* Another active tab is another page even when both hold the same url,
          and the agent can switch it without going through tabsAct: the note
-         describes only the page it was refused on. */
-      if (tabs.find((tab) => tab.active)?.index !== state.tabs.find((tab) => tab.active)?.index) {
+         describes only the page it was refused on. Compared by the tab's own
+         identity, because closing the active tab moves a neighbour into its
+         slot without moving the index. */
+      if (tabIdentity(tabs.find((tab) => tab.active)) !== tabIdentity(state.tabs.find((tab) => tab.active))) {
         p.inputNote = ''
       }
       set(p)
@@ -371,13 +383,29 @@ export async function tabsAct(action: string, extra: { index?: number } = {}): P
        not what was refused. A page-level refusal on a successful action stays
        ok:true and is not this note. */
     if (r.ok === false) {
+      /* An unavailable browser is not a refused tab action: there is no page
+         left for the note to describe, so the stale view folds away the way
+         poll folds it and the panel's unavailable note carries the reason. */
+      if (r.available === false) {
+        lastBlob = null
+        set({
+          avail: false,
+          reason: r.error || '',
+          started: false,
+          url: '',
+          tabs: [],
+          hasFrame: false,
+          inputNote: '',
+        })
+        return
+      }
       if (r.error) set({ inputNote: r.error })
       return
     }
     const tabs = r.tabs || []
     if (!r.started) {
       lastBlob = null
-      set({ started: false, url: '', tabs, hasFrame: false })
+      set({ started: false, url: '', tabs, hasFrame: false, inputNote: '' })
       return
     }
     const p: Partial<BrowserState> = { tabs }
