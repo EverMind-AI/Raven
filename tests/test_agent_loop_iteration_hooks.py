@@ -270,6 +270,7 @@ async def test_deliverable_review_can_catch_a_missing_output_constraint(tmp_path
     plugin_dir = Path(__file__).resolve().parents[1] / "agents" / "raven-code" / "plugins" / "code-flow"
     monkeypatch.syspath_prepend(str(plugin_dir))
     from code_flow.flow import CodeFlowHook
+    from code_flow.sessions import SessionLedger
 
     report = tmp_path / "report.csv"
     initial = _tool_call("write_file", {"path": str(report), "content": "3\n"})
@@ -280,7 +281,9 @@ async def test_deliverable_review_can_catch_a_missing_output_constraint(tmp_path
         ],
     )
     provider = _ScriptedProvider([initial, _text("First draft"), corrected, _text("Report ready.")])
-    loop = _loop(tmp_path, provider, [CodeFlowHook(verify_deliverables=verify_deliverables)])
+    loop = _loop(
+        tmp_path, provider, [CodeFlowHook(ledger=SessionLedger(), verify_deliverables=verify_deliverables)]
+    )
 
     result = await loop._process_message(_req("Write report.csv with a count header and the row 3."))
 

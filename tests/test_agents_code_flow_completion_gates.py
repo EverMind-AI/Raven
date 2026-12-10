@@ -25,6 +25,7 @@ sys.path.insert(0, str(PLUGIN_DIR))
 
 from code_flow import completion_gates as cg  # noqa: E402
 from code_flow.flow import CodeFlowHook  # noqa: E402
+from code_flow.sessions import SessionLedger  # noqa: E402
 from code_flow.tools.todo import TodoStore  # noqa: E402
 
 
@@ -40,7 +41,7 @@ def _tool_step(ctx, name, **change):
 @pytest.mark.parametrize("edit_after_verification", [False, True])
 async def test_deliverable_checks_expire_after_a_new_file_change(edit_after_verification):
     todos = TodoStore()
-    hook = CodeFlowHook(todos=todos, verify_deliverables=True)
+    hook = CodeFlowHook(ledger=SessionLedger(), todos=todos, verify_deliverables=True)
     ctx = AgentHookContext(session_key="cli:deliverable", iteration=1)
     await hook.before_user_inbound(ctx)
 
@@ -69,7 +70,7 @@ async def test_open_checklist_gets_one_review_when_budget_allows(monkeypatch, re
 
     monkeypatch.setattr(turn_clock, "remaining", lambda: remaining)
     todos = TodoStore()
-    hook = CodeFlowHook(todos=todos, verify_deliverables=True)
+    hook = CodeFlowHook(ledger=SessionLedger(), todos=todos, verify_deliverables=True)
     ctx = AgentHookContext(session_key="cli:deliverable", iteration=2, max_iterations=cap)
     await hook.before_user_inbound(ctx)
     todos.replace([{"content": "Run the command against two inputs", "status": "pending"}])
@@ -86,7 +87,7 @@ async def test_read_only_answer_ignores_a_checklist_inherited_from_an_earlier_tu
     todos = TodoStore(tmp_path)
     todos.bind(session, None)
     todos.replace([{"content": "Verify a previous deliverable", "status": "pending", "priority": "medium"}])
-    hook = CodeFlowHook(todos=todos, verify_deliverables=True)
+    hook = CodeFlowHook(ledger=SessionLedger(), todos=todos, verify_deliverables=True)
     ctx = AgentHookContext(session_key=session, iteration=1)
     await hook.before_user_inbound(ctx)
     _tool_step(ctx, "read_file", content="A string that looks like an edit result")
