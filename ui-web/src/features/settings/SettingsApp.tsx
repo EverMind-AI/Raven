@@ -73,7 +73,8 @@ function Nav({ tab }: { tab: SectionId }): JSX.Element {
   }, [open])
 
   const needle = query.trim().toLocaleLowerCase()
-  const matches = SECTIONS.filter(id => navLabel(id).toLocaleLowerCase().includes(needle))
+  const matches = SECTIONS.filter(id =>
+    `${navLabel(id)} ${t(NAV[id].description)} ${t(NAV[id].group)}`.toLocaleLowerCase().includes(needle))
   const searchLabel = t('gui.settings.nav.search')
   return (
     <>

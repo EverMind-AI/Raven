@@ -125,6 +125,15 @@ describe('settings root', () => {
     expect(document.querySelectorAll('#snavList .settings-nitem')).toHaveLength(7)
   })
 
+  it('matches the navigation by description text as well as by name', async () => {
+    install()
+    await mount('general')
+    const input = screen.getByRole('searchbox', { name: 'gui.settings.nav.search' })
+    fireEvent.change(input, { target: { value: 'archive_desc' } })
+    expect(screen.getByRole('button', { name: 'gui.settings.nav.archive' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'gui.settings.nav.general' })).toBeNull()
+  })
+
   it('every section renders from the fixture snapshot without a load of its own failing', async () => {
     install()
     await mount('general')

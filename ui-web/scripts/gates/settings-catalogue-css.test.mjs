@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-import { decls } from './css.mjs'
+import { decls, rules } from './css.mjs'
 
 const settingsCss = readFileSync(new URL('../../src/features/settings/styles.css', import.meta.url), 'utf8')
 
@@ -24,6 +24,14 @@ describe('the provider catalogue grid', () => {
     expect(decls('.settings-panel[data-section="provider"]', settingsCss).get('height')).toBe('100%')
     expect(tp.get('grid-template-rows')).toMatch(/minmax\(0,\s*1fr\)/)
     expect(tp.get('max-height')).toBeUndefined()
+  })
+
+  /* Below 900px the panes stack, and a pure 35% row is eaten by the side's
+     own padding and search row on a short viewport, leaving the vendor list
+     a couple of pixels tall. The stacked row needs a usable floor. */
+  it('keeps the stacked picker row usable on short viewports', () => {
+    const rows = rules(/\.settings-tp$/, settingsCss).map(([, body]) => body)
+    expect(rows.some(body => /grid-template-rows:minmax\(110px,\s*35%\)/.test(body))).toBe(true)
   })
 
   it('lets each column scroll on its own inside that row', () => {

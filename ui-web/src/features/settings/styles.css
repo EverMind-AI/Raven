@@ -710,7 +710,7 @@ button.settings-xname {cursor:pointer}
 .settings-tp-side {border-inline-end:1px solid var(--line); padding:13px; display:flex; flex-direction:column; gap:9px; min-height:0; min-width:0; overflow:hidden;
   background:color-mix(in oklab, var(--set-rail) 55%, var(--set-paper))}
 @media (max-width:900px) {
-  .settings-tp {grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0, 35%) minmax(0,1fr)}
+  .settings-tp {grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(110px, 35%) minmax(0,1fr)}
   .settings-tp-side {border-inline-end:0; border-bottom:1px solid var(--line)}
 }
 .settings-tp-find {display:flex; gap:8px; align-items:center}

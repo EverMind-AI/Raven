@@ -379,7 +379,7 @@ export function RoleRows({ ids, setup, needed }: { ids: RoleId[]; setup?: boolea
 
 export const ROLE_GROUPS = [
   { title: 'gui.settings.roles.conversation_card', roles: ROLES.filter(role => !role.everos && !role.media) },
-  { title: 'gui.settings.roles.memory_card', roles: ROLES.filter(role => role.everos && role.id !== 'multimodal') },
+  { title: 'gui.settings.roles.memory_card', roles: ROLES.filter(role => role.everos && !role.media && role.id !== 'multimodal') },
   { title: 'gui.settings.roles.media_card', roles: ROLES.filter(role => role.media || role.id === 'multimodal') },
 ]
 
