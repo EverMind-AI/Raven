@@ -133,6 +133,9 @@ describe('selection theme wiring', () => {
     instance.cleanup()
   })
 
+  // Not a theme case. It rides this file's mounted `useMainApp` harness, the only
+  // one that renders the chat view with an ink mock and a stub gateway, to prove
+  // the view hands its arrival read to the poll instead of discarding it.
   describe('the direct view arrival read', () => {
     it('arms the poll when the idle view finds a live run', async () => {
       // The view is idle, so no working signal can arm its poll. Only the
