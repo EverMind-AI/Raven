@@ -137,9 +137,10 @@ caller's wait is queue time, and the tool's ceiling counts it together with the
 work. A caller that queued for its whole share of the ceiling was cancelled
 under the same generic timeout as a page that was slow to act, so one
 acquisition is bounded here and a queued caller is told the page is busy while
-the holder carries on. It is not a bound on the call: a popup settle takes a
-second lock after the opener's, may wait this long again, and the tool's own
-ceiling still applies to the whole call."""
+the holder carries on. A call draws every acquisition it needs from one share
+of this size, so a popup settle taking a second lock after the opener's waits
+only what the first left; the tool's own ceiling still applies to the whole
+call."""
 LOCK_WAIT_LOG_S = 1.0
 """The shortest completed wait worth writing down.
 
@@ -209,35 +210,43 @@ class BrowserBusyTabCreatedError(BrowserBusyError):
 
 
 @asynccontextmanager
-async def _locked(lock: asyncio.Lock, *, tab: int | None = None) -> AsyncIterator[None]:
+async def _locked(lock: asyncio.Lock, *, tab: int | None = None, deadline: float | None = None) -> AsyncIterator[None]:
     """A page's act lock, with the queue time accounted for.
 
     Navigation and the acts that take the page's lock wait here, so a
     caller's wait is queue time and not execution time -- and the tool's
     ceiling counts the two together. A caller that queued through its whole
     share of the ceiling used to end as the same generic timeout as a slow
-    page, so one acquisition is bounded: past the bound the caller is told the
-    page is busy and the holder carries on. A call that settles a popup takes
-    a second lock and may wait again; the caller's ceiling still bounds the
-    whole call.
+    page, so the wait is bounded: past the bound the caller is told the page
+    is busy and the holder carries on.
+
+    ``deadline`` is the monotonic instant this call's queue share runs out. One
+    call can take two locks -- a popup settle after the opener's -- so its
+    second wait is drawn from what the first one left: the queue cannot spend
+    the tool's ceiling on its own. Unset, the acquisition is bounded by
+    ``LOCK_WAIT_TIMEOUT_S``.
 
     ``tab`` is the page's position in the tab strip when the wait began. It
     is local, carries no page content, credential, session or owner identity,
     and is logged only to tell one page's queue from another.
     """
     started = time.monotonic()
+    limit = LOCK_WAIT_TIMEOUT_S if deadline is None else min(LOCK_WAIT_TIMEOUT_S, deadline - started)
     try:
-        async with asyncio.timeout(LOCK_WAIT_TIMEOUT_S):
+        if limit <= 0 and lock.locked():
+            raise TimeoutError
+        async with asyncio.timeout(limit if limit > 0 else None):
             await lock.acquire()
     except TimeoutError:
-        # The acquire was cancelled, so the lock was never taken: the holder
-        # still has it, and the next caller queues behind them.
+        # Either the acquire was cancelled or the call's share was already
+        # spent, so the lock was never taken: the holder still has it, and the
+        # next caller queues behind them.
         logger.info(
             "browser: waited {:.1f}s for the page lock and gave up{}",
             time.monotonic() - started,
             f" (tab {tab})" if tab is not None else "",
         )
-        raise BrowserBusyError(f"the browser page is busy: waited {LOCK_WAIT_TIMEOUT_S:g}s for the page lock") from None
+        raise BrowserBusyError(f"the browser page is busy: waited {max(limit, 0.0):g}s for the page lock") from None
     waited = time.monotonic() - started
     try:
         yield
@@ -1254,7 +1263,8 @@ class Browser:
         owner: str | None = None,
     ) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _locked(_act_lock(page), tab=self._index_of(page)):
+        deadline = time.monotonic() + LOCK_WAIT_TIMEOUT_S
+        async with _locked(_act_lock(page), tab=self._index_of(page), deadline=deadline):
             try:
                 if ref:
                     loc = self._locate(page, ref)
@@ -1279,7 +1289,7 @@ class Browser:
                 return await self._state(error=str(exc), page=page)
             if landed is page:
                 return await self._settled_state(page)
-        return await self._landed_state(landed)
+        return await self._landed_state(landed, deadline=deadline)
 
     async def _landed(self, page: Any, owner: str | None) -> Any:
         """The page an action ends on, without loading it yet.
@@ -1309,7 +1319,7 @@ class Browser:
             return await self._state(error=str(exc), page=page)
         return await self._state(page=page)
 
-    async def _landed_state(self, page: Any) -> dict[str, Any]:
+    async def _landed_state(self, page: Any, *, deadline: float | None = None) -> dict[str, Any]:
         """Settle the page an action landed on, under that page's lock.
 
         The lock is taken only after the opener's has been released. A wait
@@ -1317,10 +1327,13 @@ class Browser:
         :class:`BrowserBusyAfterActError` rather than as the pre-action busy
         error. Only the acquisition is translated: an error from the settle
         itself keeps its own type.
+
+        ``deadline`` is the calling act's queue share, so this second lock
+        waits only what the first one left rather than starting a fresh bound.
         """
         acquired = False
         try:
-            async with _locked(_act_lock(page), tab=self._index_of(page)):
+            async with _locked(_act_lock(page), tab=self._index_of(page), deadline=deadline):
                 acquired = True
                 return await self._settled_state(page)
         except BrowserBusyError as exc:
@@ -1332,7 +1345,8 @@ class Browser:
         self, text: str, ref: str | None = None, submit: bool = False, *, owner: str | None = None
     ) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _locked(_act_lock(page), tab=self._index_of(page)):
+        deadline = time.monotonic() + LOCK_WAIT_TIMEOUT_S
+        async with _locked(_act_lock(page), tab=self._index_of(page), deadline=deadline):
             try:
                 if ref:
                     await self._locate(page, ref).fill(text, timeout=ACT_TIMEOUT_MS)
@@ -1347,11 +1361,12 @@ class Browser:
                 return await self._state(error=str(exc), page=page)
             if landed is page:
                 return await self._settled_state(page)
-        return await self._landed_state(landed)
+        return await self._landed_state(landed, deadline=deadline)
 
     async def press(self, key: str, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)
-        async with _locked(_act_lock(page), tab=self._index_of(page)):
+        deadline = time.monotonic() + LOCK_WAIT_TIMEOUT_S
+        async with _locked(_act_lock(page), tab=self._index_of(page), deadline=deadline):
             try:
                 await page.keyboard.press(key)
                 landed = await self._landed(page, owner)
@@ -1359,7 +1374,7 @@ class Browser:
                 return await self._state(error=str(exc), page=page)
             if landed is page:
                 return await self._settled_state(page)
-        return await self._landed_state(landed)
+        return await self._landed_state(landed, deadline=deadline)
 
     async def scroll(self, dx: int = 0, dy: int = 0, *, owner: str | None = None) -> dict[str, Any]:
         page = await self._page_for(owner)

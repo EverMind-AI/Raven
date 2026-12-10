@@ -13,6 +13,7 @@ import base64
 import shlex
 import sys
 import time
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -1603,10 +1604,11 @@ async def test_a_new_tab_created_after_a_switch_still_reports_the_created_tab(
 def test_the_lock_wait_bound_is_one_acquisition_below_the_tool_ceiling() -> None:
     """45 s bounds one acquisition, not the whole call.
 
-    A popup settle takes a second lock after the opener's, so a call can
-    queue twice plus its work; the tool's 90 s ceiling still applies. The
-    per-wait bound must stay 45 s and below that ceiling, or a single queue
-    ends as the generic timeout this bound exists to replace.
+    A popup settle takes a second lock after the opener's, and both waits are
+    drawn from that one 45 s share, so a call's queueing cannot spend the
+    tool's 90 s ceiling by itself; the ceiling still applies to the whole call.
+    The bound must stay 45 s and below that ceiling, or a single queue ends as
+    the generic timeout this bound exists to replace.
     """
     from raven.agent.tools.browser import BrowserNavigateTool
 
@@ -1614,6 +1616,107 @@ def test_the_lock_wait_bound_is_one_acquisition_below_the_tool_ceiling() -> None
     assert driver_module.LOCK_WAIT_LOG_S == 1.0
     assert BrowserNavigateTool.timeout_seconds == 90.0
     assert driver_module.LOCK_WAIT_TIMEOUT_S < BrowserNavigateTool.timeout_seconds
+
+
+async def test_a_second_acquisition_waits_only_what_the_call_has_left() -> None:
+    """One call draws every wait from one share, not one share per lock.
+
+    A popup settle takes a second lock after the opener's. A fresh bound there
+    would let a call spend the tool's ceiling on queueing alone, and the
+    cancellation it ends in says nothing about the action that already ran.
+    The deadline handed in is what bounds the second wait.
+    """
+    from raven.browser.driver import BrowserBusyError
+
+    lock = asyncio.Lock()
+    await lock.acquire()
+    try:
+        deadline = time.monotonic() + 0.02
+        with pytest.raises(BrowserBusyError) as caught:
+            async with driver_module._locked(lock, tab=0, deadline=deadline):
+                pass
+    finally:
+        lock.release()
+
+    text = str(caught.value)
+    assert not lock.locked()
+    assert text.startswith("the browser page is busy: waited ")
+    assert text.endswith("s for the page lock")
+    assert "waited 45s" not in text, "the share left, not the configured bound"
+
+
+async def test_a_call_whose_share_is_spent_still_takes_a_free_lock() -> None:
+    """An exhausted share must not refuse a lock nobody holds.
+
+    The settle of an act that queued away its whole share arrives with no time
+    left. A free page must still be read back rather than reported as held by
+    a call that does not exist.
+    """
+    lock = asyncio.Lock()
+
+    async with driver_module._locked(lock, deadline=time.monotonic() - 1.0):
+        assert lock.locked()
+
+    assert not lock.locked()
+
+
+async def test_a_spent_share_reports_the_settle_as_after_the_act() -> None:
+    """What runs out on the settle is after the action, and says so.
+
+    ``click`` hands ``_landed_state`` the share it has left. When that is spent
+    and the landed page is held, the answer is the after-act error -- the one
+    that stops a retry -- not the pre-action busy error.
+    """
+    from raven.browser.driver import BrowserBusyAfterActError
+
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    lock = driver_module._act_lock(page)
+
+    await lock.acquire()
+    try:
+        with pytest.raises(BrowserBusyAfterActError):
+            await b._landed_state(page, deadline=time.monotonic() - 1.0)
+    finally:
+        lock.release()
+
+    assert "error" not in await b._landed_state(page, deadline=time.monotonic() - 1.0)
+
+
+async def test_a_popup_click_draws_both_waits_from_one_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The click and the settle after it share the call's one share.
+
+    Two independent bounds would let a popup call queue for twice the share and
+    be cancelled as a generic timeout with the click already sent.
+    """
+    seen: list[float | None] = []
+    real = driver_module._locked
+
+    @asynccontextmanager
+    async def recording(lock: Any, *, tab: int | None = None, deadline: float | None = None) -> Any:
+        seen.append(deadline)
+        async with real(lock, tab=tab, deadline=deadline):
+            yield
+
+    b = get_browser()
+    opener = _ActingPage("https://a.test", "A")
+    popup = _ActingPage("https://b.test", "B")
+    _driving(b, [opener])
+    b._s.context.pages.append(popup)
+    b._s.owners["run:a"] = _Owner(opener, time.monotonic())
+
+    async def adopt() -> None:
+        b._s.owners["run:a"] = _Owner(popup, time.monotonic())
+
+    b._settle = adopt  # type: ignore[method-assign]
+    monkeypatch.setattr(driver_module, "_locked", recording)
+
+    await b.click(x=1, y=1, owner="run:a")
+
+    assert len(seen) == 2, seen
+    assert seen[0] is not None
+    assert seen[1] == seen[0], "the settle starts from the opener's share, not a new one"
 
 
 async def test_open_rpc_reports_a_busy_page_as_an_error(monkeypatch: pytest.MonkeyPatch) -> None:

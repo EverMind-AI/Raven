@@ -253,7 +253,7 @@ class _BrowserTool(Tool):
             text += f"\n(snapshot failed: {snap['error']})"
         return ToolResult(model_text=text, display_text=merged.get("title") or merged.get("url") or "")
 
-    async def _guard(self, coro):
+    async def _guard(self, coro, *, reads_only: bool | None = None):
         from raven.browser import BrowserBusyError, BrowserUnavailableError
         from raven.browser.driver import BrowserBusyAfterActError, BrowserBusyTabCreatedError
 
@@ -262,7 +262,7 @@ class _BrowserTool(Tool):
         except BrowserBusyTabCreatedError as exc:
             return ToolResult(
                 model_text=(
-                    f"Error: {exc}. Do not retry the tab creation; "
+                    f"Error: {exc}. Do not open another tab; "
                     "use browser_tabs to confirm and select the correct tab, then browser_navigate."
                 ),
                 ok=False,
@@ -280,7 +280,8 @@ class _BrowserTool(Tool):
         except BrowserUnavailableError as exc:
             return ToolResult(model_text=f"Error: the browser is unavailable: {exc}", ok=False, retryable=False)
         except BrowserBusyError as exc:
-            before = "" if self.reads_only else " (before the action)"
+            reads = self.reads_only if reads_only is None else reads_only
+            before = "" if reads else " (before the action)"
             return ToolResult(model_text=f"Error: {exc}{before}", ok=False)
 
 
@@ -675,7 +676,7 @@ class BrowserTabsTool(_BrowserTool):
                 lines.append(f"{t['index']}: {t['title'] or '(untitled)'} - {t['url']}{tag}")
             return ToolResult(model_text="\n".join(lines), display_text=f"{len(tabs)} tab(s)")
 
-        return await self._guard(run())
+        return await self._guard(run(), reads_only=action not in ("new", "activate", "close"))
 
 
 def browser_tools() -> list[Tool]:

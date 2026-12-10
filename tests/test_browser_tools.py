@@ -437,9 +437,39 @@ async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
     assert "browser_tabs" in out.model_text
     assert "select" in out.model_text
     assert "browser_navigate" in out.model_text
+    assert "Do not open another tab" in out.model_text
+    assert "Do not retry the tab creation" not in out.model_text
     assert "just opened" not in out.model_text
     assert "your own tab" not in out.model_text
     assert "before the action" not in out.model_text
+
+
+async def test_a_busy_tab_list_does_not_claim_an_action_was_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``list`` never acts, so a busy there is not a pre-action wait.
+
+    The same tool acts on ``new``/``activate``/``close``. Only those may say the
+    page was busy before an action; a read that said it would invite the model
+    to retry an action it never sent.
+    """
+    from raven.browser import BrowserBusyError
+
+    b = get_browser()
+    _running(b, [_FakePage("https://a.test", "A")])
+
+    async def busy(*a: Any, **kw: Any) -> Any:
+        raise BrowserBusyError("the browser page is busy: waited 45s for the page lock")
+
+    b.tabs = busy  # type: ignore[method-assign]
+    b.tab_new = busy  # type: ignore[method-assign]
+    monkeypatch.setattr(tools_mod, "_headful_attempted", True)
+
+    listed = await BrowserTabsTool().execute(action="list")
+    created = await BrowserTabsTool().execute(action="new", url="https://b.test/")
+
+    assert listed.ok is False
+    assert "before the action" not in listed.model_text
+    assert created.ok is False
+    assert "before the action" in created.model_text
 
 
 async def test_a_new_tab_created_during_a_switch_reports_tab_selection(
