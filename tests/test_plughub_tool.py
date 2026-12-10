@@ -179,6 +179,9 @@ async def test_find_names_an_agent_or_a_channel_that_is_not_a_plugin() -> None:
     agent = await PluginTool().execute(action="find", query="openclaw")
     assert "No plugin is called 'openclaw'" in agent
     assert 'raven_config add subagents {"preset": "openclaw"}' in agent
+    legacy = await PluginTool().execute(action="find", query="Claude Code-Mirasim")
+    assert "No plugin is called 'Claude Code-Mirasim'" in legacy
+    assert 'raven_config add subagents {"preset": "mirasim_claude"}' in legacy
     channel = await PluginTool().execute(action="find", query="wechat")
     assert "raven_config describe channels.weixin" in channel
     assert "raven_config" not in await PluginTool().execute(action="find", query="asana")
