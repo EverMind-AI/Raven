@@ -813,7 +813,9 @@ class Browser:
             page = self._landing(owner, now)
             if page is None:
                 if len(self._pages()) >= MAX_TABS:
-                    raise BrowserBusyError(f"tab limit reached ({MAX_TABS}); close one before opening another")
+                    raise BrowserBusyError(
+                        f"tab limit reached ({MAX_TABS}); close one (with its index) before opening another"
+                    )
                 self._s.spawning += 1
                 try:
                     page = await self._s.context.new_page()

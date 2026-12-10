@@ -1681,7 +1681,9 @@ async def test_a_spent_share_does_not_queue_behind_a_woken_waiter() -> None:
         woken.set_result(True)
         # The state release() leaves before the woken waiter runs: the queue is
         # non-empty while the held flag is already clear. No public API exposes
-        # that window, so this reads the CPython 3.12 fields directly.
+        # that window, so this reads the CPython 3.12 fields directly; those
+        # private names may change in a later Python, so revisit this test when
+        # the interpreter is upgraded.
         lock._waiters = deque([woken])
         lock._locked = False
         started = time.monotonic()

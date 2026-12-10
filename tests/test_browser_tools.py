@@ -300,7 +300,7 @@ async def test_a_busy_browser_is_a_retryable_error_rather_than_a_crash() -> None
     _running(b, [_FakePage("https://a.test", "A")])
 
     async def busy(*a: Any, **kw: Any) -> dict[str, Any]:
-        raise BrowserBusyError("tab limit reached (20); close one before opening another")
+        raise BrowserBusyError("tab limit reached (20); close one (with its index) before opening another")
 
     b.goto = busy  # type: ignore[method-assign]
 
@@ -321,7 +321,7 @@ async def test_a_busy_read_does_not_claim_an_action_was_waiting() -> None:
     _running(b, [_FakePage("https://a.test", "A")])
 
     async def busy(*a: Any, **kw: Any) -> dict[str, Any]:
-        raise BrowserBusyError("tab limit reached (20); close one before opening another")
+        raise BrowserBusyError("tab limit reached (20); close one (with its index) before opening another")
 
     b.snapshot = busy  # type: ignore[method-assign]
 

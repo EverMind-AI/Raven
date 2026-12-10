@@ -354,6 +354,12 @@ export async function tabsSync(): Promise<void> {
 export async function tabsAct(action: string, extra: { index?: number } = {}): Promise<void> {
   try {
     const r = await chromium().tabs({ action, ...extra })
+    /* A refusal answers ok:false with no started flag. That is not a stopped
+       browser: keep the panel on the page it already shows. */
+    if (r.ok === false) {
+      if (r.error) set({ err: r.error })
+      return
+    }
     const tabs = r.tabs || []
     if (!r.started) {
       lastBlob = null

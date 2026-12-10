@@ -24,6 +24,7 @@ export interface FrameHead {
 /* What browser.* calls answer. Every field is optional because the surface
    grew over several server generations, and absence means "no news". */
 export interface BrowserReply {
+  ok?: boolean
   available?: boolean
   reason?: string
   error?: string
