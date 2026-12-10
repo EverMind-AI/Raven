@@ -86,6 +86,11 @@ class TurnLog:
             self._opening = self._head[-1]
         self._entries: list[dict[str, Any]] = []
         self._index: dict[str, int] = {}
+        # Counted up and never reused, not read off the entry count: ``drop_rows``
+        # removes rows from the middle, and a stamp taken from the length would
+        # hand a removed row's stamp to the next one recorded, leaving ``_index``
+        # with one key for two rows.
+        self._next_seq = 0
         self._live: list[dict[str, Any]] = base
         self._mark = start
         self._projection: Callable[[dict[str, Any]], str | None] | None = None
@@ -257,7 +262,8 @@ class TurnLog:
                 continue
             if i < self._mark:
                 continue
-            seq = f"{self._token}:{len(self._entries)}"
+            seq = f"{self._token}:{self._next_seq}"
+            self._next_seq += 1
             m[TURN_LOG_KEY] = seq
             # The identifier a later turn_meta names this row by: the session
             # file keeps it, and the turn's end can restate a stamp on a row it
