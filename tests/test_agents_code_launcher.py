@@ -2171,6 +2171,40 @@ def test_soft_deadline_preserves_the_result_and_exit_code(cli_run, tmp_path, cap
     assert "Partial evidence." in capsys.readouterr().out
 
 
+def test_a_soft_deadline_with_no_committed_answer_reports_the_deadline(cli_run, tmp_path, capsys):
+    """A child that stopped itself at the deadline (exit 124) and wrote no reply is a timeout.
+
+    The launcher's own timeout never expired -- the child ended on its own clock -- so
+    the deadline is only visible in the exit code it filed. Without the deadline branch
+    this run fell through to the generic failure report, which named "FAILED ... 124" and
+    hid what happened. It must also keep exit 124 without ``--keep-going``: a deadline is
+    not a task failure a verifier grades.
+    """
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls.update(
+        rc=124,
+        result={
+            "schema_version": 1,
+            "status": "interrupted",
+            "stopped_by": "wall_clock",
+            "exit_code": 124,
+            "elapsed_ms": 12,
+        },
+    )
+    path = tmp_path / "result.json"
+
+    assert invoke(_cli_args(workspace, timeout=900, result_json=path)) == 124
+
+    out = capsys.readouterr().out
+    assert "TIMEOUT: Raven-Code reached its deadline before it committed an answer." in out
+    assert "FAILED" not in out
+    record = json.loads(path.read_text())
+    assert (record["status"], record["stopped_by"], record["exit_code"]) == ("interrupted", "wall_clock", 124)
+    assert record["answer_committed"] is False
+
+
 def test_hard_deadline_keeps_usage_written_before_shutdown(cli_run, tmp_path):
     invoke, calls = cli_run
     workspace = tmp_path / "repo"
