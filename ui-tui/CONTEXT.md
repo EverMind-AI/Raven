@@ -143,14 +143,15 @@ rather than leaving its last snapshot, while one that never happened -- no sessi
 entering read a transcript already on screen skipped -- arms nothing. A run of reads that
 cannot answer is bounded: after `DIRECT_FOLLOW_MAX_UNANSWERED_READS` consecutive failures the
 continuation makes one last settled read: one that still reports the turn running re-arms the
-follow, one that answers with no running turn settles the transcript and stops, and one that
-cannot answer keeps what is on screen and stops, so a record nothing can open never blanks the
-pane. The landing belongs to the settled read issued after a read that answers with no running
-turn -- the live read writes nothing itself -- so a settled read that cannot answer right after
-it is not taken for the end: the follow stays armed under the same limit (a separate count),
-and the settled read issued after the next read that answers replaces the transcript. While the
-follow is armed that settled read is the only one: the read the pane would issue on leaving the
-working state is skipped, so a landing is settled once. Tab
+follow, one that answers with no running turn settles the follow and stops -- the transcript is
+replaced when the record carries the turn -- and one that cannot answer keeps what is on screen
+and stops, so a record nothing can open never blanks the pane. The landing belongs to the
+settled read issued after a read that answers with no running turn -- the live read writes
+nothing itself -- so a settled read that cannot answer right after it is not taken for the end:
+the follow stays armed under the same limit (a separate count), and the settled read issued after
+the next read that answers replaces the transcript. While the follow is armed that settled read
+is the only one: the read the pane would issue on leaving the working state is skipped, so a
+landing is settled once. Tab
 moves the keys between the composer and the pane, and Esc with a draft clears it before it
 goes back to the list. Any
 other run (a stateless spawn, a graph node) polls its own per-step transcript

@@ -48,8 +48,9 @@ export const DIRECT_STEP_POLL_MS = 400
 // How many consecutive unanswerable reads the continuation above will wait for
 // a record before its last settled read decides: one that still reports the
 // turn running re-arms the follow and resets this count, one that answers with
-// no running turn settles the transcript and stops, and one that cannot answer
-// keeps what is on screen and stops. After a read that answered with no running
+// no running turn settles the follow and stops (the transcript is replaced
+// when the record carries the turn), and one that cannot answer keeps what is
+// on screen and stops. After a read that answered with no running
 // turn, an unanswerable settled read is counted here instead of ending the
 // follow, so a transport that fails on the landing read still lands the turn.
 //

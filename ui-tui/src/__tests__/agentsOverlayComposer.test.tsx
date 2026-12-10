@@ -80,6 +80,30 @@ const moveWrite = () => {
   patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
 }
 
+// A transcript tall enough that a pane opens on its top and a scroll to the
+// bottom would move the marked turn out of view.
+const longTurns = (): unknown[] =>
+  Array.from({ length: 8 }, (_, turn) => [
+    {
+      at_ms: turn * 2 + 1,
+      call_id: `u${turn}`,
+      content: [
+        turn === 2 ? 'top-of-the-sibling' : `user ${turn}`,
+        ...Array.from({ length: 20 }, (_, line) => `user ${turn} line ${line}`)
+      ].join('\n'),
+      role: 'user'
+    },
+    {
+      at_ms: turn * 2 + 2,
+      call_id: `a${turn}`,
+      content: [
+        `assistant ${turn}`,
+        ...Array.from({ length: 20 }, (_, line) => `assistant ${turn} line ${line}`)
+      ].join('\n'),
+      role: 'assistant'
+    }
+  ]).flat()
+
 const mount = (
   steerStatus: 'injected' | 'no_turn' | 'reject' | 'unknown' | 'unsupported' = 'injected',
   focusId: null | string = 't1',
@@ -887,6 +911,55 @@ describe('the detail pane composer', () => {
     })
     app.unmount()
   })
+
+  it.each(['injected', 'no_turn'] as const)(
+    'does not scroll a pane opened since when a late %s answer arrives',
+    async status => {
+      resetUiState()
+      resetDirectChat()
+      resetLiveAgents()
+      resetDirectSender()
+      patchUiState({ sid: 's1' })
+      patchDirectChat({ instances: [row('alpha', 'old'), row('beta', 'new')] })
+      applyDagEvent({
+        payload: {
+          nodes: [
+            { depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' },
+            { depends_on: [], id: 'read', instance: 'new', subagent: 'beta' }
+          ],
+          run_id: 'run-1'
+        },
+        type: 'dag.run_started'
+      })
+      updateNode('write', 'old', 'alpha', 'running')
+      updateNode('read', 'new', 'beta', 'running')
+      const app = mount(status, 'run-1/write', { history: () => ({ turns: longTurns() }), holdSteer: true })
+      await delay(150)
+
+      await app.type('first words')
+      await app.type('\r')
+      await delay(100)
+
+      // Leave the pane and open the sibling while the answer is in flight. Its
+      // transcript is tall, so a scroll to the bottom would move the marked
+      // turn out of view.
+      await app.type('\t')
+      await app.type('h')
+      await delay(80)
+      await app.type('j')
+      await app.type('\r')
+      await delay(250)
+      expect(app.screen()).toContain('top-of-the-sibling')
+
+      app.releaseSteer(status)
+      await delay(200)
+
+      // The late answer belongs to the pane the draft was typed in; it must not
+      // scroll the pane opened since.
+      expect(app.screen()).toContain('top-of-the-sibling')
+      app.unmount()
+    }
+  )
 
   it('keeps the words when the fallback send is refused', async () => {
     seed('running')

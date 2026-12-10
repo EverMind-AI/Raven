@@ -1348,8 +1348,8 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
 
     // Anything handed back lands only while this submit still owns the
     // composer; a draft typed or a pane opened since then keeps its text. The
-    // status line is part of that answer: a late one must not land in a pane
-    // the user has since opened.
+    // status line and the scroll are part of that answer: a late one must not
+    // land in a pane the user has since opened.
     const restore = () => {
       if (draftEpochRef.current !== epoch) {
         return
@@ -1365,6 +1365,12 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       }
     }
 
+    const scrollIfCurrent = () => {
+      if (draftEpochRef.current === epoch) {
+        detailScrollRef.current?.scrollToBottom?.()
+      }
+    }
+
     const deliver = (text: string, note?: string) => {
       // Echo before dispatch: the send marks the instance running before it
       // awaits the server, and the live read that follows already carries this
@@ -1372,7 +1378,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       // refused send removes this exact row again.
       const echo = { role: 'user' as const, text }
       appendDirectMessage(key, echo)
-      detailScrollRef.current?.scrollToBottom?.()
+      scrollIfCurrent()
 
       sendDirect(target, text)
         .then(() => {
@@ -1410,7 +1416,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       .then(r => {
         if (r?.status === 'injected') {
           flashIfCurrent(`steer landed — ${name} reads it before its next step`)
-          detailScrollRef.current?.scrollToBottom?.()
+          scrollIfCurrent()
         } else if (r?.status === 'unsupported') {
           restore()
           flashIfCurrent(`${name} cannot take a message mid-turn; send it once the run lands`)
