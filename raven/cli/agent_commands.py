@@ -189,9 +189,7 @@ async def _reap_follow_up_commands(conversation: str, *, report_until: float) ->
     try:
         async with reaping:
             leftovers = [
-                task
-                for task in await background_exec.live_records(conversation)
-                if task.get("execution_id") is None
+                task for task in await background_exec.live_records(conversation) if task.get("execution_id") is None
             ]
             for task in leftovers:
                 await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
