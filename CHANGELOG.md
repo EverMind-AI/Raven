@@ -328,17 +328,19 @@ All notable changes to Raven are documented here.
 - A Raven-Code launcher run given `--timeout` now hands the agent a deadline
   that ends the model call and the tools in flight, so the time reserved for
   finishing and verifying the deliverables, then for reporting and
-  persistence, is actually left. The agent stops itself inside its budget
-  instead of at the launcher's kill. A run that reaches the deadline without
-  an already-committed partial answer reports `124`: `stopped_by: wall_clock`
-  when the agent stops itself, `stopped_by: timeout` when the launcher's hard
-  kill produced the record. The child's own `error` or `cancelled` result, if
-  it filed one, keeps its code instead. An interrupted continuation that ends
-  on an already-committed partial answer can still return `0`; read `status`
-  and `stopped_by` (null on that path) to tell it apart. A refusal the
-  deadline interrupted keeps `error_category: actions_refused`, so the `124`
-  record stays gradeable; `--keep-going` does not turn a deadline stop into
-  exit 0.
+  persistence, is actually left. The agent can stop itself inside its budget
+  rather than being killed at the boundary. A run that reaches the deadline
+  without an already-committed partial answer reports `124`:
+  `stopped_by: wall_clock` when the agent stops itself, `stopped_by: timeout`
+  when the launcher's hard kill produced the record. The child's own `error`
+  or `cancelled` result, if it filed one, keeps its code instead. An
+  interrupted continuation that ends on an already-committed partial answer
+  can still return `0`; read `status` and `stopped_by` (null on that path) to
+  tell it apart. A launcher hard kill after that partial still relabels the
+  provisional result to `interrupted` with `stopped_by: timeout` and `124`.
+  A refusal the deadline interrupted keeps `error_category: actions_refused`,
+  so the `124` record stays gradeable; `--keep-going` does not turn a
+  deadline stop into exit 0.
   `--usage-dir PATH` streams token counts to `usage-YYYY-MM-DD.jsonl` and, on
   timed runs, phase timings to `one-shot-timing.jsonl`; a config that turns
   TokenWise usage tracking off refuses the flag rather than leaving the file
