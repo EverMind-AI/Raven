@@ -204,7 +204,7 @@ tokens excluding cached tokens, lists cache counts separately, and uses
 | `10` / `11` | Credentials rejected or missing / billing or quota failure. |
 | `12` | Provider connection, rate limit, or server failure. |
 | `13` / `14` / `15` | Model unavailable / context overflow / configuration failure. |
-| `124` / `130` | One-shot deadline reached (the agent stopped itself or the launcher killed it) / run cancelled. A child result already filed as `error` or `cancelled` keeps its own code instead of becoming `124`. |
+| `124` / `130` | One-shot deadline reached (the agent stopped itself or the launcher killed it) / run cancelled. A child result already filed as `error` or `cancelled` keeps its own code instead of becoming `124`. A `124` whose `error_category` is `actions_refused` stopped on refused actions as well as on the clock, and a verifier may still grade it. |
 | `128 + N` | On POSIX, the launcher saw the agent process killed by signal `N` (for example, `137` after `SIGKILL`). A committed answer is still printed. |
 
 On Windows, the launcher reports console interruption (`0xC000013A`) as
@@ -216,7 +216,10 @@ external termination.
 
 A Raven-Code launcher used with an older Raven core can still serve ACP and
 run ordinary one-shot tasks. Requesting `--result-json` requires a core that
-supports one-shot result records.
+supports one-shot result records. A `--timeout` budget degrades to the
+launcher's own hard kill on such a core, because the soft stop needs that
+core's deadline support; `--usage-dir` has no equivalent fallback and fails
+instead, since the file it names would otherwise stay empty.
 
 Run the launcher with `--keep-going` to hand gradeable outcomes to an external
 verifier. It returns 0 for known answerless turns, context overflow, and
@@ -233,11 +236,15 @@ agent to finish and verify the deliverables with tools, then leaves time to
 write the final result. A run that reaches the one-shot deadline returns `124`:
 the agent stops itself inside the budget, or the launcher kills it at the hard
 boundary. If the agent had already filed an `error` or `cancelled` result, that
-result and its code are kept instead. A committed reply is still printed. An
-interrupted continuation that ends on an already-committed partial answer can
-still return `0`; read `status` and `stopped_by` to tell the two apart. If the
-runner has its own hard deadline, leave it time to collect the result. Keep
-`--timeout 0` when the runner provides no budget.
+result and its code are kept instead. A provisional `completed` result is
+relabelled `interrupted` with `124`, because the turn finished and the run did
+not. A deadline stop that also refused unattended actions keeps
+`error_category: actions_refused`, which a verifier may still grade. A
+committed reply is still printed. An interrupted continuation that ends on an
+already-committed partial answer can still return `0`; read `status` and
+`stopped_by` to tell the two apart. If the runner has its own hard deadline,
+leave it time to collect the result. Keep `--timeout 0` when the runner
+provides no budget.
 
 Pass `--usage-dir PATH` to stream token counters to `usage-YYYY-MM-DD.jsonl`
 and, on timed runs, phase timings to `one-shot-timing.jsonl`. Give each run

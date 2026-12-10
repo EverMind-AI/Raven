@@ -807,6 +807,11 @@ def _read_timeout_result(path: Path | None) -> AgentResult | None:
     # ending; the hard kill that follows must not relabel it as a timeout.
     if result.status in ("error", "cancelled"):
         return result
+    # Everything else is relabelled, a provisional ``completed`` included: that
+    # status says the turn finished, and it did, but the run had not -- which is
+    # why the launcher killed it. A killed run reported as exit 0 would tell a
+    # verifier the process exited cleanly. The two statuses above are kept
+    # because they are endings a caller acts on; completion is not one here.
     # A refusal is still the actionable ending, and ``can_grade`` reads it from
     # the 124 record; the relabel must not erase the category it came with.
     category = "actions_refused" if result.error_category == "actions_refused" else None
@@ -851,6 +856,10 @@ def _run_agent_process(
         from raven.agent import turn_clock
 
         env = os.environ.copy()
+        # The budget is best effort by design: a core without ``OneShotBudget``
+        # still runs the task and ends only at the launcher's hard kill below.
+        # ``--usage-dir`` has no such fallback -- the caller named a file that
+        # would stay empty -- so it fails instead of degrading.
         if timeout and hasattr(turn_clock, "OneShotBudget"):
             budget = turn_clock.OneShotBudget.for_timeout(started, timeout, WRAPUP_MARGIN_SECONDS)
             env[turn_clock.ONE_SHOT_BUDGET_ENV] = budget.encode()

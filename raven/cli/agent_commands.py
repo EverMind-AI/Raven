@@ -270,6 +270,44 @@ def _checkpoint_one_shot_result(
     write_result(build_result(outcome, refused()))
 
 
+def _unattended_refusal(runner_ref: list[Any]) -> bool:
+    """Whether this run refused a call because nobody was there to approve it.
+
+    ``runner_ref`` is filled when the spine is built, before the first turn
+    runs, so an empty list means no runner exists and nothing can be refused.
+    """
+    if not runner_ref:
+        return False
+    return any(item.source == DecisionSource.UNATTENDED.value for item in runner_ref[0].refusals())
+
+
+def _one_shot_result(
+    outcome: TurnOutcome | TurnFailed | None,
+    refused: bool,
+    *,
+    model: str,
+    tracker: Any,
+    started: float,
+    turn_failures: list[TurnOutcome | TurnFailed],
+    deadline_enabled: bool,
+) -> AgentResult:
+    """The result record for one one-shot outcome, read from this run's tracker and clock."""
+    return AgentResult.from_outcome(
+        outcome,
+        refused=refused,
+        model=model,
+        usage=AgentUsage.from_snapshot(tracker.snapshot()) if tracker is not None else None,
+        elapsed_ms=int((time.monotonic() - started) * 1000),
+        turn_failures=turn_failures,
+        deadline_enabled=deadline_enabled,
+    )
+
+
+def _one_shot_report(budget: turn_clock.OneShotBudget | None) -> TurnReport | None:
+    """The report a timed run files its progress into; an untimed run has none."""
+    return TurnReport(uuid4().hex) if budget is not None else None
+
+
 def _print_turn_failure(text: str) -> None:
     """Render a failed turn without the reply banner."""
     from rich.markup import escape
@@ -682,30 +720,23 @@ def register(app: typer.Typer) -> None:
         refusals: list = []
         runner_ref: list[Any] = []
 
-        def refused_unattended() -> bool:
-            if not runner_ref:
-                return False
-            return any(item.source == DecisionSource.UNATTENDED.value for item in runner_ref[0].refusals())
-
         unanswered: list = []
         turn_failures: list[TurnOutcome | TurnFailed] = []
         strategies = getattr(agent_loop, "strategies", None)
         tracker = strategies.get("usage_tracker") if result_json is not None and strategies is not None else None
 
-        def result_from_outcome(outcome: TurnOutcome | TurnFailed | None, refused: bool) -> AgentResult:
-            return AgentResult.from_outcome(
-                outcome,
-                refused=refused,
-                model=config.agents.defaults.model,
-                usage=AgentUsage.from_snapshot(tracker.snapshot()) if tracker is not None else None,
-                elapsed_ms=int((time.monotonic() - started) * 1000),
-                turn_failures=turn_failures,
-                deadline_enabled=budget is not None,
-            )
+        result_from_outcome = partial(
+            _one_shot_result,
+            model=config.agents.defaults.model,
+            tracker=tracker,
+            started=started,
+            turn_failures=turn_failures,
+            deadline_enabled=budget is not None,
+        )
 
         checkpoint = partial(
             _checkpoint_one_shot_result,
-            refused=refused_unattended,
+            refused=partial(_unattended_refusal, runner_ref),
             build_result=result_from_outcome,
             write_result=write_result,
         )
@@ -743,7 +774,7 @@ def register(app: typer.Typer) -> None:
                 # work and the turns already submitted, and only then does
                 # teardown run.
                 agent_loop.subagents.set_submit(scheduler.submit)
-                report = TurnReport(uuid4().hex) if budget is not None else None
+                report = _one_shot_report(budget)
                 with _thinking_ctx():
                     handle = scheduler.submit(
                         TurnRequest(
