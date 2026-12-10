@@ -1152,6 +1152,12 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   // since -- typing, moving the pin, leaving the pane -- moved this on, and the
   // late answer must not overwrite it.
   const draftEpochRef = useRef(0)
+  // The pane on screen, read from a ref: the epoch bump for a navigation rides a
+  // passive effect, and an answer can resolve before it runs, so the pane an
+  // answer belongs to has to be compared from the render that is up.
+  const screenId = `${mode}:${selected?.item.id ?? ''}`
+  const screenIdRef = useRef(screenId)
+  screenIdRef.current = screenId
   // A running dag node can be handed to another instance while this draft is
   // being written; keep the addressed target pinned until the draft is sent.
   // The pin also keeps the resumable answer it was typed under: the moved
@@ -1334,6 +1340,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     const key = directKey(target.agent, target.handle)
     const name = `${target.agent}/${target.handle}`
     const epoch = ++draftEpochRef.current
+    const submittedFrom = screenIdRef.current
 
     // The pin fixes who hears the words; how they travel is read from that
     // instance at submit time. The registry is read again here, so a turn that
@@ -1349,9 +1356,13 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     // Anything handed back lands only while this submit still owns the
     // composer; a draft typed or a pane opened since then keeps its text. The
     // status line and the scroll are part of that answer: a late one must not
-    // land in a pane the user has since opened.
+    // land in a pane the user has since opened. The pane id is checked as well
+    // as the epoch, because the epoch for a navigation is bumped by an effect
+    // that may not have run yet.
+    const stillOurs = () => draftEpochRef.current === epoch && screenIdRef.current === submittedFrom
+
     const restore = () => {
-      if (draftEpochRef.current !== epoch) {
+      if (!stillOurs()) {
         return
       }
 
@@ -1360,13 +1371,13 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     }
 
     const flashIfCurrent = (message: string) => {
-      if (draftEpochRef.current === epoch) {
+      if (stillOurs()) {
         setFlash(message)
       }
     }
 
     const scrollIfCurrent = () => {
-      if (draftEpochRef.current === epoch) {
+      if (stillOurs()) {
         detailScrollRef.current?.scrollToBottom?.()
       }
     }
