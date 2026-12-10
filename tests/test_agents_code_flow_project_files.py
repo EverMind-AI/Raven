@@ -237,7 +237,7 @@ async def test_hook_truncates_only_its_addition_and_reserves_tools_and_reply_hea
         context_window_tokens=100_000,
     )
     original_history = deepcopy(ctx.messages[1:])
-    hook = CodeFlowHook(project_files=["AGENTS.md"], verify_deliverables=verify_deliverables)
+    hook = CodeFlowHook(SessionLedger(), project_files=["AGENTS.md"], verify_deliverables=verify_deliverables)
     with workdir.bind(root), use_binding(ModelBinding(provider, "test-model", configured_window=2048)):
         decision = await hook.before_iteration(ctx)
     assert decision.short_circuit_result is None
