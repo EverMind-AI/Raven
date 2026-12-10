@@ -855,6 +855,20 @@ def _stamp_context_used_on_kept(
             return
 
 
+def _enforced_clock_seconds(one_shot: Any, turn_t0: float, product_clock: float | None) -> int | None:
+    """The window this turn actually ran under, in whole seconds.
+
+    A one-shot budget replaces the product's wall clock with its own work
+    deadline, so reporting the product's would name a bound the loop never
+    used. Zero is the honest reading once that deadline has already passed.
+    """
+    if one_shot is not None:
+        return max(0, int(one_shot.work_until - turn_t0))
+    if product_clock:
+        return int(product_clock)
+    return None
+
+
 # How a turn reports the model saying nothing with no recovery behind it. The
 # texts recovery fails a turn with say what it tried; nothing was tried here,
 # and this says why.
@@ -3831,16 +3845,7 @@ class TurnPathMixin:
                 "iterations": iteration,
                 "stopped_by": stopped_by,
                 "failure": failure,
-                # The window the loop actually enforced: a one-shot budget
-                # overrides the product's clock with its own work deadline
-                # (zero when the turn began past it).
-                "wall_clock_budget_s": (
-                    max(0, int(one_shot_budget.work_until - turn_t0))
-                    if one_shot_budget is not None
-                    else int(budgets.wall_clock_seconds)
-                    if budgets.wall_clock_seconds
-                    else None
-                ),
+                "wall_clock_budget_s": _enforced_clock_seconds(one_shot_budget, turn_t0, budgets.wall_clock_seconds),
                 "turn_elapsed_s": int(monotonic() - turn_t0),
             }
         # An attempt the caller is about to run again is not salvaged first. The gate
