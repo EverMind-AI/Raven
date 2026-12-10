@@ -4269,7 +4269,11 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.harness.paused_stage': 'Paused during',
     'gui.harness.fork_waiting': 'Available once a round has saved its version.',
     'gui.harness.fork_no_round': 'This run has no saved round to continue from.',
-    'gui.harness.run_panel': 'Run details'
+    'gui.harness.run_panel': 'Run details',
+    'gui.harness.add_agent': 'Add as a Raven sub-agent',
+    'gui.harness.adding_agent': 'Adding sub-agent…',
+    'gui.harness.agent_added': 'Added to Connections · {name}',
+    'gui.harness.view_agents': 'View sub-agents'
   },
   zh: {
     'gui.act.ing.ask_user': '等待你回答',
@@ -8111,6 +8115,10 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.harness.paused_stage': '暂停时所在阶段',
     'gui.harness.fork_waiting': '完成一轮并保存版本后可用。',
     'gui.harness.fork_no_round': '本次运行没有已保存的轮次版本。',
-    'gui.harness.run_panel': '运行详情'
+    'gui.harness.run_panel': '运行详情',
+    'gui.harness.add_agent': '加入 Raven 子智能体',
+    'gui.harness.adding_agent': '正在加入子智能体…',
+    'gui.harness.agent_added': '已加入连接 · {name}',
+    'gui.harness.view_agents': '查看子智能体'
   }
 } as Record<Locale, Record<string, string>>

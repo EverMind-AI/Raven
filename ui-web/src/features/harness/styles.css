@@ -83,6 +83,7 @@
 .harness-disclosure { margin-inline-start: auto; }
 .harness-chat-head:hover .harness-disclosure { color: var(--text); }
 .harness-chat-head[aria-expanded=true] .harness-disclosure svg { transform: rotate(180deg); }
+.harness-chat-panel > .harness-actions { margin-block: 10px; align-items: center; }
 .harness-chat-detail:not([hidden]) { padding-block: 10px; border-top: 1px solid var(--line-soft); }
 .harness-chat-detail .harness-overview { padding: 8px 0; border: 0; }
 .harness-milestones { list-style: none; padding: 0; }

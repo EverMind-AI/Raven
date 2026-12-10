@@ -36,6 +36,34 @@ def test_abandoned_job_has_a_terminal_state(tmp_path, monkeypatch):
         jobs.lookup("../private")
 
 
+def install_and_dispatch(record, directory, task):
+    import asyncio
+    from types import SimpleNamespace
+
+    from raven.agent.subagent.registry import AgentRegistry
+    from raven.config.update_subagents import get_agents
+    from raven.rpc.dispatcher import Dispatcher
+    from raven.rpc.methods.harness import register_harness_methods
+    from raven.rpc.methods.subagents import subagents_list
+
+    registry = AgentRegistry()
+    loop = SimpleNamespace(apply_agents=registry.apply)
+    dispatcher = Dispatcher()
+    register_harness_methods(dispatcher, agent_loop_factory=lambda: loop)
+    frame = {"jsonrpc": "2.0", "id": 1, "method": "harness.install", "params": {"id": record["id"]}}
+    response = asyncio.run(dispatcher.dispatch(frame))
+    assert "result" in response, response
+    name = response["result"]["name"]
+    assert asyncio.run(dispatcher.dispatch(frame)) == response
+    assert sum(agent["name"] == name for agent in get_agents()) == 1
+    row = next(r for r in asyncio.run(subagents_list({"probe": False}))["rows"] if r["name"] == name)
+    assert row["enabled"] and row["configured"]
+    assert jobs.history()["runs"][0]["installed_agent"] == name
+    shutil.rmtree(directory)
+    backend = registry.backend(name)
+    return asyncio.run(backend.run(task, task_id="installed", workspace=directory.parent, executor=None))
+
+
 def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypatch):
     from raven.agent.subagent.vendored_agents import discover_product_rows
     from raven.utils.commands import command_tokens
@@ -81,7 +109,7 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
     digest = jobs.package(tmp_path, record, sha)
     archive = tmp_path / "harness.tar.gz"
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
-    roster = tmp_path / "agents"
+    roster = tmp_path / "downloaded-agents"
     home = roster / ("appworld-" + record["id"][:12])
     with tarfile.open(archive) as fp:
         fp.extractall(home, filter="data")
@@ -100,6 +128,14 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
     record["sha256"] = "0" * 64
     with pytest.raises(ValueError, match="checksum"):
         jobs.try_package(tmp_path, record)
+    monkeypatch.setenv("RAVEN_HARNESS_RUNS", str(tmp_path / "runs"))
+    directory = jobs.runs() / record["id"]
+    directory.mkdir(parents=True)
+    shutil.copyfile(archive, directory / "harness.tar.gz")
+    record.update(phase="done", sha256=digest, mode="standard", dev=[], model="custom", created=1)
+    jobs.write(directory / "job.json", record)
+    assert json.loads(install_and_dispatch(record, directory, "82e2fac_2"))["passed"]
+
 
 
 def test_official_splits_and_web_provider_work_on_first_install(tmp_path, monkeypatch):
@@ -317,6 +353,7 @@ def test_dataset_generation_and_replay_through_model_provider(tmp_path, monkeypa
         assert (directory / "samples" / receipt["id"] / "inputs/sample.records").read_bytes() == b"new sample-material"
         assert (directory / "inputs/sample.records").read_bytes() == b"sample-material"
         assert (directory / "job.json").read_bytes() == original
+        assert "Read one sample." in install_and_dispatch(record, directory, request)
     finally:
         server.shutdown()
         server.server_close()

@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 275 methods, 170 component schemas.
+// 276 methods, 170 component schemas.
 
 /* eslint-disable */
 /**
@@ -3328,6 +3328,7 @@ export interface HarnessRun {
   attempt_name?: string;
   previous_attempt?: string;
   evaluation?: HarnessEvaluationSettings;
+  installed_agent?: string;
 }
 export interface HarnessTrial {
   task: string;
@@ -7461,6 +7462,12 @@ export interface HarnessTryParams {
 export interface HarnessTryResult {
   id: string;
 }
+export interface HarnessInstallParams {
+  id: string;
+}
+export interface HarnessInstallResult {
+  name: string;
+}
 export interface HarnessCoachReadParams {
   id: string;
 }
@@ -7817,6 +7824,7 @@ export interface RpcMethods {
   'harness.list': { params: HarnessListParams; result: HarnessListResult };
   'harness.start': { params: HarnessStartParams; result: HarnessStartResult };
   'harness.try': { params: HarnessTryParams; result: HarnessTryResult };
+  'harness.install': { params: HarnessInstallParams; result: HarnessInstallResult };
   'harness.coach.read': { params: HarnessCoachReadParams; result: HarnessCoachReadResult };
   'harness.coach.send': { params: HarnessCoachSendParams; result: HarnessCoachSendResult };
   'harness.chat.open': { params: HarnessChatOpenParams; result: HarnessChatOpenResult };
@@ -7901,6 +7909,7 @@ export const RPC_METHODS = [
   "harness.coach.read",
   "harness.coach.send",
   "harness.goal.preview",
+  "harness.install",
   "harness.list",
   "harness.run.control",
   "harness.run.fork",

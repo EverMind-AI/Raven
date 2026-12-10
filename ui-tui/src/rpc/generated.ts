@@ -3967,6 +3967,7 @@ export interface HarnessRun {
   attempt_name?: string;
   previous_attempt?: string;
   evaluation?: HarnessEvaluationSettings;
+  installed_agent?: string;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -9826,6 +9827,20 @@ export interface HarnessTryParams {
  */
 export interface HarnessTryResult {
   id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessInstallParams".
+ */
+export interface HarnessInstallParams {
+  id: string;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessInstallResult".
+ */
+export interface HarnessInstallResult {
+  name: string;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

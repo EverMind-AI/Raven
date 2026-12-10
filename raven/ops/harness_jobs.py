@@ -267,6 +267,10 @@ def history() -> dict:
     except (OSError, ValueError) as exc:
         counts = None
         setup = str(exc)
+    from raven.ops.harness_install import agent_name, install_root
+
+    config = load_config()
+    roster = {agent.name: getattr(agent, "cwd", None) for agent in config.subagents.agents}
     entries = sorted(runs().glob("*/job.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     records = []
     for entry in entries:
@@ -274,8 +278,13 @@ def history() -> dict:
             record = status(entry.parent)
             record["strong_model"], record["weak_model"] = role_models(record)
             record["progress"] = progress(entry.parent, record)
+            name = agent_name(record) if record.get("id") else None
+            if name and record.get("sha256"):
+                folder = install_root(entry.parent.name) / name
+                if roster.get(name) == str(folder) and (folder / "subagent.json").is_file():
+                    record["installed_agent"] = name
             records.append(record)
-    return {"setup": setup, **({"available": counts} if counts else {}), "models": model_options(load_config()), "runs": records}
+    return {"setup": setup, **({"available": counts} if counts else {}), "models": model_options(config), "runs": records}
 
 
 def generate(directory: Path, record: dict) -> None:

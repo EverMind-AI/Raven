@@ -9,6 +9,7 @@ import { t } from '../../i18n/t'
 import { current, onChange } from '../../lib/session'
 import * as page from '../../state/page'
 import { field, fieldInput } from '../composer/store'
+import { HarnessActions } from './HarnessActions'
 import { RunActivity } from './RunActivity'
 import { isRunning, RunOverview, statusKey } from './RunOverview'
 import { observe } from './recovery'
@@ -100,6 +101,7 @@ function RunCard({ job }: { job: string }) {
     catch (e) { setProblem(String(e)) }
     finally { setPending(false) }
   }
+  const busy = pending || Boolean(data?.runs.some(isRunning))
   const round = run?.progress?.round_index ?? run?.rounds
   const directions = chat?.messages.filter(m => m.kind === 'direction')
   const phase = run ? statusKey(run) : ''
@@ -134,9 +136,10 @@ function RunCard({ job }: { job: string }) {
       </button>
       {run && <RunActivity key={job} run={run} showReports={expanded} workerBusy={Boolean(data?.runs.some(isRunning))}
         refresh={() => setRevision(v => v + 1)} />}
+      {run && <HarnessActions run={run} busy={busy} replay={() => void replay()} />}
       <div id={detailsId} hidden={!expanded} className="harness-chat-detail">
         {effective && <p>{msg('current_goal', { goal: effective })}</p>}
-        {run && <RunOverview run={run} busy={pending || Boolean(data?.runs.some(isRunning))} replay={() => void replay()} />}
+        {run && <RunOverview run={run} showActions={false} busy={busy} replay={() => void replay()} />}
         {!!run?.timeline?.length && <details><summary>{msg('milestones')}</summary><ol className="harness-milestones">{run.timeline.map((e, i) => <li key={i}>
           <time>{new Date(e.at * 1000).toLocaleTimeString()}</time><span>{e.round_index ? msg('numbered_round', { n: e.round_index }) + ' · ' : ''}
           {msg(run.dataset === 'files' && ['editing', 'evaluating'].includes(e.phase) ? 'file_' + e.phase : e.phase)}</span></li>)}</ol></details>}

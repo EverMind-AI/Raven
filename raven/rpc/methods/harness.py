@@ -50,6 +50,21 @@ def register_harness_methods(dispatcher, *, agent_loop_factory=None):
         except ValueError as exc:
             raise InvalidParamsError(str(exc)) from None
 
+    async def install(params):
+        import tarfile
+
+        from raven.ops import harness_install
+        from raven.rpc.methods.subagents import hot_apply_agents
+
+        try:
+            request = HarnessTryParams.model_validate(params)
+            row = await asyncio.to_thread(harness_install.prepare, request.id)
+            harness_install.register(row)
+            hot_apply_agents(agent_loop_factory)
+        except (OSError, ValueError, tarfile.TarError) as exc:
+            raise InvalidParamsError(str(exc)) from None
+        return {"name": row["name"]}
+
     async def try_run(params):
         try:
             request = HarnessTryParams.model_validate(params)
@@ -145,3 +160,4 @@ def register_harness_methods(dispatcher, *, agent_loop_factory=None):
     dispatcher.register("harness.list", list_runs)
     dispatcher.register("harness.start", start)
     dispatcher.register("harness.try", try_run)
+    dispatcher.register("harness.install", install)

@@ -7,6 +7,7 @@ import type { HarnessStartParams } from './types'
 
 export const history = () => gateway().call('harness.list', {})
 export const generate = (params: HarnessStartParams) => gateway().call('harness.start', params)
+export const installAgent = (id: string) => gateway().call('harness.install', { id })
 export const tryPackage = (id: string) => gateway().call('harness.try', { id })
 
 export async function uploadDataset(files: File[]): Promise<string[]> {

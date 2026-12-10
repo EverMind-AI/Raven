@@ -486,7 +486,7 @@ async def subagents_probe(params: dict) -> dict:
     return {"rows": await _rows()}
 
 
-def _hot_apply(agent_loop_factory: "AgentLoopFactory | None") -> None:
+def hot_apply_agents(agent_loop_factory: "AgentLoopFactory | None") -> None:
     """Push the new roster into the live runtime.
 
     Skipped silently when there is no loop (the demo runner): the config write
@@ -603,7 +603,7 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
         set_agents(entries, config_path=get_config_path())
     except (ValueError, ValidationError) as exc:
         _raise_config_error(exc)
-    _hot_apply(agent_loop_factory)
+    hot_apply_agents(agent_loop_factory)
     return {"added": True, "name": entry["name"]}
 
 
@@ -1240,7 +1240,7 @@ async def subagents_update(params: dict, *, agent_loop_factory: "AgentLoopFactor
         # a landed one keeps the measurement that describes it.
         if not committed and move is not None and move.stamp:
             _put_the_rows_menu_back(name, move)
-    _hot_apply(agent_loop_factory)
+    hot_apply_agents(agent_loop_factory)
     return {"updated": True, "name": target["name"]}
 
 
@@ -1670,7 +1670,7 @@ async def subagents_toggle(params: dict, *, agent_loop_factory: "AgentLoopFactor
         set_agents(entries, config_path=get_config_path())
     except (ValueError, ValidationError) as exc:
         _raise_config_error(exc)
-    _hot_apply(agent_loop_factory)
+    hot_apply_agents(agent_loop_factory)
     return {"enabled": enabled}
 
 
@@ -1702,7 +1702,7 @@ async def subagents_remove(params: dict, *, agent_loop_factory: "AgentLoopFactor
     except (ValueError, ValidationError) as exc:
         _raise_config_error(exc)
     if removed:
-        _hot_apply(agent_loop_factory)
+        hot_apply_agents(agent_loop_factory)
     return {"removed": removed}
 
 
@@ -1838,7 +1838,7 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
     # reason -- a write to durable truth the table has not been re-derived from.
     if result.kind == "acp" and source != "preset":
         try:
-            _hot_apply(agent_loop_factory)
+            hot_apply_agents(agent_loop_factory)
         except Exception as exc:  # noqa: BLE001 - the measurement is already recorded
             # The snapshot is on disk, so the verdict the caller asked for is real
             # whatever the table does with it, and the next hot-apply picks it up.
@@ -2000,7 +2000,7 @@ async def _read_menu_and_sync(
         # time `apply` ran, so a snapshot written now has to reach the table or
         # `subagents.list` and the instance picker answer different menus.
         try:
-            _hot_apply(agent_loop_factory)
+            hot_apply_agents(agent_loop_factory)
         except Exception as exc:  # noqa: BLE001 - the measurement is already recorded
             logger.warning("subagent menu refreshed but the agent table was not re-composed: {}", exc)
     return snapshot

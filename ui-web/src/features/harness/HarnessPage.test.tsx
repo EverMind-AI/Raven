@@ -8,14 +8,14 @@ import { resetTranslator, setTranslator } from '../../i18n/t'
 import { inspectFile } from './DatasetDetails'
 import { HarnessApp } from './HarnessPage'
 import { RunOverview } from './RunOverview'
-import { generate, inspectRun, openRunChat, uploadDataset } from './source'
+import { generate, installAgent, inspectRun, openRunChat, uploadDataset } from './source'
 
 import type { HarnessRun } from './types'
 
 const runs: HarnessRun[] = []
 vi.mock('./store', () => ({ useHistory: () => ({ data: { setup: '', models: ['custom/editor', 'custom/runner'], runs }, error: '' }) }))
 vi.mock('./source', () => ({ generate: vi.fn().mockResolvedValue({ id: 'new-run' }),
-  inspectRun: vi.fn(async () => ({ rounds: [] })), previewGoal: vi.fn(), readCoach: vi.fn().mockResolvedValue({ messages: [], next_round: 2 }), openRunChat: vi.fn(), tryPackage: vi.fn(), uploadDataset: vi.fn().mockResolvedValue(['uploads/raw.unknown']) }))
+  installAgent: vi.fn(), inspectRun: vi.fn(async () => ({ rounds: [] })), previewGoal: vi.fn(), readCoach: vi.fn().mockResolvedValue({ messages: [], next_round: 2 }), openRunChat: vi.fn(), tryPackage: vi.fn(), uploadDataset: vi.fn().mockResolvedValue(['uploads/raw.unknown']) }))
 
 afterEach(() => { cleanup(); sessionStorage.clear(); runs.length = 0; resetTranslator(); vi.clearAllMocks() })
 
@@ -170,4 +170,20 @@ it('shows applicable advanced settings for each source and lets a quick trial sw
   fireEvent.click(form.getByText('Start generation'))
   await waitFor(() => expect(generate).toHaveBeenCalledWith(expect.objectContaining({ mode: 'standard', max_rounds: 2, candidates: 4,
     evaluation: { concurrency: 2, task_timeout_s: 600, repair_targets_per_round: 2, retest_interval: 1, retest_trials: 4 } })))
+})
+
+it('adds a completed Harness to Connections, and restores its installed state from history', async () => {
+  const run: HarnessRun = { id: 'generated', mode: 'standard', model: 'custom', phase: 'done',
+    train: [], dev: [], created: 1, strong_model: 'editor', weak_model: 'worker', sha256: 'digest' }
+  vi.mocked(installAgent).mockRejectedValueOnce(new Error('Package checksum mismatch'))
+    .mockResolvedValueOnce({ name: 'dataset-example' })
+  const ui = render(<RunOverview run={run} busy={false} replay={() => {}} />)
+  fireEvent.click(ui.getByText('Add as a Raven sub-agent'))
+  await ui.findByText('Package checksum mismatch')
+  fireEvent.click(ui.getByText('Add as a Raven sub-agent'))
+  expect(await ui.findByText('Added to Connections · dataset-example')).toBeTruthy()
+  expect(installAgent).toHaveBeenCalledWith(run.id)
+  ui.rerender(<RunOverview run={{...run, installed_agent: 'dataset-example'}} busy={false} replay={() => {}} />)
+  expect(ui.getByText('View sub-agents')).toBeTruthy()
+  expect(ui.queryByText('Add as a Raven sub-agent')).toBeNull()
 })

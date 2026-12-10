@@ -15576,6 +15576,22 @@
     "gui.harness.run_panel": {
       "en": "Run details",
       "zh": "运行详情"
+    },
+    "gui.harness.add_agent": {
+      "en": "Add as a Raven sub-agent",
+      "zh": "加入 Raven 子智能体"
+    },
+    "gui.harness.adding_agent": {
+      "en": "Adding sub-agent…",
+      "zh": "正在加入子智能体…"
+    },
+    "gui.harness.agent_added": {
+      "en": "Added to Connections · {name}",
+      "zh": "已加入连接 · {name}"
+    },
+    "gui.harness.view_agents": {
+      "en": "View sub-agents",
+      "zh": "查看子智能体"
     }
   }
 }

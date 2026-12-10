@@ -13336,6 +13336,35 @@
       "errors": []
     },
     {
+      "name": "harness.install",
+      "summary": "Add the completed Harness to the Raven sub-agent roster.",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "HarnessInstallResult",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "errors": []
+    },
+    {
       "name": "harness.coach.read",
       "summary": "Read the conversation for a Harness run.",
       "params": [
@@ -21347,6 +21376,9 @@
           },
           "evaluation": {
             "$ref": "#/components/schemas/HarnessEvaluationSettings"
+          },
+          "installed_agent": {
+            "type": "string"
           }
         },
         "required": [

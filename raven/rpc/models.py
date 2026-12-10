@@ -7915,6 +7915,10 @@ class HarnessChatOpenResult(_Strict):
     title: str
 
 
+class HarnessInstallResult(_Strict):
+    name: str
+
+
 class HarnessJobResult(_Strict):
     id: str
 
@@ -8073,6 +8077,7 @@ class HarnessRun(_Strict):
     heldout: float | None = None
     changed: list[str] | None = None
     sha256: str | None = None
+    installed_agent: str | None = None
     dataset: str | None = None
     files: list[str] | None = None
     goal: str | None = None
@@ -8250,6 +8255,7 @@ METHOD_MODELS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "harness.coach.read": (HarnessTryParams, HarnessCoachResult),
     "harness.coach.send": (HarnessCoachSendParams, HarnessCoachResult),
     "harness.try": (HarnessTryParams, HarnessJobResult),
+    "harness.install": (HarnessTryParams, HarnessInstallResult),
     "trajectory.turns": (TrajectoryTurnsParams, TrajectoryTurnsResult),
     "trajectory.export": (TrajectoryExportParams, TrajectoryExportResult),
     "trajectory.export_status": (TrajectoryExportStatusParams, TrajectoryExportStatusResult),

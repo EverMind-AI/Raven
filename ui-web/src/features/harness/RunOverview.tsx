@@ -2,6 +2,7 @@
 import { Fragment } from 'react'
 import { t } from '../../i18n/t'
 
+import { HarnessActions } from './HarnessActions'
 import { evaluationFields } from './evaluation'
 import { isRunning, lastWorkingStage, statusKey } from './runState'
 export { isRunning, statusKey } from './runState'
@@ -16,7 +17,7 @@ const clock = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString()
 const duration = (seconds: number) => seconds < 60 ? msg('seconds', { n: seconds })
   : msg('minutes', { m: Math.floor(seconds / 60), s: seconds % 60 })
 
-export function RunOverview({ run: r, busy, replay, children }: { run: HarnessRun; busy: boolean; replay: () => void; children?: ReactNode }) {
+export function RunOverview({ run: r, busy, replay, children, showActions = true }: { run: HarnessRun; busy: boolean; replay: () => void; children?: ReactNode; showActions?: boolean }) {
   const running = isRunning(r)
   const evaluation = r.evaluation
   const custom = r.dataset === 'files'
@@ -89,8 +90,7 @@ export function RunOverview({ run: r, busy, replay, children }: { run: HarnessRu
       {r.changed?.length ? <p>{r.changed.join(', ')}</p> : null}
       {r.sha256 && <small>SHA-256 · {r.sha256}</small>}
     </details>
-    {r.sha256 && <div className="harness-actions"><a className="mini" href={'/harness/download/' + r.id} download>{msg('download')}</a>
-      <button type="button" className="mini" disabled={busy} onClick={replay}>{msg('try')}</button></div>}
+    {showActions && <HarnessActions run={r} busy={busy} replay={replay} />}
     {r.trial && <p>{r.trial.task} · {msg(r.trial.passed ? 'passed' : 'missed')}</p>}
   </article>
 }
