@@ -203,9 +203,9 @@ class BrowserBusyTabCreatedError(BrowserBusyError):
     started. The tab may have been rebound or may be in use by another call;
     this error does not claim otherwise. The tool reports this as
     non-retryable. It does not claim the next navigation will select this tab;
-    it asks the caller to use ``browser_tabs`` to confirm and select the
-    correct tab, then ``browser_navigate``. Repeating the tab call would leave
-    that tab behind and open another.
+    it asks the caller to use ``browser_tabs`` with ``action="activate"`` to
+    claim the correct tab, then ``browser_navigate``. Repeating the tab call
+    would leave that tab behind and open another.
     """
 
 

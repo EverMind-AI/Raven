@@ -393,7 +393,8 @@ async def test_a_busy_readback_after_an_act_does_not_claim_a_pre_action_wait(
     assert "before the action" not in out.model_text
     assert "tab limit reached" in out.model_text
     assert "url: https://a.test/" in out.model_text
-    assert "select an unheld tab or close one" in out.model_text
+    assert 'action="activate"' in out.model_text
+    assert 'action="close"' in out.model_text
     assert "see the tabs, then read the page again" not in out.model_text
 
 
@@ -404,7 +405,7 @@ async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
 
     ``tab_new`` has already created the tab when the navigation gives up
     waiting for its lock. The answer names both phases and points the model at
-    browser_tabs to confirm and select the tab, then browser_navigate.
+    browser_tabs to activate the tab, then browser_navigate.
     """
     b = get_browser()
     page = _FakePage("https://a.test", "A")
@@ -438,7 +439,7 @@ async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
     assert "was created" in out.model_text
     assert "navigation requested by this call has not started" in out.model_text
     assert "browser_tabs" in out.model_text
-    assert "select" in out.model_text
+    assert 'action="activate"' in out.model_text
     assert "browser_navigate" in out.model_text
     assert "Do not open another tab" in out.model_text
     assert "Do not retry the tab creation" not in out.model_text
@@ -482,8 +483,8 @@ async def test_a_new_tab_created_during_a_switch_reports_tab_selection(
 
     The navigation still targets the page this call created, but its lock wait
     then times out after the active page and the owner binding have moved. The
-    answer must keep the created tab and point at browser_tabs to confirm and
-    select the correct tab, not promise that the next navigation uses it.
+    answer must keep the created tab and point at browser_tabs to activate the
+    correct tab, not promise that the next navigation uses it.
     """
     b = get_browser()
     page = _FakePage("https://a.test", "A")
@@ -524,7 +525,7 @@ async def test_a_new_tab_created_during_a_switch_reports_tab_selection(
     assert "was created" in out.model_text
     assert "navigation requested by this call has not started" in out.model_text
     assert "browser_tabs" in out.model_text
-    assert "select" in out.model_text
+    assert 'action="activate"' in out.model_text
     assert "browser_navigate" in out.model_text
     assert "just opened" not in out.model_text
     assert "your own tab" not in out.model_text
