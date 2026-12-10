@@ -412,18 +412,7 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
    than starting a second column, so an open row keeps one alignment, not two.
    .settings-padd opts back out to a box: it is a standalone form, not a row's
    dependents. */
-/* The fold around a row's panel. The rows are what interpolate -- 0fr to 1fr
-   -- and the row's height follows, so the rows under it move with the one
-   opening. The panel's own bottom padding and its rule have to go with the
-   fold, or a closed row keeps 12px of empty panel under it. */
-.settings-cfgfold {display:grid; grid-template-rows:0fr; transition:grid-template-rows var(--expand) var(--ease-out)}
-.settings-cfgfold[data-open] {grid-template-rows:1fr}
-.settings-cfgfold > * {min-height:0; overflow:hidden}
-.settings-cfgfold:not([data-open]) > * {visibility:hidden; padding-bottom:0}
-.settings-cfgfold:not([data-open]) > *::before {display:none}
-@media (prefers-reduced-motion:reduce) {.settings-cfgfold {transition:none}}
-.settings-cfg {position:relative; margin:0; padding:0 15px 12px 31px; background:transparent;
-  transition:padding-bottom var(--expand) var(--ease-out)}
+.settings-cfg {position:relative; margin:0; padding:0 15px 12px 31px; background:transparent}
 .settings-cfg::before {content:""; position:absolute; left:15px; top:2px; bottom:14px; width:2px; border-radius:2px;
   background:var(--faint); opacity:.45}
 .settings-cfg .settings-row {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 14px; min-height:34px; padding:1px 0;
