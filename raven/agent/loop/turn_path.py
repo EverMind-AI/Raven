@@ -1859,6 +1859,10 @@ class TurnPathMixin:
         # The silence gate of the call a cut answer is being continued from: what it held is not
         # shown at the cut, because the reply the turn ends on may still be a marker.
         carried_gate: SilenceGate | None = None
+        # The first synthetic row of a network-cut continuation pair. A rollback
+        # after a continuation drops the pair with the rejected prefix, or the
+        # re-sample reads the rejected draft back as context.
+        cut_scaffold_head: dict[str, Any] | None = None
         # The first resend of an empty streamed reply asks without streaming (``unstreamed_next``),
         # once a turn (``unstreamed_spent``): a stream can come back empty where the same call made
         # plainly would not -- a stream wrapper that drops a chunk whose only payload is a refusal, a
@@ -2593,6 +2597,7 @@ class TurnPathMixin:
                 recovery.empty_streak.clear()
                 recovery.parts.clear()
                 carried_gate = None
+                cut_scaffold_head = None
                 recovery.step_asks.clear()
                 if hook_ctx is not None:
                     hook_ctx.messages = messages
@@ -3193,6 +3198,7 @@ class TurnPathMixin:
                         clean = None
                         recovery.parts.clear()
                         carried_gate = None
+                        cut_scaffold_head = None
 
                 if not (clean or "").strip():
                     _stamp_context_used_on_kept(messages, response, measured_parts)
@@ -3401,6 +3407,8 @@ class TurnPathMixin:
                         carried_gate = silence_gate
                     messages = self.context.add_assistant_message(messages, clean)
                     messages[-1]["_recovery_synthetic"] = True
+                    if cut_scaffold_head is None:
+                        cut_scaffold_head = messages[-1]
                     messages.append({"role": "user", "content": NETWORK_CUT_CONTINUATION, "_recovery_synthetic": True})
                     prev_had_tool_calls = False
                     merge_episode = True
@@ -3534,9 +3542,20 @@ class TurnPathMixin:
                     if _hook_rollback(decision):
                         if draft is not None:
                             draft.discard()
-                        # The hook rejected the joined answer: the released prefix goes
-                        # with it, or the re-sample would join the rejected draft back in.
+                        # The hook rejected the joined answer: drop the recovery state
+                        # and the cut scaffolding, or the re-sample would join the
+                        # rejected draft back in. Bytes already sent to the stream
+                        # cannot be recalled.
                         recovery.parts.clear()
+                        carried_gate = None
+                        if cut_scaffold_head is not None:
+                            at = next((i for i, m in enumerate(messages) if m is cut_scaffold_head), None)
+                            if at is not None and at < iter_msg_base:
+                                # Stop at the iteration base: the rollback's injected
+                                # messages were just appended there and must be kept.
+                                log.drop(messages[at:iter_msg_base])
+                                del messages[at:iter_msg_base]
+                            cut_scaffold_head = None
                         continue
                     if draft is not None:
                         # A reply a hook replaced reaches the reader as replaced: a streamed
