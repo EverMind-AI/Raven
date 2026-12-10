@@ -56,7 +56,7 @@ def sized_addendum(
     the same call. Nothing to add answers nothing; a prompt with no system
     message to splice into ends the turn with the fix named.
     """
-    if not repository and not guidance:
+    if not repository and not guidance and not optional_guidance:
         return None
     messages = list(transcript)
     if not messages:
