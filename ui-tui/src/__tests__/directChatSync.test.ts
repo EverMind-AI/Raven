@@ -108,6 +108,16 @@ describe('fetchDirectHistory', () => {
     expect(getDirectTranscript(key).map(m => m.text)).toEqual(['mine'])
   })
 
+  it('reports a read that never happened as no read, not as a failed one', async () => {
+    // The enter guard and a missing session both skip the call. Nothing was
+    // asked of the record, so a caller that took this for "could not answer"
+    // would follow a run it never saw as live.
+    setDirectTranscript(key, [{ role: 'user', text: 'mine' }])
+
+    await expect(fetchDirectHistory(answering([]), 's1', target)).resolves.toBeUndefined()
+    await expect(fetchDirectHistory(answering([]), null, target, 'settled')).resolves.toBeUndefined()
+  })
+
   it('replaces it anyway on a settled read, which is what that read is for', async () => {
     setDirectTranscript(key, [
       { role: 'user', text: 'ask' },

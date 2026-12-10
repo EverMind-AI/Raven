@@ -61,7 +61,8 @@ export const fetchInstances = async (rpc: Rpc, sessionKey: null | string): Promi
  * Why one read of an instance's conversation is happening.
  *
  * `enter`   -- switching into the chat. Skipped when the transcript already
- *              holds something, so it cannot drop a turn that streamed in since.
+ *              holds something, so it cannot drop a turn that streamed in since;
+ *              a skipped read reports `undefined` rather than a failure.
  * `settled` -- a turn just ended. Normally replaces everything: the record now
  *              holds the turn whose steps were only a snapshot a moment ago.
  *              A read that still carries the running turn keeps those rows and
@@ -145,26 +146,35 @@ const replaceRows = (key: string, next: Msg[]) => {
  * restart -- they are deliberately absent from the session transcript.
  *
  * Returns whether the read still carried a running turn (`true`), carried none
- * (`false`), or could not answer (`null`). A settled read that finds an empty
- * record while rows are on screen answers `false` too: it looked, found no
- * running turn, and declined to replace rows that record cannot account for, so
- * a caller must not go on polling for it. `null` is a missing session, a read
- * the enter guard skipped, a result whose `turns` field is absent (a quiet
- * failed call answers `null`), or a thrown call; an empty `turns` list is an
- * answer (`false`), not `null`. A caller following a run that left the
- * registry before it ended uses this to keep reading even though the view no
- * longer reads as working, and to know when the turn has landed.
+ * (`false`), could not answer (`null`), or never happened (`undefined`). The
+ * last two are not the same: `null` is a call that was made and came back with
+ * nothing to act on -- a result whose `turns` field is absent (a quiet failed
+ * call answers `null`), or a thrown call -- while `undefined` is a read skipped
+ * before or during the call, either because there is no session or because the
+ * enter guard declined to replace a transcript that already holds something.
+ * A caller follows a run on `true` and on `null`; arming on `undefined` would
+ * follow a run it never asked the record about.
+ *
+ * A settled read that finds an empty record while rows are on screen answers
+ * `false` too: it looked, found no running turn, and declined to replace rows
+ * that record cannot account for, so a caller must not go on polling for it.
+ * An empty `turns` list is an answer (`false`), not `null`. A caller following
+ * a run that left the registry before it ended uses this to keep reading even
+ * though the view no longer reads as working, and to know when the turn has
+ * landed.
  */
 export const fetchDirectHistory = async (
   rpc: Rpc,
   sessionKey: null | string,
   target: DirectTargetRef,
   read: HistoryRead = 'enter'
-): Promise<boolean | null> => {
+): Promise<boolean | null | undefined> => {
   const key = directKey(target.agent, target.handle)
 
+  // Nothing was asked of the record, so this is no answer rather than a failed
+  // one.
   if (!sessionKey || (read === 'enter' && getDirectTranscript(key).length > 0)) {
-    return null
+    return undefined
   }
 
   try {
@@ -174,7 +184,14 @@ export const fetchDirectHistory = async (
       { quiet: true }
     )
 
-    if (r?.turns === undefined || (read === 'enter' && getDirectTranscript(key).length > 0)) {
+    // The enter guard can also fire while the call is in flight, when a turn
+    // streamed in meanwhile. Still a skip, not a call that failed.
+    if (read === 'enter' && getDirectTranscript(key).length > 0) {
+      return undefined
+    }
+
+    // A quiet failed call answers with no `turns` field at all.
+    if (r?.turns === undefined) {
       return null
     }
 
