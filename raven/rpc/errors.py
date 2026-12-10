@@ -5,7 +5,7 @@ Code table (server-defined range -32000..-32099):
 | code   | message                       | meaning                          |
 |--------|-------------------------------|----------------------------------|
 | -32001 | session_not_found             | session_key unknown              |
-| -32002 | session_locked                | session held by another client   |
+| -32002 | session_locked                | session held, or already deleted |
 | -32003 | turn_in_progress              | session currently running a turn |
 | -32004 | mcp_server_not_connected      | unknown / disconnected MCP       |
 | -32005 | mcp_tool_call_failed          | MCP list_tools failure           |

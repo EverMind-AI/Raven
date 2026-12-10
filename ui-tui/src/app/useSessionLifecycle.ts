@@ -95,12 +95,13 @@ export const performDeleteWithFallback = async (targetId: string, deps: DeleteFa
 
 /**
  * What a refused `session.close` tells the reader. `session_locked` is the store
- * refusing a second writer: the copy this process held is dropped with whatever
+ * refusing a stale copy: another process is writing the session, or the
+ * transcript was deleted. The copy this process held is dropped with whatever
  * it had not saved, so that is said rather than a bare error code.
  */
 export const closeFailureNotice = (err: unknown) =>
   err instanceof SessionLockedError
-    ? 'warning: another process is writing the session you left; its unsaved messages were not kept'
+    ? 'warning: another process is writing the session you left, or it was deleted; its unsaved messages were not kept'
     : `warning: could not close the session you left: ${rpcErrorMessage(err)}`
 
 export interface UseSessionLifecycleOptions {
