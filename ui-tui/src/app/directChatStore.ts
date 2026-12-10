@@ -179,22 +179,23 @@ export const appendDirectMessage = (key: string, msg: Msg) => {
   patchDirectChat({ transcripts })
 }
 
-/** Remove the exact row the caller appended; identity, not content. */
+/**
+ * Remove the exact row the caller appended; identity, not content.
+ *
+ * Only while it is still the last row. A read that landed since the append
+ * rebuilds the transcript and keeps the same object for any row whose content
+ * matches, so a caller's row can now stand for a row the record owns; removing
+ * it by identity after that would delete a row the conversation really has.
+ */
 export const removeDirectMessage = (key: string, msg: Msg) => {
   const transcripts = new Map($directChat.get().transcripts)
   const rows = transcripts.get(key)
 
-  if (rows === undefined) {
+  if (rows === undefined || rows[rows.length - 1] !== msg) {
     return
   }
 
-  const next = rows.filter(row => row !== msg)
-
-  if (next.length === rows.length) {
-    return
-  }
-
-  transcripts.set(key, next)
+  transcripts.set(key, rows.slice(0, -1))
   patchDirectChat({ transcripts })
 }
 
