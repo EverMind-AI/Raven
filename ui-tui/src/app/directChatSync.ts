@@ -148,10 +148,12 @@ const replaceRows = (key: string, next: Msg[]) => {
  * Returns whether the read still carried a running turn (`true`), carried none
  * (`false`), could not answer (`null`), or never happened (`undefined`). The
  * last two are not the same: `null` is a call that was made and came back with
- * nothing to act on -- a result whose `turns` field is absent (a quiet failed
- * call answers `null`), or a thrown call -- while `undefined` is a read skipped
- * before or during the call, either because there is no session or because the
- * enter guard declined to replace a transcript that already holds something.
+ * nothing to act on -- a response that carries no `turns` field, or a call that
+ * failed (a helper that swallows the failure answers `null` here, one that
+ * rethrows on `quiet` is caught below; either way this read answers `null`) --
+ * while `undefined` is a read skipped before or during the call, either because
+ * there is no session or because the enter guard declined to replace a
+ * transcript that already holds something.
  * A caller follows a run on `true` and on `null`; arming on `undefined` would
  * follow a run it never asked the record about.
  *
@@ -190,7 +192,8 @@ export const fetchDirectHistory = async (
       return undefined
     }
 
-    // A quiet failed call answers with no `turns` field at all.
+    // Nothing to act on: the response carries no `turns` field. A failed call
+    // reaches this line as `null` when the helper answers rather than throws.
     if (r?.turns === undefined) {
       return null
     }
