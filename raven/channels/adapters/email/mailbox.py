@@ -28,7 +28,9 @@ class EmailMailbox:
         ``limit`` only when ``limit > 0``. Once the fetch loop completes, attempt
         to mark each message in the batch seen when ``mark_seen`` is set; a
         connection-level abort ends the remaining attempts. Log marking failures
-        and still return the batch. Dedup/parsing are the caller's concern.
+        and still return the batch. Marking reuses the SEARCH sequence numbers,
+        so no concurrent EXPUNGE may renumber the mailbox between SEARCH and
+        STORE. Dedup/parsing are the caller's concern.
         """
         results: list[tuple[str, bytes]] = []
         ids_to_mark: list[bytes] = []
