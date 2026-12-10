@@ -50,7 +50,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from pydantic import ValidationError
 
@@ -848,12 +848,26 @@ def _process_result(returncode: int | None, *, required: bool) -> _ProcessResult
     return _ProcessResult("completed", 0)
 
 
+def _turn_clock_module() -> Any:
+    """The core's one-shot clock module, or None when the core predates it.
+
+    A core older than the module itself, not merely older than the hooks in it:
+    it has neither, so both probes at the call site answer as they do for a
+    missing symbol.
+    """
+    try:
+        from raven.agent import turn_clock
+    except ImportError:
+        return None
+    return turn_clock
+
+
 def _run_agent_process(
     argv: list[str], *, workspace: Path, started: float, timeout: int, usage_dir: str | None
 ) -> subprocess.CompletedProcess[str]:
     env = None
     if timeout or usage_dir is not None:
-        from raven.agent import turn_clock
+        turn_clock = _turn_clock_module()
 
         env = os.environ.copy()
         # The budget is best effort by design: a core without ``OneShotBudget``
@@ -861,11 +875,11 @@ def _run_agent_process(
         # always did, and the hard kill below stays its outer bound.
         # ``--usage-dir`` has no such fallback -- the caller named a file that
         # would stay empty -- so it fails instead of degrading.
-        if timeout and hasattr(turn_clock, "OneShotBudget"):
+        if timeout and turn_clock is not None and hasattr(turn_clock, "OneShotBudget"):
             budget = turn_clock.OneShotBudget.for_timeout(started, timeout, WRAPUP_MARGIN_SECONDS)
             env[turn_clock.ONE_SHOT_BUDGET_ENV] = budget.encode()
         if usage_dir is not None:
-            if not hasattr(turn_clock, "ONE_SHOT_USAGE_DIR_ENV"):
+            if turn_clock is None or not hasattr(turn_clock, "ONE_SHOT_USAGE_DIR_ENV"):
                 raise ValueError("--usage-dir requires a Raven core that supports it")
             env[turn_clock.ONE_SHOT_USAGE_DIR_ENV] = str(_expand_path(usage_dir, "--usage-dir", resolve=True))
     remaining = started + timeout - time.monotonic() if timeout else None

@@ -325,6 +325,19 @@ All notable changes to Raven are documented here.
   and a local server that is not running offers a Start button. The same
   section's skills tab is "Skills" instead of "Know-how".
 
+- A Raven-Code launcher run given `--timeout` now hands the agent a deadline
+  that ends the model call and the tools in flight, so the time reserved for
+  finishing and verifying the deliverables, then for reporting and
+  persistence, is actually left. The agent stops itself inside its budget
+  instead of at the launcher's kill, and the run reports `124` with
+  `stopped_by: wall_clock`. A refusal the deadline interrupted keeps
+  `error_category: actions_refused` and stays gradeable with `--keep-going`.
+  `--usage-dir PATH` streams token counts to `usage-YYYY-MM-DD.jsonl` and, on
+  timed runs, phase timings to `one-shot-timing.jsonl`; a config that turns
+  TokenWise usage tracking off refuses the flag rather than leaving the file
+  empty. A core that predates either hook still runs at the rendered wall
+  clock, and still refuses `--usage-dir`.
+
 ### Changed
 
 - A turn's recalled memory and skill menu are kept in the session and replayed

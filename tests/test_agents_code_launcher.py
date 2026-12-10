@@ -2271,3 +2271,48 @@ def test_an_old_core_without_the_usage_dir_hook_refuses_the_flag(cli_run, tmp_pa
     out = capsys.readouterr().out
     assert "FAILED: --usage-dir requires a Raven core that supports it" in out
     assert calls.get("argv") is None
+
+
+def test_a_core_without_the_turn_clock_module_runs_at_the_rendered_clock(cli_run, tmp_path, monkeypatch):
+    """A core older than ``raven.agent.turn_clock`` has no hook to set at all.
+
+    Probing the module's symbols is not enough: the import itself has to be
+    survivable, or ``--timeout`` dies before the task starts on a core whose
+    rendered wall clock is still the only budget it has.
+    """
+    import raven.agent
+    from raven.agent import turn_clock
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls.update(
+        answer="Completed",
+        result={"schema_version": 1, "status": "completed", "exit_code": 0, "elapsed_ms": 12},
+    )
+    # The module attribute is what ``from raven.agent import ...`` reads first,
+    # so both it and the module entry have to go or the import still succeeds.
+    monkeypatch.delattr(raven.agent, "turn_clock", raising=False)
+    monkeypatch.setitem(sys.modules, "raven.agent.turn_clock", None)
+
+    assert invoke(_cli_args(workspace, timeout=900)) == 0
+
+    env = calls["env"]
+    assert turn_clock.ONE_SHOT_BUDGET_ENV not in env
+    assert calls["rendered"]["plugins"]["config"]["code-flow"]["wallClockSeconds"] == 780
+
+
+def test_a_core_without_the_turn_clock_module_refuses_the_usage_dir_flag(cli_run, tmp_path, monkeypatch, capsys):
+    import raven.agent
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    monkeypatch.delattr(raven.agent, "turn_clock", raising=False)
+    monkeypatch.setitem(sys.modules, "raven.agent.turn_clock", None)
+
+    assert invoke(_cli_args(workspace, timeout=900, usage_dir=str(tmp_path / "usage"))) == 15
+
+    out = capsys.readouterr().out
+    assert "FAILED: --usage-dir requires a Raven core that supports it" in out
+    assert calls.get("argv") is None

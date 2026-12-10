@@ -1503,6 +1503,68 @@ async def test_a_subagent_cancel_past_the_report_deadline_still_stops(monkeypatc
     assert cancelled == [("cli:session", "the one-shot deadline was reached")]
 
 
+@pytest.mark.asyncio
+async def test_a_subagent_that_finished_before_the_cancel_leaves_the_outcome_completed(monkeypatch):
+    """The running count is read before the cancel, so it can name a sub-agent
+    that finished in between. A cancel that stopped nothing must not relabel
+    the turn: the deadline interrupted no work."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+    cancelled = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            cancelled.append((session_key, reason))
+            return 0
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+
+    assert cancelled == [("cli:session", "the one-shot deadline was reached")]
+    assert [item.status for item in saved] == ["completed", "completed"]
+    assert (outcome.status, outcome.stopped_by) == ("completed", None)
+
+
 def test_a_cleanup_failure_keeps_the_exit_code_aligned_with_the_filed_result(tmp_config, tmp_path, monkeypatch):
     """The launcher reads a child result only when its exit_code matches the
     process return code. A cleanup fault after the checkpoint must therefore
