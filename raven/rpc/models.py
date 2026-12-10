@@ -3477,7 +3477,14 @@ class SubagentsPresetsResult(_Strict):
 
 class SubagentsAddParams(_Strict):
     preset: str
-    name: str | None = None
+    name: str | None = Field(
+        default=None,
+        description=(
+            "The row's name; without one it defaults to the preset's shipped name, or <preset>@<machine>. "
+            "An add under that default is refused when this computer, or the named machine, already holds "
+            "the preset; give a name to add a second entry on purpose."
+        ),
+    )
     description: str | None = None
     model: str | None = Field(
         default=None,
