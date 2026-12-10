@@ -15,7 +15,7 @@ import json
 import pytest
 
 from raven.agent.loop.bundles import TurnPolicy
-from raven.agent.subagent.mirasim_presets import MIRASIM_AGENTS, MIRASIM_LEGACY_NAMES
+from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES
 from raven.agent.tools.plughub import PluginTool
 from raven.agent.tools.registry import ToolRegistry
 from raven.contracts.tool import Tool
@@ -191,17 +191,32 @@ async def test_find_points_the_old_kiro_name_to_its_preset() -> None:
     assert 'raven_config add subagents {"preset": "kiro"}' in out
 
 
-@pytest.mark.parametrize("preset", sorted(MIRASIM_AGENTS))
-async def test_find_names_each_mira_preset_by_its_own_legacy_name(preset: str) -> None:
+HISTORICAL_LEGACY_NAMES = {
+    "mirasim_claude": "Claude Code-Mirasim",
+    "mirasim_codex": "Codex-Mirasim",
+    "mirasim_kimi": "Kimi Code-Mirasim",
+    "mirasim_antigravity": "Antigravity-Mirasim",
+    "mirasim_qwen": "Qwen Code-Mirasim",
+    "mirasim_grok": "Grok Build-Mirasim",
+    "mirasim_dsh": "DSH-Mirasim",
+    "mirasim_pi": "Pi-Mirasim",
+    "mirasim_zcode": "ZCode CLI-Mirasim",
+}
+
+
+def test_the_legacy_name_table_is_the_historical_one() -> None:
+    assert MIRASIM_LEGACY_NAMES == HISTORICAL_LEGACY_NAMES
+
+
+@pytest.mark.parametrize(("preset", "legacy"), sorted(HISTORICAL_LEGACY_NAMES.items()))
+async def test_find_names_each_mira_preset_by_its_own_legacy_name(preset: str, legacy: str) -> None:
     """Every preset answers to its own pre-rename label, not to whichever row is matched first.
 
-    A single label held a mapping a swap between two keys would have survived: the
-    old name of one agent would have pointed at another's preset, and nothing here
-    would have said so. So the query is built from the table the adapter itself
-    matches on, and the answer has to name that key and that agent.
+    The expected names are pinned above instead of read from MIRASIM_AGENTS: the
+    adapter derives MIRASIM_LEGACY_NAMES from that mapping, so a query and an
+    expected name read from it would move together and a label swap would pass.
     """
-    legacy = MIRASIM_LEGACY_NAMES[preset]
-    row_name = f"{MIRASIM_AGENTS[preset][1]}-Mira"
+    row_name = f"{legacy.removesuffix('-Mirasim')}-Mira"
     found = await PluginTool().execute(action="find", query=legacy)
     assert f"{row_name} is an agent Raven can dispatch work to, not a plugin" in found, found
     assert f'raven_config add subagents {{"preset": "{preset}"}}' in found, found
