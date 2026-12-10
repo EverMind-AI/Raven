@@ -1284,6 +1284,8 @@ class RavenConfigTool(Tool):
         return said
 
     async def _add(self, path: str, value: Any) -> str:
+        from raven.agent.subagent.presets import preset_key_for
+
         path = path or "subagents"
         if path != "subagents":
             raise ValueError("add only connects a sub-agent: path 'subagents', value {\"preset\": ...}")
@@ -1310,7 +1312,8 @@ class RavenConfigTool(Tool):
                         rows = await self._subagent_rows()
                     except (ValueError, LookupError):
                         rows = []
-                key = str(params.get("preset") or params.get("name", "")).lower()
+                selector = preset_key_for(params.get("preset") or params.get("name", ""))
+                key = str(selector or "").lower()
                 row = next((r for r in rows if key and key in (r.get("preset"), str(r.get("name", "")).lower())), {})
                 again = {k: v for k, v in params.items() if k != "description"} | {"model": "<one>"}
                 refusal = getattr(exc, "data", {})
@@ -1318,7 +1321,7 @@ class RavenConfigTool(Tool):
                 if not row.get("model_choices") and refusal.get("models"):
                     row = row | {"model_choices": [{"value": m} for m in refusal["models"]]}
                 needs = _what_it_needs(
-                    str(params.get("preset") or ""),
+                    str(selector or ""),
                     row | {"model": params.get("model") or row.get("model")},
                     remedy=remedy if isinstance(remedy, dict) else None,
                     detail=text,

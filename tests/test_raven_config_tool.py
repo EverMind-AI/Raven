@@ -1258,6 +1258,32 @@ async def test_adding_an_opencode_row_with_a_model_names_that_model_in_the_next_
     assert _run_command(reply.splitlines()) == ["opencode", "run", "--model", "opencode/big-pickle", "hi"]
 
 
+@pytest.mark.asyncio
+async def test_a_failed_add_by_a_former_display_name_finds_the_presets_recorded_menu(config_file):
+    """A client may still say Kiro CLI, so the diagnostic has to resolve it the
+    way the add does; otherwise the row's measured menu is lost from the reply."""
+    roster = {
+        "rows": [
+            {
+                "name": "Kiro",
+                "preset": "kiro",
+                "kind": "acp",
+                "enabled": False,
+                "configured": False,
+                "model_choices": [{"value": "kiro-1", "name": "Kiro One", "group": "Kiro"}],
+            }
+        ]
+    }
+    refusal = RuntimeError(
+        "sub-agent 'Kiro' did not answer a test message, so it was not added: acp agent 'Kiro' ended its "
+        "turn with no content; stderr tail: <empty>"
+    )
+    tool = RavenConfigTool()
+    tool.set_rpc_caller(Calls({"subagents.add": refusal, "subagents.list": roster}))
+    reply = await _run(tool, action="add", path="subagents", value='{"preset": "Kiro CLI"}')
+    assert "Models it lists: kiro-1" in reply
+
+
 class _Refused(RuntimeError):
     def __init__(self, text: str, remedy: dict[str, Any]) -> None:
         super().__init__(text)
