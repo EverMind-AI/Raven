@@ -71,6 +71,19 @@ def test_a_block_inside_the_thinking_is_no_call():
         assert recover_text_tool_calls(_reply(thought + "No call after all."), _OFFERED) is None
 
 
+def test_a_block_cut_before_its_arguments_is_no_empty_call():
+    """A reply that stops inside a call block is left as text; a closed block may omit arguments."""
+    cut = _BLOCK.split("<arguments>")[0].rstrip()
+    for content in (cut, _BLOCK + "\n" + cut):
+        assert recover_text_tool_calls(_reply(content), _OFFERED) is None, content
+        assert recover_text_tool_calls(_reply(content, finish_reason="length"), _OFFERED) is None, content
+
+    bare = "<use_mcp_tool><tool_name>web_search</tool_name></use_mcp_tool>"
+    recovered = recover_text_tool_calls(_reply(bare), _OFFERED)
+    assert recovered is not None
+    assert recovered.tool_calls[0].arguments == {}
+
+
 def test_repaired_arguments_are_flagged_on_the_call():
     broken = _BLOCK.replace('"count": 10}', '"count": 10')
     call = recover_text_tool_calls(_reply(broken), _OFFERED).tool_calls[0]

@@ -50,7 +50,7 @@ from raven.providers.reasoning import think_blocks
 from raven.providers.tool_names import normalized_tool_name
 
 _BLOCK_RE = re.compile(
-    r"<use_mcp_tool>(?P<body>.*?)(?:</use_mcp_tool>|(?=</toolbox>)|(?=<use_mcp_tool>)|\Z)", re.DOTALL
+    r"<use_mcp_tool>(?P<body>.*?)(?P<end></use_mcp_tool>|(?=</toolbox>)|(?=<use_mcp_tool>)|\Z)", re.DOTALL
 )
 _TOOL_RE = re.compile(r"<tool_name>\s*(?P<name>.*?)\s*</tool_name>", re.DOTALL)
 _ARGS_RE = re.compile(r"<arguments>(?P<args>.*?)</arguments>", re.DOTALL)
@@ -79,7 +79,7 @@ def _arguments(text: str) -> tuple[dict[str, Any], bool] | None:
     return (value, repaired) if isinstance(value, dict) else None
 
 
-def _call(body: str, offered: set[str]) -> ToolCallRequest | None:
+def _call(body: str, offered: set[str], *, terminated: bool) -> ToolCallRequest | None:
     name_hit = _TOOL_RE.search(body)
     if name_hit is None:
         return None
@@ -87,7 +87,9 @@ def _call(body: str, offered: set[str]) -> ToolCallRequest | None:
     if name not in offered:
         return None
     args_hit = _ARGS_RE.search(body)
-    if args_hit is None and "<arguments>" in body:
+    if args_hit is None and ("<arguments>" in body or not terminated):
+        # An unterminated block without <arguments> is a reply cut before the
+        # arguments element, not a call that takes none.
         return None
     parsed = _arguments(args_hit.group("args") if args_hit else "")
     if parsed is None:
@@ -134,7 +136,8 @@ def recover_text_tool_calls(response: LLMResponse, tools: Iterable[dict[str, Any
     calls: list[ToolCallRequest] = []
     for spoken, text in runs:
         for hit in _BLOCK_RE.finditer(text) if spoken else ():
-            call = _call(hit.group("body"), offered)
+            terminated = bool(hit.group("end")) or text[hit.end() :].startswith(("</toolbox>", "<use_mcp_tool>"))
+            call = _call(hit.group("body"), offered, terminated=terminated)
             if call is None:
                 return None
             calls.append(call)
