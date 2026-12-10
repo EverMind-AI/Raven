@@ -15189,6 +15189,14 @@
       "en": "Goal",
       "zh": "目标"
     },
+    "gui.harness.quick_limits": {
+      "en": "Quick trial uses one round, up to one candidate edit and up to three training tasks. Held-out tasks are skipped.",
+      "zh": "快速试跑固定为 1 轮，最多生成 1 个候选修改，使用最多 3 道训练题，不评测留出题。"
+    },
+    "gui.harness.switch_standard": {
+      "en": "Switch to standard evaluation",
+      "zh": "切换到标准评测"
+    },
     "gui.harness.tool_limit": {
       "en": "Maximum model turns per file task",
       "zh": "每次文件任务的模型交互上限"

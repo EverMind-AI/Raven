@@ -4168,6 +4168,9 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.harness.planned': 'This run · up to {train} training and {dev} held-out tasks',
     'gui.harness.advanced': 'Advanced settings',
     'gui.harness.objective': 'Goal',
+    'gui.harness.quick_limits':
+      'Quick trial uses one round, up to one candidate edit and up to three training tasks. Held-out tasks are skipped.',
+    'gui.harness.switch_standard': 'Switch to standard evaluation',
     'gui.harness.tool_limit': 'Maximum model turns per file task',
     'gui.harness.provider_default': 'Use Raven’s configured limit',
     'gui.harness.candidate_limit': 'Maximum candidate edits per round',
@@ -8005,6 +8008,8 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.harness.planned': '本次计划 · 最多 {train} 道训练题、{dev} 道留出题',
     'gui.harness.advanced': '高级设置',
     'gui.harness.objective': '目标',
+    'gui.harness.quick_limits': '快速试跑固定为 1 轮，最多生成 1 个候选修改，使用最多 3 道训练题，不评测留出题。',
+    'gui.harness.switch_standard': '切换到标准评测',
     'gui.harness.tool_limit': '每次文件任务的模型交互上限',
     'gui.harness.provider_default': '使用 Raven 配置的上限',
     'gui.harness.candidate_limit': '每轮最多生成的候选修改数',

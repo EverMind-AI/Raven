@@ -101,6 +101,11 @@ export function HarnessApp() {
     catch (e) { setProblem(String(e)) }
     finally { setPreviewing(false) }
   }
+  function selectPreset(next: HarnessStartParams['mode']) {
+    setMode(next)
+    setRounds(next === 'standard' ? 2 : 1)
+  }
+
   async function start() {
     const roles = { strong_model: strongModel, weak_model: weakModel, ...(objective.trim() ? { optimization_goal: objective.trim() } : {}) }
     if (custom) {
@@ -152,15 +157,17 @@ export function HarnessApp() {
         {!models.length && data && <small>{label('need_models')}</small>}
       </TwoPaneSection>
       <TwoPaneSection label={label('settings')}>
-        {!custom && <label>{label('preset')}<select className="sel" value={mode} onChange={e => {
-          setMode(e.target.value as typeof mode); setRounds(e.target.value === 'standard' ? 2 : 1)
-        }}><option value="smoke">{label('smoke')}</option><option value="standard">{label('standard')}</option></select></label>}
+        {!custom && <label>{label('preset')}<select className="sel" value={mode} onChange={e => selectPreset(e.target.value as typeof mode)}><option value="smoke">{label('smoke')}</option><option value="standard">{label('standard')}</option></select></label>}
         {(custom || mode === 'standard') && <label>{label('round_limit')}<input required type="number" min={1} max={50} value={rounds || ''} onChange={e => setRounds(Number(e.target.value))} /></label>}
         {!custom && mode === 'standard' && <div className="harness-limits">
           <label>{label('train_limit')}<input required type="number" min={1} value={train || ''} onChange={e => setTrain(Number(e.target.value))} /></label>
           <label>{label('dev_limit')}<input required type="number" min={0} value={dev} onChange={e => setDev(Number(e.target.value))} /></label>
         </div>}
         <details className="harness-advanced"><summary>{label('advanced')}</summary>
+          {!custom && mode === 'smoke' && <>
+            <p>{label('quick_limits')}</p>
+            <button type="button" className="mini" onClick={() => selectPreset('standard')}>{label('switch_standard')}</button>
+          </>}
           {custom && <label>{label('tool_limit')}<input type="number" min={2} max={200} placeholder={label('provider_default')} value={toolLimit} onChange={e => setToolLimit(e.target.value)} /></label>}
           {!custom && mode === 'standard' && <label>{label('candidate_limit')}<input required type="number" min={1} max={8} value={candidates || ''} onChange={e => setCandidates(Number(e.target.value))} /></label>}
         </details>

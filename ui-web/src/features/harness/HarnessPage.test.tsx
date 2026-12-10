@@ -147,3 +147,18 @@ it('exposes pause on the workbench and starting versions in an expanded history 
     expect(within(history).getByLabelText<HTMLSelectElement>('Starting version').options.length).toBe(2)
   } finally { view.mockRestore() }
 })
+
+
+it('shows applicable advanced settings for each source and lets a quick trial switch presets', async () => {
+  const form = render(<HarnessApp />)
+  fireEvent.click(form.getByText('Advanced settings'))
+  expect(form.getByRole('spinbutton', { name: 'Maximum model turns per file task' })).toBeTruthy()
+  fireEvent.change(form.getByLabelText('Data source'), { target: { value: 'appworld' } })
+  expect(form.getByText(/Quick trial uses one round/)).toBeTruthy()
+  fireEvent.click(form.getByRole('button', { name: 'Switch to standard evaluation' }))
+  expect(generate).not.toHaveBeenCalled()
+  const candidates = form.getByRole('spinbutton', { name: 'Maximum candidate edits per round' })
+  fireEvent.change(candidates, { target: { value: '4' } })
+  fireEvent.click(form.getByText('Start generation'))
+  await waitFor(() => expect(generate).toHaveBeenCalledWith(expect.objectContaining({ mode: 'standard', max_rounds: 2, candidates: 4 })))
+})
