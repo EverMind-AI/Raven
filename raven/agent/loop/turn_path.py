@@ -3831,7 +3831,16 @@ class TurnPathMixin:
                 "iterations": iteration,
                 "stopped_by": stopped_by,
                 "failure": failure,
-                "wall_clock_budget_s": int(budgets.wall_clock_seconds) if budgets.wall_clock_seconds else None,
+                # The window the loop actually enforced: a one-shot budget
+                # overrides the product's clock with its own work deadline
+                # (zero when the turn began past it).
+                "wall_clock_budget_s": (
+                    max(0, int(one_shot_budget.work_until - turn_t0))
+                    if one_shot_budget is not None
+                    else int(budgets.wall_clock_seconds)
+                    if budgets.wall_clock_seconds
+                    else None
+                ),
                 "turn_elapsed_s": int(monotonic() - turn_t0),
             }
         # An attempt the caller is about to run again is not salvaged first. The gate

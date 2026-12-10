@@ -1385,6 +1385,104 @@ def test_a_teardown_failure_after_the_checkpoint_keeps_the_filed_result(tmp_conf
     assert (record["status"], record["exit_code"]) == ("completed", 0)
 
 
+def test_a_shutdown_fault_still_reports_an_unattended_refusal(tmp_config, tmp_path, monkeypatch):
+    """teardown hands its refusals over only after the scheduler shuts down.
+
+    A fault in that step skips the hand-over, and the final write must not read
+    the empty copy: that replaced a refused run with a clean one.
+    """
+    from raven.permissions.turn import note_refusal
+    from raven.spine.scheduler import Scheduler
+
+    async def fail_shutdown(self, grace):
+        raise RuntimeError("shutdown failed")
+
+    monkeypatch.setattr(Scheduler, "shutdown", fail_shutdown)
+    path = tmp_path / "result.json"
+
+    def refuse() -> None:
+        reason = "This call requires user approval (ask tier), but this turn is not interactive"
+        note_refusal("write_file", "write_file path=report.md", reason, "unattended")
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch, tmp_path, ["--result-json", str(path)], during_turn=refuse
+    )
+
+    assert result.exit_code == 3, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["error_category"], record["exit_code"]) == ("completed", "actions_refused", 3)
+
+
+def test_a_shutdown_fault_keeps_a_deadline_refusal_gradeable(tmp_config, tmp_path, monkeypatch):
+    """A deadline stop that also refused a call must survive a shutdown fault.
+
+    The provisional result already carries the refusal; the final write must not
+    drop it and turn a gradeable ``124`` into a plain timeout.
+    """
+    import time
+
+    from raven.agent import turn_clock
+    from raven.cli._agent_result import AgentResult
+    from raven.permissions.turn import note_refusal
+    from raven.spine.scheduler import Scheduler
+
+    now = time.monotonic()
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, turn_clock.OneShotBudget(now + 30, now + 60, now + 65).encode())
+
+    async def fail_shutdown(self, grace):
+        raise RuntimeError("shutdown failed")
+
+    monkeypatch.setattr(Scheduler, "shutdown", fail_shutdown)
+    path = tmp_path / "result.json"
+
+    def refuse() -> None:
+        reason = "This call requires user approval (ask tier), but this turn is not interactive"
+        note_refusal("write_file", "write_file path=report.md", reason, "unattended")
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=refuse,
+        turn_fields={"status": "interrupted", "stopped_by": "wall_clock"},
+    )
+
+    assert result.exit_code == 124, result.output
+    record = AgentResult.model_validate_json(path.read_text(encoding="utf-8"))
+    assert (record.status, record.stopped_by, record.error_category) == ("interrupted", "wall_clock", "actions_refused")
+    assert record.can_grade()
+
+
+def test_usage_dir_refuses_a_config_that_records_no_usage(tmp_config, tmp_path, monkeypatch):
+    """``--usage-dir`` promises a usage file, and a config with tracking off writes none.
+
+    Failing beats naming a directory that stays empty.
+    """
+    import raven.config.raven as raven_config_module
+    from raven.agent import turn_clock
+
+    real_loader = raven_config_module.load_raven_config
+
+    def load_without_tracking(*args, **kwargs):
+        loaded = real_loader(*args, **kwargs)
+        loaded.token_wise.usage_tracking = False
+        return loaded
+
+    monkeypatch.setattr(raven_config_module, "load_raven_config", load_without_tracking)
+    monkeypatch.setenv(turn_clock.ONE_SHOT_USAGE_DIR_ENV, str(tmp_path / "usage"))
+    path = tmp_path / "result.json"
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=lambda: pytest.fail("The agent started without a tracker to record"),
+    )
+
+    assert result.exit_code == 15, result.output
+    assert json.loads(path.read_text(encoding="utf-8"))["error_category"] == "configuration"
+
+
 def test_result_json_keeps_failure_class_after_a_salvaged_reply(tmp_config, tmp_path, monkeypatch):
     path = tmp_path / "result.json"
     result, _ = _invoke_agent_capturing_session(

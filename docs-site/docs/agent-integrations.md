@@ -251,9 +251,11 @@ leave it time to collect the result. Keep `--timeout 0` when the runner
 provides no budget.
 
 Pass `--usage-dir PATH` to stream token counters to `usage-YYYY-MM-DD.jsonl`
-and, on timed runs, phase timings to `one-shot-timing.jsonl`. Give each run
-its own directory. These files preserve records that reached disk before an
-abrupt exit, including when the final result has yet to be written.
+and, on timed runs, phase timings to `one-shot-timing.jsonl`. The counters come
+from TokenWise usage tracking, which is on by default; a config that turns it
+off refuses the flag instead of leaving the file empty. Give each run its own
+directory. These files preserve records that reached disk before an abrupt
+exit, including when the final result has yet to be written.
 
 ## Connect external agents { #connect-external-agents }
 

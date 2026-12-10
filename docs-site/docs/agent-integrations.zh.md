@@ -201,8 +201,9 @@ one-shot 软停需要核心的期限支持。`--usage-dir` 没有这种退路，
 运行器没有提供预算时，保持 `--timeout 0`。
 
 通过 `--usage-dir PATH` 可以把 token 计数持续写入 `usage-YYYY-MM-DD.jsonl`，
-有时限的运行还会把阶段耗时写入 `one-shot-timing.jsonl`。每次运行使用独立目录。
-进程突然结束时，已经落盘的记录仍可读取。
+有时限的运行还会把阶段耗时写入 `one-shot-timing.jsonl`。计数来自默认开启的
+TokenWise usage tracking；配置关闭它时该参数会直接报错，而不是留下空文件。
+每次运行使用独立目录。进程突然结束时，已经落盘的记录仍可读取。
 
 ## 接入外部 Agent { #connect-external-agents }
 

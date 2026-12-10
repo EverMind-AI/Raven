@@ -857,7 +857,8 @@ def _run_agent_process(
 
         env = os.environ.copy()
         # The budget is best effort by design: a core without ``OneShotBudget``
-        # still runs the task and ends only at the launcher's hard kill below.
+        # still runs the task, stopping itself at the rendered wall clock as it
+        # always did, and the hard kill below stays its outer bound.
         # ``--usage-dir`` has no such fallback -- the caller named a file that
         # would stay empty -- so it fails instead of degrading.
         if timeout and hasattr(turn_clock, "OneShotBudget"):

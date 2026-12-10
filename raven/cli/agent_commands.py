@@ -247,11 +247,27 @@ async def _settle_one_shot_outcome(
     return outcome
 
 
+def _usage_tracking_on(raven_config: Any) -> bool:
+    """Whether this config installs the tracker that writes the usage rows.
+
+    Read from the block the strategy stack is built from, so ``--usage-dir``
+    answers for the tracker that would actually record the calls.
+    """
+    token_wise = getattr(raven_config, "token_wise", None)
+    return bool(getattr(token_wise, "enabled", True) and getattr(token_wise, "usage_tracking", True))
+
+
 def _read_one_shot_settings(
     configuration_failure: Callable[[Exception], NoReturn],
+    *,
+    usage_tracking: bool,
 ) -> tuple[turn_clock.OneShotBudget | None, str | None]:
     budget_raw = os.environ.pop(turn_clock.ONE_SHOT_BUDGET_ENV, None)
     telemetry_dir = os.environ.pop(turn_clock.ONE_SHOT_USAGE_DIR_ENV, None)
+    # The flag promises a file of usage rows. With tracking switched off no
+    # tracker writes them, so the directory would stay empty without a word.
+    if telemetry_dir is not None and not usage_tracking:
+        configuration_failure(ValueError("--usage-dir requires TokenWise usage tracking to be enabled"))
     try:
         budget = turn_clock.OneShotBudget.decode(budget_raw) if budget_raw is not None else None
     except (ValueError, OverflowError):
@@ -279,6 +295,20 @@ def _unattended_refusal(runner_ref: list[Any]) -> bool:
     if not runner_ref:
         return False
     return any(item.source == DecisionSource.UNATTENDED.value for item in runner_ref[0].refusals())
+
+
+def _all_refusals(refusals: list, runner_ref: list[Any]) -> list:
+    """Every refusal this run made, from either record of them.
+
+    ``teardown`` hands its copy over only after the scheduler has shut down, and
+    a fault in any shutdown step ahead of that skips the hand-over. The runner
+    keeps every turn it bound from the moment the spine was built, so its list
+    is complete then too; extending with it re-adds only what the callback
+    already passed on, which ``_report_refusals`` collapses.
+    """
+    if runner_ref:
+        refusals.extend(runner_ref[0].refusals())
+    return refusals
 
 
 def _one_shot_result(
@@ -735,7 +765,9 @@ def register(app: typer.Typer) -> None:
         from raven.spine import ChatType, Origin, Source, TurnRequest
         from raven.token_wise.usage_context import bind_telemetry_dir
 
-        budget, telemetry_dir = _read_one_shot_settings(configuration_failure)
+        budget, telemetry_dir = _read_one_shot_settings(
+            configuration_failure, usage_tracking=_usage_tracking_on(ec_config)
+        )
 
         refusals: list = []
         runner_ref: list[Any] = []
@@ -838,7 +870,7 @@ def register(app: typer.Typer) -> None:
                 outcome = asyncio.run(run_once())
         except KeyboardInterrupt:
             outcome = None
-        refused = _report_refusals(refusals)
+        refused = _report_refusals(_all_refusals(refusals, runner_ref))
         _report_unanswered(unanswered)
         code = write_result(result_from_outcome(outcome, refused=refused))
         if code:
