@@ -4259,7 +4259,8 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.harness.use_goal': 'Use this wording',
     'gui.harness.paused_stage': 'Paused during',
     'gui.harness.fork_waiting': 'Available once a round has saved its version.',
-    'gui.harness.fork_no_round': 'This run has no saved round to continue from.'
+    'gui.harness.fork_no_round': 'This run has no saved round to continue from.',
+    'gui.harness.run_panel': 'Run details'
   },
   zh: {
     'gui.act.ing.ask_user': '等待你回答',
@@ -8092,6 +8093,7 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.harness.use_goal': '采用此表述',
     'gui.harness.paused_stage': '暂停时所在阶段',
     'gui.harness.fork_waiting': '完成一轮并保存版本后可用。',
-    'gui.harness.fork_no_round': '本次运行没有已保存的轮次版本。'
+    'gui.harness.fork_no_round': '本次运行没有已保存的轮次版本。',
+    'gui.harness.run_panel': '运行详情'
   }
 } as Record<Locale, Record<string, string>>

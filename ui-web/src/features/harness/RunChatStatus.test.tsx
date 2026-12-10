@@ -52,3 +52,22 @@ it('saves an edited goal to the displayed round only after the user submits it',
   expect(await ui.findByText('Goal queued for round 2: Count serial numbers')).toBeTruthy()
   expect(changeGoal).toHaveBeenCalledWith(runId, 'Count serial numbers', 2)
 })
+
+
+it('expands the round evidence without moving the writing field or clearing its draft', async () => {
+  const { inspectRun } = await import('./source')
+  vi.mocked(inspectRun).mockResolvedValueOnce({ rounds: [
+    { index: 1, outcome: 'ungraded', candidates: 1, version: 'R1', examples: [] },
+  ] })
+  setCurrent('tui:harness-' + runId)
+  const ui = render(<><div id="harness-purpose" /><RunChatStatus /><textarea aria-label="Composer" defaultValue="Keep units" /></>)
+  const toggle = await ui.findByRole('button', { name: /Harness.*Run details/i })
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  await ui.findByText('Continue from a round')
+  expect(ui.queryByText(/Saved R1 and its output/)).toBeNull()
+  fireEvent.click(toggle)
+  expect(await ui.findByText(/Saved R1 and its output/)).toBeTruthy()
+  fireEvent.click(toggle)
+  expect(ui.queryByText(/Saved R1 and its output/)).toBeNull()
+  expect((ui.getByLabelText('Composer') as HTMLTextAreaElement).value).toBe('Keep units')
+})

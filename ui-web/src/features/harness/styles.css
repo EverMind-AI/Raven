@@ -48,20 +48,132 @@
 .harness-preview li, .harness-preview p, .harness-timeline li { margin-block: 5px; overflow-wrap: anywhere; }
 .harness-enter { grid-column: 1/-1; justify-self: start; }
 
-.harness-chat-status { width: min(100%, 840px); margin-inline: auto; box-sizing: border-box; padding: 8px 16px; border-bottom: 1px solid var(--line-soft); max-height: 40vh; overflow-y: auto; font: 13px var(--sans); }
-.harness-chat-status summary { cursor: pointer; padding-block: 4px; }
-.harness-chat-status .harness-overview, .harness-chat-status .mini { margin-top: 6px; }
-
-.harness-activity p, .harness-note { margin: 6px 0; }
-.harness-note { padding: 8px 0; border-top: 1px solid var(--line-soft); }
-.harness-example { margin-block: 8px; }
-.harness-example > small { margin-inline-start: 8px; color: var(--muted); }
-.harness-example > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px,100%), 1fr)); gap: 8px; }
-.harness-example p { padding: 8px; background: var(--paper); border: 1px solid var(--line-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
-.harness-example b { display: block; }
-.harness-purpose { display: flex; gap: 8px; align-items: center; padding: 4px 12px; color: var(--muted); font: 12px var(--sans); }
-.harness-samples .harness-form, .harness-chat-status form { gap: 8px; }
+/* The status strip follows the transcript column, and leaves most of the chat
+   viewport available even when the reader opens a long round report. */
+.harness-chat-status {
+  box-sizing: border-box; align-self: center; width: 100%; max-width: calc(var(--col) + 72px);
+  margin-block-start: var(--topbar-h); padding: 4px 36px 8px; --harness-room: 38vh; max-height: var(--harness-room); overflow: auto; flex: 0 1 auto;
+  color: var(--text); font: 13px/1.5 var(--sans);
+}
+.harness-chat-status + .scroll { padding-top: 0; scroll-padding-top: 0; }
+.harness-chat-panel {
+  box-sizing: border-box; max-height: calc(var(--harness-room) - 12px); overflow-y: auto; scrollbar-width: thin;
+  padding: 0 14px; border: 1px solid var(--line-soft); border-radius: 12px;
+  background: var(--paper); overflow-wrap: anywhere;
+}
+.harness-chat-head {
+  appearance: none; border: 0; background: transparent; color: inherit; font: inherit;
+  width: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+  text-align: start; padding: 9px 0; cursor: pointer;
+}
+.harness-chat-head { position: sticky; top: 0; z-index: 1; background: var(--paper); }
+.harness-chat-brand, .harness-disclosure, .harness-eta, .harness-purpose-label, .harness-phase {
+  display: inline-flex; gap: 7px; align-items: center;
+}
+.harness-chat-brand strong, .harness-note-head strong { font-weight: 600; }
+.harness-phase, .harness-round-number, .harness-disclosure { font-size: 12px; color: var(--muted); }
+.harness-round-number, .harness-score b, .harness-note-head > span:last-child,
+.harness-milestones time, .harness-metrics dd { font-variant-numeric: tabular-nums; }
+.harness-phase::before {
+  content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--faint);
+}
+.harness-phase[data-live=true]::before { background: var(--amber); }
+.harness-phase[data-state=done]::before { background: var(--moss); }
+.harness-phase:is([data-state=failed],[data-state=replay_failed])::before { background: var(--clay); }
+.harness-disclosure { margin-inline-start: auto; }
+.harness-chat-head:hover .harness-disclosure { color: var(--text); }
+.harness-chat-head[aria-expanded=true] .harness-disclosure svg { transform: rotate(180deg); }
+.harness-chat-detail:not([hidden]) { padding-block: 10px; border-top: 1px solid var(--line-soft); }
+.harness-chat-detail .harness-overview { padding: 8px 0; border: 0; }
+.harness-milestones { list-style: none; padding: 0; }
+.harness-milestones li { display: flex; align-items: baseline; gap: 12px; padding: 3px 0; }
+.harness-milestones time { color: var(--muted); font: 11px var(--mono); }
+.harness-activity { display: grid; gap: 8px; min-width: 0; }
+.harness-activity > :empty { display: none; }
+.harness-chat-panel > .harness-activity:not(:has(> :not(:empty))) { display: none; }
+.harness-chat-panel > .harness-activity { padding-bottom: 9px; }
+.harness-activity p { margin: 0; }
+.harness-activity summary, .harness-chat-status summary { cursor: pointer; padding-block: 4px; font: 500 12px/1.5 var(--sans); letter-spacing: normal; text-transform: none; font-variant: normal; }
+.harness-version-actions, .harness-purpose-actions, .harness-score {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px;
+}
+.harness-version-actions > details { min-width: 0; max-width: 100%; }
+.harness-version-actions > details[open] { flex-basis: 100%; }
+.harness-version-actions summary { color: var(--link); font-size: 12px; }
+.harness-version-actions .harness-form {
+  padding: 0 12px 12px; margin-block: 5px 8px; border-radius: 8px; background: var(--surface);
+}
+.harness-version-actions .harness-form > button { margin-top: 10px; }
+.harness-eta { flex-wrap: wrap; color: var(--text); }
+.harness-eta small, .harness-note small, .harness-fork-unavailable { color: var(--muted); }
+.harness-batch progress {
+  display: block; width: 100%; height: 4px; margin-top: 5px; border: 0;
+  border-radius: 4px; background: var(--raised); accent-color: var(--amber);
+}
+.harness-batch progress::-webkit-progress-bar { background: var(--raised); border-radius: 4px; }
+.harness-batch progress::-webkit-progress-value { background: var(--amber); border-radius: 4px; }
+.harness-note {
+  display: grid; gap: 6px; padding: 12px 14px; border-radius: 9px;
+  background: var(--surface); line-height: 1.5; font-size: 13px; overflow-wrap: anywhere;
+}
+.harness-note + .harness-note { margin-top: 8px; }
+.harness-note-head { display: flex; align-items: center; gap: 8px; }
+.harness-coach-mark { display: inline-flex; color: var(--muted); }
+.harness-note-head > span:last-child { color: var(--muted); font: 11px var(--mono); }
+.harness-score { gap: 4px 8px; }
+.harness-score b { font: 600 13px var(--mono); }
+.harness-example { margin-block: 10px; min-width: 0; overflow-wrap: anywhere; }
+.harness-example > small { display: block; color: var(--muted); font-size: 12px; }
+.harness-example > div { margin-top: 5px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px,100%), 1fr)); gap: 8px; }
+.harness-example > div > p {
+  margin: 0; padding: 8px 10px; background: var(--paper); border: 1px solid var(--line-soft);
+  border-radius: 6px; white-space: pre-wrap;
+}
+.harness-example b { display: block; margin-bottom: 3px; font: 500 12px var(--sans); color: var(--muted); }
+.harness-composer-tools { padding: 5px 12px; border-bottom: 1px solid var(--line-soft); }
+.harness-purpose {
+  display: flex; gap: 4px 10px; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; color: var(--muted); font: 12px/1.4 var(--sans);
+}
+.harness-purpose[data-direction=true] .harness-purpose-label { color: var(--gold); }
+.harness-purpose-actions { gap: 4px; }
+.harness-purpose-actions .mini.ghost {
+  min-width: 0; padding: 3px 6px; height: auto; border-color: transparent; background: transparent;
+  color: var(--muted); font-size: 12px; white-space: normal;
+}
+.harness-purpose-actions .mini.ghost:hover { color: var(--text); background: var(--hover); }
+.harness-goal-edit { padding: 2px 0 8px; }
+.harness-goal-edit label { margin-top: 4px; }
+.harness-goal-edit .harness-actions { margin-top: 6px; }
+.harness-queued-goal { margin: 4px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.harness-samples .harness-form label:has(input[type=checkbox]) { display: flex; align-items: baseline; }
 .harness-samples input[type=checkbox] { width: auto; }
-
 .harness-history > .harness-activity { margin-block: 10px; }
-.harness-fork-unavailable { color: var(--muted); }
+.harness-history > summary { padding-block: 4px; line-height: 1.5; overflow-wrap: anywhere; }
+.harness-chat-head:focus-visible, .harness-activity summary:focus-visible {
+  outline: 2px solid var(--focus-warm); outline-offset: 1px; border-radius: 4px;
+}
+@media (max-width: 760px) {
+  .harness-chat-status { padding-inline: 12px; --harness-room: 34dvh; }
+  .harness-chat-panel { padding-inline: 10px; }
+  .harness-chat-head { column-gap: 8px; }
+  .harness-composer-tools { padding-inline: 8px; }
+}
+
+.harness-history > summary {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline;
+  gap: 3px 10px; padding: 5px 6px; border-radius: 6px; list-style: none;
+}
+.harness-history > summary::-webkit-details-marker { display: none; }
+.harness-history > summary:hover { background: var(--hover); }
+.harness-history-title { font-weight: 550; }
+.harness-history > summary small {
+  grid-column: 1 / -1; display: flex; align-items: baseline; gap: 10px; margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.harness-history code { font: 11px var(--mono); }
+.harness-history-title::before {
+  content: ''; display: inline-block; width: 5px; height: 5px; margin: 0 9px 2px 1px;
+  border: solid var(--muted); border-width: 1px 1px 0 0; transform: rotate(45deg);
+}
+.harness-history[open] > summary .harness-history-title::before { transform: rotate(135deg); }

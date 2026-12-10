@@ -15540,6 +15540,10 @@
     "gui.harness.fork_no_round": {
       "en": "This run has no saved round to continue from.",
       "zh": "本次运行没有已保存的轮次版本。"
+    },
+    "gui.harness.run_panel": {
+      "en": "Run details",
+      "zh": "运行详情"
     }
   }
 }

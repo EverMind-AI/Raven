@@ -1,8 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useState, useSyncExternalStore } from 'react'
 
+import { ArrowDown01Icon, BubbleChatIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { createPortal } from 'react-dom'
 
 import catalog from '../../../../i18n/messages.json'
+import { AgentsGlyph, Icon } from '../../components/Icon'
 import { t } from '../../i18n/t'
 import { current, onChange } from '../../lib/session'
 import * as page from '../../state/page'
@@ -25,6 +27,8 @@ export function RunChatStatus() {
 }
 
 function RunCard({ job }: { job: string }) {
+  const detailsId = useId()
+  const [expanded, setExpanded] = useState(false)
   const [revision, setRevision] = useState(0)
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState('')
@@ -98,32 +102,49 @@ function RunCard({ job }: { job: string }) {
   }
   const round = run?.progress?.round_index ?? run?.rounds
   const directions = chat?.messages.filter(m => m.kind === 'direction')
-  return <section className="harness-chat-status" aria-label={msg('run_details')}>
-    <details><summary><strong>Harness</strong> · {run ? msg(statusKey(run)) : msg('loading_run')}
-      {round ? ' · ' + msg('numbered_round', { n: round }) : ''}</summary>
-      {run && <RunOverview run={run} busy={pending || Boolean(data?.runs.some(isRunning))} replay={() => void replay()} />}
-      {!!run?.timeline?.length && <details><summary>{msg('milestones')}</summary><ol>{run.timeline.map((e, i) => <li key={i}>
-        {new Date(e.at * 1000).toLocaleTimeString()} · {e.round_index ? msg('numbered_round', { n: e.round_index }) + ' · ' : ''}
-        {msg(run.dataset === 'files' && ['editing', 'evaluating'].includes(e.phase) ? 'file_' + e.phase : e.phase)}</li>)}</ol></details>}
-      {!!directions?.length && <ul>{directions.map(m => <li key={m.id}>{m.text} · {m.read_round ? msg('was_read', { n: m.read_round })
-        : active && run?.phase !== 'trying' ? msg('queued', { n: m.target_round }) : msg('unread')}</li>)}</ul>}
-    </details>
-    {run && <RunActivity key={job} run={run} workerBusy={Boolean(data?.runs.some(isRunning))} refresh={() => setRevision(v => v + 1)} />}
-    {dock && createPortal(<div className="harness-purpose">
-      <span>{prefix ? (chat?.next_round ? msg('purpose_edit', { n: chat.next_round }) : msg('purpose_unavailable')) : msg('purpose_question')}</span>
-      {prefix && <button type="button" className="mini ghost" onClick={cancelDirection}>{msg('cancel_requirement')}</button>}
-    </div>, dock)}
-    {effective && <p>{msg('current_goal', { goal: effective })}</p>}
-    {queuedGoal && <p>{msg('pending_goal', { n: queuedGoal.target_round, goal: queuedGoal.text })}</p>}
-    {chat?.next_round && <button type="button" className="mini" onClick={() =>
-      setGoalEdit({ round: chat.next_round!, text: queuedGoal?.text || effective || '' })}>{msg('edit_goal')}</button>}
-    {goalEdit && <form className="harness-form" onSubmit={e => { e.preventDefault(); void saveGoal() }}>
-      <label>{msg('goal_for', { n: goalEdit.round })}<textarea required maxLength={4000} value={goalEdit.text}
+  const phase = run ? statusKey(run) : ''
+  const phaseLabel = run?.dataset === 'files' && ['editing', 'evaluating'].includes(phase) ? 'file_' + phase : phase
+  const purpose = <div className="harness-composer-tools">
+    <div className="harness-purpose" data-direction={Boolean(prefix)}>
+      <span className="harness-purpose-label"><Icon icon={prefix ? PencilEdit02Icon : BubbleChatIcon} size={14} />
+        {prefix ? (chat?.next_round ? msg('purpose_edit', { n: chat.next_round }) : msg('purpose_unavailable')) : msg('purpose_question')}</span>
+      <div className="harness-purpose-actions">
+        {prefix ? <button type="button" className="mini ghost" onClick={cancelDirection}>{msg('cancel_requirement')}</button>
+          : active && chat?.next_round && <button type="button" className="mini ghost" onClick={direction}>
+            {msg('direction')} · {msg('numbered_round', { n: chat.next_round })}</button>}
+        {chat?.next_round && <button type="button" className="mini ghost" aria-expanded={Boolean(goalEdit)} onClick={() =>
+          setGoalEdit({ round: chat.next_round!, text: queuedGoal?.text || effective || '' })}>{msg('edit_goal')}</button>}
+      </div>
+    </div>
+    {goalEdit && <form className="harness-form harness-goal-edit" onSubmit={e => { e.preventDefault(); void saveGoal() }}>
+      <label>{msg('goal_for', { n: goalEdit.round })}<textarea autoFocus required rows={2} maxLength={4000} value={goalEdit.text}
         onChange={e => setGoalEdit({ ...goalEdit, text: e.target.value })} /></label>
-      <button type="submit" className="mini go" disabled={pending || !goalEdit.text.trim() || chat?.next_round !== goalEdit.round}>{msg('save_goal')}</button>
-      <button type="button" className="mini" onClick={() => setGoalEdit(null)}>{msg('cancel')}</button>
+      <div className="harness-actions"><button type="submit" className="mini go" disabled={pending || !goalEdit.text.trim() || chat?.next_round !== goalEdit.round}>{msg('save_goal')}</button>
+        <button type="button" className="mini" onClick={() => setGoalEdit(null)}>{msg('cancel')}</button></div>
     </form>}
-    {active && chat?.next_round && <button className="mini" onClick={direction}>{msg('direction')} · {msg('numbered_round', { n: chat.next_round })}</button>}
-    {(error || readError || problem) && <p role="alert">{error || readError || problem}</p>}
+    {queuedGoal && <p className="harness-queued-goal">{msg('pending_goal', { n: queuedGoal.target_round, goal: queuedGoal.text })}</p>}
+  </div>
+  return <section className="harness-chat-status" aria-label={msg('run_details')}>
+    <div className="harness-chat-panel">
+      <button type="button" className="harness-chat-head" aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(!expanded)}>
+        <span className="harness-chat-brand"><AgentsGlyph size={17} /><strong>Harness</strong></span>
+        <span className="harness-phase" data-state={phase} data-live={Boolean(run && active)}>{msg(phaseLabel || 'loading_run')}</span>
+        {round ? <span className="harness-round-number">{msg('numbered_round', { n: round })}</span> : null}
+        <span className="harness-disclosure">{msg('run_panel')}<Icon icon={ArrowDown01Icon} size={14} /></span>
+      </button>
+      {run && <RunActivity key={job} run={run} showReports={expanded} workerBusy={Boolean(data?.runs.some(isRunning))}
+        refresh={() => setRevision(v => v + 1)} />}
+      <div id={detailsId} hidden={!expanded} className="harness-chat-detail">
+        {effective && <p>{msg('current_goal', { goal: effective })}</p>}
+        {run && <RunOverview run={run} busy={pending || Boolean(data?.runs.some(isRunning))} replay={() => void replay()} />}
+        {!!run?.timeline?.length && <details><summary>{msg('milestones')}</summary><ol className="harness-milestones">{run.timeline.map((e, i) => <li key={i}>
+          <time>{new Date(e.at * 1000).toLocaleTimeString()}</time><span>{e.round_index ? msg('numbered_round', { n: e.round_index }) + ' · ' : ''}
+          {msg(run.dataset === 'files' && ['editing', 'evaluating'].includes(e.phase) ? 'file_' + e.phase : e.phase)}</span></li>)}</ol></details>}
+        {!!directions?.length && <ul>{directions.map(m => <li key={m.id}>{m.text} · {m.read_round ? msg('was_read', { n: m.read_round })
+          : active && run?.phase !== 'trying' ? msg('queued', { n: m.target_round }) : msg('unread')}</li>)}</ul>}
+      </div>
+      {(error || readError || problem) && <p role="alert">{error || readError || problem}</p>}
+    </div>
+    {dock ? createPortal(purpose, dock) : purpose}
   </section>
 }

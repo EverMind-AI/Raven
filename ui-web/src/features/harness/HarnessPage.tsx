@@ -44,7 +44,9 @@ function HistoryRun({ run, visible, busy, pending, enter, replay, refresh }: {
 }) {
   const [expanded, setExpanded] = useState(false)
   return <details className="harness-history" onToggle={e => setExpanded(e.currentTarget.open)}>
-    <summary>{runName(run)} · {label(statusKey(run))} <small>{new Date(run.created * 1000).toLocaleString()} · {run.id.slice(0, 8)}</small></summary>
+    <summary><span className="harness-history-title">{runName(run)}</span>
+      <span className="harness-phase" data-state={statusKey(run)}>{label(statusKey(run))}</span>
+      <small><time>{new Date(run.created * 1000).toLocaleString()}</time><code>{run.id.slice(0, 8)}</code></small></summary>
     <button type="button" className="mini" disabled={pending} onClick={enter}>{label('open_session')}</button>
     {visible && expanded && <RunActivity run={run} workerBusy={busy} refresh={refresh} />}
     <RunOverview run={run} busy={busy} replay={replay} />

@@ -37,7 +37,7 @@ export function RunOverview({ run: r, busy, replay, children }: { run: HarnessRu
   return <article className="harness-overview">
     <header className="harness-run-head">
       <div><small>{msg(running ? 'current_run' : 'run_result')} · {r.id.slice(0, 8)}</small><h3>{runName(r)}</h3></div>
-      <span className={'harness-state ' + (running ? 'active' : r.error && state !== 'stopped' ? 'error' : '')} role="status">
+      <span data-state={state} data-live={running} className={'harness-state harness-phase ' + (running ? 'active' : r.error && state !== 'stopped' ? 'error' : '')} role="status">
         {msg(running ? 'running' : statusKey(r))}
       </span>
     </header>
