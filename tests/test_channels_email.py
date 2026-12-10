@@ -232,8 +232,14 @@ def test_mailbox_search_fetch_retries_unseen_batch_after_disconnect(monkeypatch)
     assert retry_client.stored == [(b"1", "\\Seen"), (b"2", "\\Seen")]
 
 
-@pytest.mark.parametrize("failure", [imaplib.IMAP4.abort("connection dropped"), ("NO", [b"STORE failed"])])
-def test_mailbox_search_fetch_returns_batch_when_store_fails(monkeypatch, failure):
+@pytest.mark.parametrize(
+    ("failure", "stored", "unseen"),
+    [
+        (imaplib.IMAP4.abort("connection dropped"), [], [("11", b"raw1"), ("12", b"raw2")]),
+        (("NO", [b"STORE failed"]), [(b"2", "\\Seen")], [("11", b"raw1")]),
+    ],
+)
+def test_mailbox_search_fetch_returns_batch_when_store_fails(monkeypatch, failure, stored, unseen):
     class _FailingStoreIMAP(_FakeIMAP):
         def store(self, imap_id, flag, value):
             if imap_id == b"1":
@@ -249,8 +255,8 @@ def test_mailbox_search_fetch_returns_batch_when_store_fails(monkeypatch, failur
     with patch.object(logger, "warning") as warning:
         assert mb.search_fetch(("UNSEEN",), mark_seen=True, limit=0) == [("11", b"raw1"), ("12", b"raw2")]
     warning.assert_called_once()
-    assert client.stored == [(b"2", "\\Seen")]
-    assert mb.search_fetch(("UNSEEN",), mark_seen=False, limit=0) == [("11", b"raw1")]
+    assert client.stored == stored
+    assert mb.search_fetch(("UNSEEN",), mark_seen=False, limit=0) == unseen
 
 
 def test_mailbox_search_fetch_limit_keeps_newest(monkeypatch):

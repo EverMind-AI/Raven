@@ -26,9 +26,9 @@ class EmailMailbox:
     def search_fetch(self, search_criteria: tuple[str, ...], *, mark_seen: bool, limit: int) -> list[tuple[str, bytes]]:
         """Search the mailbox and return ``(uid, raw_bytes)`` per match, newest
         ``limit`` only when ``limit > 0``. Once the fetch loop completes, attempt
-        to mark each message in the batch seen when ``mark_seen`` is set. Log
-        marking failures and still return the batch. Dedup/parsing are the
-        caller's concern.
+        to mark each message in the batch seen when ``mark_seen`` is set; a
+        connection-level abort ends the remaining attempts. Log marking failures
+        and still return the batch. Dedup/parsing are the caller's concern.
         """
         results: list[tuple[str, bytes]] = []
         ids_to_mark: list[bytes] = []
@@ -63,11 +63,16 @@ class EmailMailbox:
             for imap_id in ids_to_mark:
                 try:
                     status, _ = client.store(imap_id, "+FLAGS", "\\Seen")
+                except imaplib.IMAP4.abort as e:
+                    logger.warning("Stopped marking IMAP messages as seen at {}: {}", imap_id.decode(), e)
+                    break
                 except Exception as e:
-                    logger.warning("Failed to mark IMAP message {} as seen: {}", imap_id, e)
+                    logger.warning("Failed to mark IMAP message {} as seen: {}", imap_id.decode(), e)
                     continue
                 if status != "OK":
-                    logger.warning("Failed to mark IMAP message {} as seen: STORE returned {}", imap_id, status)
+                    logger.warning(
+                        "Failed to mark IMAP message {} as seen: STORE returned {}", imap_id.decode(), status
+                    )
         finally:
             try:
                 client.logout()
