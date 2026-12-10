@@ -163,17 +163,23 @@ export function createSkillhub(env: FixtureEnv, ext: ExtFixture): SkillhubFixtur
            own `source` names -- the way the live listing pairs bucket and row
            -- and both levels are sorted. `rows` rides only behind the
            `include_rows` opt-in, as the contract's default answer keeps the
-           bare-name shape alone. */
+           bare-name shape alone. `__proto__` is a legal directory name, so a
+           bucket cannot be a plain object; a Map keeps every name an ordinary
+           key, and `Object.fromEntries` below writes it as data. */
         const listed = [...ext.skills].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-        const skills: Record<string, string[]> = {}
-        const rows: Record<string, SkillListRow[]> = {}
+        const skills = new Map<string, string[]>()
+        const rows = new Map<string, SkillListRow[]>()
         for (const s of listed) {
-          ;(skills[s.source] ??= []).push(s.name)
-          ;(rows[s.source] ??= []).push({ blocked: s.blocked, name: s.name, source: s.source })
+          const names = skills.get(s.source) ?? []
+          names.push(s.name)
+          skills.set(s.source, names)
+          const skillRows = rows.get(s.source) ?? []
+          skillRows.push({ blocked: s.blocked, name: s.name, source: s.source })
+          rows.set(s.source, skillRows)
         }
-        const sources = Object.keys(skills).sort()
-        const ordered = <T>(map: Record<string, T[]>): Record<string, T[]> =>
-          Object.fromEntries(sources.map((source) => [source, map[source] ?? []]))
+        const sources = [...skills.keys()].sort()
+        const ordered = <T>(map: Map<string, T[]>): Record<string, T[]> =>
+          Object.fromEntries(sources.map((source) => [source, map.get(source) ?? []]))
         const answer: ResultOf<'skills.manage'> = { skills: ordered(skills) }
         if (p.include_rows) {
           answer.rows = ordered(rows)

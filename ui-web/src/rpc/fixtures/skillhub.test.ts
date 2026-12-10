@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { FixtureTransport } from '../fixtureTransport'
 import { demoFixtures } from './index'
+import { createSkillhub } from './skillhub'
+
+import type { ExtFixture } from './ext'
 
 const transport = () => new FixtureTransport(demoFixtures)
 
@@ -30,5 +33,39 @@ describe('the offline skills.manage list', () => {
 
     expect(answer.skills).toBeTruthy()
     expect(answer.rows).toBeUndefined()
+  })
+
+  it('keeps a source named __proto__ as its own bucket', async () => {
+    /* A source is a directory name, so `__proto__` is a legal one. A plain
+       object would send the lookup through Object.prototype instead of
+       creating a bucket, and the push onto the inherited value would throw. */
+    const ext: ExtFixture = {
+      fixtures: {},
+      skills: [
+        {
+          name: 'nested-skill',
+          description: '',
+          source: '__proto__',
+          always: false,
+          hub: false,
+          hub_id: '',
+          blocked: false,
+        },
+      ],
+      plugins: [],
+      mcp: [],
+      disabledTools: [],
+      disabledPlugins: [],
+      websearchOn: () => false,
+    }
+    const fixtureTransport = new FixtureTransport(
+      createSkillhub({ now: () => 0, emit: () => {}, schedule: () => {} }, ext).fixtures,
+    )
+
+    const answer = await fixtureTransport.call('skills.manage', { action: 'list', include_rows: true })
+
+    expect(Object.keys(answer.skills ?? {})).toEqual(['__proto__'])
+    expect(answer.skills?.['__proto__']).toEqual(['nested-skill'])
+    expect(answer.rows?.['__proto__']).toEqual([{ blocked: false, name: 'nested-skill', source: '__proto__' }])
   })
 })
