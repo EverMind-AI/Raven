@@ -101,8 +101,12 @@ export function anchorRow(pop: HTMLElement, anchor: HTMLElement): void {
   pop.style.left = `${Math.max(8, Math.min(at.left, vw - w - 12)) - origin.left}px`
   pop.style.top = `${(down ? at.bottom + 6 : at.top - 6 - h) - origin.top}px`
   /* Which side of the row it ended up on, so the entrance comes from that
-     side: a panel flipped above its row opens downward from its own top. */
-  pop.dataset.side = down ? 'below' : 'above'
+     side: a panel flipped above its row opens downward from its own top.
+     Written on the first placement only. A later resize that flips the panel
+     would swap `animation-name` in page.css and replay the entrance under a
+     reader who is already choosing; after it has run, the side only fed
+     `transform-origin`, which no longer applies. */
+  if (!pop.dataset.side) pop.dataset.side = down ? 'below' : 'above'
   /* Over the panel it hangs off, and under nothing else in the dialog: the same
      step page.css gives the add-model drawer. */
   pop.style.zIndex = '3'
