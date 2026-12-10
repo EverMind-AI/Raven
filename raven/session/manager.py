@@ -111,16 +111,19 @@ def _parse_transcript_record(line: bytes, *, first: bool) -> Any:
     return json.loads(line.decode("utf-8-sig" if first else "utf-8").strip())
 
 
-def _transcript_records(lines: Iterator[bytes]) -> Iterator[Any]:
+def _transcript_records(path: Path, lines: Iterator[bytes]) -> Iterator[Any]:
     for index, line in enumerate(lines):
         terminated = line.endswith(b"\n")
         try:
-            yield _parse_transcript_record(line, first=index == 0)
+            data = _parse_transcript_record(line, first=index == 0)
         except UnicodeDecodeError:
             if terminated:
                 raise
         except json.JSONDecodeError:
-            pass
+            if terminated and line.strip():
+                logger.debug("Skipping undecodable line in transcript {}", path)
+        else:
+            yield data
         if not terminated:
             break
 
@@ -269,6 +272,7 @@ def _discard_torn_tail(path: Path) -> None:
             _parse_transcript_record(f.read(), first=start == 0)
         except (UnicodeDecodeError, json.JSONDecodeError):
             f.truncate(start)
+            logger.warning("Discarding {} unreadable bytes from the torn tail of {}", size - start, path)
 
 
 def _append_transcript(path: Path, lines: list[str]) -> None:
@@ -817,7 +821,7 @@ def read_session_file(path: Path, key: str) -> Session | None:
             st = os.fstat(f.fileno())
             file_stamp = (st.st_size, st.st_mtime_ns, _tail_stamp(f, st.st_size))
             f.seek(0)
-            for data in _transcript_records(f):
+            for data in _transcript_records(path, f):
                 # A turn's late stamps on rows already written: applied by the
                 # row's own identifier rather than its position, which the
                 # window can move under the turn that stamped it.
@@ -1235,7 +1239,7 @@ class SessionManager:
         take_back = TakeBack()
         try:
             with path.open("rb") as f:
-                for data in _transcript_records(f):
+                for data in _transcript_records(path, f):
                     if isinstance(data, dict) and data.get("_type") == "metadata":
                         meta = data
                         continue
@@ -1470,7 +1474,7 @@ class SessionManager:
             ):
                 self._forget(session)
                 raise SessionWriterConflictError(
-                    f"session {session.key!r} was deleted since this copy loaded it. This copy is stale."
+                    f"session {session.key!r} was deleted since this copy last read or wrote it. This copy is stale."
                 )
             written = self._record_written_since(session, path, before)
             if written is not None:
