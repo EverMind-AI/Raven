@@ -201,45 +201,55 @@ async def _finish_background_work(
     for task in running:
         await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
     stopped = bool(running)
-    subagents = getattr(agent_loop, "subagents", None)
-    if subagents is not None and subagents.get_running_count():
-        cancel = asyncio.timeout(max(0.0, budget.report_until - time.monotonic()))
-        try:
-            async with cancel:
-                cancelled = await subagents.cancel_by_session(conversation, reason="the one-shot deadline was reached")
-                stopped = bool(cancelled) or stopped
-        except TimeoutError:
-            if not cancel.expired():
-                raise
-            stopped = True
-    # A sub-agent's follow-up turn outlives the running count that scheduled it:
-    # the checks above can see an idle record set and no running sub-agent while
-    # the turn is already on its lane.
-    lanes = _one_shot_lanes(conversation)
-    if any(scheduler.has_inflight(lane) or scheduler.is_busy(lane) for lane in lanes):
-        for lane in lanes:
-            scheduler.cancel_conversation(lane)
-        stopped = True
-    # A follow-up turn carries no report, so the commands it starts are recorded
-    # with ``execution_id=None`` and the reap above never sees them. Cancelling
-    # its lane stops the turn, not a detached process, and the atexit reaper
-    # only runs when this process exits normally -- a launcher kill at the
-    # deadline would leave the command running. The answer is already what this
-    # turn reported, so reaping these does not change the outcome.
-    reaping = asyncio.timeout(max(0.0, budget.report_until - time.monotonic()))
+    # The caller has filed the turn's answer before calling this, so a fault
+    # below costs the cleanup, never the result -- but it must not also discard
+    # a stop this function already saw, or a run the deadline did cut would be
+    # reported as completed.
     try:
-        async with reaping:
-            leftovers = [
-                task
-                for task in await background_exec.live_records(conversation)
-                if task.get("execution_id") is None
-            ]
-            for task in leftovers:
-                await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
-    except TimeoutError:
-        if not reaping.expired():
-            raise
-        logger.warning("one-shot cleanup ran out of reporting time before reaping follow-up commands")
+        subagents = getattr(agent_loop, "subagents", None)
+        if subagents is not None and subagents.get_running_count():
+            cancel = asyncio.timeout(max(0.0, budget.report_until - time.monotonic()))
+            try:
+                async with cancel:
+                    cancelled = await subagents.cancel_by_session(
+                        conversation, reason="the one-shot deadline was reached"
+                    )
+                    stopped = bool(cancelled) or stopped
+            except TimeoutError:
+                if not cancel.expired():
+                    raise
+                stopped = True
+        # A sub-agent's follow-up turn outlives the running count that scheduled
+        # it: the checks above can see an idle record set and no running
+        # sub-agent while the turn is already on its lane.
+        lanes = _one_shot_lanes(conversation)
+        if any(scheduler.has_inflight(lane) or scheduler.is_busy(lane) for lane in lanes):
+            for lane in lanes:
+                scheduler.cancel_conversation(lane)
+            stopped = True
+        # A follow-up turn carries no report, so the commands it starts are
+        # recorded with ``execution_id=None`` and the reap above never sees them.
+        # Cancelling its lane stops the turn, not a detached process, and the
+        # atexit reaper only runs when this process exits normally -- a launcher
+        # kill at the deadline would leave the command running. The answer is
+        # already what this turn reported, so reaping these does not change the
+        # outcome.
+        reaping = asyncio.timeout(max(0.0, budget.report_until - time.monotonic()))
+        try:
+            async with reaping:
+                leftovers = [
+                    task
+                    for task in await background_exec.live_records(conversation)
+                    if task.get("execution_id") is None
+                ]
+                for task in leftovers:
+                    await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
+        except TimeoutError:
+            if not reaping.expired():
+                raise
+            logger.warning("one-shot cleanup ran out of reporting time before reaping follow-up commands")
+    except Exception:
+        logger.exception("one-shot cleanup failed after the deadline; keeping the stop it already observed")
     return stopped
 
 

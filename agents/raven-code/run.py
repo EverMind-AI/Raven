@@ -861,11 +861,9 @@ def _turn_clock_module() -> Any:
     try:
         turn_clock = importlib.import_module("raven.agent.turn_clock")
     except ModuleNotFoundError as exc:
+        # A halted import (``None`` in ``sys.modules``) raises this too, naming
+        # the module itself: both are the module's absence, not a broken core.
         if exc.name not in {"raven", "raven.agent", "raven.agent.turn_clock"}:
-            raise
-        return None
-    except ImportError:
-        if "raven.agent.turn_clock" not in sys.modules or sys.modules["raven.agent.turn_clock"] is not None:
             raise
         return None
     return turn_clock

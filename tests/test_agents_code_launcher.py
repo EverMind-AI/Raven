@@ -2316,3 +2316,28 @@ def test_a_core_without_the_turn_clock_module_refuses_the_usage_dir_flag(cli_run
     out = capsys.readouterr().out
     assert "FAILED: --usage-dir requires a Raven core that supports it" in out
     assert calls.get("argv") is None
+
+
+def test_a_core_module_that_cannot_import_its_dependency_fails_the_run(cli_run, tmp_path, monkeypatch):
+    """A module that is present but cannot import its own dependencies is a
+    broken core, not an older one: reading it as absence would silently drop the
+    deadline and let ``--usage-dir`` fall back, so the fault has to surface
+    before the agent starts rather than after a downgraded run."""
+    import importlib
+
+    real_import = importlib.import_module
+
+    def broken(name, package=None):
+        if name == "raven.agent.turn_clock":
+            raise ModuleNotFoundError("No module named 'raven_missing_dep'", name="raven_missing_dep")
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", broken)
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+
+    with pytest.raises(ModuleNotFoundError):
+        invoke(_cli_args(workspace, timeout=900))
+    assert calls.get("argv") is None
