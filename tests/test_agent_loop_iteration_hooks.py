@@ -283,7 +283,8 @@ async def test_deliverable_review_can_catch_a_missing_output_constraint(tmp_path
     provider = _ScriptedProvider([initial, _text("First draft"), corrected, _text("Report ready.")])
     loop = _loop(tmp_path, provider, [CodeFlowHook(ledger=SessionLedger(), verify_deliverables=verify_deliverables)])
 
-    result = await loop._process_message(_req("Write report.csv with a count header and the row 3."))
+    question = "Write report.csv with a count header and the row 3."
+    result = await loop._process_message(_req(question))
 
     if not verify_deliverables:
         assert result is not None and "First draft" in str(result)
@@ -296,8 +297,11 @@ async def test_deliverable_review_can_catch_a_missing_output_constraint(tmp_path
     assert len(provider.calls) == 4
     assert "Verify the deliverables" in str(provider.calls[0]["messages"][0]["content"])
     assert "explicit constraints" in provider.calls[2]["messages"][-1]["content"]
-    texts = [m.get("content") for m in loop.sessions.get_or_create("cli:c").messages if m.get("role") == "assistant"]
+    session = loop.sessions.get_or_create("cli:c")
+    texts = [m.get("content") for m in session.messages if m.get("role") == "assistant"]
     assert "First draft" not in texts
+    users = [m.get("content") for m in session.messages if m.get("role") == "user"]
+    assert users == [question], "the recovery prompt is not filed as a reader message"
 
 
 @pytest.mark.asyncio
