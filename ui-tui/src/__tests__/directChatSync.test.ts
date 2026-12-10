@@ -245,6 +245,18 @@ describe('fetchDirectHistory', () => {
     expect(hasLive).toBe(false)
   })
 
+  it('reports no running turn when a settled read finds no record to land', async () => {
+    // It looked and found nothing: an empty file is not a better account of the
+    // rows on screen, so they stay -- and a caller that took this for "could
+    // not answer" would go on polling a record with nothing in it.
+    setDirectTranscript(key, [{ role: 'user', text: 'ask' }])
+
+    const hasLive = await fetchDirectHistory(answering([]), 's1', target, 'settled')
+
+    expect(hasLive).toBe(false)
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['ask'])
+  })
+
   it('leaves the view alone when the read has no step to add', async () => {
     // A transport with no per-step visibility reports none for the whole turn,
     // so this is not "the turn ended" -- and the prompt and the reply streaming
