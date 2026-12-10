@@ -488,6 +488,34 @@ async def test_a_model_that_left_the_menu_clears_the_platform_route(harness: Har
     assert harness.host.session().route is None
 
 
+async def test_a_route_prefixed_choice_the_menu_dropped_sends_the_model_behind_it(harness: Harness) -> None:
+    """A prefixed value is Raven's spelling: the id behind it goes out, with no route kept."""
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="platform:sonnet")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    first = harness.prompts()[0]
+    assert (first["model"], first["route"]) == ("sonnet", "cloud")
+
+    # The next catalog drops Sonnet, and the platform copy this session chose
+    # with it, and adds a model only it lists. A second session picking that one
+    # is what makes the adapter read the menus again; this session keeps its
+    # choice, which is now Raven's spelling of a model the menu no longer has.
+    catalog = harness.host.catalogs["claude"]
+    catalog["models"] = [
+        {"id": "opus", "label": "Opus"},
+        {"id": "glm-5.4-flash", "label": "GLM 5.4 Flash"},
+    ]
+    catalog["routeByModel"] = {"glm-5.4-flash": "relay"}
+    other = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=other, configId="model", value="glm-5.4-flash")
+
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("the model is gone"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "sonnet"
+    assert "route" in sent and sent["route"] is None
+    assert harness.host.session().route is None
+
+
 async def test_deleting_the_last_relay_model_clears_the_platform_route(harness: Harness) -> None:
     """A refreshed menu that holds no relay row at all must still clear the route this session kept."""
     catalog = harness.host.catalogs["qwen"]
