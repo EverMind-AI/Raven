@@ -191,16 +191,58 @@ describe('settings store', () => {
        floor under it kept a dead code drawn as live, and polled, for half a
        minute. */
     vi.useFakeTimers()
+    let loads = 0
     setSources({ settings: {
-      load: async () => snapOf('m'),
+      load: async () => { loads += 1; return snapOf('m') },
       reloadProviders: async () => snapOf('m'),
-      oauthLogin: async () => ({ verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 2 }),
+      oauthLogin: async () => ({ verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 4 }),
     } as unknown as SettingsSource })
     await store.oauthStart('openai_codex')
     expect(store.get().oauth?.expired).toBe(false)
 
     await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
+    expect(store.get().oauth?.expired).toBe(false)
+    expect(loads).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
     expect(store.get().oauth?.expired).toBe(true)
+    const polled = loads
+    expect(vi.getTimerCount()).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS * 3)
+    expect(loads).toBe(polled)
+    vi.useRealTimers()
+  })
+
+  it('a code expires while the provider read is still outstanding', async () => {
+    /* The expiry check used to wait for `refresh()`: a slow `model.options`
+       kept a dead code drawn as live and the poll armed for as long as the
+       read took. */
+    vi.useFakeTimers()
+    let loads = 0
+    let release: (v: SettingsSnapshot) => void = () => {}
+    const held = new Promise<SettingsSnapshot>((resolve) => { release = resolve })
+    setSources({ settings: {
+      load: async () => { loads += 1; return held },
+      reloadProviders: async () => snapOf('m'),
+      oauthLogin: async () => ({ verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 4 }),
+    } as unknown as SettingsSource })
+    await store.oauthStart('openai_codex')
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
+    expect(loads).toBe(1)
+    expect(store.get().oauth?.expired).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS * 2)
+    expect(store.get().oauth?.expired).toBe(true)
+    expect(store.get().oauth?.code).toBe('ABCD')
+    expect(vi.getTimerCount()).toBe(0)
+
+    release(snapOf('m'))
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS * 3)
+    expect(store.get().oauth?.expired).toBe(true)
+    expect(store.get().oauth?.code).toBe('ABCD')
+    expect(loads).toBe(1)
     vi.useRealTimers()
   })
 
@@ -228,6 +270,7 @@ describe('settings store', () => {
 
     await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
     expect(store.get().oauth?.expired).toBe(true)
+    expect(store.get().snap.providers.map((p) => p.on)).toEqual([true])
     vi.useRealTimers()
   })
 

@@ -544,8 +544,12 @@ export const OAUTH_POLL_MS = 3000
 async function oauthPoll(): Promise<void> {
   const o = get().oauth
   if (!o) { oauthStop(); return }
+  /* Checked before the provider read as well as after it: a slow
+     `model.options` must not keep a dead code on screen or the poll armed. */
+  if (oauthExpire(o)) return
   await refresh()
   if (get().oauth !== o) return
+  if (oauthExpire(o)) return
   const p = get().snap.providers.find((x) => x.id === o.slug)
   const landed = o.attemptId ? o.attemptId === p?.oauthCompletedAttempt : !o.alreadyAuthorized
   if (p?.on && landed) {
@@ -560,7 +564,13 @@ async function oauthPoll(): Promise<void> {
     reloadOffer()
     return
   }
-  if (Date.now() > o.until) { oauthStop(); set({ oauth: { ...o, expired: true } }) }
+}
+
+function oauthExpire(o: Oauth): boolean {
+  if (Date.now() <= o.until) return false
+  oauthStop()
+  set({ oauth: { ...o, expired: true } })
+  return true
 }
 
 function oauthStop(): void {
