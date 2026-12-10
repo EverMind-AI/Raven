@@ -28,6 +28,7 @@ from raven.agent.task_board.board import (
 from raven.agent.task_board.runner import (
     MAX_ATTEMPTS,
     OPEN_STEPS_SHOWN,
+    PostTurnCallMode,
     _ask,
     asked,
     build_instruction,
@@ -95,11 +96,11 @@ class Scripted:
     def __init__(self, *replies):
         self.replies = list(replies)
         self.seen: list[list[dict]] = []
-        self.forced: list[bool] = []
+        self.modes: list[PostTurnCallMode] = []
 
-    async def __call__(self, rows: list[dict], force_tool: bool) -> LLMResponse:
+    async def __call__(self, rows: list[dict], mode: PostTurnCallMode) -> LLMResponse:
         self.seen.append(list(rows))
-        self.forced.append(force_tool)
+        self.modes.append(mode)
         reply = self.replies[min(len(self.seen) - 1, len(self.replies) - 1)]
         if isinstance(reply, BaseException):
             raise reply
@@ -310,7 +311,7 @@ async def test_a_cancelled_update_still_lowers_the_flag(tmp_path):
     gate = asyncio.Event()
     entered = asyncio.Event()
 
-    async def call(_rows, _force_tool):
+    async def call(_rows, _mode):
         entered.set()
         await gate.wait()
         return GOOD
@@ -355,6 +356,7 @@ async def test_a_rejected_update_is_asked_again_with_its_reason(tmp_path):
     board = await _run(_service(tmp_path), call)
 
     assert board is not None
+    assert call.modes == ["auto", "update"]
     second = call.seen[1]
     assert second[-2]["role"] == "assistant" and second[-2]["tool_calls"][0]["id"] == "t0"
     assert second[-1]["role"] == "tool" and second[-1]["tool_call_id"] == "t0"
@@ -368,7 +370,7 @@ async def test_prose_three_times_parks_the_handles_in_unassigned(tmp_path):
     assert await _run(service, call) is None
 
     assert len(call.seen) == MAX_ATTEMPTS
-    assert call.forced == [False, True, False]
+    assert call.modes == ["auto", "named", "auto"]
     stored = load_board(service.session_dir(KEY))
     assert stored.groups == []
     assert stored.unassigned == [Pending(SPAWN.handle, SPAWN.summary, "2026-10-29T10:02:13", "turn-1")]
@@ -482,20 +484,20 @@ async def test_a_named_attempt_the_provider_refuses_leaves_the_rest_automatic(tm
         RuntimeError("endpoint down"),
     ):
         service = TaskBoardService(SessionManager(tmp_path / type(failure).__name__), now_ms=lambda: 1)
-        forced: list[bool] = []
+        modes: list[PostTurnCallMode] = []
 
-        async def call(rows, force_tool):
-            forced.append(force_tool)
-            if force_tool:
+        async def call(rows, mode):
+            modes.append(mode)
+            if mode == "named":
                 if isinstance(failure, BaseException):
                     raise failure
                 return failure
-            return LLMResponse(content="Sure, updating the board now.") if len(forced) == 1 else GOOD
+            return LLMResponse(content="Sure, updating the board now.") if len(modes) == 1 else GOOD
 
         board = await _run(service, call)
 
         assert board is not None
-        assert forced == [False, True, False]
+        assert modes == ["auto", "named", "auto"]
         assert load_board(service.session_dir(KEY)).unassigned == []
 
 
@@ -504,9 +506,9 @@ async def test_two_updates_of_one_session_run_in_order(tmp_path):
     second = Dispatch("dag:20261029T110000Z-0badf00d", "Review fixes")
     first_call = Scripted(GOOD)
 
-    async def slow_first(rows, force_tool):
+    async def slow_first(rows, mode):
         await asyncio.sleep(0.05)
-        return await first_call(rows, force_tool)
+        return await first_call(rows, mode)
 
     second_call = Scripted(
         _update(
@@ -544,7 +546,7 @@ async def test_two_updates_queued_back_to_back_keep_the_flag_up(tmp_path):
         def __init__(self):
             self.calls = 0
 
-        async def __call__(self, _rows, _force_tool):
+        async def __call__(self, _rows, _mode):
             self.calls += 1
             if self.calls == 1:
                 entered.set()
@@ -907,7 +909,7 @@ async def test_the_default_recall_is_guarded_by_the_scheduling_generation(tmp_pa
 async def test_the_update_instruction_carries_the_update_time():
     instructions: list[str] = []
 
-    async def call(rows, _force_tool):
+    async def call(rows, _mode):
         instructions.append(rows[-1]["content"])
         return GOOD
 
@@ -1520,7 +1522,7 @@ async def test_malformed_arguments_are_asked_again_not_raised(tmp_path):
 def _gated(reply: LLMResponse) -> tuple[asyncio.Event, object]:
     gate = asyncio.Event()
 
-    async def call(_rows, _force_tool):
+    async def call(_rows, _mode):
         await gate.wait()
         return reply
 
@@ -1873,7 +1875,7 @@ async def test_the_candidates_are_read_from_the_board_the_update_before_it_left(
     await asyncio.sleep(0.01)
     asked: list[str] = []
 
-    async def second(rows, _force_tool):
+    async def second(rows, _mode):
         asked.append(rows[-1]["content"])
         placed = load_board(service.session_dir(KEY)).groups[0].id
         return _update_with(_steps_on(placed), matters=[_moved(placed)])
@@ -2277,7 +2279,7 @@ async def test_a_carry_answer_that_omits_a_group_is_asked_again(tmp_path):
     board = await _run(service, call, dispatches=())
 
     assert board is not None and board.groups[0].steps[-1].questions == [WAITING]
-    assert len(call.seen) == 3
+    assert call.modes == ["auto", "auto", "carry"]
     assert call.seen[2][-1]["content"] == f"{CARRY_REFUSED}\n1. not answered: g_c"
 
 
@@ -2319,7 +2321,7 @@ async def test_a_carry_that_never_answers_leaves_the_update_as_written(tmp_path)
     board = await _run(service, call, dispatches=())
 
     assert len(call.seen) == 1 + MAX_ATTEMPTS
-    assert call.forced == [False, False, True, False]
+    assert call.modes == ["auto", "auto", "named", "auto"]
     stored = load_board(service.session_dir(KEY))
     assert (stored.groups[0].status, stored.groups[0].steps[-1].questions) == ("idle", [])
     assert board is not None and board.groups[0].status == "idle"
@@ -2333,7 +2335,7 @@ async def test_a_carry_provider_error_leaves_the_update_as_written(tmp_path):
 
         board = await _run(service, call, dispatches=())
 
-        assert call.forced == [False, False]
+        assert call.modes == ["auto", "auto"]
         stored = load_board(service.session_dir(KEY))
         assert (stored.groups[0].status, stored.groups[0].steps[-1].questions) == ("idle", [])
         assert board is not None and board.groups[0].status == "idle"
@@ -2347,21 +2349,21 @@ async def test_a_named_carry_attempt_the_provider_refuses_leaves_the_rest_automa
     ):
         service = TaskBoardService(SessionManager(tmp_path / type(failure).__name__), now_ms=lambda: 1)
         _waiting(service)
-        forced: list[bool] = []
+        modes: list[PostTurnCallMode] = []
 
-        async def call(rows, force_tool):
-            forced.append(force_tool)
-            if len(forced) == 1:
+        async def call(rows, mode):
+            modes.append(mode)
+            if len(modes) == 1:
                 return _update_with([_step_on("g_c", status="idle")])
-            if force_tool:
+            if mode == "named":
                 if isinstance(failure, BaseException):
                     raise failure
                 return failure
-            return LLMResponse(content="Nothing to add.") if len(forced) == 2 else _kept(WAITING)
+            return LLMResponse(content="Nothing to add.") if len(modes) == 2 else _kept(WAITING)
 
         board = await _run(service, call, dispatches=())
 
-        assert forced == [False, False, True, False]
+        assert modes == ["auto", "auto", "named", "auto"]
         assert board is not None and board.groups[0].steps[-1].questions == [WAITING]
 
 
@@ -2384,7 +2386,7 @@ async def test_a_question_the_reader_set_aside_during_the_carry_call_is_not_writ
     _waiting(service)
     calls = []
 
-    async def call(rows, _force_tool):
+    async def call(rows, _mode):
         calls.append(rows)
         if len(calls) == 1:
             return _update_with([_step_on("g_c", status="idle")])
@@ -2420,7 +2422,7 @@ async def test_a_completion_that_lands_during_the_carry_call_is_not_undone(tmp_p
     _waiting(service)
     calls = []
 
-    async def call(rows, _force_tool):
+    async def call(rows, _mode):
         calls.append(rows)
         if len(calls) == 1:
             return _update_with([], groups=[{"group": "g_c", "summary": "Settled now."}])

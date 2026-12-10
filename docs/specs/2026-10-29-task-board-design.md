@@ -288,8 +288,8 @@ reply has already gone out and shutdown drains it like the others.
 (`TurnLog.cut_to_turn`): the system message the turn's last call sent, the turn's opening
 message and its own rows as that call's window held them -- a picture the endpoint refused
 stays withdrawn; when a head summary took the opening's place, the opening comes back beside
-it in the last form the window held it -- plus its final answer, with the same tools array, and
-one appended user-role instruction rendered from `raven/templates/prompts/{en,zh}/
+it in the last form the window held it -- plus its final answer. The first attempt uses the
+same tools array and appends one user-role instruction rendered from `raven/templates/prompts/{en,zh}/
 task_board_update.md` through `raven.i18n.prompt`. It is the shape the early-exit synthesis
 call already uses (`_synthesize_final_on_exhaustion` in `turn_path.py`: "the turn's own conversation plus
 one instruction"). The conversation before the turn is left out: with it, the model took earlier
@@ -362,12 +362,12 @@ they descend from, and the page and recall resolve them there by lineage.
 accounting name it. The first attempt uses automatic tool choice so it can reuse the
 cached prefix. If the model returns neither a board call nor its JSON arguments, the next
 attempt requests `task_board` by name; if that attempt returns neither a board call nor its
-JSON arguments either, the following attempt is automatic again, and a call that was made
-but refused is retried automatically too. The provider can retry with `auto` if the upstream
-refuses that choice, and an attempt the provider refuses in any other way is asked again
-automatically rather than ending the call. The board keeps the same tools and accepts valid
-JSON arguments on any attempt. It runs at the main model's settings, none of them configured
-for the board: the model, fallbacks and effort the turn's last call ran at (`LoopOutcome.last_model` /
+JSON arguments either, the following attempt is automatic again. After a call is refused for
+its arguments, the next attempt uses automatic choice and replaces only `task_board`'s schema
+with one for the requested action. The provider can retry with `auto` if the upstream refuses
+the named choice. If either kind of retry fails at the provider, the next attempt uses the
+original schema and automatic choice. The board accepts valid JSON arguments on any attempt.
+It takes the model, fallbacks and effort from the turn's last call (`LoopOutcome.last_model` /
 `last_effort`; passed as the turn passes it, None included, since a key left out is filled
 from the provider's copy frozen at construction). Taken from the turn rather
 than re-read from config, because a conversation can pin its own model and effort, the router
@@ -385,11 +385,12 @@ nothing to answer the instruction with.
 - every `group` names an existing group, and every `new_title` is non-empty and capped;
 - `steps` is empty only when there were no handles to place.
 
-A rejected update returns every fault it breaks as the tool result, numbered, each naming the
-entry it is in -- "groups[0]: summary is 130 words long; the limit is 100: ...", "not placed:
-`dag:2026...-3eb3b470`". Named one at a time, a fault behind another would wait a whole
-attempt to be heard of. The runner asks again with the transcript of the attempt appended, up
-to three attempts. An accepted update is written, then announced as `tasks.board_updated` (4).
+A rejected update returns a numbered list of its validation errors as the tool result, naming
+the entry for each error and every unplaced handle. The result also lists unexpected fields
+alongside the allowed fields for that entry. The runner asks again with the transcript of the
+attempt appended, up to three attempts. An accepted update is written, then announced as
+`tasks.board_updated` (4). The carry pass uses the same retry rules with its own schema and
+validation.
 
 **What it leaves behind.** Nothing in the session's messages: the post-turn exchange is
 neither appended to the turn nor persisted. It is traced as its own span and its usage is
@@ -673,8 +674,9 @@ the extra call per turn.
   refusal, the three-attempt limit and the salvage after it, `unassigned` carried into the next
   update), recall (listing, lookup, BM25 with the completed weight,
   `include_turns` budget), registration (host only; absent under `RAVEN_SUBAGENT` and with
-  `enabled: false`), the post-turn runner (no messages persisted, same tools array as the
-  turn's last call, the window cut to the turn, lock ordering, usage counted), the candidates
+  `enabled: false`), the post-turn runner (no messages persisted, first attempt uses the turn's
+  tools array, argument repair uses its action's schema, the window is cut to the turn, lock
+  ordering, usage counted), the candidates
   and the `matters` rules (`tests/test_task_board_matters.py`), the tool-surface token cost
   pinned, and
   the RPC methods and event against the schema.

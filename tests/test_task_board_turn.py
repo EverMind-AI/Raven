@@ -248,6 +248,28 @@ class _ReceiptSpawn(Tool):
         return f"Subagent [{task_summary}] started (id: 1a2b3c4d). I'll notify you when it completes."
 
 
+class _ReceiptDag(Tool):
+    """Returns a DAG dispatch receipt without starting any workers."""
+
+    def __init__(self, run_id: str) -> None:
+        self.run_id = run_id
+
+    @property
+    def name(self) -> str:
+        return "run_subagent_dag"
+
+    @property
+    def description(self) -> str:
+        return "Start a DAG."
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {"type": "object", "properties": {"task_summary": {"type": "string"}}}
+
+    async def execute(self, **_: Any) -> str:
+        return f"DAG run {self.run_id} started in the background."
+
+
 def _update(**args: Any) -> LLMResponse:
     return LLMResponse(
         content="", tool_calls=[ToolCallRequest(id="tb", name="task_board", arguments={"action": "update", **args})]
@@ -305,6 +327,79 @@ async def test_an_empty_board_reply_retries_the_tool_and_places_spawn_and_dag(tm
     assert board.unassigned == []
     step = board.groups[0].steps[-1]
     assert [(task.kind, task.id) for task in step.tasks] == [("dag", run_id), ("spawn", "locate_bug")]
+
+
+@pytest.mark.parametrize("reject_schema", [False, True])
+async def test_a_malformed_update_retries_with_its_schema_and_places_both_dags(tmp_path, reject_schema):
+    earlier_run = "20261029T100000Z-00000001"
+    fresh_run = "20261029T100100Z-00000002"
+    pending = Pending(f"dag:{earlier_run}", "Check the release", "2026-10-29T10:00:00", "earlier-turn")
+    dag = ToolCallRequest(id="dag1", name="run_subagent_dag", arguments={"task_summary": "Check the login"})
+    release_quote = "I confirmed the release checks"
+    login_quote = "started a fresh login check"
+    steps = [
+        {
+            "group": "g_release",
+            "title": "Confirmed the release checks",
+            "summary": "Release review.",
+            "status": "running",
+        },
+        {"group": "g_login", "title": "Sent a login check", "summary": "Login review.", "status": "running"},
+    ]
+    matters = [{"group": step["group"], "moved": True} for step in steps]
+    malformed = _update(
+        steps=[{**steps[0], "tasks_at": [pending.handle]}, {**steps[1], "tasks_expanded": [f"dag:{fresh_run}"]}],
+        matters=[{**matters[0], "evidence_at": release_quote}, {**matters[1], "evidence_expanded": login_quote}],
+    )
+    corrected = _update(
+        steps=[{**steps[0], "tasks": [pending.handle]}, {**steps[1], "tasks": [f"dag:{fresh_run}"]}],
+        matters=[{**matters[0], "evidence": release_quote}, {**matters[1], "evidence": login_quote}],
+    )
+    replies = [
+        LLMResponse(content="", tool_calls=[dag]),
+        LLMResponse(content=f"{release_quote} and {login_quote}."),
+        malformed,
+    ]
+    if reject_schema:
+        replies.append(
+            LLMResponse(
+                content="HTTP 400: unsupported tool schema",
+                finish_reason="error",
+                error_classification=ErrorClassification("invalid_request"),
+            )
+        )
+    provider = Recording([*replies, corrected])
+    agent = _agent(tmp_path, provider)
+    agent.tools.register(_ReceiptDag(fresh_run))
+    session_dir = agent.sessions.session_dir(KEY)
+    groups = [TaskGroup(step["group"], step["title"], step["summary"], "running", 1, 1, []) for step in steps]
+    save_board(session_dir, Board(groups, [pending]))
+
+    await agent._process_message(_turn("Check g_release and g_login."), session_key=KEY)
+    await _drain(agent)
+
+    first, retry, *fallback = provider.requests[2:]
+    assert first["tools"] == provider.requests[1]["tools"]
+    assert first["tool_choice"] is retry["tool_choice"] is None
+    assert _names(retry["tools"]) == _names(first["tools"])
+    board_tool = next(tool for tool in retry["tools"] if tool["function"]["name"] == "task_board")
+    fields = board_tool["function"]["parameters"]["properties"]
+    assert fields["action"]["enum"] == ["update"]
+    assert fields["steps"]["items"]["additionalProperties"] is False
+    assert fields["steps"]["items"]["properties"]["tasks"]["items"]["type"] == "string"
+    assert fields["matters"]["items"]["properties"]["evidence"]["type"] == "string"
+    refusal = _text(retry["messages"][-1])
+    assert f"not placed: dag:{fresh_run}, dag:{earlier_run}" in refusal
+    assert "steps[0]: unexpected fields 'tasks_at'" in refusal
+    assert "steps[1]: unexpected fields 'tasks_expanded'" in refusal
+    assert "matters[1]: unexpected fields 'evidence_expanded'" in refusal
+    assert [request["tools"] for request in fallback] == ([first["tools"]] if reject_schema else [])
+    board = load_board(session_dir)
+    assert board.unassigned == []
+    assert {g.id: [task.id for task in g.steps[-1].tasks] for g in board.groups} == {
+        "g_release": [earlier_run],
+        "g_login": [fresh_run],
+    }
 
 
 async def test_a_dispatch_from_an_earlier_turn_is_not_placed_again(tmp_path):
