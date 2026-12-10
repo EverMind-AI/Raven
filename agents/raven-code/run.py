@@ -1127,7 +1127,9 @@ def run_task(args: argparse.Namespace) -> int:
         print(line, flush=True)
         return finish(result, code)
     elif answer is None and deadline_reached:
-        print("TIMEOUT: Raven-Code reached its deadline before it committed an answer.", flush=True)
+        line = f"TIMEOUT: Raven-Code reached its deadline before it committed an answer. See {_LOG_FILE}"
+        log(f"[run] {line}")
+        print(line, flush=True)
         return finish(result, code)
     elif answer is None:
         log("[run] FAILED: no answer was committed")

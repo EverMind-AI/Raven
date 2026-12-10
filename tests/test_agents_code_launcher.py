@@ -2198,7 +2198,10 @@ def test_a_soft_deadline_with_no_committed_answer_reports_the_deadline(cli_run, 
     assert invoke(_cli_args(workspace, timeout=900, result_json=path)) == 124
 
     out = capsys.readouterr().out
-    assert "TIMEOUT: Raven-Code reached its deadline before it committed an answer." in out
+    log_file = Path(calls["rendered"]["agents"]["defaults"]["workspace"]) / "launcher.log"
+    expected = f"TIMEOUT: Raven-Code reached its deadline before it committed an answer. See {log_file}"
+    assert expected in out
+    assert f"[run] {expected}" in log_file.read_text(encoding="utf-8")
     assert "FAILED" not in out
     record = json.loads(path.read_text())
     assert (record["status"], record["stopped_by"], record["exit_code"]) == ("interrupted", "wall_clock", 124)
