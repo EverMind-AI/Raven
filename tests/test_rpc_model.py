@@ -2724,6 +2724,19 @@ async def test_oauth_login_hands_the_pair_from_the_starter(fake_home: Path, monk
     }
 
 
+def test_oauth_login_result_accepts_a_missing_or_null_attempt_id() -> None:
+    """test_rpc_schema_match strips the null branch, so pin the optional field here."""
+    from raven.rpc.models import ModelOauthLoginResult
+
+    answer = {
+        "verification_uri": "https://platform.minimax.io/oauth-authorize",
+        "user_code": "ABCD",
+        "expires_in": 42,
+    }
+    assert ModelOauthLoginResult.model_validate(answer).attempt_id is None
+    assert ModelOauthLoginResult.model_validate({**answer, "attempt_id": None}).attempt_id is None
+
+
 async def test_options_reports_the_completed_oauth_attempt_for_its_provider(fake_home: Path, monkeypatch) -> None:
     from raven.providers import oauth_login
 
