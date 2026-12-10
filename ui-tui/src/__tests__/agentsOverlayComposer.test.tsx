@@ -1143,6 +1143,12 @@ describe('the detail pane composer', () => {
         await app.type('\t')
         await app.type('g')
         await delay(100)
+        // Hand the keys back to the composer before reading its placeholder:
+        // the line naming the addressed instance is only drawn while the
+        // composer is focused, and it is what proves the composer followed the
+        // pane. `g` scrolled the pane above instead.
+        await app.type('\t')
+        await delay(100)
         expect(app.screen()).toContain('message beta/new')
         expect(app.screen()).toContain('top-of-the-sibling')
         expect(app.screen()).not.toContain('top-of-original')
