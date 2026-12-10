@@ -1153,6 +1153,10 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   // since -- typing, moving the pin, leaving the pane -- moved this on, and the
   // late answer must not overwrite it.
   const draftEpochRef = useRef(0)
+  // The submit whose steering status owns the flash line. Two submits to the
+  // same instance write the same text, so an older answer needs more than the
+  // text to know whether the status it sees is still its own to clear.
+  const steeringEpochRef = useRef(0)
   // The pane on screen, read from a ref: the epoch bump for a navigation rides a
   // passive effect, and an answer can resolve before it runs, so the pane an
   // answer belongs to has to be compared from the render that is up.
@@ -1397,9 +1401,10 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
 
     // A late answer that no longer owns the composer must not leave this
     // submit's status line in a pane the user has since opened; another
-    // action's status line there is not this submit's to clear.
+    // submit to the same instance draws the same text, and its status is not
+    // this one's to clear. The epoch says which submit last drew the status.
     const clearStaleSteering = () => {
-      if (!stillOurs()) {
+      if (!stillOurs() && steeringEpochRef.current === epoch) {
         setFlash(prev => (prev === steeringMessage ? '' : prev))
       }
     }
@@ -1411,6 +1416,10 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
         appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail }) })
       }
     }
+
+    // The failure row stays readable later, so name the cause that still holds:
+    // a pane that changed, or a composer that moved on in the same pane.
+    const staleReason = () => (screenIdRef.current === submittedFrom ? 'the composer moved on' : 'the pane changed')
 
     const deliver = (text: string, note?: string) => {
       // Echo before dispatch: the send marks the instance running before it
@@ -1452,6 +1461,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       return deliver(content)
     }
 
+    steeringEpochRef.current = epoch
     setFlash(steeringMessage)
     rpc<SubagentsInstanceSteerResult>('subagents.instance.steer', {
       agent: target.agent,
@@ -1467,7 +1477,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
           scrollIfCurrent()
         } else if (r?.status === 'unsupported') {
           noteDropped(
-            `${name} cannot take a message mid-turn; the draft was not restored because the pane changed`
+            `${name} cannot take a message mid-turn; the draft was not restored because ${staleReason()}`
           )
           restore()
           flashIfCurrent(`${name} cannot take a message mid-turn; send it once the run lands`)
@@ -1479,7 +1489,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
         } else {
           // A status the contract does not define is not a send.
           noteDropped(
-            `steer failed: unexpected answer from ${name}; the draft was not restored because the pane changed`
+            `steer failed: unexpected answer from ${name}; the draft was not restored because ${staleReason()}`
           )
           restore()
           flashIfCurrent(`steer failed: unexpected answer from ${name}; draft kept`)
@@ -1487,7 +1497,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       })
       .catch((e: Error) => {
         clearStaleSteering()
-        noteDropped(`steer failed: ${e.message}; the draft was not restored because the pane changed`)
+        noteDropped(`steer failed: ${e.message}; the draft was not restored because ${staleReason()}`)
         restore()
         flashIfCurrent(`steer failed: ${e.message}`)
       })
