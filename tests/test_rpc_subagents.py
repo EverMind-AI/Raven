@@ -208,6 +208,42 @@ async def test_a_preset_is_withheld_when_a_configured_row_holds_its_former_name(
     assert sheet["kiro"]["connected_here"] is True
 
 
+async def test_a_preset_is_withheld_when_a_configured_row_holds_its_legacy_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row named for the pre-rename preset hides the preset it was renamed to.
+
+    The add refuses ``Claude Code-Mira`` while that row holds
+    ``Claude Code-Mirasim`` without naming the preset, so the roster must not
+    offer a preset whose Connect would be refused.
+    """
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "subagents": {
+                    "agents": [
+                        {
+                            "name": "Claude Code-Mirasim",
+                            "kind": "acp",
+                            "command": "custom-agent --acp",
+                            "enabled": True,
+                        },
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: path)
+    monkeypatch.setattr("raven.rpc.methods.subagents.get_config_path", lambda: path)
+
+    result = await subagents_list({"probe": False})
+    names = {row["name"] for row in result["rows"]}
+    assert "Claude Code-Mirasim" in names
+    assert "Claude Code-Mira" not in names, "the preset must not be offered beside the row holding its old name"
+
+
 async def test_presets_lists_what_a_machine_can_start_whether_or_not_an_entry_holds_it_and_where_each_runs(
     tmp_path: Path, monkeypatch
 ) -> None:

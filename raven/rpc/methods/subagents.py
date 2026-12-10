@@ -70,6 +70,41 @@ def _as_configs(entries: list[dict]) -> list[Any]:
     return list(SubagentsConfig(agents=entries).agents)
 
 
+def _holds_legacy_name(cfg: Any, preset: str) -> bool:
+    """Whether this row holds the preset's old shipped name without another preset.
+
+    A hand-written row may carry the old name and no ``preset`` at all. The add
+    refuses a second row under that name when the row is this preset or names
+    none; a row under the name with another preset is a different agent, and the
+    add lets the preset through.
+    """
+    legacy = MIRASIM_LEGACY_NAMES.get(preset)
+    if legacy is None or getattr(cfg, "preset", None) not in (None, preset):
+        return False
+    return getattr(cfg, "name", "") == legacy
+
+
+def _legacy_taken_names(configured: list[Any]) -> set[str]:
+    """The old and current names of every preset a configured row holds by its legacy name.
+
+    A hand-written row may carry a preset's old shipped name without naming the
+    preset. The add refuses a second row under that name, so a name-keyed listing
+    must treat the preset as taken; a row under the name with another preset is a
+    different agent, which the add lets through. The name the preset ships under
+    today is returned beside the old one, so the listing withholds the preset by
+    whichever name it compares.
+    """
+    held: set[str] = set()
+    for key, legacy in MIRASIM_LEGACY_NAMES.items():
+        if not any(_holds_legacy_name(cfg, key) for cfg in configured):
+            continue
+        held.add(legacy)
+        name = THIRD_PARTY_SUBAGENT_PRESETS.get(key, {}).get("name")
+        if isinstance(name, str):
+            held.add(name)
+    return held
+
+
 def _upgrade_transport(cfg: Any, source: str) -> str | None:
     """The transport this entry's preset moved to, or ``None`` when it is current.
 
@@ -250,7 +285,7 @@ async def _rows(*, probe: bool = True) -> list[dict]:
     # policy to a row that only shares its label -- and a name is the field the
     # overlay lets its owner edit. What is a presentation collision stays a
     # presentation rule.
-    taken_names = {getattr(c, "name", "") for c in configured}
+    taken_names = {getattr(c, "name", "") for c in configured} | _legacy_taken_names(configured)
     # A row holds a preset through `_holds_preset` -- its `preset` field, or its
     # name resolved the way an add resolves a selector (the shipped display name,
     # a former one such as ``Kiro CLI``, or the key itself) -- so the offer
@@ -633,9 +668,7 @@ def _refuse_mira_name_collision(existing: list[dict], preset: str, legacy_name: 
     # `_rows` matches a configured row by preset lineage or shipped name, so it
     # still offers this one; without this check the add writes the same agent's
     # second row beside the hand-written row.
-    if legacy_name and any(
-        row.get("name") == legacy_name and row.get("preset") in (None, preset) for row in existing
-    ):
+    if legacy_name and any(row.get("name") == legacy_name and row.get("preset") in (None, preset) for row in existing):
         raise ConfigValidationError(
             f"preset {preset!r} is already configured as {legacy_name!r}",
             data={"field": "name", "existing": legacy_name},

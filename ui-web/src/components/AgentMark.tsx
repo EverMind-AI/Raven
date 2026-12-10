@@ -133,7 +133,7 @@ function ownMarkFor(agent?: string | null): { file: string } {
    Outside `MARKS` on purpose, and parsed separately in the test that reads this
    file, for the reason `OWN_MARK` is: that table's contract is that it equals
    the third-party presets one for one, and this stands for nine of them at
-   once. It is Mira's own file, from `https://mirasim.ai/icon.svg` -- the
+   once. It is Mira's own file, from `https://mira.pro/icon.svg` -- the
    handwritten "m" the vendor's own `marks.tsx` draws -- copied byte for byte
    except for the comment the site carries. It answers the theme from a
    `prefers-color-scheme` rule inside itself, the way raven.svg and
