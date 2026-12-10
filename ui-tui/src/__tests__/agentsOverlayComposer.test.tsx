@@ -499,10 +499,12 @@ describe('the detail pane composer', () => {
   })
 
   it('keeps reading when the pane opens on a run the record still reports live', async () => {
-    // The pane is opened after the registry row is already gone, so the view
-    // never reads as working: the arrival read is the only thing that can find
-    // the running turn, and its answer has to arm the poll. Dropping it left a
-    // single snapshot on screen and nothing to land the answer.
+    // The row settles before the record does -- the runtime writes a turn's
+    // terminal metadata and its rows as separate steps -- and the pane is
+    // opened in that window. The view never reads as working, so the arrival
+    // read is the only thing that can find the running turn, and its answer has
+    // to arm the poll. Dropping it left a single snapshot on screen and nothing
+    // to land the answer.
     resetUiState()
     resetDirectChat()
     resetLiveAgents()
@@ -513,6 +515,7 @@ describe('the detail pane composer', () => {
       payload: { nodes: [{ depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' }], run_id: 'run-1' },
       type: 'dag.run_started'
     })
+    updateNode('write', 'old', 'alpha', 'running')
     updateNode('write', 'old', 'alpha', 'completed')
 
     let landed = false
