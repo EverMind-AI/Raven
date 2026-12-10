@@ -975,6 +975,67 @@ async def test_a_stalled_continuation_ends_on_the_partial_not_the_wall_clock(tmp
 
 
 @pytest.mark.asyncio
+async def test_a_continuation_cut_in_the_wrap_up_window_reports_the_deadline(tmp_path, monkeypatch):
+    """A continuation cut after the reminder lands on the deadline, not the partial path.
+
+    The pre-reminder cut ends the turn on what streamed with a null stopped_by (0).
+    Once the wrap-up reminder is in, a cut at ``work_until`` stops the turn on its
+    wall clock; the CLI result maps that pair to 124.
+    """
+    from raven.agent import turn_clock
+    from raven.agent.loop.recovery import PARTIAL_STREAM_NOTE
+    from raven.cli._agent_result import AgentResult
+    from raven.providers.base import ChatDelta
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 0.3, now + 0.4, now + 0.5)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+
+    class Provider:
+        def __init__(self):
+            self.calls = 0
+            self.call_messages: list = []
+
+        async def chat_stream(self, **kwargs):
+            nonlocal now
+            self.calls += 1
+            self.call_messages.append([dict(m) for m in kwargs.get("messages") or []])
+            if self.calls == 1:
+                yield ChatDelta(content="half an answer ")
+                now = budget.wrap_up_at
+                raise RuntimeError("the stream died")
+            await asyncio.Future()
+
+        def get_default_model(self):
+            return "fake/model"
+
+    provider = Provider()
+    loop = _loop(tmp_path, provider, [])
+    seen = []
+
+    async def sink(_text):
+        return None
+
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await asyncio.wait_for(
+            loop._process_message(_req("Finish the answer."), on_token_delta=sink, outcome_sink=seen),
+            3,
+        )
+
+    assert provider.calls == 2
+    assert result is not None and "half an answer" in str(result)
+    assert PARTIAL_STREAM_NOTE in str(result)
+    assert "nearing its deadline" in str(provider.call_messages[-1])
+    assert seen[-1].status == "interrupted"
+    assert seen[-1].stopped_by == "wall_clock"
+    record = AgentResult.from_outcome(
+        seen[-1], refused=False, model="fake/model", usage=None, elapsed_ms=0, deadline_enabled=True
+    )
+    assert record.exit_code == 124
+    assert record.stopped_by == "wall_clock"
+
+
+@pytest.mark.asyncio
 async def test_a_stalled_watch_judgement_cannot_hold_the_turn_past_its_deadline(tmp_path, monkeypatch):
     from raven.agent import turn_clock
 
