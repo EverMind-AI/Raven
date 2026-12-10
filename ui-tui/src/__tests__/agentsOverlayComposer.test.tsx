@@ -291,6 +291,50 @@ describe('the detail pane composer', () => {
     }
   })
 
+  it('keeps a record-backed prompt when a refused send cleans up before any reply', async () => {
+    seed('completed')
+    let rejectSend: (e: Error) => void = () => {}
+    let sent = false
+    bindDirectSender(async () => {
+      sent = true
+      patchDirectChat({ running: [directKey('Coder', 'h1')] })
+      await new Promise((_, reject) => {
+        rejectSend = reject
+      })
+    })
+    const app = mount('injected', 't1', {
+      history: () => ({
+        turns: sent ? [{ at_ms: 1, call_id: 'u1', content: 'carry on', role: 'user', live: true }] : []
+      })
+    })
+    try {
+      await delay(150)
+
+      await app.type('carry on')
+      await app.type('\r')
+      await delay(250)
+
+      // A running turn that has reported only its prompt: the read rebuilt the
+      // transcript around the echoed row, which is both the last row and the
+      // record's own prompt at the same time.
+      const rows = getDirectTranscript(directKey('Coder', 'h1'))
+      expect(rows.filter(m => m.role === 'user').map(m => m.text)).toEqual(['carry on'])
+      expect(rows.at(-1)?.role).toBe('user')
+
+      rejectSend(new Error('transport lost'))
+      await delay(200)
+
+      // The refused send may only remove the row it appended itself; the prompt
+      // the record now carries must survive even with no reply after it.
+      expect(getDirectTranscript(directKey('Coder', 'h1')).filter(m => m.role === 'user').map(m => m.text)).toEqual([
+        'carry on'
+      ])
+      expect(app.screen()).toContain('send failed: transport lost')
+    } finally {
+      app.unmount()
+    }
+  })
+
   it('steers the running turn instead, and echoes nothing itself', async () => {
     seed('running')
     const sent: unknown[] = []

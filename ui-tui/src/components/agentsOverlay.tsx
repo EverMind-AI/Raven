@@ -33,7 +33,8 @@ import {
   getDirectChat,
   isTargetWorking,
   removeDirectMessage,
-  rowsOf
+  rowsOf,
+  transcriptRevision
 } from '../app/directChatStore.js'
 import { fetchDirectHistory, scheduleInstanceRefresh } from '../app/directChatSync.js'
 import { sendDirect } from '../app/directSend.js'
@@ -1410,6 +1411,11 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       // refused send removes this exact row again.
       const echo = { role: 'user' as const, text }
       appendDirectMessage(key, echo)
+      // Taken after the append: a read that rebuilds the transcript since then
+      // takes this same object over when it carries the same content, and a
+      // refused send must leave the row the record owns; see
+      // `removeDirectMessage`.
+      const echoRevision = transcriptRevision(key)
       scrollIfCurrent()
 
       sendDirect(target, text)
@@ -1419,7 +1425,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
           }
         })
         .catch((e: Error) => {
-          removeDirectMessage(key, echo)
+          removeDirectMessage(key, echo, echoRevision)
           appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail: e.message }) })
           flashIfCurrent(`send failed: ${e.message}`)
           restore()
