@@ -457,8 +457,9 @@ function makeInline(doc?: DocContext): Inline {
            click. A label that IS the address needs no pill: it is already
            staring at the reader. No data-tip-wrap: an address is one line,
            and the pill's own single-line clamp (page.css .tipp) keeps an
-           over-long one inside the window. */
-        const tip = tx && tx !== u ? ` data-tip="${u}"` : ''
+           over-long one inside the window. The title carries the whole
+           address to the browser's own tooltip when that clamp cuts it. */
+        const tip = tx && tx !== u ? ` data-tip="${u}" title="${u}"` : ''
         return keep(`<a href="${u}"${tip} target="_blank" rel="noreferrer noopener">${tx || u}</a>`)
       }
       /* A `#fragment` is the document pointing inside itself: it is kept as an

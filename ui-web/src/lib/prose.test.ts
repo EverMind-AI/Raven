@@ -81,7 +81,7 @@ describe('prose renderer, typed values', () => {
   it('keeps the bare-url pass out of an href it just built', () => {
     wire()
     expect(md('[x](https://example.com/a) done')).toBe(
-      '<p><a href="https://example.com/a" data-tip="https://example.com/a" target="_blank" rel="noreferrer noopener">x</a> done</p>',
+      '<p><a href="https://example.com/a" data-tip="https://example.com/a" title="https://example.com/a" target="_blank" rel="noreferrer noopener">x</a> done</p>',
     )
   })
 
@@ -92,6 +92,10 @@ describe('prose renderer, typed values', () => {
        data-tip, so that attribute is the whole contract here. */
     expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
       .toContain('data-tip="https://github.com/EverMind-AI/Raven/pull/1504"')
+    /* The pill clamps a long address to one line; the title carries the whole
+       address to the browser's own tooltip, so the tail stays reachable. */
+    expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
+      .toContain('title="https://github.com/EverMind-AI/Raven/pull/1504"')
     /* One line, like every other address the reader meets: no wrap variant,
        which would fold a url into a narrow bubble for no gain. */
     expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
@@ -100,6 +104,7 @@ describe('prose renderer, typed values', () => {
        open: a pill repeating the visible text would only cover it. */
     expect(md('see https://example.com/x')).not.toContain('data-tip=')
     expect(md('[https://example.com/x](https://example.com/x)')).not.toContain('data-tip=')
+    expect(md('[https://example.com/x](https://example.com/x)')).not.toContain('title=')
   })
 })
 
