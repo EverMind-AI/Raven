@@ -204,6 +204,9 @@ async def _settle_one_shot_outcome(
     if budget is None or report is None:
         await _wait_for_background_work(agent_loop, scheduler, conversation)
         return outcome
+    # Filed before the drain: the launcher may kill this process during shutdown,
+    # and a cleanup that fails must not cost the result already answered.
+    checkpoint(outcome)
     stopped = await _finish_background_work(
         agent_loop, scheduler, conversation, budget=budget, execution_id=report.execution_id
     )

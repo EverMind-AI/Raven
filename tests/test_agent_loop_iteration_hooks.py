@@ -890,6 +890,71 @@ async def test_expired_one_shot_budget_does_not_make_another_model_request(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_stalled_continuation_ends_on_the_partial_not_the_wall_clock(tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+    from raven.agent.loop.recovery import PARTIAL_STREAM_NOTE
+    from raven.providers.base import ChatDelta
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 0.3, now + 30, now + 31)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+
+    class Provider:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat_stream(self, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                yield ChatDelta(content="half an answer ")
+                raise RuntimeError("the stream died")
+            await asyncio.Future()
+
+        def get_default_model(self):
+            return "fake/model"
+
+    provider = Provider()
+    loop = _loop(tmp_path, provider, [])
+    seen = []
+
+    async def sink(_text):
+        return None
+
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await asyncio.wait_for(
+            loop._process_message(_req("Finish the answer."), on_token_delta=sink, outcome_sink=seen),
+            3,
+        )
+
+    assert provider.calls == 2
+    assert result is not None
+    assert "half an answer" in str(result)
+    assert PARTIAL_STREAM_NOTE in str(result)
+    assert seen[-1].status == "interrupted"
+    assert seen[-1].stopped_by is None
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_watch_judgement_cannot_hold_the_turn_past_its_deadline(tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 0.5, now + 30, now + 31)
+    provider = _ScriptedProvider([_tool_call("list_dir", {"path": "."}), _text("Ready.")])
+    loop = _loop(tmp_path, provider, [])
+
+    async def stalled(*_args, **_kwargs):
+        await asyncio.Future()
+
+    monkeypatch.setattr(loop, "_note_watch_work", stalled)
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await asyncio.wait_for(loop._process_message(_req("Look around.")), 3)
+
+    assert result is not None and "Ready." in str(result)
+    assert len(provider.calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_the_loop_sets_the_turn_clock_from_its_budget(tmp_path):
     """Tools read the same deadline the loop checks between iterations.
 

@@ -1153,8 +1153,40 @@ async def test_deadline_reaps_only_background_commands_owned_by_the_current_exec
         saved.append,
     )
     assert seen == [("current-command", True)]
-    assert saved == [outcome]
+    assert [item.status for item in saved] == ["completed", "interrupted"]
+    assert saved[-1] is outcome
     assert (outcome.status, outcome.stopped_by) == ("interrupted", "wall_clock")
+
+
+@pytest.mark.asyncio
+async def test_the_one_shot_result_is_filed_before_the_background_cleanup(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr(agent_commands, "_finish_background_work", fail)
+    saved = []
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        await agent_commands._settle_one_shot_outcome(
+            SimpleNamespace(subagents=None),
+            None,
+            "cli:session",
+            TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+            budget,
+            TurnReport("this-run"),
+            saved.append,
+        )
+    assert [item.status for item in saved] == ["completed"]
 
 
 def test_result_json_keeps_failure_class_after_a_salvaged_reply(tmp_config, tmp_path, monkeypatch):

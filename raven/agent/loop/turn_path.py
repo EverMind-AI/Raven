@@ -2404,8 +2404,11 @@ class TurnPathMixin:
                     if call_timeout is not None and call_timeout.expired() and isinstance(exc, TimeoutError):
                         if draft is not None:
                             draft.discard()
-                        if wrapping_up or continuing:
+                        if wrapping_up:
                             stopped_by = "wall_clock"
+                            break
+                        if continuing:
+                            final_content = await _end_on_the_partial(response)
                             break
                         continue
                     if not continuing:
@@ -2811,16 +2814,33 @@ class TurnPathMixin:
                         # system's own line and is placed by add_tool_result AFTER
                         # the untrusted fence closes, so the model reads it as this
                         # system speaking rather than as data it must not obey.
-                        watch_note = await self._note_watch_work(
-                            watch_state,
-                            tool_call.name,
-                            tool_call.arguments,
-                            _scrubbed_result(
-                                tool_call.arguments, str(result), agent_output=getattr(result, "agent_output", False)
-                            ),
-                            watch_request,
-                            reasoning_effort=turn_effort,
+                        # The judgement can be a model call of its own; bounded by the
+                        # phase like the tool above, so it cannot carry the turn past
+                        # the deadline that is meant to leave room to checkpoint.
+                        note_timeout = (
+                            asyncio.timeout(max(0.0, phase_end - monotonic())) if phase_end is not None else None
                         )
+                        try:
+                            async with note_timeout or contextlib.nullcontext():
+                                watch_note = await self._note_watch_work(
+                                    watch_state,
+                                    tool_call.name,
+                                    tool_call.arguments,
+                                    _scrubbed_result(
+                                        tool_call.arguments,
+                                        str(result),
+                                        agent_output=getattr(result, "agent_output", False),
+                                    ),
+                                    watch_request,
+                                    reasoning_effort=turn_effort,
+                                )
+                        except TimeoutError:
+                            if note_timeout is None or not note_timeout.expired():
+                                raise
+                            logger.warning(
+                                "watch-work judgement stopped at its phase deadline; the turn goes on unjudged"
+                            )
+                            watch_note = ""
                         # A call that bound a Worker Table (load_playbook) moved the
                         # dispatch enums under an identity assembled before it.
                         if (table := current_delegate()) and table is not table_before:
