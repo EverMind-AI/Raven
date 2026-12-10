@@ -165,8 +165,11 @@ def is_session_busy(session_key: str) -> bool:
     a direct chat is refused only by that instance still answering. The
     session-level guards must also see work submitted directly to the
     scheduler -- a cron or channel turn -- which ``_active_turns`` never
-    records. A sub-agent answering on its own lane is already covered by
-    ``_active_turns``.
+    records. A direct chat submitted through ``turn.send`` is in
+    ``_active_turns``; a turn that lands on a direct lane without passing
+    through it is covered by ``has_session_inflight``. The lane match here
+    cuts a session key at ``#`` via ``session_of``, so such a key is left to
+    that probe as well.
     """
     if is_session_answering(session_key) or any(session_of(lane) == session_key for lane in _active_turns):
         return True

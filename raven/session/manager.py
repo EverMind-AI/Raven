@@ -70,6 +70,9 @@ class SessionWriterConflictError(RuntimeError):
     misuse: its rows would have to be merged or silently dropped, and neither
     is what the people using it meant. The save refuses instead, and the copy
     has to be reloaded before it can write again.
+
+    The same refusal covers a transcript deleted since this copy last read or
+    wrote it: a stale copy must not recreate it.
     """
 
 
@@ -1433,7 +1436,10 @@ class SessionManager:
         The store serves one writer per transcript. A file that has gained or
         lost message rows since this copy read it raises
         :class:`SessionWriterConflictError` instead of merging the other writer's
-        rows in or writing over them. A metadata-only record appended since
+        rows in or writing over them. A transcript deleted since this copy last
+        read or wrote it raises the same error instead of being recreated; a
+        copy that never read or wrote the file is a new session and saves
+        normally. A metadata-only record appended since
         (``append_metadata_patch``) is not a second writer: it is folded under
         this copy's changed keys and the save goes on.
 

@@ -350,6 +350,10 @@ class Lane:
         req = self._running_request
         return session_key_for(req) if req is not None else None
 
+    def queued_session_keys(self) -> set[str]:
+        """Session keys of the turns waiting in this lane's queue."""
+        return {session_key_for(req) for req, _fut in self._pending}
+
     def busy(self) -> bool:
         """Whether a turn is still to run here: the running one while it can
         still be cancelled, one queued, or an inject in the mailbox, which runs
@@ -763,8 +767,13 @@ class Scheduler:
         return lane is not None and lane.running_future() is not None
 
     def has_session_inflight(self, session_key: str) -> bool:
-        """True if any lane is running a turn for this session."""
-        return any(lane.running_session_key() == session_key for lane in self._lanes.values())
+        """True if any lane of this session holds a turn: running, or queued and
+        not yet started by its worker, which lags a submit by one loop tick.
+        """
+        return any(
+            lane.running_session_key() == session_key or session_key in lane.queued_session_keys()
+            for lane in self._lanes.values()
+        )
 
     def is_busy(self, conversation_id: str) -> bool:
         """True while a conversation's lane still has a turn to run: one running,
