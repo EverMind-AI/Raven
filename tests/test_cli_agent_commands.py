@@ -1334,6 +1334,175 @@ async def test_a_deadline_stops_a_follow_up_turn_that_outlived_the_subagent_coun
     assert set(cancelled) == {"cli:session", "cli:direct"}
 
 
+@pytest.mark.asyncio
+async def test_a_deadline_cancels_running_subagents_and_reports_the_stop(monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+    cancelled = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            cancelled.append((session_key, reason))
+            return 1
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    stopped = await agent_commands._finish_background_work(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        budget=budget,
+        execution_id="this-run",
+    )
+
+    assert stopped is True
+    assert cancelled == [("cli:session", "the one-shot deadline was reached")]
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_cancelled_at_the_deadline_relabels_a_completed_outcome(monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+    cancelled = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            cancelled.append((session_key, reason))
+            return 1
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+
+    assert cancelled == [("cli:session", "the one-shot deadline was reached")]
+    assert [item.status for item in saved] == ["completed", "interrupted"]
+    assert saved[-1] is outcome
+    assert (outcome.status, outcome.stopped_by) == ("interrupted", "wall_clock")
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_cancel_past_the_report_deadline_still_stops(monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 3, now - 2, now - 1)
+    cancelled = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            cancelled.append((session_key, reason))
+            await asyncio.Future()
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    stopped = await asyncio.wait_for(
+        agent_commands._finish_background_work(
+            SimpleNamespace(subagents=Subagents()),
+            Scheduler(),
+            "cli:session",
+            budget=budget,
+            execution_id="this-run",
+        ),
+        timeout=1,
+    )
+
+    assert stopped is True
+    assert cancelled == [("cli:session", "the one-shot deadline was reached")]
+
+
 def test_a_cleanup_failure_keeps_the_exit_code_aligned_with_the_filed_result(tmp_config, tmp_path, monkeypatch):
     """The launcher reads a child result only when its exit_code matches the
     process return code. A cleanup fault after the checkpoint must therefore

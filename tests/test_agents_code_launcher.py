@@ -2236,3 +2236,38 @@ def test_hard_deadline_keeps_usage_written_before_shutdown(cli_run, tmp_path):
     record = json.loads(path.read_text())
     assert (record["status"], record["stopped_by"]) == ("interrupted", "timeout")
     assert record["usage"]["input_tokens"] == 42
+
+
+def test_an_old_core_without_one_shot_budget_runs_at_the_rendered_clock(cli_run, tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls.update(
+        answer="Completed",
+        result={"schema_version": 1, "status": "completed", "exit_code": 0, "elapsed_ms": 12},
+    )
+    monkeypatch.delattr(turn_clock, "OneShotBudget")
+    monkeypatch.delenv(turn_clock.ONE_SHOT_BUDGET_ENV, raising=False)
+
+    assert invoke(_cli_args(workspace, timeout=900)) == 0
+
+    env = calls["env"]
+    assert turn_clock.ONE_SHOT_BUDGET_ENV not in env
+    assert calls["rendered"]["plugins"]["config"]["code-flow"]["wallClockSeconds"] == 780
+
+
+def test_an_old_core_without_the_usage_dir_hook_refuses_the_flag(cli_run, tmp_path, monkeypatch, capsys):
+    from raven.agent import turn_clock
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    monkeypatch.delattr(turn_clock, "ONE_SHOT_USAGE_DIR_ENV")
+
+    assert invoke(_cli_args(workspace, timeout=900, usage_dir=str(tmp_path / "usage"))) == 15
+
+    out = capsys.readouterr().out
+    assert "FAILED: --usage-dir requires a Raven core that supports it" in out
+    assert calls.get("argv") is None
