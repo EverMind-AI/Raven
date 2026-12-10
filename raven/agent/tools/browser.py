@@ -240,7 +240,8 @@ class _BrowserTool(Tool):
             return ToolResult(
                 model_text=(
                     f"Error: the action already ran, but the page could not be read back: {exc}. "
-                    "Do not repeat the action; use browser_tabs to see the tabs, then read the page again.\n"
+                    "Do not repeat the action; use browser_tabs to select an unheld tab or close one, "
+                    "then read the page again.\n"
                     f"{text}"
                 ),
                 ok=False,

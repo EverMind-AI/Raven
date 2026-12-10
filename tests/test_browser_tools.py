@@ -369,6 +369,7 @@ async def test_a_busy_readback_after_an_act_does_not_claim_a_pre_action_wait(
     front tab belongs to another owner, so the snapshot is refused as busy.
     That refusal comes after the action, so the answer must not say the
     browser was busy before it, and must not offer a retry that repeats it.
+    It must also name the step that makes the next read possible.
     """
     b = get_browser()
     mine, theirs = _FakePage("https://a.test", "A"), _FakePage("https://b.test", "B")
@@ -392,6 +393,8 @@ async def test_a_busy_readback_after_an_act_does_not_claim_a_pre_action_wait(
     assert "before the action" not in out.model_text
     assert "tab limit reached" in out.model_text
     assert "url: https://a.test/" in out.model_text
+    assert "select an unheld tab or close one" in out.model_text
+    assert "see the tabs, then read the page again" not in out.model_text
 
 
 async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
