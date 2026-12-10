@@ -141,14 +141,15 @@ def test_a_platform_only_default_model_outside_the_menu_keeps_its_route() -> Non
     assert catalog.route_for("glm-5.3-flash") == PLATFORM_ROUTE
 
 
-def test_an_unlisted_default_on_an_agent_with_no_platform_route_is_left_alone() -> None:
+def test_an_unlisted_default_on_an_agent_with_no_platform_route_still_sends_the_null() -> None:
+    """A menu with no relay row suppresses nothing: the null is Mira's default, a no-op for this agent."""
     doc = catalog_doc(
         defaultModel="qwen-next",
         models=[{"id": "qwen-max", "label": "Qwen Max"}],
         routeByModel={},
     )
     catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), doc)
-    assert catalog.route_for("qwen-next") is None
+    assert catalog.route_for("qwen-next") == DEFAULT_ROUTE
 
 
 def test_both_routes_of_a_model_take_its_rungs() -> None:

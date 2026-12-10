@@ -488,6 +488,35 @@ async def test_a_model_that_left_the_menu_clears_the_platform_route(harness: Har
     assert harness.host.session().route is None
 
 
+async def test_deleting_the_last_relay_model_clears_the_platform_route(harness: Harness) -> None:
+    """A refreshed menu that holds no relay row at all must still clear the route this session kept."""
+    catalog = harness.host.catalogs["qwen"]
+    catalog["models"].append({"id": "glm-5.3-flash", "label": "GLM 5.3 Flash"})
+    catalog["routeByModel"] = {"glm-5.3-flash": "relay"}
+    harness.use("qwen")
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="glm-5.3-flash")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    assert harness.host.session().route == "cloud"
+
+    # The next catalog drops this model and the last relay row with it, so
+    # nothing it offers can run on the platform. A second session picking a
+    # model only the new catalog has is what makes the adapter read again.
+    catalog["models"] = [
+        {"id": "qwen-max", "label": "Qwen Max"},
+        {"id": "qwen-next", "label": "Qwen Next"},
+    ]
+    catalog["routeByModel"] = {}
+    other = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=other, configId="model", value="qwen-next")
+
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("the relay model is gone"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "glm-5.3-flash"
+    assert "route" in sent and sent["route"] is None
+    assert harness.host.session().route is None
+
+
 async def test_an_unoffered_model_or_effort_is_refused_with_what_is_offered(harness: Harness) -> None:
     sid = await harness.new()
     error = await harness.refused("session/set_config_option", sessionId=sid, configId="model", value="gpt-9")
