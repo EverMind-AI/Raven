@@ -251,8 +251,16 @@ async def _rows(*, probe: bool = True) -> list[dict]:
     # overlay lets its owner edit. What is a presentation collision stays a
     # presentation rule.
     taken_names = {getattr(c, "name", "") for c in configured}
+    # The add's duplicate guard resolves a row's name through `_preset_key`, so a
+    # row holding a former display name (``Kiro CLI``) would refuse the preset's
+    # default add; withholding it here keeps the offer and that refusal aligned.
+    taken_presets = {_preset_key(getattr(c, "name", "")) for c in configured}
     presets = [
-        p for p in third_party_subagent_presets() if p.get("preset") not in claimed and p.get("name") not in taken_names
+        p
+        for p in third_party_subagent_presets()
+        if p.get("preset") not in claimed
+        and p.get("name") not in taken_names
+        and p.get("preset") not in taken_presets
     ]
     preset_cfgs = _as_configs(presets)
 

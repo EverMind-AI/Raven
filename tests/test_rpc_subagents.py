@@ -157,6 +157,48 @@ async def test_a_preset_is_withheld_when_a_configured_row_holds_its_name(
     assert "OpenClaw" in {r["name"] for r in result["rows"]}
 
 
+async def test_a_preset_is_withheld_when_a_configured_row_holds_its_former_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row saved before the rename occupies the preset through its former name.
+
+    The add's duplicate guard resolves ``Kiro CLI`` to ``kiro``, so a default add
+    of the preset is refused; the roster has to withhold the same preset rather
+    than offer a Connect that add would reject.
+    """
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "subagents": {
+                    "agents": [
+                        {
+                            "name": "Kiro CLI",
+                            "kind": "acp",
+                            "command": "kiro-cli acp --agent-engine=v3",
+                            "enabled": True,
+                        },
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: path)
+    monkeypatch.setattr("raven.rpc.methods.subagents.get_config_path", lambda: path)
+
+    result = await subagents_list({"probe": False})
+    names = {row["name"] for row in result["rows"]}
+    assert "Kiro" not in names, "the preset must not be offered beside the row holding its former name"
+    assert "Kiro CLI" in names
+    # The rule withholds one preset, not the group.
+    assert "OpenClaw" in names
+
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": "kiro"})
+    assert caught.value.data == {"field": "name", "existing": "Kiro CLI"}
+
+
 async def test_presets_lists_what_a_machine_can_start_whether_or_not_an_entry_holds_it_and_where_each_runs(
     tmp_path: Path, monkeypatch
 ) -> None:
