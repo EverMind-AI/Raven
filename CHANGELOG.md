@@ -329,7 +329,8 @@ All notable changes to Raven are documented here.
 
 - Mira (formerly Mirasim) now appears as Mira in the Agent Hub, model picker,
   and adapter messages. New presets use names such as `Claude Code-Mira`.
-  Existing agent entries retain their configured names and preset keys.
+  Existing agent entries retain their configured names, preset keys, and
+  descriptions.
 
 - A turn's recalled memory and skill menu are kept in the session and replayed
   exactly as they were sent, so the provider's cached prefix now matches
