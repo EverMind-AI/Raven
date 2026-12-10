@@ -214,7 +214,10 @@ describe('fetchDirectHistory', () => {
     expect(rows[1]!.episodes!.flatMap(e => e.tools).map(t => t.summary)).toEqual(['cmd0', 'cmd1', 'cmd2'])
   })
 
-  it('ignores settled rows on a live read and live rows on a settled one', async () => {
+  it('keeps a running turn a settled read still reports', async () => {
+    // The instance can leave the registry before its run ends, so "the turn
+    // just ended" is the caller's belief, not a fact the record guarantees.
+    // Dropping the live half of the read blanked the pane being watched.
     setDirectTranscript(key, [{ role: 'user', text: 'ask' }])
     const mixed = [
       turn({ role: 'user', content: 'ask' }),
@@ -222,13 +225,24 @@ describe('fetchDirectHistory', () => {
       turn({ role: 'assistant', live: true, tool_calls: [call('c1', 'exec', { command: 'ls' })] })
     ]
 
-    await fetchDirectHistory(answering(mixed), 's1', target, 'live')
-    expect(getDirectTranscript(key).at(-1)!.episodes![0]!.tools[0]!.summary).toBe('ls')
+    const stillLive = await fetchDirectHistory(answering(mixed), 's1', target, 'settled')
 
-    await fetchDirectHistory(answering(mixed), 's1', target, 'settled')
+    expect(stillLive).toBe(true)
     const rows = getDirectTranscript(key)
-    expect(rows.at(-1)!.text).toBe('on record')
-    expect(rows.flatMap(m => m.episodes ?? []).flatMap(e => e.tools)).toEqual([])
+    expect(rows.some(m => m.text === 'on record')).toBe(true)
+    expect(rows.at(-1)!.kind).toBe('episodes')
+    expect(rows.at(-1)!.episodes![0]!.tools[0]!.summary).toBe('ls')
+  })
+
+  it('reports a read that carries no running turn', async () => {
+    const hasLive = await fetchDirectHistory(
+      answering([turn({ role: 'user', content: 'ask' }), turn({ role: 'assistant', content: 'done' })]),
+      's1',
+      target,
+      'settled'
+    )
+
+    expect(hasLive).toBe(false)
   })
 
   it('leaves the view alone when the read has no step to add', async () => {
@@ -246,7 +260,7 @@ describe('fetchDirectHistory', () => {
 
   it('keeps the transcript when the read throws', async () => {
     setDirectTranscript(key, [{ role: 'user', text: 'ask' }])
-    await fetchDirectHistory(
+    const result = await fetchDirectHistory(
       async () => {
         throw new Error('gateway went away')
       },
@@ -255,6 +269,7 @@ describe('fetchDirectHistory', () => {
       'live'
     )
 
+    expect(result).toBe(null)
     expect(getDirectTranscript(key).map(m => m.text)).toEqual(['ask'])
   })
 })

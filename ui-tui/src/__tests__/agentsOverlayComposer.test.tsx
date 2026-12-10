@@ -452,6 +452,52 @@ describe('the detail pane composer', () => {
     app.unmount()
   })
 
+  it('keeps reading a moved run the settled read still reports as live', async () => {
+    // The old handle leaves the registry while its turn is still running. The
+    // settled read triggered by that must keep the live rows and keep the
+    // poll alive; otherwise the final answer never arrives in a pane that only
+    // looks idle.
+    seedMoved()
+    let landed = false
+    const app = mount('injected', 'run-1/write', {
+      history: () => ({
+        turns: landed
+          ? [
+              { at_ms: 1, call_id: 'h1', content: 'the old findings', role: 'user' },
+              { at_ms: 2, call_id: 'h2', content: 'the final answer', role: 'assistant' }
+            ]
+          : [
+              { at_ms: 1, call_id: 'h1', content: 'the old findings', role: 'user' },
+              { at_ms: 2, call_id: 'h2', content: 'the answer so far', role: 'assistant', live: true }
+            ]
+      })
+    })
+    await delay(150)
+
+    await app.type('use the old findings')
+    await delay(100)
+    moveWrite()
+    await delay(200)
+
+    // The run outlived its registry row: the live turn stays on screen...
+    expect(app.screen()).toContain('the answer so far')
+
+    // ...and the poll keeps reading instead of stopping on the move.
+    const reads = app.calls.filter(c => c.method === 'subagents.instance.history').length
+    await delay(900)
+    expect(app.calls.filter(c => c.method === 'subagents.instance.history').length).toBeGreaterThan(reads)
+
+    // The first read that no longer calls the turn live settles the record.
+    landed = true
+    await delay(900)
+
+    expect(app.screen()).toContain('the final answer')
+    const settledReads = app.calls.filter(c => c.method === 'subagents.instance.history').length
+    await delay(900)
+    expect(app.calls.filter(c => c.method === 'subagents.instance.history').length).toBe(settledReads)
+    app.unmount()
+  })
+
   it('steers when a turn starts on the instance before the registry catches up', async () => {
     resetUiState()
     resetDirectChat()
@@ -719,6 +765,9 @@ describe('the detail pane composer', () => {
     await delay(200)
     app.releaseSteer('reject')
     await delay(150)
+
+    // The late answer must not paint its failure into the pane now on screen.
+    expect(app.screen()).not.toContain('steer failed')
 
     await app.type('second words')
     await app.type('\r')

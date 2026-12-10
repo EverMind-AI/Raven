@@ -141,17 +141,23 @@ const replaceRows = (key: string, next: Msg[]) => {
  *
  * The records on disk are the only memory of a direct chat that survives a TUI
  * restart -- they are deliberately absent from the session transcript.
+ *
+ * Returns whether the read still carried a running turn (`true`), carried none
+ * (`false`), or could not answer (`null`: no session, skipped, or failed). A
+ * caller following a run that left the registry before it ended uses this to
+ * keep reading even though the view no longer reads as working, and to know
+ * when the turn has landed.
  */
 export const fetchDirectHistory = async (
   rpc: Rpc,
   sessionKey: null | string,
   target: DirectTargetRef,
   read: HistoryRead = 'enter'
-) => {
+): Promise<boolean | null> => {
   const key = directKey(target.agent, target.handle)
 
   if (!sessionKey || (read === 'enter' && getDirectTranscript(key).length > 0)) {
-    return
+    return null
   }
 
   try {
@@ -162,31 +168,41 @@ export const fetchDirectHistory = async (
     )
 
     if (r?.turns === undefined || (read === 'enter' && getDirectTranscript(key).length > 0)) {
-      return
+      return null
     }
 
     // A settled read that finds no record cannot correct anything: the rows on
     // screen came from somewhere, and an empty file is not a better account of
     // the conversation than they are.
     if (read === 'settled' && r.turns.length === 0 && getDirectTranscript(key).length > 0) {
-      return
+      return null
     }
 
     const { live, settled } = splitLive(r.turns)
+
+    // A record-carrying read can still find the turn running: the instance may
+    // have left the registry before its run ended, so "the turn just ended" is
+    // the caller's belief, not something the record guarantees. Replacing the
+    // rows with the settled half alone erased the transcript being watched.
+    if (live.length > 0) {
+      applyLive(key, settled, live)
+      return true
+    }
+
+    if (read === 'live') {
+      return false
+    }
 
     // Folded into episodes rather than mapped row-for-row, so a direct chat
     // renders through the transcript's own renderer -- same folds, same detail
     // blocks, same verbs as a Raven turn. One folder for both reads, so what is
     // on screen while a turn runs and what replaces it when the turn lands
     // cannot drift apart.
-    if (read === 'live') {
-      applyLive(key, settled, live)
-      return
-    }
-
     replaceRows(key, foldDirectTurns(settled))
+    return false
   } catch {
     // Best-effort: an unreadable record must not block entering the chat.
+    return null
   }
 }
 

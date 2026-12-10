@@ -9,7 +9,7 @@
 // test could reach while it lived there -- the reader and the folding were
 // covered, and whether anything ever *called* them was not.
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { DirectTargetRef } from './directChatStore.js'
 
@@ -54,22 +54,59 @@ export const useDirectStepPoll = (
   // Per view, so switching between two instances cannot make one's transition
   // look like the other's.
   const wasWorking = useRef<Map<string, boolean>>(new Map())
+  // A settled read can still find the turn running: the addressed instance may
+  // leave the registry before its run ends, so the view stops reading as
+  // working while the run is still live. Follow that read until one reports no
+  // running turn left; that read is when the record holds the whole turn.
+  const [follow, setFollow] = useState<{ key: string; live: boolean } | null>(null)
+  const following = follow !== null && follow.key === viewKey && follow.live
+
+  // A continuation belongs to the instance it was read for.
+  useEffect(() => {
+    setFollow(null)
+  }, [viewKey])
 
   useEffect(() => {
-    if (!working || target === null) {
+    if ((!working && !following) || target === null) {
       return
+    }
+
+    let cancelled = false
+    let stopped = false
+
+    const read = async () => {
+      const hasLive = await fetchDirectHistory(rpc, getSessionKey(), target, 'live')
+
+      // A read that cannot answer (null) keeps the continuation alive: one
+      // dropped call is not the turn ending. A `false` while the view still
+      // reads as working is the ordinary end-of-turn path below; the settled
+      // read owed by this continuation is only for when nothing else remains
+      // to replace the last live snapshot.
+      if (cancelled || stopped || hasLive !== false || working || !following) {
+        return
+      }
+
+      stopped = true
+      await fetchDirectHistory(rpc, getSessionKey(), target, 'settled')
+
+      if (!cancelled) {
+        setFollow(null)
+      }
     }
 
     // At once as well as on the interval: a view switched into mid-turn would
     // otherwise show nothing until the first tick.
-    void fetchDirectHistory(rpc, getSessionKey(), target, 'live')
+    void read()
 
     const id = setInterval(() => {
-      void fetchDirectHistory(rpc, getSessionKey(), target, 'live')
+      void read()
     }, DIRECT_STEP_POLL_MS)
 
-    return () => clearInterval(id)
-  }, [getSessionKey, rpc, target, working])
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
+  }, [following, getSessionKey, rpc, target, working])
 
   useEffect(() => {
     const was = wasWorking.current.get(viewKey) ?? false
@@ -79,8 +116,27 @@ export const useDirectStepPoll = (
     // or a DAG node there is no `message.complete` addressed to this instance
     // either -- so without this the last thing on screen stays the final live
     // snapshot, whose rows the record has since replaced.
-    if (target !== null && was && !working) {
-      void fetchDirectHistory(rpc, getSessionKey(), target, 'settled')
+    if (target === null || !was || working) {
+      return
+    }
+
+    let cancelled = false
+
+    void fetchDirectHistory(rpc, getSessionKey(), target, 'settled').then(hasLive => {
+      if (cancelled) {
+        return
+      }
+
+      // The run outlived the registry row: keep reading until it lands.
+      if (hasLive === true) {
+        setFollow({ key: viewKey, live: true })
+      } else if (hasLive === false) {
+        setFollow(null)
+      }
+    })
+
+    return () => {
+      cancelled = true
     }
   }, [getSessionKey, rpc, target, viewKey, working])
 }

@@ -132,6 +132,53 @@ describe('useDirectStepPoll', () => {
     app.unmount()
   })
 
+  it('keeps reading when the settled read still reports a running turn', async () => {
+    // The addressed instance can drop off the registry before its run ends.
+    // The settled read then still carries the turn as live; the view looks
+    // idle, so only this continuation can bring its final answer in.
+    let landed = false
+    const calls: { method: string; params: Record<string, unknown> }[] = []
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+      return {
+        turns: landed
+          ? [
+              { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+              { call_id: 'a', role: 'assistant', content: 'the final answer', at_ms: 2 }
+            ]
+          : [
+              { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+              { call_id: 'a', role: 'assistant', content: 'the answer so far', at_ms: 2, live: true }
+            ]
+      } as never
+    }
+
+    const app = mount(rpc as never, true)
+    await vi.advanceTimersByTimeAsync(10)
+
+    // The registry row is gone; the view stops reading as working.
+    app.rerender(<Probe rpc={rpc as never} target={target} working={false} />)
+    await vi.advanceTimersByTimeAsync(10)
+
+    // The settled read still found the turn running: its rows stay...
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+
+    // ...and the poll keeps going.
+    const afterSettle = calls.length
+    await vi.advanceTimersByTimeAsync(900)
+    expect(calls.length).toBeGreaterThan(afterSettle)
+
+    landed = true
+    await vi.advanceTimersByTimeAsync(1300)
+
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the final answer'])
+
+    const stopped = calls.length
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(calls.length).toBe(stopped)
+    app.unmount()
+  })
+
   it('stops reading once it is unmounted', async () => {
     const { calls, rpc } = answering([liveTurn({ role: 'user', content: 'the task' })])
     const app = mount(rpc, true)

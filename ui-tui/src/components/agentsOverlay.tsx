@@ -1147,8 +1147,8 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   // node's old handle can leave the instance list, and re-deriving it there
   // would unmount the composer with the draft still in it. It deliberately
   // carries no working state -- whether the words steer or start a turn is
-  // decided from the addressed instance's live signals at submit time, so a
-  // snapshot taken earlier cannot outvote what is known now.
+  // decided when they are sent: the registry is read again then, and the row
+  // on screen contributes the status it shows at that point.
   const conversation = draft.length > 0 && draftPin ? draftPin : currentConversation
   const composerOn = mode === 'detail' && conversation?.resumable === true
   // The pin routes the draft; it must not freeze what the transcript sees.
@@ -1316,15 +1316,20 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     const epoch = ++draftEpochRef.current
 
     // The pin fixes who hears the words; how they travel is read from that
-    // instance now. A row still naming the target is the freshest word on it;
-    // otherwise the registry answers. With no word at all -- the moved node's
-    // old handle already gone -- the instance may still be mid-turn, so the
-    // steer contract decides: it answers `no_turn` when nothing is running.
-    const listed = getDirectChat().instances.some(r => r.agent === target.agent && r.handle === target.handle)
-    const working = conversationWorking
+    // instance at submit time. The registry is read again here, so a turn that
+    // started since the last render is still steered; the row on screen adds
+    // its own status while it still names the target. With no word at all --
+    // the moved node's old handle already gone -- the instance may still be
+    // mid-turn, so the steer contract decides: it answers `no_turn` when
+    // nothing is running.
+    const state = getDirectChat()
+    const listed = state.instances.some(r => r.agent === target.agent && r.handle === target.handle)
+    const working = rowWorking || isTargetWorking(state, target)
 
     // Anything handed back lands only while this submit still owns the
-    // composer; a draft typed or a pane opened since then keeps its text.
+    // composer; a draft typed or a pane opened since then keeps its text. The
+    // status line is part of that answer: a late one must not land in a pane
+    // the user has since opened.
     const restore = () => {
       if (draftEpochRef.current !== epoch) {
         return
@@ -1334,6 +1339,12 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       setDraftPin(conversation)
     }
 
+    const flashIfCurrent = (message: string) => {
+      if (draftEpochRef.current === epoch) {
+        setFlash(message)
+      }
+    }
+
     const deliver = (text: string, note?: string) => {
       sendDirect(target, text)
         .then(() => {
@@ -1341,12 +1352,12 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
           // Only a resolved send counts as sent; a refused one must not claim
           // the words left the composer.
           if (note !== undefined) {
-            setFlash(note)
+            flashIfCurrent(note)
           }
         })
         .catch((e: Error) => {
           appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail: e.message }) })
-          setFlash(`send failed: ${e.message}`)
+          flashIfCurrent(`send failed: ${e.message}`)
           restore()
         })
       detailScrollRef.current?.scrollToBottom?.()
@@ -1373,11 +1384,11 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     })
       .then(r => {
         if (r?.status === 'injected') {
-          setFlash(`steer landed — ${name} reads it before its next step`)
+          flashIfCurrent(`steer landed — ${name} reads it before its next step`)
           detailScrollRef.current?.scrollToBottom?.()
         } else if (r?.status === 'unsupported') {
           restore()
-          setFlash(`${name} cannot take a message mid-turn; send it once the run lands`)
+          flashIfCurrent(`${name} cannot take a message mid-turn; send it once the run lands`)
         } else if (r?.status === 'no_turn') {
           // The run ended between the keystroke and the call: nothing to merge
           // into, so the words go as the next turn -- and only a confirmed
@@ -1386,12 +1397,12 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
         } else {
           // A status the contract does not define is not a send.
           restore()
-          setFlash(`steer failed: unexpected answer from ${name}; draft kept`)
+          flashIfCurrent(`steer failed: unexpected answer from ${name}; draft kept`)
         }
       })
       .catch((e: Error) => {
         restore()
-        setFlash(`steer failed: ${e.message}`)
+        flashIfCurrent(`steer failed: ${e.message}`)
       })
   }
 
