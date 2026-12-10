@@ -907,6 +907,34 @@ def test_a_hard_timeout_keeps_the_provisional_error_or_cancelled_result(
     assert (record["status"], record["error_category"], record["exit_code"]) == (status, category, code)
 
 
+def test_a_hard_timeout_keeps_a_refusal_gradeable(cli_run, tmp_path):
+    """A provisional refusal result is relabeled as a deadline stop, but the
+    category that makes it gradeable survives the relabel."""
+    from raven.cli._agent_result import AgentResult
+
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["raise_timeout"] = True
+    calls["result"] = {
+        "status": "interrupted",
+        "error_category": "actions_refused",
+        "exit_code": 3,
+        "elapsed_ms": 0,
+    }
+    path = tmp_path / "result.json"
+
+    assert invoke(_cli_args(workspace, timeout=5, result_json=path)) == 124
+    record = AgentResult.model_validate_json(path.read_text(encoding="utf-8"))
+    assert (record.status, record.stopped_by, record.error_category, record.exit_code) == (
+        "interrupted",
+        "timeout",
+        "actions_refused",
+        124,
+    )
+    assert record.can_grade()
+
+
 @pytest.mark.parametrize(
     ("status", "category", "code", "note"),
     [

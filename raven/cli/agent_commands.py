@@ -262,13 +262,12 @@ def _read_one_shot_settings(
 def _checkpoint_one_shot_result(
     outcome: TurnOutcome | TurnFailed | None,
     *,
-    refusals: list,
+    refused: Callable[[], bool],
     build_result: Callable[[TurnOutcome | TurnFailed | None, bool], AgentResult],
     write_result: Callable[[AgentResult], int],
 ) -> None:
     """File the timed result before the launcher can kill the process during shutdown."""
-    refused = any(item.source == DecisionSource.UNATTENDED.value for item in refusals)
-    write_result(build_result(outcome, refused))
+    write_result(build_result(outcome, refused()))
 
 
 def _print_turn_failure(text: str) -> None:
@@ -681,6 +680,13 @@ def register(app: typer.Typer) -> None:
         budget, telemetry_dir = _read_one_shot_settings(configuration_failure)
 
         refusals: list = []
+        runner_ref: list[Any] = []
+
+        def refused_unattended() -> bool:
+            if not runner_ref:
+                return False
+            return any(item.source == DecisionSource.UNATTENDED.value for item in runner_ref[0].refusals())
+
         unanswered: list = []
         turn_failures: list[TurnOutcome | TurnFailed] = []
         strategies = getattr(agent_loop, "strategies", None)
@@ -698,7 +704,10 @@ def register(app: typer.Typer) -> None:
             )
 
         checkpoint = partial(
-            _checkpoint_one_shot_result, refusals=refusals, build_result=result_from_outcome, write_result=write_result
+            _checkpoint_one_shot_result,
+            refused=refused_unattended,
+            build_result=result_from_outcome,
+            write_result=write_result,
         )
 
         async def run_once() -> TurnOutcome | TurnFailed | None:
@@ -726,6 +735,7 @@ def register(app: typer.Typer) -> None:
                     on_refusals=refusals.extend,
                     on_unanswered=unanswered.extend,
                     on_failure=turn_failures.append,
+                    on_runner=runner_ref.append,
                 )
                 # Wire submit so a sub-agent's completion can schedule its
                 # follow-up turn. There is no hard exit here: the one-shot

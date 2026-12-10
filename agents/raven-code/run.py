@@ -17,8 +17,9 @@ fork launcher's own pair:
   commitments: a task-first preamble, a transcript verdict (the answer is
   what the agent committed, never a replay of a previous turn's), a
   working-tree footprint footer, a workspace pinned per conversation with
-  a contradicting ``--workspace`` refused, and exit 124 for a launcher
-  kill kept distinct from exit 1.
+  a contradicting ``--workspace`` refused, and exit 124 for the one-shot
+  deadline (the agent's own stop or the launcher's kill), kept distinct
+  from exit 1.
 
 The fork's coding conduct rides the rendered config now, not the process
 environment: ``plugins.dirs`` names the code-flow plugin and its slice flips
@@ -806,8 +807,16 @@ def _read_timeout_result(path: Path | None) -> AgentResult | None:
     # ending; the hard kill that follows must not relabel it as a timeout.
     if result.status in ("error", "cancelled"):
         return result
+    # A refusal is still the actionable ending, and ``can_grade`` reads it from
+    # the 124 record; the relabel must not erase the category it came with.
+    category = "actions_refused" if result.error_category == "actions_refused" else None
     return result.model_copy(
-        update={"status": "interrupted", "stopped_by": "timeout", "exit_code": _EXIT_TIMEOUT, "error_category": None}
+        update={
+            "status": "interrupted",
+            "stopped_by": "timeout",
+            "exit_code": _EXIT_TIMEOUT,
+            "error_category": category,
+        }
     )
 
 

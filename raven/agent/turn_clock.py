@@ -1,9 +1,13 @@
 """The wall-clock deadline of the turn running in this task, for tools that must fit inside it.
 
-The loop reads a turn's budgets once, at turn start, and checks the deadline
-between iterations -- never mid-call, because cancelling a call in flight throws
-away a finished generation. A tool that can run for minutes is the one place
-that overrun is actually spent, so it needs the same deadline.
+The loop reads a turn's own budgets once, at turn start, and checks that
+deadline between iterations -- never mid-call, because cancelling a call in
+flight throws away a finished generation. A tool that can run for minutes is
+the one place that overrun is actually spent, so it needs the same deadline.
+A one-shot budget is the exception its launcher docs describe: the wrap-up
+moment ends the model call in flight, and the phase deadlines bound the tools
+and the wrap-up judgement, because the time reserved for reporting and
+persistence cannot be spent waiting on a generation.
 
 Set once per turn, the way the tool registry records the turn's channel: a turn
 with no clock sets ``None``, so a value cannot survive into the next turn of the

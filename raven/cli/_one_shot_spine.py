@@ -290,6 +290,7 @@ def build_one_shot_spine(
     on_refusals: Callable[[list[Any]], None] | None = None,
     on_unanswered: Callable[[list[Any]], None] | None = None,
     on_failure: Callable[[TurnOutcome | TurnFailed], None] | None = None,
+    on_runner: Callable[[Any], None] | None = None,
 ) -> tuple[Scheduler, DeliveryHub, Callable[[], Awaitable[None]]]:
     """Wire the spine pieces a one-shot ``-m`` turn flows through: a hub with the
     channel's CliOutlet registered, and a Scheduler whose runner bridges the agent
@@ -314,6 +315,11 @@ def build_one_shot_spine(
     ``on_failure`` receives failures from all turns, including an error outcome
     whose answer a terminal hook salvaged.
 
+    ``on_runner`` receives the runner the scheduler drives, before the first
+    turn. A caller that files a provisional result before teardown reads the
+    run's refusals from it, so that result carries the same category the final
+    one would.
+
     The per-turn usage summary (cli.turn_summary) is wired here, at the
     CliOutlet's deliver tail, so it renders once right after the reply."""
     summary = _build_turn_summary(agent_loop)
@@ -329,6 +335,8 @@ def build_one_shot_spine(
         )
     )
     inner: Any = _OneShotTurnRunner(agent_loop, stream=False, on_failure=on_failure)
+    if on_runner is not None:
+        on_runner(inner)
     runner: Any = inner
     if summary is not None:
         runner = _SummaryTurnRunner(runner, summary)

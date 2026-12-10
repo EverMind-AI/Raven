@@ -1134,6 +1134,49 @@ def test_a_one_shot_deadline_keeps_a_refusal_gradeable(tmp_config, tmp_path, mon
     assert record.can_grade()
 
 
+def test_the_provisional_result_carries_the_refusal_before_teardown(tmp_config, tmp_path, monkeypatch):
+    """The launcher can kill the child during shutdown.
+
+    The result filed before teardown is the only one a hard kill leaves behind,
+    so it has to carry the refusal the deadline stopped on. The cleanup hook
+    reads that file and aborts the run before the final write."""
+    import time
+
+    from raven.agent import turn_clock
+    from raven.cli import agent_commands
+    from raven.permissions.turn import note_refusal
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 30, now + 60, now + 65)
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, budget.encode())
+    path = tmp_path / "result.json"
+    filed: list[dict] = []
+
+    async def stop_before_teardown(*_args, **_kwargs):
+        filed.append(json.loads(path.read_text(encoding="utf-8")))
+        raise SystemExit(99)
+
+    monkeypatch.setattr(agent_commands, "_finish_background_work", stop_before_teardown)
+
+    def refuse() -> None:
+        reason = "This call requires user approval (ask tier), but this turn is not interactive"
+        note_refusal("write_file", "write_file path=report.md", reason, "unattended")
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=refuse,
+        turn_fields={"status": "interrupted", "stopped_by": "wall_clock"},
+    )
+
+    assert result.exit_code == 99, result.output
+    assert filed, "the cleanup hook must run after the first checkpoint"
+    record = filed[0]
+    assert (record["status"], record["stopped_by"], record["exit_code"]) == ("interrupted", "wall_clock", 124)
+    assert record["error_category"] == "actions_refused"
+
+
 def test_malformed_one_shot_budget_fails_before_starting_the_agent(tmp_config, tmp_path, monkeypatch):
     from raven.agent import turn_clock
 

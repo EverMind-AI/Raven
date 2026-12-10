@@ -890,6 +890,39 @@ async def test_expired_one_shot_budget_does_not_make_another_model_request(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_one_shot_kept_reply_reaches_a_streaming_sink_once(tmp_path):
+    """The draft a one-shot budget holds is released on the no-hook path.
+
+    Without the release the whole reply stays in the draft: the budget is the
+    only thing holding it, and no hook decision follows to let it out.
+    """
+    from raven.agent import turn_clock
+    from raven.providers.base import ChatDelta
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 30, now + 60, now + 65)
+    chunks: list[str] = []
+
+    class Provider(_ScriptedProvider):
+        async def chat_stream(self, **_kwargs):
+            yield ChatDelta(content="Ready")
+            yield ChatDelta(content=" when you are.")
+            yield ChatDelta(content=None, finish_reason="stop")
+
+    provider = Provider([_text("unused")])
+    loop = _loop(tmp_path, provider, [])
+
+    async def sink(text: str) -> None:
+        chunks.append(text)
+
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await loop._process_message(_req("Say ready."), on_token_delta=sink)
+
+    assert result is not None and "Ready when you are." in str(result)
+    assert "".join(chunks) == "Ready when you are."
+
+
+@pytest.mark.asyncio
 async def test_a_stalled_continuation_ends_on_the_partial_not_the_wall_clock(tmp_path, monkeypatch):
     from raven.agent import turn_clock
     from raven.agent.loop.recovery import PARTIAL_STREAM_NOTE
