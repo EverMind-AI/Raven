@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import sys
 import time
 from collections.abc import Container
@@ -19,9 +20,40 @@ from raven.mcp.naming import MCPToolRef, tool_name
 from raven.mcp.paging import walk_tools
 from raven.sandbox import SandboxInitError
 from raven.utils import mirrors
+from raven.utils.win_env import win_registry_env as _win_registry_env
 
 if TYPE_CHECKING:
     from raven.sandbox import SandboxExecutor
+
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_env(env: dict[str, str] | None) -> dict[str, str]:
+    """Expand ${VAR} in server env values from the host environment.
+
+    A value that still names an unresolved variable is dropped, with a warning: the
+    child would otherwise read the literal ``${VAR}`` (firecrawl-mcp posted to it as a URL).
+    """
+    out: dict[str, str] = {}
+    for k, v in (env or {}).items():
+        missing: list[str] = []
+
+        def sub(m: re.Match[str]) -> str:
+            val = os.environ.get(m.group(1))
+            if val is None:
+                val = _win_registry_env(m.group(1))
+            if val is None:
+                missing.append(m.group(1))
+                return m.group(0)
+            return val
+
+        expanded = _ENV_REF.sub(sub, v)
+        if missing:
+            logger.warning("MCP env {} dropped: host variable(s) unset: {}", k, ", ".join(missing))
+            continue
+        out[k] = expanded
+    return out
+
 
 _NOT_NARROWED = (
     "Error: the MCP tool was not run: its sandbox has not loaded a network change that allows less than before. "
@@ -313,22 +345,25 @@ async def open_mcp_transport(
             # market/vetting.py).
             sandboxed = executor is not None and executor.supports_process_spawning
             host_sourced = _host_sourced(cfg)
+            # Only the host's own env may name host variables; a carried config
+            # stays literal (Agent Plugins spec 9.2) so it cannot read host secrets.
+            env = _expand_env(cfg.env) if host_sourced else dict(cfg.env or {})
             probe_cwd = _configured_cwd(cfg) if host_sourced else None
             command, *args = await mirrors.package_launch_async(
                 [cfg.command, *cfg.args],
-                {**os.environ, **(cfg.env or {})},
+                {**os.environ, **env},
                 probe_cwd,
                 local=not sandboxed,
                 project=host_sourced,
             )
             cwd = _configured_cwd(cfg)
             if executor is not None and executor.supports_process_spawning:
-                read, write = await executor.start_process(command, args, env=cfg.env or None, cwd=cwd)
+                read, write = await executor.start_process(command, args, env=env or None, cwd=cwd)
             else:
                 params = StdioServerParameters(
                     command=command,
                     args=args,
-                    env=cfg.env or None,
+                    env=env or None,
                     cwd=cwd,
                 )
                 read, write = await stack.enter_async_context(stdio_client(params, errlog=_child_stderr()))

@@ -12,7 +12,7 @@ Layout (``~/.raven/plugins/<catalog_id>.json``):
       "catalog_id": "notion", "catalog_version": "1.2.0",
       "installed_at": "2026-08-05T12:00:00Z",
       "pieces": [
-        {"kind": "mcp", "config_key": "tools.mcp_servers.notion"},
+        {"kind": "mcp", "server": "notion"},
         {"kind": "skill", "name": "notion-usage"}
       ]
     }
@@ -76,14 +76,18 @@ def read_ledger(catalog_id: str) -> dict | None:
     used as a filename -- is no, not an error about a term the user never used.
     """
     try:
-        return json.loads(ledger_path(catalog_id).read_text(encoding="utf-8"))
+        data = json.loads(ledger_path(catalog_id).read_text(encoding="utf-8"))
     except LedgerIdError:
         return None
     except FileNotFoundError:
         return None
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         logger.warning("plughub: unreadable ledger for '{}' ({})", catalog_id, e)
         return None
+    if not isinstance(data, dict):
+        logger.warning("plughub: malformed ledger for '{}' (expected object)", catalog_id)
+        return None
+    return data
 
 
 def read_ledgers() -> dict[str, dict]:
@@ -94,9 +98,45 @@ def read_ledgers() -> dict[str, dict]:
         return out
     for p in sorted(root.glob("*.json")):
         led = read_ledger(p.stem)
-        if led is not None:
+        if isinstance(led, dict):
             out[p.stem] = led
     return out
+
+
+def stamp_catalog_sources(servers: dict) -> dict:
+    """Copy of raw ``mcpServers`` with ``source="catalog"`` recovered from the ledgers.
+
+    A PlugHub install made before the ``source`` marker existed has a ledger but
+    no marker; without this it would load as "host" and expand host env.
+    """
+    owned = set()
+    for catalog_id, led in read_ledgers().items():
+        if not isinstance(led, dict):
+            continue
+        pieces = led.get("pieces")
+        if not isinstance(pieces, list):
+            if pieces is not None:
+                logger.warning("plughub: malformed ledger pieces for '{}' (expected list)", catalog_id)
+            continue
+        for record in pieces:
+            if not isinstance(record, dict) or record.get("kind") != "mcp":
+                continue
+            server = record.get("server")
+            if isinstance(server, str) and server:
+                owned.add(server)
+                continue
+            config_key = record.get("config_key")
+            if isinstance(config_key, str):
+                for prefix in ("tools.mcpServers.", "tools.mcp_servers."):
+                    if config_key.startswith(prefix):
+                        server_name = config_key[len(prefix) :]
+                        if server_name:
+                            owned.add(server_name)
+                        break
+    return {
+        n: {**c, "source": "catalog"} if n in owned and isinstance(c, dict) and "source" not in c else c
+        for n, c in servers.items()
+    }
 
 
 def write_ledger(catalog_id: str, catalog_version: str, pieces: list[dict]) -> None:
@@ -120,6 +160,7 @@ __all__ = [
     "ledger_path",
     "read_ledger",
     "read_ledgers",
+    "stamp_catalog_sources",
     "validate_catalog_id",
     "write_ledger",
 ]

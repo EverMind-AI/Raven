@@ -594,6 +594,13 @@ def load_config(config_path: Path | None = None) -> Config:
             # to spend the one warning a long-lived process (the TUI RPC
             # server reloads every turn) gets for a later re-breakage.
             _warned_paths.discard(str(path))
+            tools_raw = data.get("tools")
+            if isinstance(tools_raw, dict):
+                from raven.market.ledger import stamp_catalog_sources
+
+                for k in ("mcpServers", "mcp_servers"):
+                    if isinstance(tools_raw.get(k), dict):
+                        tools_raw[k] = stamp_catalog_sources(tools_raw[k])
             try:
                 config = Config.model_validate(data)
             except ValidationError as e:

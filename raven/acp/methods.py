@@ -1749,7 +1749,9 @@ def _acp_mcp_config(entry: Any) -> tuple[str, Any]:
             {"field": "mcpServers.command", "name": name},
         )
     args = [str(arg) for arg in entry.get("args") or []]
-    return name, MCPServerConfig(type="stdio", command=command, args=args, env=_acp_env(entry.get("env"), name))
+    return name, MCPServerConfig(
+        type="stdio", command=command, args=args, env=_acp_env(entry.get("env"), name), source="acp"
+    )
 
 
 def _acp_env(raw: Any, name: str) -> dict[str, str]:
