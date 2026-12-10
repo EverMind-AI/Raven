@@ -1068,6 +1068,9 @@ class SessionManager:
 
         In-memory repairs of interrupted tool calls can shift ordinals on a
         later load, so a view with derived rows must be projected from the log.
+        Those repair rows never reach the file, so the file's own row count --
+        what a rewrite last wrote, plus what an append added -- is compared
+        with the copy's record rather than with ``message_count``.
         """
         path = self.session_path(session.key)
         try:
@@ -1078,9 +1081,10 @@ class SessionManager:
                     and session.revision == revision
                     and len(session.messages) == message_count
                     and session._persisted_revision == (revision.log_id, revision.generation)
-                    and session._persisted_count == session._persisted_file_count == message_count
+                    and session._persisted_count == message_count
                     and not session._refile_rows
                     and not _cut_since_persisted(session)
+                    and len(_filed_rows(session.messages)) == session._persisted_file_count
                 ):
                     history_window.save(self.session_dir(session.key), session.key, revision, message_count, payload)
         except (OSError, LockTimeoutError):

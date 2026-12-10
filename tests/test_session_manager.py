@@ -26,6 +26,9 @@ from raven.session.manager import (
 )
 from raven.session.title import TITLE_STORAGE_MAX
 
+_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
+"""Root writes through a read-only mode bit, so the permission tests are not its."""
+
 
 def test_new_chat_id_shape():
     """A minted chat_id matches the opaque sortable form YYYYMMDD_HHMMSS_xxxxxx."""
@@ -1728,6 +1731,85 @@ def test_delete_clears_an_incomplete_window_layout_and_removes_the_session(tmp_p
     assert mgr.delete(session.key) is True
     assert not mgr.session_path(session.key).exists()
     assert not cache.exists()
+
+
+@pytest.mark.skipif(_ROOT or os.name == "nt", reason="only a POSIX non-root can make a file unwritable")
+def test_delete_clears_a_read_only_window_file_and_removes_the_session(tmp_path: Path):
+    """A cache no write can ever land in must not keep its session alive.
+
+    Read-only is not a lock: the mode bit does not change on its own, so waiting
+    for a retry waits forever, and the transcript itself can still be unlinked.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del09")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    cache.chmod(0o444)
+    try:
+        assert mgr.delete(session.key) is True
+    finally:
+        if cache.exists():
+            cache.chmod(0o644)
+
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+def test_a_read_only_window_write_failure_is_cleared_rather_than_kept(tmp_path: Path, monkeypatch) -> None:
+    """A read-only failure is classified apart from a lock, whatever the platform."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del10")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+    cache = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    class ReadOnlyError(sqlite3.OperationalError):
+        sqlite_errorcode = getattr(sqlite3, "SQLITE_READONLY", 8)
+
+    def refuse(*_args, **_kwargs):
+        raise ReadOnlyError("attempt to write a readonly database")
+
+    monkeypatch.setattr(history_window, "_check_layout", refuse)
+
+    assert history_window.discard(directory, session.key) is True
+    assert not cache.exists()
+
+
+def test_a_session_repaired_on_load_still_saves_its_history_window(tmp_path: Path):
+    """A repair row never reaches the file, so the two counts legitimately differ.
+
+    Requiring them equal kept the window from ever being written again for any
+    session a restart had repaired.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del11")
+    session.add_message("user", "ask")
+    session.add_message(
+        "assistant",
+        "",
+        tool_calls=[{"id": "c1", "type": "function", "function": {"name": "x", "arguments": "{}"}}],
+    )
+    mgr.save(session)
+    mgr.invalidate(session.key)
+
+    repaired = mgr.get_or_create(session.key)
+    assert repaired._persisted_count == 3
+    assert repaired._persisted_file_count == 2, "the synthetic result is not on disk"
+    assert repaired.messages[-1]["role"] == "tool"
+
+    mgr.save_history_window(
+        repaired,
+        {"turn": "x"},
+        revision=repaired.revision,
+        message_count=len(repaired.messages),
+    )
+
+    assert mgr.load_history_window(session.key, repaired.revision, len(repaired.messages)) == {"turn": "x"}
 
 
 class _DeleteProbe:
