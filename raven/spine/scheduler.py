@@ -347,6 +347,7 @@ class Lane:
         return req.turn_id or "", self._running_fut
 
     def running_session_key(self) -> str | None:
+        """The original session key of the running turn, lane suffix undone."""
         req = self._running_request
         return session_key_for(req) if req is not None else None
 
