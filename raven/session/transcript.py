@@ -45,7 +45,7 @@ def transcript_records(path: Path, lines: Iterator[bytes]) -> Iterator[Any]:
                 raise
         except json.JSONDecodeError:
             if terminated and line.strip():
-                logger.debug("Skipping undecodable line in transcript {}", path)
+                logger.debug("Skipping unparseable line in transcript {}", path)
         else:
             yield data
         if not terminated:

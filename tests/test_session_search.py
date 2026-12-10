@@ -221,9 +221,10 @@ def test_invalidation_discards_a_pending_read(tmp_path: Path, monkeypatch: pytes
 
 
 def test_an_undecodable_transcript_is_left_out_not_raised(tmp_path: Path) -> None:
-    """A crash can cut a multi-byte character in half. The listing reader drops
-    such a transcript and a resume cannot open it, so the scan leaves it out --
-    and one torn file must not fail the call for every other session."""
+    """A terminated line of invalid UTF-8 is damage before the tail, not a
+    crash-cut record. The shared reader raises rather than skipping it, and a
+    resume refuses the file, so the scan leaves it out -- one such file must not
+    fail the call for every other session."""
     good = tmp_path / "tui_good.jsonl"
     torn = tmp_path / "tui_torn.jsonl"
     _write(good, _conversation([{"role": "user", "content": "the good needle"}]))

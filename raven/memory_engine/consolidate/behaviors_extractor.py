@@ -486,7 +486,12 @@ def _session_key_from_path(path: Path) -> str:
 
 
 def _load_session_messages(path: Path) -> list[dict[str, Any]]:
-    """Return non-metadata message records as dicts, dropping only a torn tail."""
+    """Return non-metadata message records as dicts, dropping only a torn tail.
+
+    A terminated line that cannot be decoded is not crash damage: the shared
+    reader raises ``UnicodeDecodeError`` through this function, which catches
+    only ``OSError``.
+    """
     messages: list[dict[str, Any]] = []
     try:
         with path.open("rb") as f:
