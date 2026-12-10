@@ -856,8 +856,19 @@ def _run_agent_process(
 
 
 def _interrupted_answer_note(
-    *, code: int, hard_timeout: int | None, signal_number: int | None, windows_cancelled: bool
+    *,
+    code: int,
+    hard_timeout: int | None,
+    signal_number: int | None,
+    windows_cancelled: bool,
+    preserved_failure: str | None = None,
+    error_category: str | None = None,
 ) -> str:
+    if preserved_failure == "error":
+        category = f" ({error_category})" if error_category else ""
+        return f"failed: Raven-Code exited {code}{category}; this answer was committed before the process stopped"
+    if preserved_failure == "cancelled":
+        return "cancelled: Raven-Code reported a cancellation; this answer was committed before the process stopped"
     if hard_timeout is not None:
         return f"timed out: killed after {hard_timeout}s, after this answer was committed"
     if code == _EXIT_TIMEOUT:
@@ -1054,6 +1065,9 @@ def run_task(args: argparse.Namespace) -> int:
     deadline_reached = timed_out or code == _EXIT_TIMEOUT
     signal_number = -rc if rc is not None and rc < 0 else None
     windows_cancelled = sys.platform == "win32" and result.status == "cancelled"
+    preserved_failure = None
+    if timed_out and not isinstance(result, _ProcessResult) and result.status in ("error", "cancelled"):
+        preserved_failure = result.status
     if (
         code
         and not deadline_reached
@@ -1069,11 +1083,22 @@ def run_task(args: argparse.Namespace) -> int:
         log(f"[run] {changes.splitlines()[0]}")
 
     if answer is None and timed_out:
-        log(f"[run] TIMEOUT: killed after {args.timeout}s with nothing committed")
-        print(
-            f"TIMEOUT: Raven-Code was killed after {args.timeout}s before it committed an answer. See {_LOG_FILE}",
-            flush=True,
-        )
+        if preserved_failure == "error":
+            category = f" ({result.error_category})" if result.error_category else ""
+            log(f"[run] the child filed an error before the hard deadline; keeping exit {code}")
+            print(f"FAILED: Raven-Code exited {code}{category}. See {_LOG_FILE}", flush=True)
+        elif preserved_failure == "cancelled":
+            log(f"[run] the child filed a cancellation before the hard deadline; keeping exit {code}")
+            print(
+                f"CANCELLED: Raven-Code reported a cancellation before the hard deadline. See {_LOG_FILE}",
+                flush=True,
+            )
+        else:
+            log(f"[run] TIMEOUT: killed after {args.timeout}s with nothing committed")
+            print(
+                f"TIMEOUT: Raven-Code was killed after {args.timeout}s before it committed an answer. See {_LOG_FILE}",
+                flush=True,
+            )
         return finish(result, code)
     elif answer is None and deadline_reached:
         print("TIMEOUT: Raven-Code reached its deadline before it committed an answer.", flush=True)
@@ -1096,6 +1121,8 @@ def run_task(args: argparse.Namespace) -> int:
         hard_timeout=args.timeout if timed_out else None,
         signal_number=signal_number,
         windows_cancelled=windows_cancelled,
+        preserved_failure=preserved_failure,
+        error_category=result.error_category,
     )
     if committed and note:
         out.append(f"\n--- {note}")

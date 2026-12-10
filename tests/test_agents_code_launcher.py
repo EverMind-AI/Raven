@@ -881,10 +881,12 @@ def test_a_committed_answer_survives_the_timeout_kill(cli_run, tmp_path, capsys)
 
 
 @pytest.mark.parametrize(("status", "category", "code"), [("error", "auth", 10), ("cancelled", None, 130)])
-def test_a_hard_timeout_keeps_the_provisional_error_or_cancelled_result(cli_run, tmp_path, status, category, code):
+def test_a_hard_timeout_keeps_the_provisional_error_or_cancelled_result(
+    cli_run, tmp_path, capsys, status, category, code
+):
     """A child that filed an error or cancellation and then hung in cleanup is
     still that ending. The launcher's hard kill must not relabel the actionable
-    result it already received as a timeout."""
+    result it already received as a timeout, in the record or on stdout."""
     invoke, calls = cli_run
     workspace = tmp_path / "repo"
     workspace.mkdir()
@@ -895,8 +897,45 @@ def test_a_hard_timeout_keeps_the_provisional_error_or_cancelled_result(cli_run,
     rc = invoke(_cli_args(workspace, timeout=5, result_json=path))
 
     assert rc == code
+    out = capsys.readouterr().out
+    assert "TIMEOUT" not in out
+    if status == "error":
+        assert f"FAILED: Raven-Code exited {code} (auth)" in out
+    else:
+        assert "CANCELLED: Raven-Code reported a cancellation" in out
     record = json.loads(path.read_text(encoding="utf-8"))
     assert (record["status"], record["error_category"], record["exit_code"]) == (status, category, code)
+
+
+@pytest.mark.parametrize(
+    ("status", "category", "code", "note"),
+    [
+        ("error", "auth", 10, "failed: Raven-Code exited 10 (auth); this answer was committed"),
+        ("cancelled", None, 130, "cancelled: Raven-Code reported a cancellation; this answer was committed"),
+    ],
+)
+def test_a_committed_answer_reports_the_provisional_ending(
+    cli_run, tmp_path, capsys, status, category, code, note
+):
+    """A committed reply is still printed after a hard kill, but its note names
+    the error or cancellation the child filed rather than a timeout."""
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["answer"] = "Partial evidence."
+    calls["raise_timeout"] = True
+    calls["result"] = {"status": status, "error_category": category, "exit_code": code, "elapsed_ms": 0}
+    path = tmp_path / "result.json"
+
+    rc = invoke(_cli_args(workspace, timeout=5, result_json=path))
+
+    assert rc == code
+    out = capsys.readouterr().out
+    assert "Partial evidence." in out
+    assert note in out
+    assert "timed out" not in out
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"], record["answer_committed"]) == (status, code, True)
 
 
 def test_a_committed_answer_survives_a_signal_kill(cli_run, tmp_path, capsys):

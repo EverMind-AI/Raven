@@ -188,9 +188,7 @@ async def _finish_background_work(
         cancel = asyncio.timeout(max(0.0, budget.report_until - time.monotonic()))
         try:
             async with cancel:
-                cancelled = await subagents.cancel_by_session(
-                    conversation, reason="the one-shot deadline was reached"
-                )
+                cancelled = await subagents.cancel_by_session(conversation, reason="the one-shot deadline was reached")
                 stopped = bool(cancelled) or stopped
         except TimeoutError:
             if not cancel.expired():

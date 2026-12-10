@@ -198,13 +198,13 @@ tokens excluding cached tokens, lists cache counts separately, and uses
 
 | Code | Meaning |
 | --- | --- |
-| `0` | The turn returned, including a partial answer after a turn budget expired. Use `status` and `stopped_by` to identify that case. |
+| `0` | The turn returned; without a launcher budget, this includes a partial answer after a turn budget expired. Use `status` and `stopped_by` to identify that case. |
 | `1` | The turn or agent process failed. See `error_category`. |
 | `2` / `3` | Invalid invocation / actions refused because approval was unavailable. |
 | `10` / `11` | Credentials rejected or missing / billing or quota failure. |
 | `12` | Provider connection, rate limit, or server failure. |
 | `13` / `14` / `15` | Model unavailable / context overflow / configuration failure. |
-| `124` / `130` | Launcher deadline expired / run cancelled. |
+| `124` / `130` | One-shot deadline reached (the agent stopped itself or the launcher killed it) / run cancelled. A child result already filed as `error` or `cancelled` keeps its own code instead of becoming `124`. |
 | `128 + N` | On POSIX, the launcher saw the agent process killed by signal `N` (for example, `137` after `SIGKILL`). A committed answer is still printed. |
 
 On Windows, the launcher reports console interruption (`0xC000013A`) as
@@ -230,12 +230,14 @@ output write failures, and abrupt termination can leave the result unwritten.
 When an external runner supplies a time budget, pass the remaining seconds as
 `--timeout` to Raven-Code. The launcher reserves part of that budget for the
 agent to finish and verify the deliverables with tools, then leaves time to
-write the final result. A run stopped by the hard deadline returns `124` and
-still prints a committed reply. An interrupted continuation that ends on an
-already-committed partial answer can still return `0`; read `status` and
-`stopped_by` to tell the two apart. If the runner has its own hard deadline,
-leave it time to collect the result. Keep `--timeout 0` when the runner
-provides no budget.
+write the final result. A run that reaches the one-shot deadline returns `124`:
+the agent stops itself inside the budget, or the launcher kills it at the hard
+boundary. If the agent had already filed an `error` or `cancelled` result, that
+result and its code are kept instead. A committed reply is still printed. An
+interrupted continuation that ends on an already-committed partial answer can
+still return `0`; read `status` and `stopped_by` to tell the two apart. If the
+runner has its own hard deadline, leave it time to collect the result. Keep
+`--timeout 0` when the runner provides no budget.
 
 Pass `--usage-dir PATH` to stream token counters to `usage-YYYY-MM-DD.jsonl`
 and, on timed runs, phase timings to `one-shot-timing.jsonl`. Give each run
