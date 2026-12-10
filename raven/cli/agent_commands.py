@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -306,6 +306,26 @@ def _one_shot_result(
 def _one_shot_report(budget: turn_clock.OneShotBudget | None) -> TurnReport | None:
     """The report a timed run files its progress into; an untimed run has none."""
     return TurnReport(uuid4().hex) if budget is not None else None
+
+
+async def _shutdown_after_one_shot(hub: Any, teardown: Callable[[], Awaitable[None]], agent_loop: Any) -> None:
+    """Finish the one-shot shutdown without letting one step cost the result.
+
+    A timed run has already filed its result when this runs. The launcher reads
+    that file only when the exit code matches the process, so a shutdown error
+    has to be logged and skipped rather than raised; each step still gets its
+    turn, and the caller still writes the final result.
+    """
+    steps: tuple[tuple[str, Callable[[], Awaitable[None]]], ...] = (
+        ("render barrier", lambda: hub.wait_idle("cli")),
+        ("spine teardown", teardown),
+        ("MCP shutdown", agent_loop.close_mcp),
+    )
+    for label, step in steps:
+        try:
+            await step()
+        except Exception:
+            logger.exception("one-shot {} failed during shutdown; the result is still written", label)
 
 
 def _print_turn_failure(text: str) -> None:
@@ -793,9 +813,7 @@ def register(app: typer.Typer) -> None:
                     outcome = await _settle_one_shot_outcome(
                         agent_loop, scheduler, session_id, await handle.result(), budget, report, checkpoint
                     )
-                await hub.wait_idle("cli")  # render barrier: CliOutlet caught up
-                await teardown()
-                await agent_loop.close_mcp()
+                await _shutdown_after_one_shot(hub, teardown, agent_loop)
                 return outcome
             finally:
                 # The loop's skill watcher is a daemon thread parked inside

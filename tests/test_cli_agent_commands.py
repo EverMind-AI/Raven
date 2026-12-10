@@ -1359,6 +1359,32 @@ def test_a_cleanup_failure_keeps_the_exit_code_aligned_with_the_filed_result(tmp
     assert (record["status"], record["exit_code"]) == ("completed", 0)
 
 
+def test_a_teardown_failure_after_the_checkpoint_keeps_the_filed_result(tmp_config, tmp_path, monkeypatch):
+    """A shutdown step that raises after the checkpoint must not fail the
+    process: the launcher reads the filed result only when the exit code
+    matches, and the committed answer still has to print."""
+    import time
+
+    from raven.agent import turn_clock
+    from raven.spine.delivery import DeliveryHub
+
+    now = time.monotonic()
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, turn_clock.OneShotBudget(now + 30, now + 60, now + 65).encode())
+
+    async def fail_aclose(self):
+        raise RuntimeError("teardown failed")
+
+    monkeypatch.setattr(DeliveryHub, "aclose", fail_aclose)
+    path = tmp_path / "result.json"
+
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, ["--result-json", str(path)])
+
+    assert result.exit_code == 0, result.output
+    assert "stub-response" in result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"]) == ("completed", 0)
+
+
 def test_result_json_keeps_failure_class_after_a_salvaged_reply(tmp_config, tmp_path, monkeypatch):
     path = tmp_path / "result.json"
     result, _ = _invoke_agent_capturing_session(
