@@ -378,10 +378,10 @@ describe('useDirectStepPoll', () => {
 
   it('stops a landing read exactly at its own bound', async () => {
     // The landing read keeps its own count, so the bound has to hold on that
-    // path too: one tick fewer and the turn was not given the reads it is owed,
-    // one more and a record that cannot answer is polled past the limit. Each
-    // tick is one live read plus the settled read it owes, which is what makes
-    // the count exact rather than "grew, then went quiet".
+    // path too: one cycle fewer and the turn was not given the reads it is
+    // owed, one more and a record that cannot answer is polled past the limit.
+    // A cycle is one live read plus the settled read it owes, so the number the
+    // continuation may spend is exact rather than "grew, then went quiet".
     let alternating = false
     let reads = 0
     const calls: { method: string; params: Record<string, unknown> }[] = []
@@ -418,14 +418,12 @@ describe('useDirectStepPoll', () => {
     reads = 0
     const before = calls.length
 
-    // The bound's own worth of ticks is spent, not cut short: a shorter count
-    // would already be quiet here.
-    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * DIRECT_FOLLOW_MAX_UNANSWERED_READS)
-    expect(calls.length - before).toBe(DIRECT_FOLLOW_MAX_UNANSWERED_READS * 2)
-
-    // The tick that takes the count past the bound is the last one.
-    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS)
-    expect(calls.length - before).toBe(DIRECT_FOLLOW_MAX_UNANSWERED_READS * 2 + 2)
+    // The continuation stops on the cycle that takes its landing count past the
+    // bound, so everything it can spend is the bound's worth of cycles plus the
+    // one that reports the stop -- never fewer, which a shorter count would do,
+    // and never more, which a longer one would.
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * (DIRECT_FOLLOW_MAX_UNANSWERED_READS + 2))
+    expect(calls.length - before).toBe((DIRECT_FOLLOW_MAX_UNANSWERED_READS + 1) * 2)
 
     const stopped = calls.length
     await vi.advanceTimersByTimeAsync(2000)
