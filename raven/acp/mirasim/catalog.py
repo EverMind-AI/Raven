@@ -113,6 +113,8 @@ class AgentCatalog:
     """
     _by_id: dict[str, ModelEntry] = field(default_factory=dict, compare=False, repr=False)
     """Every value taken: the menu, and the bare ids of models it offers only behind a route."""
+    _default_route: str = field(default="", compare=False, repr=False)
+    """``routeByModel``'s word for :attr:`default_model`, which the menu need not list."""
 
     def model(self, model_id: str | None) -> ModelEntry | None:
         return self._by_id.get(model_id or "")
@@ -130,6 +132,14 @@ class AgentCatalog:
                 return PLATFORM_ROUTE
             if entry.session_route:
                 return entry.session_route
+            if any(model.route == "relay" for model in self.models):
+                return DEFAULT_ROUTE
+        elif choice is not None and choice == self.default_model:
+            # The host may name a default its menu does not list. Its route is
+            # still the model's: a platform-only one runs on platform credit,
+            # and any other has to clear a platform route the session kept.
+            if self._default_route == "relay":
+                return PLATFORM_ROUTE
             if any(model.route == "relay" for model in self.models):
                 return DEFAULT_ROUTE
         return DEFAULT_ROUTE if self.agent in PLATFORM_ROUTE_AGENTS else None
@@ -284,14 +294,15 @@ def read_catalog(agent: str, row: Any, catalog_doc: Any) -> AgentCatalog:
             )
         )
     models, unlisted = _menu(agent, listed)
+    # Mira's own word even when its menu does not list it: this is what a turn
+    # with no --model runs on, and a session restored to it has to land there
+    # rather than on whatever the menu happens to list first.
+    default_model = _text(doc.get("defaultModel")) or (listed[0].id if listed else None)
     return AgentCatalog(
         agent=agent,
         label=label,
         installed=installed,
-        # Mira's own word even when its menu does not list it: this is what
-        # a turn with no --model runs on, and a session restored to it has to
-        # land there rather than on whatever the menu happens to list first.
-        default_model=_text(doc.get("defaultModel")) or (listed[0].id if listed else None),
+        default_model=default_model,
         default_effort=_text(doc.get("defaultEffort")) or None,
         models=tuple(models),
         efforts=_rungs(doc.get("effort")),
@@ -300,6 +311,7 @@ def read_catalog(agent: str, row: Any, catalog_doc: Any) -> AgentCatalog:
         # a document that never arrived is a read to take again.
         menus_unread=not isinstance(catalog_doc, dict),
         _by_id={entry.id: entry for entry in (*unlisted, *models)},
+        _default_route=_text(routes.get(default_model)) if default_model else "",
     )
 
 

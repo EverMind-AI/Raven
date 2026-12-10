@@ -105,6 +105,40 @@ def test_an_agent_without_dual_route_models_can_choose_a_platform_only_model() -
     assert not catalog.offers_model("platform:sonnet") and not catalog.offers_model("own:sonnet")
 
 
+def test_an_unlisted_default_without_a_route_clears_a_previous_platform_route() -> None:
+    """A restored session on a default the menu omits must not keep the route it left."""
+    doc = catalog_doc(
+        defaultModel="qwen-next",
+        models=[{"id": "qwen-max", "label": "Qwen Max"}, {"id": "glm-5.3-flash", "label": "GLM-5.3 Flash"}],
+        routeByModel={"glm-5.3-flash": "relay"},
+    )
+    catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), doc)
+    assert not catalog.offers_model("qwen-next")
+    assert catalog.route_for("qwen-next") == DEFAULT_ROUTE
+
+
+def test_a_platform_only_default_model_outside_the_menu_keeps_its_route() -> None:
+    """The host may name a default its menu does not list; its route is still the model's."""
+    doc = catalog_doc(
+        defaultModel="glm-5.3-flash",
+        models=[{"id": "qwen-max", "label": "Qwen Max"}],
+        routeByModel={"glm-5.3-flash": "relay"},
+    )
+    catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), doc)
+    assert not catalog.offers_model("glm-5.3-flash")
+    assert catalog.route_for("glm-5.3-flash") == PLATFORM_ROUTE
+
+
+def test_an_unlisted_default_on_an_agent_with_no_platform_route_is_left_alone() -> None:
+    doc = catalog_doc(
+        defaultModel="qwen-next",
+        models=[{"id": "qwen-max", "label": "Qwen Max"}],
+        routeByModel={},
+    )
+    catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), doc)
+    assert catalog.route_for("qwen-next") is None
+
+
 def test_both_routes_of_a_model_take_its_rungs() -> None:
     catalog = read_catalog("claude", agent_entry(ROWS, "claude"), catalog_doc())
     assert catalog.rungs_for("own:sonnet") == catalog.rungs_for("platform:sonnet") == ("low", "high", "max")

@@ -433,6 +433,32 @@ async def test_a_relay_default_model_sets_the_platform_route(harness: Harness, r
     assert sent["route"] == "cloud"
 
 
+async def test_loading_a_session_on_an_unlisted_default_clears_the_platform_route(harness: Harness) -> None:
+    harness.host.catalogs["qwen"] = {
+        "defaultModel": "qwen-max",
+        "models": [
+            {"id": "qwen-max", "label": "Qwen Max"},
+            {"id": "glm-5.3-flash", "label": "GLM 5.3 Flash"},
+        ],
+        "routeByModel": {"glm-5.3-flash": "relay"},
+        "effort": [],
+    }
+    harness.use("qwen")
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="glm-5.3-flash")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    assert harness.host.session().route == "cloud"
+
+    harness.host.catalogs["qwen"]["defaultModel"] = "qwen-next"
+    harness.use("qwen")
+    await harness.ok("session/load", sessionId=sid, cwd=str(harness.tmp_path), mcpServers=[])
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("back on the default"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "qwen-next"
+    assert sent["route"] is None
+    assert harness.host.session().route is None
+
+
 async def test_an_unoffered_model_or_effort_is_refused_with_what_is_offered(harness: Harness) -> None:
     sid = await harness.new()
     error = await harness.refused("session/set_config_option", sessionId=sid, configId="model", value="gpt-9")
