@@ -1156,6 +1156,10 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   // Bumped by the navigation reset, which clears the draft with it. An epoch
   // alone cannot say why a draft is gone once the pane the words were typed in
   // is opened again, so a late answer tells that case apart instead of guessing.
+  // Both tokens are moved while rendering rather than from the reset effect
+  // below, for the reason `screenIdRef` is read from one: leaving a pane and
+  // opening the same row again puts the pane back before that effect runs, and
+  // an answer can resolve in between -- it has to see the reset already.
   const paneResetRef = useRef(0)
   // The submit whose steering status owns the flash line. Two submits to the
   // same instance write the same text, so an older answer needs more than the
@@ -1167,6 +1171,17 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   const screenId = `${mode}:${selected?.item.id ?? ''}`
   const screenIdRef = useRef(screenId)
   screenIdRef.current = screenId
+  // The same comparison for the reset tokens: a navigation is detected as a
+  // change of this tuple during render, never as its value. Leaving a pane and
+  // opening the same row again returns every member to what it was, so only a
+  // token bumped on the way out can tell that reset from an edit made since.
+  const navKey = `${cursor}:${historyIndex}:${mode}`
+  const navKeyRef = useRef(navKey)
+  if (navKeyRef.current !== navKey) {
+    navKeyRef.current = navKey
+    draftEpochRef.current += 1
+    paneResetRef.current += 1
+  }
   // A running dag node can be handed to another instance while this draft is
   // being written; keep the addressed target pinned until the draft is sent.
   // The pin also keeps the resumable answer it was typed under: the moved
@@ -1237,10 +1252,9 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   }, [history.length, historyIndex, liveSubagents.length])
 
   useEffect(() => {
-    // Reset detail scroll on navigation so the top of the new node shows.
+    // Reset detail scroll on navigation so the top of the new node shows. The
+    // reset tokens already moved with the render that applied it.
     detailScrollRef.current?.scrollTo(0)
-    draftEpochRef.current += 1
-    paneResetRef.current += 1
     setDraft('')
     setDraftPin(null)
     setComposing(true)
