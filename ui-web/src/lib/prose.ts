@@ -455,10 +455,11 @@ function makeInline(doc?: DocContext): Inline {
            already say it -- "[#1504](https://.../pull/1504)" shows the number,
            and the pill is where the address is read before committing to the
            click. A label that IS the address needs no pill: it is already
-           staring at the reader. No data-tip-wrap: an address is one line,
-           and the pill's own single-line clamp (page.css .tipp) keeps an
-           over-long one inside the window. The title carries the whole
-           address to the browser's own tooltip when that clamp cuts it. */
+           staring at the reader. No data-tip-wrap: the pointer's pill is one
+           line, and the title carries the whole address to the browser's own
+           tooltip when the pill's clamp cuts it. The keyboard has no hover, so
+           the pill raised by focus wraps and carries the whole address instead
+           (page.css `.tipp[data-focus]`). */
         const tip = tx && tx !== u ? ` data-tip="${u}" title="${u}"` : ''
         return keep(`<a href="${u}"${tip} target="_blank" rel="noreferrer noopener">${tx || u}</a>`)
       }

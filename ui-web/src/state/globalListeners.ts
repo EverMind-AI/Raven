@@ -171,8 +171,9 @@ export function installGlobalListeners(): void {
   document.addEventListener('contextmenu', onContextMenu)
   document.addEventListener('pointerdown', awayFromPopovers, true)
   /* The hover pill, whose one layer stands at the body from here on. The
-     pointer and the keyboard raise it the same way: focusin and focusout
-     bubble, so the document hears a control take and leave focus. */
+     pointer raises it as it enters, and the keyboard raises it the same way
+     through focusin/focusout, which bubble to the document; a control leaving
+     focus lowers the pill only when it is the one the pill is about. */
   tip.mount()
   document.addEventListener('pointerover', tip.follow)
   document.addEventListener('focusin', tip.focus)

@@ -23,17 +23,22 @@ import { makeStore } from './store'
 export interface Tip {
   /** The layer the pill is drawn in, once it stands at the body. */
   readonly host: HTMLElement | null
-  /** The label of the control last pointed at, or null before the first one. */
+  /** The label of the control last pointed at or focused, or null before the first one. */
   readonly text: string | null
 }
 
 const store = makeStore<Tip>({ host: null, text: null })
 
-/* The control the pill is currently about. Held rather than derived because
-   `pointerover` fires for every descendant of it as well, and a pill that
-   re-placed itself on each of those would jump while the pointer moved inside
-   one button. */
-let hovered: HTMLElement | null = null
+/* The two claims the pill answers to, kept apart: a pointer crossing the page
+   is not the reader leaving a control it focused, and a Tab is not the pointer
+   arriving. `byPointer` says which one spoke last, so a Tab brings its control's
+   label even under a resting pointer, and moving the pointer back wins again.
+   Held rather than derived because `pointerover` fires for every descendant as
+   well, and a pill that re-placed itself on each of those would jump while the
+   pointer moved inside one button. */
+let pointed: HTMLElement | null = null
+let focused: HTMLElement | null = null
+let byPointer = true
 
 export const { get, set, subscribe } = store
 
@@ -45,21 +50,41 @@ export function mount(): void {
   set({ host: portals.host('tip'), text: get().text })
 }
 
+/* A control whose label the pill can still show: on the page, and still
+   carrying one. A slot holding anything else has to let go. */
+function usable(el: HTMLElement | null): el is HTMLElement {
+  return !!el && el.isConnected && !!el.dataset.tip
+}
+
+/* The control the pill is about: whichever claim spoke last, falling back to
+   the other when it has nothing to show. */
+function shown(): HTMLElement | null {
+  if (!usable(focused)) focused = null
+  if (!usable(pointed)) pointed = null
+  return byPointer ? pointed ?? focused : focused ?? pointed
+}
+
 function place(): void {
-  if (!hovered || !hovered.isConnected || !hovered.dataset.tip) { hide(); return }
-  set({ host: get().host, text: hovered.dataset.tip })
+  const el = shown()
+  if (!el) { lower(); return }
+  set({ host: get().host, text: el.dataset.tip })
   const pill = get().host
   if (!pill) return
   /* A label that is a sentence wraps to a fixed width instead of running the
      window's; the control says so with `data-tip-wrap`. Before the measure
      below, since wrapping is what decides the pill's height. */
-  pill.dataset.wrap = hovered.hasAttribute('data-tip-wrap') ? 'true' : 'false'
+  pill.dataset.wrap = el.hasAttribute('data-tip-wrap') ? 'true' : 'false'
   /* A label that is a card rather than a pill: the cost chart's hover card,
      which says so with `data-tip-card`. */
-  pill.dataset.card = hovered.hasAttribute('data-tip-card') ? 'true' : 'false'
+  pill.dataset.card = el.hasAttribute('data-tip-card') ? 'true' : 'false'
+  /* Raised by focus rather than the pointer: a reader who cannot hover has no
+     other way to read past the pill's edge, so this one may wrap and carry the
+     whole label (page.css `.tipp[data-focus]`). A pointer on the same control
+     keeps the one-line pill. */
+  pill.dataset.focus = el === focused && pointed !== el ? 'true' : 'false'
   const vw = document.documentElement.clientWidth
   const vh = document.documentElement.clientHeight
-  const r = hovered.getBoundingClientRect()
+  const r = el.getBoundingClientRect()
   /* The pill still wears its entrance -- `scale(.97)` and a few pixels toward
      the control -- until `data-on` flips below, so a rect sampled now is the
      first frame rather than the box that settles, which lands a label a few
@@ -69,7 +94,7 @@ function place(): void {
   pill.style.setProperty('transition', 'none')
   pill.style.setProperty('transform', 'none')
   const tr = pill.getBoundingClientRect()
-  const below = hovered.classList.contains('tipdn')
+  const below = el.classList.contains('tipdn')
   let top = below ? r.bottom + 5 : r.top - tr.height - 5
   if (top < 4) top = r.bottom + 5
   if (top + tr.height > vh - 4) top = r.top - tr.height - 5
@@ -97,10 +122,18 @@ function place(): void {
 /* The label is left where it was: nothing reads it while the pill is down, and
    clearing it would make the next hover of the same control rewrite text that
    had not changed. */
-export function hide(): void {
-  hovered = null
+function lower(): void {
   const pill = get().host
   if (pill) pill.dataset.on = 'false'
+}
+
+/** The pointer's claim on the label ends -- it left the control, or the page
+ * scrolled under it. A focused control keeps its label: the keyboard did not
+ * move. */
+export function hide(): void {
+  pointed = null
+  byPointer = true
+  place()
 }
 
 function tipTarget(target: EventTarget | null): HTMLElement | null {
@@ -108,39 +141,48 @@ function tipTarget(target: EventTarget | null): HTMLElement | null {
   return el?.closest ? el.closest<HTMLElement>('[data-tip]') : null
 }
 
-function show(next: HTMLElement | null): void {
-  if (next === hovered) return
-  if (next) { hovered = next; place() } else hide()
-}
-
-/** The pointer entering anything: the pill follows whatever declares a label. */
+/** The pointer entering anything: the pill follows whatever declares a label,
+ * and lets go of the label it left. */
 export function follow(event: Event): void {
-  show(tipTarget(event.target))
+  const next = tipTarget(event.target)
+  if (next === pointed && byPointer) return
+  pointed = next
+  byPointer = true
+  place()
 }
 
 /* Keyboard focus reaches the same control through focusin/focusout, which
-   bubble to the document the way pointerover does. Focus only raises a label:
-   landing on a control without one must not lower a pill the pointer raised. */
+   bubble to the document the way pointerover does. A control taking focus
+   speaks for the pill; landing where there is no label says nothing about the
+   pointer's claim, which stands. */
 export function focus(event: Event): void {
   const next = tipTarget(event.target)
-  if (next) show(next)
+  if (next === focused) return
+  focused = next
+  byPointer = false
+  place()
 }
 
+/* Leaving focus lowers the pill only when the control losing it is the one the
+   pill is about; a pointer still resting there keeps its label. */
 export function blur(event: Event): void {
   const target = event.target as Element | null
-  if (!hovered || !target || !hovered.contains(target)) return
-  hide()
+  if (!focused || !target || !focused.contains(target)) return
+  focused = null
+  place()
 }
 
 /* A control that rewrites its own label while the pointer is on it -- the copy
    button's "copied" flash -- keeps the visible pill in step. */
 export function watch(): void {
-  new MutationObserver(() => { if (hovered) place() })
+  new MutationObserver(() => { if (focused || pointed) place() })
     .observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-tip'] })
 }
 
 /** Test seam only: the layer and the pointed-at control outlive a test. */
 export function _resetForTests(): void {
-  hovered = null
+  pointed = null
+  focused = null
+  byPointer = true
   store._resetForTests()
 }

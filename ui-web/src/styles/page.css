@@ -2847,7 +2847,8 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
    controls docked against the top of the window.
 
    ONE fixed element at the top of the page, filled by the pointerover listener
-   -- not a per-control ::after. A pseudo-element pill inherits its control's
+   and by the focusin/focusout pair beside it (state/globalListeners.ts) -- not
+   a per-control ::after. A pseudo-element pill inherits its control's
    stacking context and overflow clip, so pills lost to the composer glass,
    were sliced off by panel edges, and slid past the window at either end. The
    single layer beats every one of those: nothing on the page outranks it, and
@@ -2870,6 +2871,15 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 /* A sentence rather than a name: wrapped at a reading width, set a little
    looser, instead of one line across the window (state/tooltip.ts). */
 .tipp[data-wrap="true"] { white-space: normal; max-width: 240px; line-height: 1.5; padding: 5px 8px; text-align: left; }
+/* Raised by keyboard focus rather than by the pointer: a reader who cannot
+   hover has no second way to read an address the pill cuts, and a url has no
+   space to break at, so this pill wraps and carries the whole label. A control
+   that already asks for a sentence keeps its own reading width
+   (state/tooltip.ts). */
+.tipp[data-focus="true"]:not([data-wrap="true"]) {
+  white-space: normal; overflow-wrap: anywhere; text-align: left;
+  max-width: min(360px, calc(100vw - 16px));
+}
 /* A label that is a card rather than a pill: the cost chart's hover card
    wants the page's own paper and a hairline edge, not the pill's ink. */
 .tipp[data-card="true"] {

@@ -96,8 +96,9 @@ describe('prose renderer, typed values', () => {
        address to the browser's own tooltip, so the tail stays reachable. */
     expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
       .toContain('title="https://github.com/EverMind-AI/Raven/pull/1504"')
-    /* One line, like every other address the reader meets: no wrap variant,
-       which would fold a url into a narrow bubble for no gain. */
+    /* The pointer's pill stays one line; the keyboard gets the whole address
+       from the pill's own focus marker, not from a wrap variant on the
+       control. */
     expect(md('[#1504](https://github.com/EverMind-AI/Raven/pull/1504)'))
       .not.toContain('data-tip-wrap')
     /* A bare url, and a label that already is the address, say it in the

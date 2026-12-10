@@ -225,4 +225,83 @@ describe('the hover pill', () => {
     input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
     expect(pill().dataset.on).toBe('true')
   })
+
+  it('leaves a pointed-at label up when focus leaves some other control', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    expect(pill().dataset.on).toBe('true')
+    expect(pill().textContent).toBe('Expand workspace')
+  })
+
+  it('keeps a keyboard-raised label while the pointer crosses something without one', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    const bare = document.createElement('div')
+    document.body.appendChild(bare)
+    point(bare)
+    /* The pointer was never on this label, so leaving it says nothing about
+       the reader's focus -- and the label stays the keyboard's, which is what
+       lets it wrap for a reader who cannot hover. */
+    expect(pill().dataset.on).toBe('true')
+    expect(pill().textContent).toBe('https://example.com/a')
+    expect(pill().dataset.focus).toBe('true')
+  })
+
+  it('keeps a keyboard-raised label when the page scrolls under it', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    hide()
+    expect(pill().dataset.on).toBe('true')
+    /* Both claims gone: now the label goes down. */
+    link.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    expect(pill().dataset.on).toBe('false')
+  })
+
+  it('keeps a pointed-at label when focus leaves the control the pointer is on', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    btn.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    btn.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    expect(pill().dataset.on).toBe('true')
+    expect(pill().textContent).toBe('Expand workspace')
+  })
+
+  it('marks a label raised by focus so one without hover can read all of it', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.focus).toBe('true')
+    /* A pointer on the same control is the pointer's pill: one line, with the
+       title beside it carrying the whole address. */
+    point(link)
+    expect(pill().dataset.focus).toBe('false')
+  })
 })
