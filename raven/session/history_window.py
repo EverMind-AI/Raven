@@ -199,6 +199,6 @@ def discard(directory: Path, session_key: str) -> bool:
         logger.warning("Could not discard the history window for {}", session_key)
         return False
     if clear:
-        logger.warning("Could not discard the history window before its table existed for {}", session_key)
+        logger.warning("The history window had no table to discard for {}; clearing it", session_key)
         return _clear_unreadable(path)
     return True
