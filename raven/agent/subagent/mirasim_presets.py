@@ -143,6 +143,21 @@ a server that is killed, or loses its machine to a reboot, leaves them behind.""
 Presence = Literal["running", "installed", "absent"]
 
 
+def holds_legacy_name(name: str, preset: str | None, key: str) -> bool:
+    """Whether a row under ``name`` and ``preset`` holds ``key``'s old shipped name.
+
+    A hand-written row may carry the old name and no ``preset`` at all; a row
+    under that name with another preset is a different agent, and this answers
+    no for it. The roster withholds a preset by this rule, and the boot's
+    capability backfill skips one by the same rule, so a name alone never
+    settles whether a row is that preset.
+    """
+    legacy = MIRASIM_LEGACY_NAMES.get(key)
+    if legacy is None or preset not in (None, key):
+        return False
+    return name == legacy
+
+
 def mirasim_home(env: Mapping[str, str]) -> Path:
     """Mira's state directory as the adapter reads it: ``MIRASIM_HOME``, else ``~/.mirasim``."""
     named = env.get("MIRASIM_HOME", "").strip()
@@ -360,6 +375,7 @@ __all__ = [
     "REMOTE_START",
     "SERVE_PORT",
     "TOKEN_FILE",
+    "holds_legacy_name",
     "installed_agents",
     "launcher",
     "mirasim_home",

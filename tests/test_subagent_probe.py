@@ -1847,7 +1847,7 @@ def test_only_resolvable_unconfigured_acp_presets_are_offered_for_verification(
     monkeypatch.setattr(probe_mod, "third_party_subagent_presets", lambda: presets)
     monkeypatch.setattr(probe_mod.shutil, "which", fake_which)
 
-    rows = probe_mod._unconfigured_acp_preset_rows({"Mine"}, path="/login/shell/bin")
+    rows = probe_mod._unconfigured_acp_preset_rows({("Mine", "opencode")}, path="/login/shell/bin")
 
     assert [row.name for row in rows] == ["Here"]
     assert isinstance(rows[0].config, ThirdPartyAcpSubagentConfig)
@@ -1911,10 +1911,14 @@ def test_a_shim_preset_whose_agent_is_absent_is_not_offered_for_verification(
     state = "running"
     rows = probe_mod._unconfigured_acp_preset_rows(set(), path="/login/bin")
     assert [row.name for row in rows] == ["Claude Code-Mira", "Pi"]
-    rows = probe_mod._unconfigured_acp_preset_rows({"Claude Code-Mirasim"}, path="/login/bin")
+    rows = probe_mod._unconfigured_acp_preset_rows({("Claude Code-Mirasim", None)}, path="/login/bin")
     assert [row.name for row in rows] == ["Pi"]
+    # A row under the old name that names another preset is a different agent:
+    # the add writes this preset beside it, so the boot must still verify it.
+    rows = probe_mod._unconfigured_acp_preset_rows({("Claude Code-Mirasim", "pi")}, path="/login/bin")
+    assert [row.name for row in rows] == ["Claude Code-Mira", "Pi"]
     # Asked in the login shell's environment, against its PATH, once per boot however many Mira rows.
-    assert asked == [({"MIRASIM_HOME": "/mirasim"}, "/login/bin")] * 2
+    assert asked == [({"MIRASIM_HOME": "/mirasim"}, "/login/bin")] * 3
 
 
 async def test_a_mirasim_row_is_read_by_whether_mirasim_is_here_not_by_an_executable(

@@ -1604,9 +1604,18 @@ class _PresetRow:
 
 
 def _unconfigured_acp_preset_rows(
-    configured: set[str], *, configured_here: set[str] | None = None, path: str | None
+    configured: set[tuple[str, str | None]] | set[str],
+    *,
+    configured_here: set[str] | None = None,
+    path: str | None,
 ) -> list[Any]:
     """Shipped acp presets this machine could actually answer for.
+
+    ``configured`` is every live row as ``(name, preset)``. The preset travels
+    beside the name because a hand-written row may hold a Mira preset's old
+    shipped name without being that preset; ``mirasim_presets.holds_legacy_name``
+    is the rule the roster and this backfill read for it, so a preset is skipped
+    here only by a row that is that preset.
 
     Three filters, each for its own reason. A configured name is the registry
     half's already -- resolved the way an add resolves a selector, so a row saved
@@ -1621,9 +1630,10 @@ def _unconfigured_acp_preset_rows(
     thing is the cost this filter exists to refuse. The shim half matters most
     where the command is Raven's own interpreter, which resolves on every machine.
 
-    ``configured`` carries every stored row's name, and a preset whose shipped
-    name one of them already occupies is withheld: two rows of one name are
-    unusable on any computer, the same rule the roster applies to every row.
+    ``configured`` carries every stored row's name and recorded preset, and a
+    preset whose shipped name one of them already occupies is withheld: two rows
+    of one name are unusable on any computer, the same rule the roster applies
+    to every row.
     ``configured_here`` covers only the rows that run on this computer (``machine``
     empty) and is the set the preset keys are resolved from: each such row's name,
     and the key its own ``preset`` field records, because a local row saved under
@@ -1640,12 +1650,14 @@ def _unconfigured_acp_preset_rows(
     """
     from raven.config.schema import SubagentsConfig
 
-    key_source = configured if configured_here is None else configured_here
+    pairs = {(item, None) if isinstance(item, str) else item for item in configured}
+    held_names = {name for name, _ in pairs}
+    key_source = held_names if configured_here is None else configured_here
     configured_keys = {preset_key_for(name) for name in key_source}
     wanted = [
         preset
         for preset in third_party_subagent_presets()
-        if preset.get("kind") == "acp" and preset.get("name") not in configured
+        if preset.get("kind") == "acp" and preset.get("name") not in held_names
     ]
     wanted = [preset for preset in wanted if preset.get("preset") not in configured_keys]
     here = []
@@ -1662,7 +1674,7 @@ def _unconfigured_acp_preset_rows(
         if requirement is not None and shutil.which(requirement[0], path=path or None) is None:
             continue
         if key in MIRASIM_SHIM_PRESETS:
-            if mirasim_presets.MIRASIM_LEGACY_NAMES[key] in configured:
+            if any(mirasim_presets.holds_legacy_name(name, held, key) for name, held in pairs):
                 continue
             # Asked once for all of Mira's rows: what their handshake needs is a
             # host to reach, and `_probe_acp` reads a row without one as not here.
@@ -1731,7 +1743,9 @@ def schedule_snapshot_verification(manager: Any) -> asyncio.Task | None:
         _verify_missing_snapshots(
             manager,
             rows,
-            configured={getattr(row, "name", "") for row in live},
+            configured={
+                (getattr(row, "name", ""), getattr(getattr(row, "config", None), "preset", None)) for row in live
+            },
             configured_here=configured_here,
         )
     )
@@ -1744,7 +1758,7 @@ async def _verify_missing_snapshots(
     manager: Any,
     rows: list[Any],
     *,
-    configured: set[str] | None = None,
+    configured: set[tuple[str, str | None]] | set[str] | None = None,
     configured_here: set[str] | None = None,
 ) -> None:
     """One verification per row whose snapshot is missing, stale or a failure, sequentially, never raising.

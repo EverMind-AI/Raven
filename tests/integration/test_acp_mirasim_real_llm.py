@@ -168,7 +168,7 @@ def _slot() -> Iterator[Path]:
 @pytest.fixture(scope="module", autouse=True)
 def _live_host() -> Any:
     if not asyncio.run(_host_is_up()):
-        pytest.skip("no Mirasim host is running on this machine")
+        pytest.skip("no Mira host is running on this machine")
     with _slot() as directory:
         _RUN["dir"] = directory
         asyncio.run(_sweep(directory))

@@ -26,7 +26,7 @@ from pydantic import ValidationError
 
 from raven.agent.subagent.backends import acp_menus, acp_snapshot_for, agent_meta
 from raven.agent.subagent.backends.env import refresh_login_shell_env
-from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES
+from raven.agent.subagent.mirasim_presets import MIRASIM_LEGACY_NAMES, holds_legacy_name
 from raven.agent.subagent.presets import (
     BUNDLED_SHIM_PRESETS,
     THIRD_PARTY_SUBAGENT_PRESETS,
@@ -70,20 +70,6 @@ def _as_configs(entries: list[dict]) -> list[Any]:
     return list(SubagentsConfig(agents=entries).agents)
 
 
-def _holds_legacy_name(cfg: Any, preset: str) -> bool:
-    """Whether this row holds the preset's old shipped name without another preset.
-
-    A hand-written row may carry the old name and no ``preset`` at all. The add
-    refuses a second row under that name when the row is this preset or names
-    none; a row under the name with another preset is a different agent, and the
-    add lets the preset through.
-    """
-    legacy = MIRASIM_LEGACY_NAMES.get(preset)
-    if legacy is None or getattr(cfg, "preset", None) not in (None, preset):
-        return False
-    return getattr(cfg, "name", "") == legacy
-
-
 def _legacy_taken_names(configured: list[Any]) -> set[str]:
     """The old and current names of every preset a configured row holds by its legacy name.
 
@@ -96,7 +82,9 @@ def _legacy_taken_names(configured: list[Any]) -> set[str]:
     """
     held: set[str] = set()
     for key, legacy in MIRASIM_LEGACY_NAMES.items():
-        if not any(_holds_legacy_name(cfg, key) for cfg in configured):
+        if not any(
+            holds_legacy_name(getattr(cfg, "name", ""), getattr(cfg, "preset", None), key) for cfg in configured
+        ):
             continue
         held.add(legacy)
         name = THIRD_PARTY_SUBAGENT_PRESETS.get(key, {}).get("name")
