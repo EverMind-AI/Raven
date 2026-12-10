@@ -133,6 +133,53 @@ describe('useDirectStepPoll', () => {
     app.unmount()
   })
 
+  it('keeps reading when the read after the work stops cannot answer', async () => {
+    // That read is the only one this pane gets: the poll stopped with the work,
+    // and neither a spawn nor a DAG node brings a `message.complete` addressed
+    // here. Dropped, it left the last live snapshot on screen for good, so the
+    // continuation has to pick the turn up from it.
+    let failing = true
+    const calls: { method: string; params: Record<string, unknown> }[] = []
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+
+      if (failing) {
+        return null
+      }
+
+      return {
+        turns: [
+          { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+          { call_id: 'a', role: 'assistant', content: 'the final answer', at_ms: 2 }
+        ]
+      } as never
+    }
+
+    const app = mount(rpc as never, true)
+    await vi.advanceTimersByTimeAsync(10)
+
+    // The registry row is gone, and the read that would settle the transcript
+    // fails on top of it.
+    app.rerender(<Probe rpc={rpc as never} target={target} working={false} />)
+    await vi.advanceTimersByTimeAsync(10)
+
+    const reads = calls.length
+    await vi.advanceTimersByTimeAsync(900)
+
+    // The failed read armed the continuation instead of ending the view.
+    expect(calls.length).toBeGreaterThan(reads)
+
+    failing = false
+    await vi.advanceTimersByTimeAsync(1300)
+
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the final answer'])
+
+    const stopped = calls.length
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(calls.length).toBe(stopped)
+    app.unmount()
+  })
+
   it('keeps reading when the settled read still reports a running turn', async () => {
     // The addressed instance can drop off the registry before its run ends.
     // The settled read then still carries the turn as live; the view looks
@@ -323,6 +370,65 @@ describe('useDirectStepPoll', () => {
     const stopped = calls.length
     await vi.advanceTimersByTimeAsync(2000)
 
+    expect(calls.length).toBe(stopped)
+    // The failed landings kept the last live snapshot rather than blanking it.
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+    app.unmount()
+  })
+
+  it('stops a landing read exactly at its own bound', async () => {
+    // The landing read keeps its own count, so the bound has to hold on that
+    // path too: one tick fewer and the turn was not given the reads it is owed,
+    // one more and a record that cannot answer is polled past the limit. Each
+    // tick is one live read plus the settled read it owes, which is what makes
+    // the count exact rather than "grew, then went quiet".
+    let alternating = false
+    let reads = 0
+    const calls: { method: string; params: Record<string, unknown> }[] = []
+    const liveRows = [
+      { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+      { call_id: 'a', role: 'assistant', content: 'the answer so far', at_ms: 2, live: true }
+    ]
+    const landedRows = [
+      { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+      { call_id: 'a', role: 'assistant', content: 'the final answer', at_ms: 2 }
+    ]
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+
+      if (!alternating) {
+        return { turns: liveRows } as never
+      }
+
+      reads += 1
+
+      // The live read answers "no running turn" (which the reader drops without
+      // touching the rows), and the settled read it then owes cannot answer.
+      return (reads % 2 === 1 ? { turns: landedRows } : null) as never
+    }
+
+    const app = mount(rpc as never, true)
+    await vi.advanceTimersByTimeAsync(10)
+
+    app.rerender(<Probe rpc={rpc as never} target={target} working={false} />)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+
+    alternating = true
+    reads = 0
+    const before = calls.length
+
+    // The bound's own worth of ticks is spent, not cut short: a shorter count
+    // would already be quiet here.
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * DIRECT_FOLLOW_MAX_UNANSWERED_READS)
+    expect(calls.length - before).toBe(DIRECT_FOLLOW_MAX_UNANSWERED_READS * 2)
+
+    // The tick that takes the count past the bound is the last one.
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS)
+    expect(calls.length - before).toBe(DIRECT_FOLLOW_MAX_UNANSWERED_READS * 2 + 2)
+
+    const stopped = calls.length
+    await vi.advanceTimersByTimeAsync(2000)
     expect(calls.length).toBe(stopped)
     // The failed landings kept the last live snapshot rather than blanking it.
     expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
