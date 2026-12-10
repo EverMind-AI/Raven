@@ -236,17 +236,19 @@ output write failures, and abrupt termination can leave the result unwritten.
 When an external runner supplies a time budget, pass the remaining seconds as
 `--timeout` to Raven-Code. The launcher reserves part of that budget for the
 agent to finish and verify the deliverables with tools, then leaves time to
-write the final result. A run that reaches the one-shot deadline returns `124`:
-the agent stops itself inside the budget, or the launcher kills it at the hard
-boundary. If the agent had already filed an `error` or `cancelled` result, that
+write the final result. A run that reaches the one-shot deadline without an
+already-committed partial answer returns `124`: the agent stops itself inside
+the budget, or the launcher kills it at the hard boundary. If the agent had
+already filed an `error` or `cancelled` result, that
 result and its code are kept instead. Any other provisional result, a
 `completed` one included, is relabelled `interrupted` with `124`, because the
 turn finished and the run did not. A deadline stop that also refused unattended
 actions keeps
 `error_category: actions_refused`, which a verifier may still grade. A
 committed reply is still printed. An interrupted continuation that ends on an
-already-committed partial answer can still return `0`; read `status` and
-`stopped_by` to tell the two apart. If the runner has its own hard deadline,
+already-committed partial answer can still return `0`; read `status` (and
+`answer_committed`; `stopped_by` is null on that path) to tell it apart. If the
+runner has its own hard deadline,
 leave it time to collect the result. Keep `--timeout 0` when the runner
 provides no budget.
 

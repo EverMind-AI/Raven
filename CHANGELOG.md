@@ -330,7 +330,8 @@ All notable changes to Raven are documented here.
   finishing and verifying the deliverables, then for reporting and
   persistence, is actually left. The agent stops itself inside its budget
   instead of at the launcher's kill, and the run reports `124` with
-  `stopped_by: wall_clock`. A refusal the deadline interrupted keeps
+  `stopped_by: wall_clock` unless it ends on an already-committed partial
+  answer, which still returns `0`. A refusal the deadline interrupted keeps
   `error_category: actions_refused`, so the `124` record stays gradeable;
   `--keep-going` does not turn a deadline stop into exit 0.
   `--usage-dir PATH` streams token counts to `usage-YYYY-MM-DD.jsonl` and, on
