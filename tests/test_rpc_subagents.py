@@ -4854,6 +4854,36 @@ async def test_add_kiro_refuses_a_row_saved_under_its_old_name(
     assert await subagents_add({"preset": "kiro", "name": "Kiro (work)"}) == {"added": True, "name": "Kiro (work)"}
 
 
+async def test_add_kiro_refuses_a_custom_named_row_that_records_its_preset(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The `preset` field alone occupies the preset: a row saved under a name of
+    its own still blocks the default add, and the roster withholds the preset."""
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    saved = third_party_subagent_preset("kiro")
+    saved["name"] = "My Kiro"
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    raw["subagents"]["agents"].append(saved)
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+    before = _stored(config_path)
+
+    async def _never(cfg: object) -> object:
+        pytest.fail("the duplicate is refused before the agent is pinged")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _never)
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": "kiro"})
+
+    assert caught.value.data == {"field": "name", "existing": "My Kiro"}
+    assert "'My Kiro' (connected); use that entry" in str(caught.value)
+    assert _stored(config_path) == before
+
+    names = {row["name"] for row in (await subagents_list({"probe": False}))["rows"]}
+    assert "Kiro" not in names, "the preset must not be offered beside the row that records it"
+    assert "My Kiro" in names
+
+
 async def test_test_and_refresh_reach_a_preset_by_its_old_display_name(
     config_path: Path, monkeypatch: pytest.MonkeyPatch, menu_reads
 ) -> None:
