@@ -263,7 +263,7 @@ def _discard_torn_tail(path: Path) -> None:
             parse_transcript_record(f.read(), first=start == 0)
         except (UnicodeDecodeError, json.JSONDecodeError):
             f.truncate(start)
-            logger.warning("Discarding {} unreadable bytes from the torn tail of {}", size - start, path)
+            logger.warning("Discarding {} unparseable bytes from the torn tail of {}", size - start, path)
 
 
 def _append_transcript(path: Path, lines: list[str]) -> None:
