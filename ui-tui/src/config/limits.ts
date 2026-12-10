@@ -52,10 +52,13 @@ export const DIRECT_STEP_POLL_MS = 400
 // keeps what is on screen and stops. After a read that answered with no running
 // turn, an unanswerable settled read is counted here instead of ending the
 // follow, so a transport that fails on the landing read still lands the turn.
-// At the poll interval that is about six seconds -- long enough to ride out a
-// dropped call or a reattaching gateway, short enough that a record nothing can
-// open does not leave the pane polling forever over a snapshot nothing will
-// replace.
+//
+// The two paths spend the budget at different rates, both at the poll interval:
+// a run of unanswerable live reads is one call per tick, about six seconds in
+// all, while a landing that keeps failing costs a live read and the settled read
+// it owes, about twelve. Either way it is long enough to ride out a dropped call
+// or a reattaching gateway, and short enough that a record nothing can open does
+// not leave the pane polling forever over a snapshot nothing will replace.
 export const DIRECT_FOLLOW_MAX_UNANSWERED_READS = 15
 
 // One `dag.node` per running-or-expanded node per tick, so a little slower than
