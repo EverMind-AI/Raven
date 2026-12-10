@@ -4765,6 +4765,100 @@ async def test_add_kiro_accepts_its_old_preset_name(
     assert next(e for e in _stored(config_path) if e["name"] == "Kiro")["preset"] == "kiro"
 
 
+@pytest.mark.parametrize("preset", ["kiro", "Kiro", "Kiro CLI"])
+async def test_add_kiro_refuses_a_row_saved_under_its_old_name(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch, preset: str
+) -> None:
+    """A row saved before the rename is this preset, so the default re-add lands
+    on its old display name instead of storing a second Kiro entry beside it."""
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    saved = third_party_subagent_preset("kiro")
+    saved["name"] = "Kiro CLI"
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    raw["subagents"]["agents"].append(saved)
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+    before = _stored(config_path)
+
+    async def _never(cfg: object) -> object:
+        pytest.fail("the duplicate is refused before the agent is pinged")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _never)
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": preset})
+
+    assert caught.value.data == {"field": "name", "existing": "Kiro CLI"}
+    assert "'Kiro CLI' (connected); use that entry" in str(caught.value)
+    assert _stored(config_path) == before
+    assert sum(1 for e in _stored(config_path) if e.get("preset") == "kiro") == 1
+
+    # A name of its own is a deliberate second entry, and the guard allows it.
+    async def _unmeasured(cfg: object) -> None:
+        return None
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _pings_ok)
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", _unmeasured)
+    assert await subagents_add({"preset": "kiro", "name": "Kiro (work)"}) == {"added": True, "name": "Kiro (work)"}
+
+
+async def test_test_and_refresh_reach_a_preset_by_its_old_display_name(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch, menu_reads
+) -> None:
+    """A client that still lists `Kiro CLI` reaches the preset under the name it
+    ships under, while a configured row of that name keeps its exact name."""
+    from raven.agent.subagent.presets import third_party_subagent_preset
+    from raven.agent.subagent.probe import TestResult
+
+    seen: list[str] = []
+
+    async def fake_run_test(cfg, *, source):
+        seen.append(cfg.name)
+        return TestResult(cfg.name, source, "acp", True, "connected", None, 5)
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.run_test", fake_run_test)
+    out = await subagents_test({"name": "Kiro CLI", "source": "preset"})
+    assert out["ok"] is True
+    assert seen == ["Kiro"]
+
+    async def fake_record(cfg):
+        seen.append(cfg.name)
+        return _menu_snapshot()
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", fake_record)
+    out = await subagents_refresh_models({"name": "Kiro CLI", "source": "preset"})
+    assert out["ok"] is True
+    assert seen == ["Kiro", "Kiro"]
+
+    saved = third_party_subagent_preset("kiro")
+    saved["name"] = "Kiro CLI"
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    raw["subagents"]["agents"].append(saved)
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    out = await subagents_test({"name": "Kiro CLI", "source": "config"})
+    assert out["ok"] is True
+    assert seen[-1] == "Kiro CLI"
+
+
+async def test_cancel_reaches_a_preset_test_started_by_its_old_name(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = asyncio.Event()
+
+    async def slow_run_test(cfg, *, source):
+        started.set()
+        await asyncio.sleep(60)
+        raise AssertionError("should have been cancelled")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.run_test", slow_run_test)
+    task = asyncio.create_task(subagents_test({"name": "Kiro CLI", "source": "preset"}))
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    assert await subagents_test_cancel({"name": "Kiro CLI"}) == {"cancelled": True}
+    out = await asyncio.wait_for(task, timeout=5)
+    assert out["cancelled"] is True
+
+
 def _holding_keys(config_path: Path, monkeypatch: pytest.MonkeyPatch, **keys: str) -> None:
     """Raven's own provider keys in the fixture config, read the way lending reads them."""
     raw = json.loads(config_path.read_text(encoding="utf-8"))

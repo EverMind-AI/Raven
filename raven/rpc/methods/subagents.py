@@ -580,8 +580,8 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     # would run against the *stored* row of that name, because the schema keeps
     # the first of two, so it would prove a row this call is not writing.
     existing = _read_agents()
-    if machine and not name:
-        _refuse_a_second_entry_there(existing, preset_name, machine)
+    if not name:
+        _refuse_a_second_entry_there(existing, preset_name, machine or "")
     try:
         reject_unsupported_openai_fields([entry])
         reject_unsupported_acp_fields([entry])
@@ -609,7 +609,7 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
 
 
 def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine: str) -> None:
-    """Refuse a default-named add of a preset the machine already carries.
+    """Refuse a default-named add of a preset the target already carries.
 
     One preset is added once per machine -- that is what the default name
     says -- and the machine is reached by more than one route: the chat's
@@ -623,17 +623,34 @@ def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine
     second one (two working directories, say), and is allowed it. The entry
     the machine has is named, switched off or not: switched off, the fix is
     to switch it back on rather than to make another.
+
+    ``machine`` empty is this computer, where the check is on the display name
+    instead, through the alias resolution ``_preset_key`` applies to an add's
+    selector: a row saved before a preset was renamed still carries the former
+    name (``Kiro CLI``), while the add now proposes ``Kiro``, so the schema's
+    duplicate-name check alone cannot see them as one entry.
     """
     for row in existing:
-        if str(row.get("preset") or "") != preset_name or str(row.get("machine") or "").strip() != machine:
+        if str(row.get("machine") or "").strip() != machine:
+            continue
+        if machine:
+            if str(row.get("preset") or "") != preset_name:
+                continue
+        elif _preset_key(row.get("name")) != preset_name:
             continue
         held = str(row.get("name") or "")
         on = row.get("enabled", True)
+        where = f"on machine {machine!r}" if machine else "on this computer"
+        data = (
+            {"field": "machine", "machine": machine, "existing": held}
+            if machine
+            else {"field": "name", "existing": held}
+        )
         raise ConfigValidationError(
-            f"preset {preset_name!r} is already on machine {machine!r} as {held!r} "
+            f"preset {preset_name!r} is already {where} as {held!r} "
             + ("(connected); use that entry" if on else "(switched off); switch that entry back on")
             + ", or give this one a name of its own",
-            data={"field": "machine", "machine": machine, "existing": held},
+            data=data,
         )
 
 
@@ -1755,6 +1772,10 @@ def _find(name: str, source: str) -> Any:
 
     A discovered row lives in neither pool: its folder is the only place it
     exists, and it is already a config object.
+
+    A preset is resolved through the same selector alias an add uses, so a
+    client that still lists the former display name reaches it; a configured
+    row is matched by its exact name.
     """
     if source == "vendored":
         from raven.agent.subagent.vendored_agents import discover_product_rows
@@ -1763,11 +1784,15 @@ def _find(name: str, source: str) -> Any:
         if cfg is None:
             raise SubagentNotFoundError(f"no {source} sub-agent named {name!r}", data={"name": name})
         return cfg
+    wanted = _preset_key(name) if source == "preset" else name
     try:
         pool = third_party_subagent_presets() if source == "preset" else get_agents(config_path=get_config_path())
     except ValidationError as exc:
         _raise_config_error(exc)
-    entry = next((e for e in pool if e.get("name") == name), None)
+    entry = next(
+        (e for e in pool if e.get("name") == name or (source == "preset" and e.get("preset") == wanted)),
+        None,
+    )
     if entry is None:
         raise SubagentNotFoundError(f"no {source} sub-agent named {name!r}", data={"name": name})
     return _as_configs([entry])[0]
@@ -1782,6 +1807,11 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
     """
     name = params.get("name", "")
     source = params.get("source", "config")
+    cfg = _find(name, source)
+    # A preset selector -- including a former display name -- is tracked under
+    # the name the preset ships under, so a Test and its cancel address one run
+    # whichever spelling they use. A configured row keeps its exact name.
+    name = str(getattr(cfg, "name", "") or name)
 
     # A second call for a name already running is refused rather than started: a
     # concurrent `_RUNNING[name] = task` would silently overwrite the first task's
@@ -1799,8 +1829,6 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
             "reply": None,
             "cancelled": False,
         }
-
-    cfg = _find(name, source)
 
     async def _test() -> Any:
         # Inside the task, so a cancel reaches the capture too and a second
@@ -1872,6 +1900,13 @@ async def subagents_test_cancel(params: dict) -> dict:
     computer or through the machine's node. Neither leaves a process behind.
     """
     task = _RUNNING.get(params.get("name", ""))
+    if task is None or task.done():
+        # A preset's Test is tracked under the name the preset ships under, so a
+        # cancel that still spells the former display name reaches the same run.
+        wanted = _preset_key(params.get("name", ""))
+        preset = THIRD_PARTY_SUBAGENT_PRESETS.get(wanted) if isinstance(wanted, str) else None
+        if preset is not None:
+            task = _RUNNING.get(str(preset.get("name") or ""))
     if task is None or task.done():
         return {"cancelled": False}
     task.cancel()
@@ -2050,6 +2085,9 @@ async def subagents_refresh_models(params: dict, *, agent_loop_factory: "AgentLo
     source = params.get("source", "config")
     force = bool(params.get("force", False))
     cfg = _find(name, source)
+    # Tracked under the name the preset ships under, so two spellings of the
+    # same selector share one read and one cooldown.
+    name = str(getattr(cfg, "name", "") or name)
     if getattr(cfg, "kind", None) != "acp":
         raise ConfigFieldReadonlyError(
             f"sub-agent {name!r} has no model menu to re-read: only an acp agent advertises one",
