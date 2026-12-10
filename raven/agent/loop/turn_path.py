@@ -5265,6 +5265,7 @@ class TurnPathMixin:
             RUNTIME_CONTEXT_KEY,
             WIRE_CONTENT_FIELD,
             carries_runtime_context,
+            has_agent_roster_notice,
         )
         from raven.context_engine.scratch import TURN_SCRATCH_KEY
         from raven.utils.image_store import IMAGE_REFS_KEY, capture_images
@@ -5496,13 +5497,16 @@ class TurnPathMixin:
             # and the form that will replay does not already carry it. A hook
             # that rewrote the envelope away must not get one invented on the
             # next turn, and a hook that moved it into the wire body already
-            # has it.
+            # has it. A roster notice keeps its record as provenance even when
+            # the wire body already carries the block.
             replayed_form = entry[WIRE_CONTENT_FIELD] if WIRE_CONTENT_FIELD in entry else entry.get("content")
             if (
                 role == "user"
                 and runtime_lines
                 and saw_runtime
-                and not carries_runtime_context(replayed_form, runtime_lines)
+                and (
+                    has_agent_roster_notice(runtime_lines) or not carries_runtime_context(replayed_form, runtime_lines)
+                )
             ):
                 entry[RUNTIME_CONTEXT_FIELD] = runtime_lines
             else:

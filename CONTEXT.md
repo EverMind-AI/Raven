@@ -118,7 +118,7 @@ different things: a new way to produce, or a new rule for adjudicating what the 
 Frozen per Session: the tool array is the prompt-cache prefix, so the set a session
 assembles with does not move between its model calls or between its turns. It is
 captured on the session's first assembly and recaptured only at a refresh point -- a
-new session, a compaction (cashed by the next assembly), a `/clear`, or a release.
+new session, a Prompt Baseline refresh after compaction, a `/clear`, or a release.
 Availability is judged at each refresh point: a tool the operator's switches have off,
 or whose credential or selected base is missing, does not enter the array then. A switch
 flipped after capture changes availability, not the array, and is reported in the
@@ -1791,7 +1791,7 @@ written mid-turn for the working transcript and is never filed.
 
 **Runtime Context** (`context_engine/runtime_context.py`, `segments/render.py:build_runtime_context`):
 The block each turn's user message opens with: the current time, the chat id, and
-any tool or session notices. The channel tag and the surface usually hold for the whole
+any tool, agent roster, or session notices. The channel tag and the surface usually hold for the whole
 conversation, so they close the system prompt instead, under `# This Conversation`
 (`segments/render.py:build_conversation_context`), which writes them only when they are
 names (`spine.message.SOURCE_NAME_RE`), and `turn.send` refuses any other channel; that
@@ -1809,6 +1809,21 @@ differs from what the replayed blocks already say, a plugin no longer noted gets
 line, and a compaction that takes the blocks out has them told again; an overflow reclaim,
 which trims the history after the question was built, puts what it took back into the
 question's block.
+
+**Prompt Baseline** (`context_engine/prompt_baseline.py`):
+A captured input to the prompt prefix. The tool array and the agent roster in
+Delegation share a refresh record filed on the user row of a compaction turn.
+The next assembly reads that record before building the prefix. Undoing the
+turn that filed it can recapture the tool array. Until a refresh,
+sources describe live changes through Runtime Context. Context segments may
+file a baseline by source name, while the tool registry keeps its captured
+array in memory. Dispatch continues to check live availability and turn-level
+restrictions. A baseline records the durable compaction generation it was
+captured at together with the session revision scope it was captured in, so a
+compaction committed before its turn row was filed is recovered on the next
+assembly instead of leaving the prefix on the old baseline, and a generation
+counted again in a new scope after an undo is not mistaken for one the new
+scope already recorded.
 
 **Wire Content** (`context_engine/runtime_context.py`, fields `wire_content` / `wire_after`):
 The form a row was sent in, filed beside the display form when the two differ. `content`

@@ -269,6 +269,24 @@ class CompactingHistoryBuilder:
             tools=None if tools is None else tuple(dict(tool) for tool in tools),
         )
 
+    def prompt_generation(self, session_key: str, revision: "SessionRevision", message_count: int) -> int | None:
+        """The compaction generation this revision's store stands behind.
+
+        The durable counterpart of the refresh flag the assembler files on a
+        compaction turn's user row: the checkpoint is committed during phase
+        B, before that row is saved, so a stop in between leaves the store
+        ahead of the log. ``None`` when the store cannot answer for this
+        revision (a lagging reader, or a read that failed) rather than the
+        fresh state's zero, which would read as "no compaction yet".
+        """
+        try:
+            state = self.store.load(session_key, revision, message_count=message_count)
+        except Exception:
+            return None
+        if state.lagging:
+            return None
+        return int(state.generation)
+
     # ------------------------------------------------------------------
     # One turn
     # ------------------------------------------------------------------

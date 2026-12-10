@@ -40,6 +40,8 @@ from typing import TYPE_CHECKING, Any, Callable
 from loguru import logger
 
 from raven.agent.window.parts import ATTACHMENT_NOTES_KEY
+from raven.context_engine.history.markers import HISTORY_COMPACTED_META
+from raven.context_engine.prompt_baseline import record_prompt_baseline
 from raven.context_engine.runtime_context import (
     RUNTIME_CONTEXT_KEY,
     notice_ceiling,
@@ -204,10 +206,14 @@ class ContextAssembler(ContextEngine):
         prefix_parts: list[tuple[int, str, bool]] = []
         scratch_segs: list[tuple[int, str, Segment]] = []
         window_parts: dict[str, str] = {}
+        notices: list[str] = []
+        prompt_snapshots: dict[str, Any] = {}
         for builder, seg in zip(self._phase_a, a_segs):
             if seg is None or isinstance(seg, Exception):
                 continue
             meta |= seg.meta
+            notices.extend(seg.runtime_notices)
+            prompt_snapshots.update(seg.prompt_snapshots)
             if not seg.text:
                 continue
             turn_scoped = self._is_turn_scoped(builder)
@@ -229,13 +235,14 @@ class ContextAssembler(ContextEngine):
         menu = await self._scent.build(ctx.current_message, ctx.session_messages) if self._scent is not None else None
         slot = [_menu_part(menu)] if menu else []
         slot.extend(_SlotPart.of(name, seg.text, seg.items, seg.render) for _, name, seg in scratch_segs)
-        # Tool notices are sent as changes against what the history this turn
+        # Runtime notices are sent as changes against what the history this turn
         # replays already says, and recalled items only when it does not carry
         # them yet; that history exists only after phase B, which budgets with
         # this envelope. So phase B gets the ceiling -- every notice the changes
         # can hold and the whole slot -- and the envelope is rebuilt once the
         # history is known: the budget never counts less than is sent.
-        notices = self.get_tool_notices() if self.get_tool_notices is not None else []
+        if self.get_tool_notices is not None:
+            notices.extend(self.get_tool_notices())
         parts = self._user_parts(ctx)
         ceiling = notice_ceiling(notices, ctx.session_messages)
         user_msg = _mark_slot(self._envelope(ctx, parts, ceiling), slot)
@@ -289,6 +296,15 @@ class ContextAssembler(ContextEngine):
                 deduped.append(kept)
         slot = deduped
         user_msg = _mark_slot(self._envelope(ctx, parts, changes), slot)
+        generation = meta.get("compaction_generation")
+        record_prompt_baseline(
+            user_msg,
+            ctx.session_revision.log_id if ctx.session_revision is not None else None,
+            snapshots=prompt_snapshots,
+            compacted=bool(meta.get(HISTORY_COMPACTED_META)),
+            generation=generation if isinstance(generation, int) and not isinstance(generation, bool) else None,
+            scope=ctx.session_revision.scope if ctx.session_revision is not None else None,
+        )
         for part in slot:
             if part.source == "scent" and menu:
                 # The menu is the only writer of this key: the after-turn
