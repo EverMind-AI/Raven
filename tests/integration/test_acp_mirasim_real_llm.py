@@ -9,10 +9,10 @@ The host is the user's own. A run claims a directory of its own, ``slot-<n>`` un
 side -- two terminals, or xdist workers -- never share one. Its conversations are deleted when
 their test ends, and a sweep before and after deletes whatever an earlier run left in its slot --
 matched on that exact directory, never a prefix -- so nothing outside it, a conversation another
-run holds included, is touched. The turns show in the Mirasim app while they run.
+run holds included, is touched. The turns show in the Mira app while they run.
 
 What a run leaves behind: the slot directories themselves, and the agents' own records of the
-turns, which deleting a Mirasim conversation does not remove -- Claude Code keeps its transcripts
+turns, which deleting a Mira conversation does not remove -- Claude Code keeps its transcripts
 and a ``memory/`` directory under ``~/.claude/projects/`` in a folder named after the slot's path.
 A run interrupted mid-test leaves its conversations until the next run that claims the slot.
 """
