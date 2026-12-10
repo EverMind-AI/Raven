@@ -935,10 +935,21 @@ async def probe_all(
     return [replace(r, last_test=verdicts.get(f"{r.source}:{r.name}")) for r in results]
 
 
+def _cli_test_input(cfg: Any, limit: int) -> tuple[str, int]:
+    prompt = getattr(cfg, "test_prompt", None)
+    if not prompt and (getattr(cfg, "name", "") or "").startswith("appworld-"):
+        from raven.ops.harness_install import legacy_appworld_test_task
+
+        prompt = legacy_appworld_test_task(cfg)
+    timeout = getattr(cfg, "timeout", None) or limit
+    # A representative task can take as long as an ordinary dispatch.
+    return (prompt, timeout) if prompt else (PROBE_PROMPT, min(timeout, limit))
+
+
 async def run_test(cfg: Any, *, source: Source) -> TestResult:
     """Reach a real availability verdict for one subagent. Never raises.
 
-    cli: dispatches ``PROBE_PROMPT`` through the same backend a real spawn uses,
+    cli: dispatches the agent's test input (by default ``PROBE_PROMPT``) through its normal backend,
     so the run exercises argv construction, the login-shell environment, the
     transcript parser and the CLI's own auth. **This spends the agent's own
     quota**, which is why it is only ever reached by an explicit request.
@@ -1010,16 +1021,17 @@ async def run_test(cfg: Any, *, source: Source) -> TestResult:
         return TestResult(cfg.name, source, "cli", False, probe.detail, None, elapsed())
 
     try:
+        prompt, timeout = _cli_test_input(cfg, TEST_TIMEOUT_SECONDS)
         async with ScratchDir("raven_subagent_test_") as tmp:
             backend = build_third_party_backend(
                 cfg,
                 # A stateful create commits a handle binding; a test must not leave
                 # that in the file the running gateway reads.
                 registry=InstanceRegistry(path=tmp / "probe_instances.json"),
-                timeout=min(getattr(cfg, "timeout", None) or TEST_TIMEOUT_SECONDS, TEST_TIMEOUT_SECONDS),
+                timeout=timeout,
             )
             reply = await backend.run(
-                PROBE_PROMPT, task_id=f"test-{uuid.uuid4().hex[:8]}", workspace=tmp, executor=None
+                prompt, task_id=f"test-{uuid.uuid4().hex[:8]}", workspace=tmp, executor=None
             )
     except Exception as exc:  # noqa: BLE001 - every failure is the answer, not a crash
         # Covers an unwritable TMPDIR or an unrecognised kind too, neither reachable
@@ -1220,6 +1232,10 @@ async def ping_agent(cfg: Any) -> PingResult:
     reply: str | None = None
     failure: Exception | None = None
     try:
+        prompt = PROBE_PROMPT
+        if getattr(cfg, "kind", None) == "cli":
+            prompt, answer_s = _cli_test_input(cfg, _ENABLE_PING_TIMEOUT_SECONDS)
+            wait_s = float(answer_s)
         scratch = ScratchDir("raven_subagent_ping_")
         backend = build_third_party_backend(
             cfg,
@@ -1251,7 +1267,7 @@ async def ping_agent(cfg: Any) -> PingResult:
             )
         reply = await asyncio.wait_for(
             backend.run(
-                PROBE_PROMPT,
+                prompt,
                 task_id=f"ping-{uuid.uuid4().hex[:8]}",
                 workspace=scratch.path,
                 executor=None,
@@ -1302,7 +1318,7 @@ async def ping_agent(cfg: Any) -> PingResult:
         return PingResult(False, _on_machine(text, machine))
     # An agent whose ACP answer leaves the reason out is asked for it its own way,
     # once the pool is closed, so the process asked is not racing the one pinged.
-    if (explained := await kimi_code.explain(cfg, failure, prompt=PROBE_PROMPT)) is not None:
+    if (explained := await kimi_code.explain(cfg, failure, prompt=prompt)) is not None:
         detail, remedy = explained
         return PingResult(False, detail[:_DETAIL_CAP], remedy)
     if failure is not None:

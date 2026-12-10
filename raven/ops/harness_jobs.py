@@ -392,7 +392,7 @@ def package(directory: Path, record: dict, selected: str) -> str:
             "name": name, "kind": "cli", "enabled": True,
             "description": "Run one AppWorld task. Supply its task ID and receive the oracle result.",
             "command": "{PYTHON} {SUBAGENT_DIR}/package_agent.py {prompt}",
-            "cwd": "{SUBAGENT_DIR}", "timeout": 500,
+            "cwd": "{SUBAGENT_DIR}", "timeout": 500, "testPrompt": record["train"][0],
         })
         strong, weak = role_models(record)
         write(stage / "harness-version.json", {"agent": name, "base": record["base"], "selected": selected,

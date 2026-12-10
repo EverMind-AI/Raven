@@ -1,6 +1,7 @@
 """Install a completed workbench artifact as a configured CLI sub-agent."""
 
 import hashlib
+import re
 import tarfile
 import tempfile
 from pathlib import Path
@@ -55,6 +56,7 @@ def prepare(job: str) -> dict:
             if record.get("goal"):
                 row["description"] = record["goal"][:500]
         else:
+            row.setdefault("testPrompt", record["train"][0])
             row["env"]["RAVEN_HARNESS_APPWORLD"] = str(jobs.environment())
         return row
 
@@ -76,3 +78,22 @@ def register(row: dict) -> None:
     if existing or any(agent.name == name for agent in discover_product_rows()):
         raise ValueError(f"A different sub-agent already uses the name {name}.")
     add_agent(row)
+
+
+def legacy_appworld_test_task(cfg) -> str | None:
+    """Find a training input for an installed AppWorld CLI predating testPrompt."""
+    folder = Path(getattr(cfg, "cwd", None) or ".")
+    name = getattr(cfg, "name", "")
+    if not re.fullmatch(r"appworld-[0-9a-f]{12}", name) or getattr(cfg, "machine", None):
+        return None
+    job = folder.parent.name
+    if not jobs.ID.fullmatch(job) or folder != install_root(job) / name:
+        return None
+    data = getattr(cfg, "env", {}).get("RAVEN_HARNESS_APPWORLD")
+    if not data:
+        return None
+    split = jobs.split_path(Path(data), "train")
+    for task in split.read_text().split():
+        if re.fullmatch(r"[0-9a-f]{7}_\d+", task):
+            return task
+    raise ValueError("The AppWorld training split has no task ID for the connection test.")

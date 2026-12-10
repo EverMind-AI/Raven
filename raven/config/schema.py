@@ -1915,6 +1915,9 @@ class ThirdPartyCliSubagentConfig(Base):
     session_id_pattern: str | None = None
     output_pattern: str | None = None
     transcript_format: Literal["text", "codex_jsonl", "claude_stream_json", "openclaw_json", "opencode_json"] = "text"
+    test_prompt: str | None = Field(default=None, min_length=1)
+    """Representative input for a real connection test when the CLI requires structured input."""
+
     cwd: str | None = None
     env: dict[str, str] = Field(default_factory=dict)
     machine: str | None = None

@@ -119,6 +119,13 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
         sha, "tokrouter/gpt-6.2-sol", "custom/runner")
     row, = discover_product_rows(roster)
     assert row.enabled and row.kind == "cli"
+    assert row.test_prompt == record["train"][0]
+    import asyncio
+    from raven.agent.subagent.probe import run_test
+
+    measured = asyncio.run(run_test(row, source="config"))
+    assert measured.ok, measured.detail
+    assert json.loads(measured.reply) == {"task": "82e2fac_2", "passed": True}
     cmd = [arg if arg != "{prompt}" else "no task ID" for arg in command_tokens(row.command)]
     invalid = subprocess.run(cmd, cwd=home, capture_output=True, text=True)
     assert invalid.returncode and "Supply one AppWorld task ID" in invalid.stderr
@@ -136,6 +143,21 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
     jobs.write(directory / "job.json", record)
     assert json.loads(install_and_dispatch(record, directory, "82e2fac_2"))["passed"]
 
+
+
+def test_legacy_appworld_connection_test_uses_training_data_after_run_cleanup(tmp_path, monkeypatch):
+    from raven.agent.subagent.probe import PROBE_PROMPT, _cli_test_input
+    from raven.config.schema import ThirdPartyCliSubagentConfig
+    from raven.ops.harness_install import install_root
+
+    monkeypatch.setenv("RAVEN_HOME", str(tmp_path))
+    job = "b" * 32
+    name = "appworld-" + job[:12]
+    (tmp_path / "train.txt").write_text("82e2fac_1\n")
+    cfg = ThirdPartyCliSubagentConfig(name=name, command="fixture {prompt}", timeout=500,
+                                      cwd=str(install_root(job) / name), env={"RAVEN_HARNESS_APPWORLD": str(tmp_path)})
+    assert _cli_test_input(cfg, 60) == ("82e2fac_1", 500)
+    assert _cli_test_input(cfg.model_copy(update={"cwd": str(tmp_path)}), 60) == (PROBE_PROMPT, 60)
 
 
 def test_official_splits_and_web_provider_work_on_first_install(tmp_path, monkeypatch):
