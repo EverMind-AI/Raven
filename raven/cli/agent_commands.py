@@ -178,8 +178,11 @@ async def _finish_background_work(
 ) -> bool:
     """Stop what the deadline interrupts, keeping the same execution scope as the wait.
 
-    Only this execution's commands are reaped; a sub-agent's and a follow-up
-    turn's are outside it by construction (see ``_wait_for_background_work``).
+    The wait and the first reap stay within this execution: a sub-agent's
+    commands belong to the sub-agent's own execution. A follow-up turn carries
+    no report, so its commands are recorded with no execution id and the lane
+    check stops the turn but not the detached process; those are reaped too,
+    once the lanes are settled (see ``_wait_for_background_work``).
     """
     from raven.agent.tools import background_exec
 
@@ -217,6 +220,26 @@ async def _finish_background_work(
         for lane in lanes:
             scheduler.cancel_conversation(lane)
         stopped = True
+    # A follow-up turn carries no report, so the commands it starts are recorded
+    # with ``execution_id=None`` and the reap above never sees them. Cancelling
+    # its lane stops the turn, not a detached process, and the atexit reaper
+    # only runs when this process exits normally -- a launcher kill at the
+    # deadline would leave the command running. The answer is already what this
+    # turn reported, so reaping these does not change the outcome.
+    reaping = asyncio.timeout(max(0.0, budget.report_until - time.monotonic()))
+    try:
+        async with reaping:
+            leftovers = [
+                task
+                for task in await background_exec.live_records(conversation)
+                if task.get("execution_id") is None
+            ]
+            for task in leftovers:
+                await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
+    except TimeoutError:
+        if not reaping.expired():
+            raise
+        logger.warning("one-shot cleanup ran out of reporting time before reaping follow-up commands")
     return stopped
 
 

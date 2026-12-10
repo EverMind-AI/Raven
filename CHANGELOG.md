@@ -331,11 +331,12 @@ All notable changes to Raven are documented here.
   persistence, is actually left. The agent stops itself inside its budget
   instead of at the launcher's kill, and the run reports `124` with
   `stopped_by: wall_clock`. A refusal the deadline interrupted keeps
-  `error_category: actions_refused` and stays gradeable with `--keep-going`.
+  `error_category: actions_refused`, so the `124` record stays gradeable;
+  `--keep-going` does not turn a deadline stop into exit 0.
   `--usage-dir PATH` streams token counts to `usage-YYYY-MM-DD.jsonl` and, on
   timed runs, phase timings to `one-shot-timing.jsonl`; a config that turns
   TokenWise usage tracking off refuses the flag rather than leaving the file
-  empty. A core that predates either hook still runs at the rendered wall
+  empty. A core that predates these hooks still runs at the rendered wall
   clock, and still refuses `--usage-dir`.
 
 ### Changed

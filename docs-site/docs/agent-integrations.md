@@ -218,11 +218,11 @@ A Raven-Code launcher used with an older Raven core can still serve ACP and
 run ordinary one-shot tasks. Requesting `--result-json` requires a core that
 supports one-shot result records. On such a core a `--timeout` budget still
 stops the turn at the rendered wall clock and returns the turn's own result
-(normally `0`); it does not fall back to the launcher's hard kill. That kill
-remains the outer bound, and the only source of `124` when the child does not
-exit in time, because the new one-shot soft stop needs that core's deadline
-support. `--usage-dir` has no equivalent fallback and fails instead, since the
-file it names would otherwise stay empty.
+(normally `0`); it does not need the launcher's hard kill to enforce the
+budget. That kill remains the outer bound, and the only source of `124` when
+the child does not exit in time, because the new one-shot soft stop needs that
+core's deadline support. `--usage-dir` has no equivalent fallback and fails
+instead, since the file it names would otherwise stay empty.
 
 Run the launcher with `--keep-going` to hand gradeable outcomes to an external
 verifier. It returns 0 for known answerless turns, context overflow, and

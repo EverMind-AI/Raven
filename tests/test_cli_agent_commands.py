@@ -1211,8 +1211,11 @@ async def test_deadline_reaps_only_background_commands_owned_by_the_current_exec
     async def wait(*args, **kwargs):
         await asyncio.Future()
 
-    async def live(session_key, *, execution_id):
-        assert (session_key, execution_id) == ("cli:session", "this-run")
+    async def live(session_key, *, execution_id=None):
+        assert session_key == "cli:session"
+        if execution_id is None:
+            return []
+        assert execution_id == "this-run"
         return [{"task_id": "current-command"}]
 
     def reap(task_id, *, force, data):
@@ -1332,6 +1335,64 @@ async def test_a_deadline_stops_a_follow_up_turn_that_outlived_the_subagent_coun
 
     assert stopped is True
     assert set(cancelled) == {"cli:session", "cli:direct"}
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_reaps_a_follow_up_turns_command_after_the_lanes_are_idle(monkeypatch):
+    """A follow-up turn carries no report, so the command it starts is recorded
+    with no execution id and the execution-scoped reap misses it. The lane check
+    stops that turn only, and an idle lane must not leave the detached command to
+    outlive the launcher's kill at the deadline."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+    reaped = []
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(session_key, *, execution_id=None):
+        assert session_key == "cli:session"
+        if execution_id is None:
+            return [{"task_id": "follow-up-command", "execution_id": None}]
+        return []
+
+    def reap(task_id, *, force, data):
+        reaped.append((task_id, force))
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+    monkeypatch.setattr(background_exec, "reap", reap)
+
+    stopped = await agent_commands._finish_background_work(
+        SimpleNamespace(subagents=None),
+        Scheduler(),
+        "cli:session",
+        budget=budget,
+        execution_id="this-run",
+    )
+
+    assert reaped == [("follow-up-command", True)]
+    # The answer this turn filed is untouched: the command belonged to a turn
+    # that already ended, so killing it does not relabel the run.
+    assert stopped is False
 
 
 @pytest.mark.asyncio

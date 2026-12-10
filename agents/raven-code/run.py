@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import os
 import shutil
@@ -853,11 +854,19 @@ def _turn_clock_module() -> Any:
 
     A core older than the module itself, not merely older than the hooks in it:
     it has neither, so both probes at the call site answer as they do for a
-    missing symbol.
+    missing symbol. Only the module's absence means an older core: one that is
+    installed but cannot import its own dependencies is broken, and that error
+    must surface instead of silently downgrading ``--timeout`` and ``--usage-dir``.
     """
     try:
-        from raven.agent import turn_clock
+        turn_clock = importlib.import_module("raven.agent.turn_clock")
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"raven", "raven.agent", "raven.agent.turn_clock"}:
+            raise
+        return None
     except ImportError:
+        if "raven.agent.turn_clock" not in sys.modules or sys.modules["raven.agent.turn_clock"] is not None:
+            raise
         return None
     return turn_clock
 
