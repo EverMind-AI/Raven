@@ -242,7 +242,7 @@ class _BrowserTool(Tool):
                     f"Error: the action already ran, but the page could not be read back: {exc}. "
                     'Do not repeat the action; call browser_tabs with action="list" first, then use '
                     'action="activate" with the index of the tab you want to read, '
-                    'or action="close" on a tab you hold to free one, then read the page again.\n'
+                    'or action="close" with the index of a tab you hold to free one, then read the page again.\n'
                     f"{text}"
                 ),
                 ok=False,

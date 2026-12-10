@@ -368,7 +368,9 @@ export async function tabsAct(action: string, extra: { index?: number } = {}): P
     /* Another tab is another page even when both hold the same url, so a note
        about the page the reader just left must not travel with the switch. */
     const moved = p.url !== undefined && p.url !== state.url
-    if (moved || action === 'new' || action === 'activate') p.inputNote = ''
+    const closedActive =
+      action === 'close' && state.tabs.some((tab) => tab.index === extra.index && tab.active)
+    if (moved || closedActive || action === 'new' || action === 'activate') p.inputNote = ''
     set(p)
     if (action === 'new' && urlEl) {
       urlEl.focus()

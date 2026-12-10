@@ -391,6 +391,82 @@ describe('browser island, embedded shape (the rpc source)', () => {
     expect(screen.queryByText('the browser page is busy')).toBeNull()
   })
 
+  it('drops the refused-key note when the reader closes the active tab', async () => {
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      tabs: async (p) => {
+        if (p.action !== 'close') {
+          return {
+            started: true,
+            url: 'https://example.com/a',
+            tabs: [
+              { index: 0, url: 'https://example.com/a' },
+              { index: 1, url: 'https://example.com/a', active: true },
+            ],
+          }
+        }
+        /* The neighbour that takes over holds the same url, so the url alone is
+           too weak a signal that the reader moved to another page. */
+        return {
+          started: true,
+          url: 'https://example.com/a',
+          tabs: [{ index: 0, url: 'https://example.com/a', active: true }],
+        }
+      },
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    await act(async () => {
+      await store.tabsAct('close', { index: 1 })
+    })
+    expect(screen.queryByText('the browser page is busy')).toBeNull()
+  })
+
+  it('keeps the refused-key note when a background tab is closed', async () => {
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      tabs: async (p) => {
+        if (p.action !== 'close') {
+          return {
+            started: true,
+            url: 'https://example.com/a',
+            tabs: [
+              { index: 0, url: 'https://example.com/a', active: true },
+              { index: 1, url: 'https://example.com/a' },
+            ],
+          }
+        }
+        return {
+          started: true,
+          url: 'https://example.com/a',
+          tabs: [{ index: 0, url: 'https://example.com/a', active: true }],
+        }
+      },
+      input: async () => ({ ok: false, error: 'the browser page is busy' }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(await screen.findByText('the browser page is busy')).toBeTruthy()
+    await act(async () => {
+      await store.tabsAct('close', { index: 1 })
+    })
+    expect(screen.getByText('the browser page is busy')).toBeTruthy()
+  })
+
   it('keeps its rendered shape', async () => {
     chromium({
       frame: async () => ({ started: true, url: 'https://example.com/a', title: 'Example' }),

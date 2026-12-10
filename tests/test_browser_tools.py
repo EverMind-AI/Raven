@@ -397,6 +397,7 @@ async def test_a_busy_readback_after_an_act_does_not_claim_a_pre_action_wait(
     assert "url: https://a.test/" in out.model_text
     assert 'action="activate"' in out.model_text
     assert 'action="close"' in out.model_text
+    assert "with the index of a tab you hold" in out.model_text
     assert 'action="list" first' in out.model_text
     assert "with the index of the tab you want to read" in out.model_text
     assert "see the tabs, then read the page again" not in out.model_text
