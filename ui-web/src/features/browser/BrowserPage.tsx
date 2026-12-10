@@ -574,7 +574,7 @@ function Stage({ s }: { s: BrowserState }): JSX.Element {
         onBlur={() => stageRef.current?.classList.remove('hot')}
       />
       {!s.hasFrame && <div className="waiting">{t('gui.br.waiting')}</div>}
-      {/* A key the page refused is a passing note: it sits beside the live
+      {/* A refused key or tab action is a passing note: it sits beside the live
           view instead of replacing it, and leaves with the next key. */}
       {s.inputNote ? <div className="browser-note">{s.inputNote}</div> : null}
       {/* A navigation that failed gets a page, not a status-line mumble. */}

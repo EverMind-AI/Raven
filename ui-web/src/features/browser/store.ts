@@ -26,8 +26,9 @@ export interface BrowserState {
   url: string
   title: string
   err: string
-  /* A key or a piece of text the page refused: a note beside the live view,
-     not `err`, which draws a failed navigation over the whole stage. */
+  /* A key, a piece of text or a tab action the page refused: a note beside
+     the live view, not `err`, which draws a failed navigation over the whole
+     stage. */
   inputNote: string
   loading: boolean
   canBack: boolean
@@ -355,9 +356,11 @@ export async function tabsAct(action: string, extra: { index?: number } = {}): P
   try {
     const r = await chromium().tabs({ action, ...extra })
     /* A refusal answers ok:false with no started flag. That is not a stopped
-       browser: keep the panel on the page it already shows. */
+       browser: keep the panel on the page it already shows, and say why beside
+       it. `err` would draw the failed-navigation card over the whole stage and
+       offer a retry that re-opens the last url, which is not what was refused. */
     if (r.ok === false) {
-      if (r.error) set({ err: r.error })
+      if (r.error) set({ inputNote: r.error })
       return
     }
     const tabs = r.tabs || []

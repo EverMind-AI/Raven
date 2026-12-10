@@ -891,7 +891,9 @@ class Browser:
         """
         await self._ensure()
         if len(self._pages()) >= MAX_TABS:
-            return await self._state(error=f"tab limit reached ({MAX_TABS}); close one first")
+            return await self._state(
+                error=f"tab limit reached ({MAX_TABS}); close one (with its index) before opening another"
+            )
         self._s.spawning += 1
         try:
             page = await self._s.context.new_page()

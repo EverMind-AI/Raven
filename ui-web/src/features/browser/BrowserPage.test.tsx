@@ -467,6 +467,36 @@ describe('browser island, embedded shape (the rpc source)', () => {
     expect(screen.getByText('the browser page is busy')).toBeTruthy()
   })
 
+  it('keeps the panel on its page when a tab action is refused', async () => {
+    const listed = [{ index: 0, url: 'https://example.com/a', title: 'Example', active: true }]
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a', title: 'Example' }),
+      tabs: async (p) => {
+        if (p.action === 'list') return { started: true, url: 'https://example.com/a', tabs: listed }
+        return { ok: false, error: 'the browser page is busy: waited 45s for the page lock' }
+      },
+    })
+    mount()
+    const box = document.getElementById('wsBody')!
+    await screen.findByText('Example')
+    await act(async () => {
+      await store.tabsAct('list')
+    })
+    await act(async () => {
+      await store.tabsAct('close', { index: 1 })
+    })
+    /* A refusal is not a stopped browser: the stage, the address and the strip
+       stay on the page the reader was looking at, and the reason arrives beside
+       it rather than as the failed-navigation card over the whole stage. */
+    expect(store.get().started).toBe(true)
+    expect(store.get().url).toBe('https://example.com/a')
+    expect(store.get().tabs).toEqual(listed)
+    expect(await screen.findByText('the browser page is busy: waited 45s for the page lock')).toBeTruthy()
+    expect(box.querySelector('.bstage')).toBeTruthy()
+    expect(box.querySelector('.berr')).toBeNull()
+    expect(screen.queryByText('gui.br.idle')).toBeNull()
+  })
+
   it('keeps its rendered shape', async () => {
     chromium({
       frame: async () => ({ started: true, url: 'https://example.com/a', title: 'Example' }),
