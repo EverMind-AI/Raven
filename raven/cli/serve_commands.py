@@ -779,7 +779,15 @@ async def _attach(
 
     async def only_verified_connection(_session: Any, _context: Any, _params: Any) -> None:
         if verified and dev_instance is not None:
-            raise aiohttp.ClientConnectionError("gateway closed the verified connection")
+            # A deliberate refusal rather than a transport failure: the nonce has
+            # to be minted over the connection whose health answer was verified,
+            # and a connection this process had to open again carries no such
+            # proof. Raised as the refusal the caller already reports, so it is
+            # not folded into the generic "did not answer".
+            raise PermissionError(
+                "the gateway closed the verified connection before minting a sign-in link; "
+                "run `raven web-dev --print-url` again"
+            )
 
     health_headers = {}
     expected = None
