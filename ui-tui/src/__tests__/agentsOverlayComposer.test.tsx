@@ -112,15 +112,19 @@ const mount = (
   extra: { history?: (params: Record<string, unknown>) => { turns: unknown[] }; holdSteer?: boolean } = {}
 ) => {
   const calls: { method: string; params: Record<string, unknown> }[] = []
-  let releaseSteer: (status: SteerAnswer) => void = () => {}
+  // Held steer calls answer in the order they were made, so a case can leave
+  // two submits in flight and release the older answer first.
+  const heldSteers: ((status: SteerAnswer) => void)[] = []
+  const releaseSteer = (status: SteerAnswer) => heldSteers.shift()?.(status)
   const gw = {
     request: async (method: string, params: Record<string, unknown> = {}) => {
       calls.push({ method, params })
       if (method === 'subagents.instance.steer') {
         if (extra.holdSteer) {
           return await new Promise((resolve, reject) => {
-            releaseSteer = status =>
+            heldSteers.push(status =>
               status === 'reject' ? reject(new Error('boom')) : resolve(status === 'unknown' ? {} : { status })
+            )
           })
         }
         if (steerStatus === 'reject') {
@@ -158,7 +162,7 @@ const mount = (
 
   return {
     calls,
-    releaseSteer: (status: SteerAnswer) => releaseSteer(status),
+    releaseSteer,
     screen: () => terminal.text(),
     type: async (s: string) => {
       stdin.write(s)
@@ -1026,6 +1030,40 @@ describe('the detail pane composer', () => {
     const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
     expect(steers.map(c => c.params.text)).toEqual(['first words', 'second words'])
     app.unmount()
+  })
+
+  it("keeps a newer submit's status when an older steer answer arrives", async () => {
+    seed('running')
+    const app = mount('injected', 't1', { holdSteer: true })
+    try {
+      await delay(150)
+
+      await app.type('first words')
+      await app.type('\r')
+      await delay(100)
+
+      // A second submit to the same instance draws the same status text while
+      // the first answer is still out; neither differs by anything but the
+      // submit that wrote it.
+      await app.type('second words')
+      await app.type('\r')
+      await delay(100)
+      expect(app.screen()).toContain('steering Coder/h1')
+
+      // The first answer no longer owns the composer, and it must not clear a
+      // status line the second submit is still waiting on.
+      app.releaseSteer('injected')
+      await delay(150)
+      expect(app.screen()).toContain('steering Coder/h1')
+
+      // The second answer is the one that lands it.
+      app.releaseSteer('injected')
+      await delay(150)
+      expect(app.screen()).toContain('steer landed')
+      expect(app.screen()).not.toContain('steering Coder/h1')
+    } finally {
+      app.unmount()
+    }
   })
 
   it.each(['reject', 'unsupported', 'unknown'] as const)(
