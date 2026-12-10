@@ -257,8 +257,7 @@ async def _rows(*, probe: bool = True) -> list[dict]:
     # why the add's guard skips it too; its NAME still counts above, because two
     # rows of one name are unusable on any machine.
     local_rows = [c for c in configured if not str(getattr(c, "machine", "") or "").strip()]
-    taken_presets = {getattr(c, "preset", None) for c in local_rows}
-    taken_presets |= {_preset_key(getattr(c, "name", "")) for c in local_rows}
+    taken_presets = _held_preset_keys(local_rows)
     presets = [
         p
         for p in third_party_subagent_presets()
@@ -765,6 +764,11 @@ def _holds_preset(row: Any, preset_key: str) -> bool:
     what is refused and what is marked as already connected cannot drift apart.
     """
     return _row_field(row, "preset") == preset_key or _preset_key(_row_field(row, "name")) == preset_key
+
+
+def _held_preset_keys(rows: list[Any]) -> set[Any]:
+    """Every shipped preset key one of these rows occupies, through `_holds_preset`."""
+    return {key for key in THIRD_PARTY_SUBAGENT_PRESETS if any(_holds_preset(row, key) for row in rows)}
 
 
 def _factory_description(name: str, preset_name: str | None) -> str:

@@ -1630,8 +1630,9 @@ def _unconfigured_acp_preset_rows(configured: set[str], *, path: str | None) -> 
     wanted = [
         preset
         for preset in third_party_subagent_presets()
-        if preset.get("kind") == "acp" and preset.get("preset") not in configured_keys
+        if preset.get("kind") == "acp" and preset.get("name") not in configured
     ]
+    wanted = [preset for preset in wanted if preset.get("preset") not in configured_keys]
     here = []
     mirasim: tuple[str, str] | None = None
     for preset in wanted:
