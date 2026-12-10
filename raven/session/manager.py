@@ -934,12 +934,12 @@ def append_turn_meta(session_path: Path, patches: list[dict], *, session: Sessio
     left alone: this record describes rows that are no longer there, and
     recreating the file would revive a session somebody removed.
     """
-    if not session_path.is_file():
-        return
     if not patches:
         return
     payload = json.dumps({"_type": "turn_meta", "patches": patches}, ensure_ascii=False)
     with _writing_as(session, session_path) as before:
+        if not session_path.is_file():
+            return
         if session is not None and before != session._file_stamp:
             # A message write since is a second writer, and filing into its rows
             # would be this copy's first write past them. A metadata-only record

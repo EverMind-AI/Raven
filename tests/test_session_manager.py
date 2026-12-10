@@ -1020,6 +1020,24 @@ def test_a_turn_meta_is_not_filed_over_rows_another_writer_added(tmp_path: Path)
         manager.save(session)
 
 
+def test_a_turn_meta_does_not_recreate_a_deleted_transcript(tmp_path: Path):
+    """A late stamp for rows that are gone leaves the deleted file deleted.
+
+    The record names rows of a transcript somebody removed. Appended anyway,
+    it would bring the file back holding that record alone, so a later load
+    would read the deleted session as a live one with no messages.
+    """
+    from raven.session.manager import append_turn_meta
+
+    key = "tui:20260610_100000_latemeta"
+    manager, session, path = _a_saved_turn(tmp_path, key)
+    assert manager.delete(key)
+
+    append_turn_meta(path, [{"row_id": "r1", "keys": {"duration_ms": 3}}], session=session)
+
+    assert not path.exists(), "a late stamp recreated the transcript a client deleted"
+
+
 def test_a_cut_that_could_not_be_written_leaves_the_copy_as_it_was(tmp_path: Path, monkeypatch):
     """A failed cut changes nothing: the caller is told False and keeps the copy it had.
 
