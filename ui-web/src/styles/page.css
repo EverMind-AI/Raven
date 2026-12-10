@@ -6513,11 +6513,13 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 /* ---- the search dialog ------------------------------------------------
    The page's second use of the veil: a card at the top of the window rather
    than in the middle, because the field is what the reader's eyes are on and
-   a centred card moves it between openings. Everything inside reads off the
-   same tokens as the rest of the page, so both themes fall out of the ramps
-   above rather than out of anything written here. */
-#findVeil[data-open="true"] { align-items: start; padding-top: 20vh; }
-#findVeil { z-index: var(--z-find); }
+   a centred card moves it between openings. The alignment is not tied to
+   `data-open`: the exit keeps the card on screen while it fades, and an
+   open-only rule put it in the grid's centre for those frames and snapped it
+   back on a reopen. Everything inside reads off the same tokens as the rest of
+   the page, so both themes fall out of the ramps above rather than out of
+   anything written here. */
+#findVeil { z-index: var(--z-find); align-items: start; padding-top: 20vh; }
 .chrome-find-card { width: min(640px, calc(100vw - 32px)); background: var(--ink);
   border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
   overflow: hidden; }
