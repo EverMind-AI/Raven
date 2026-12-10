@@ -347,6 +347,16 @@ describe('the offline fixture library', () => {
     for (const action of ['block', 'unblock']) await walk('skills.manage', { action, query: 'SQL style guide' })
     await walk('skills.manage', { action: 'list', include_rows: true })
     await walk('skills.manage', { action: 'project_list', project_dir: '/home/me/work/notes' })
+    /* `rows` rides an `additionalProperties` map, which the walk above does
+       not descend: it marks `skills.manage.rows` sent, not how each row is
+       shaped. Hold every row to `SkillListRow` here, or a fixture that drops
+       a field the contract requires still passes this gate. */
+    const rowsAnswer = await transport.call('skills.manage', { action: 'list', include_rows: true })
+    const rowFailures = []
+    for (const [source, bucket] of Object.entries(rowsAnswer.rows ?? {})) {
+      bucket.forEach((row, i) => check(schemas.SkillListRow, row, `skills.manage.rows.${source}[${i}]`, rowFailures))
+    }
+    expect(rowFailures).toEqual([])
     const unsent = [...declared].filter((at) => !sent.has(at)).sort()
     expect(unsent.filter((at) => !UNSENT.has(at)), 'send the field, or add it to UNSENT under its method')
       .toEqual([])
