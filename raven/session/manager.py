@@ -1082,6 +1082,10 @@ class SessionManager:
                     and len(session.messages) == message_count
                     and session._persisted_revision == (revision.log_id, revision.generation)
                     and session._persisted_count == message_count
+                    # Defensive: every capture follows a save that clears this
+                    # flag, and a rewrite moves the log generation so the capture
+                    # declines. Kept so a future caller that captures before
+                    # saving cannot publish rows the file has not rewritten.
                     and not session._refile_rows
                     and not _cut_since_persisted(session)
                     and len(_filed_rows(session.messages)) == session._persisted_file_count

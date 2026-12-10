@@ -30,6 +30,7 @@ _UNWRITABLE_CODES = frozenset(
         getattr(sqlite3, "SQLITE_READONLY", 8),
         getattr(sqlite3, "SQLITE_FULL", 13),
         getattr(sqlite3, "SQLITE_PERM", 3),
+        getattr(sqlite3, "SQLITE_CANTOPEN", 14),
     }
 )
 
@@ -165,9 +166,12 @@ def _permanently_unwritable(error: sqlite3.Error) -> bool:
     """Whether a failed write cannot succeed again until an operator acts.
 
     A lock is the other side of this line: the holder is gone in a moment, so
-    the row stays and a retry finds it. Read-only, out of space and no
-    permission do not pass on their own, and treating them as transient leaves
-    a session that can never be deleted.
+    the row stays and a retry finds it. Read-only, out of space, no permission
+    and a file that cannot be opened at all do not pass on their own, and
+    treating them as transient leaves a session that can never be deleted.
+    ``SQLITE_IOERR`` stays out: it covers failures of the medium itself, where
+    the same file may open again on the next attempt, so the retry the caller
+    keeps the session for is still meaningful.
     """
     code = getattr(error, "sqlite_errorcode", None)
     return isinstance(code, int) and (code & 0xFF) in _UNWRITABLE_CODES
@@ -206,8 +210,13 @@ def discard(directory: Path, session_key: str) -> bool:
             else:
                 connection.execute("DELETE FROM history_window WHERE session_key = ?", (session_key,))
     except _IncompleteLayoutError:
-        logger.warning("Could not discard the incomplete history window for {}", session_key)
-        return _clear_unreadable(path)
+        # Reported after the unlink, like the tableless branch below: a narrower
+        # table no write can extend is not a transient failure.
+        if _clear_unreadable(path):
+            logger.warning("The history window layout was incomplete for {}; cleared the file", session_key)
+            return True
+        logger.warning("Could not remove the incomplete history window file for {}", session_key)
+        return False
     except sqlite3.DatabaseError as error:
         if type(error) is sqlite3.DatabaseError:
             # Not a database SQLite can read at all, so every delete, load and save
@@ -221,8 +230,13 @@ def discard(directory: Path, session_key: str) -> bool:
             return False
         # The file is readable but no write to it can land, so one session's
         # undeletable row would block every later delete of any key in it.
-        logger.warning("Could not discard the history window for {}; clearing the file", session_key)
-        return _clear_unreadable(path)
+        # Reported after the unlink: saying "clearing" first claimed a removal
+        # that could still fail, and a kept session has to be visible here.
+        if _clear_unreadable(path):
+            logger.warning("The history window was unwritable for {}; cleared the file", session_key)
+            return True
+        logger.warning("Could not remove the unwritable history window file for {}", session_key)
+        return False
     except (OSError, sqlite3.Error):
         logger.warning("Could not discard the history window for {}", session_key)
         return False

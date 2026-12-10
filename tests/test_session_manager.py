@@ -1758,6 +1758,29 @@ def test_delete_clears_a_read_only_window_file_and_removes_the_session(tmp_path:
     assert not cache.exists()
 
 
+@pytest.mark.skipif(_ROOT or os.name == "nt", reason="only a POSIX non-root can make a file unopenable")
+def test_delete_clears_a_window_file_it_cannot_open_and_removes_the_session(tmp_path: Path):
+    """A cache file the process cannot open denies every retry as well, so
+    keeping the session for one would keep it forever; clearing it is safe
+    because the window is rebuilt by the next save."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del11")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    cache.chmod(0o000)
+    try:
+        assert mgr.delete(session.key) is True
+    finally:
+        if cache.exists():
+            cache.chmod(0o644)
+
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
 def test_a_read_only_window_write_failure_is_cleared_rather_than_kept(tmp_path: Path, monkeypatch) -> None:
     """A read-only failure is classified apart from a lock, whatever the platform."""
     mgr = SessionManager(tmp_path)
