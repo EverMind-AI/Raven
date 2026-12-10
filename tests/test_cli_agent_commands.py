@@ -1404,9 +1404,7 @@ def test_a_shutdown_fault_still_reports_an_unattended_refusal(tmp_config, tmp_pa
         reason = "This call requires user approval (ask tier), but this turn is not interactive"
         note_refusal("write_file", "write_file path=report.md", reason, "unattended")
 
-    result, _ = _invoke_agent_capturing_session(
-        monkeypatch, tmp_path, ["--result-json", str(path)], during_turn=refuse
-    )
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, ["--result-json", str(path)], during_turn=refuse)
 
     assert result.exit_code == 3, result.output
     record = json.loads(path.read_text(encoding="utf-8"))

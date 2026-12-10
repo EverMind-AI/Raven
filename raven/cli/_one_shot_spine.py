@@ -315,10 +315,10 @@ def build_one_shot_spine(
     ``on_failure`` receives failures from all turns, including an error outcome
     whose answer a terminal hook salvaged.
 
-    ``on_runner`` receives the runner the scheduler drives, before the first
-    turn. A caller that files a provisional result before teardown reads the
-    run's refusals from it, so that result carries the same category the final
-    one would.
+    ``on_runner`` receives the permission-binding runner underneath any summary
+    wrapper, before the first turn. A caller that files a provisional result
+    before teardown reads the run's refusals from it, so that result carries the
+    same category the final one would.
 
     The per-turn usage summary (cli.turn_summary) is wired here, at the
     CliOutlet's deliver tail, so it renders once right after the reply."""
