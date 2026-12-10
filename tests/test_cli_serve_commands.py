@@ -316,6 +316,41 @@ class TestAttaching:
         finally:
             await server.close()
 
+    async def test_a_dropped_verified_connection_is_reported_as_actionable(self, home: Path) -> None:
+        """The gateway answers health and then closes that connection before the
+        nonce is minted. aiohttp rewrites an OSError raised there into a
+        ClientOSError, so the refusal has to be a type of its own for the
+        operator's next step to survive as something better than "did not
+        answer"."""
+        from aiohttp import web as aiohttp_web
+        from aiohttp.test_utils import TestServer
+
+        from raven.rpc.transports.ws import dev_proof_key
+
+        key = dev_proof_key("t")
+        app = aiohttp_web.Application()
+
+        async def _health(request):
+            challenge = request.headers["X-Raven-Dev-Challenge"]
+            proof = hmac.digest(key, f"g:boot:{challenge}".encode(), "sha256").hex()
+            response = aiohttp_web.json_response({"service": "raven-serve", "boot_id": "boot"})
+            response.headers["X-Raven-Dev-Gateway-Proof"] = proof
+            response.force_close()
+            return response
+
+        async def _minted(_request):
+            return aiohttp_web.json_response({"nonce": "unreached"})
+
+        app.router.add_get("/health", _health)
+        app.router.add_post("/auth/nonce", _minted)
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            with pytest.raises(serve_commands._DevAttachRefused):
+                await serve_commands._attach(server.port, "t", "boot", dev_instance="a" * 32)
+        finally:
+            await server.close()
+
     async def test_nothing_listening_is_nothing_to_attach_to(self, home: Path) -> None:
         import os
 
