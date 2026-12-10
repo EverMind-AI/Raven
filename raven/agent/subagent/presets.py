@@ -383,6 +383,27 @@ def third_party_subagent_presets() -> list[dict[str, Any]]:
     return _normalized(list(THIRD_PARTY_SUBAGENT_PRESETS.values()))
 
 
+def preset_key_for(asked: Any) -> Any:
+    """The key of the preset a caller named, by key, display name or a former name.
+
+    One resolution for every selector path -- the add, the duplicate guard, the
+    Test and cancel lookups, the roster and the background verification -- so a
+    selector that still spells a preset's former display name addresses the
+    preset it renamed from. A name no preset answers to is returned unchanged,
+    and the caller refuses it as unknown the way it already did.
+    """
+    if not isinstance(asked, str) or asked in THIRD_PARTY_SUBAGENT_PRESETS:
+        return asked
+    wanted = asked.strip().lower()
+    for key, preset in THIRD_PARTY_SUBAGENT_PRESETS.items():
+        if wanted in (key.lower(), str(preset.get("name") or "").lower()):
+            return key
+    for key, aliases in THIRD_PARTY_SUBAGENT_PRESET_ALIASES.items():
+        if any(wanted == alias.lower() for alias in aliases):
+            return key
+    return asked
+
+
 def third_party_subagent_preset(name: str) -> dict[str, Any]:
     """Return one preset by name as a wire-shaped config dict (KeyError if unknown)."""
     return _normalized([THIRD_PARTY_SUBAGENT_PRESETS[name]])[0]
@@ -955,6 +976,7 @@ __all__ = [
     "VersionFloor",
     "install_hint_for",
     "lendable_keys",
+    "preset_key_for",
     "shim_requirement_for",
     "sign_in_hint_for",
     "THIRD_PARTY_SUBAGENT_PRESET_ALIASES",

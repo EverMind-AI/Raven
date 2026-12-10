@@ -42,6 +42,7 @@ from raven.agent.subagent.presets import (
     diagnose_hint_for,
     install_hint_for,
     model_switch_hint_for,
+    preset_key_for,
     runs_on_node,
     shim_requirement_for,
     sign_in_hint_for,
@@ -1606,7 +1607,9 @@ def _unconfigured_acp_preset_rows(configured: set[str], *, path: str | None) -> 
     """Shipped acp presets this machine could actually answer for.
 
     Three filters, each for its own reason. A configured name is the registry
-    half's already. A non-acp preset has no handshake to record -- an openai
+    half's already -- resolved the way an add resolves a selector, so a row saved
+    under a preset's former display name counts as the preset it is and is not
+    handshaken a second time. A non-acp preset has no handshake to record -- an openai
     row's credential is settled by the free ``/models`` probe and a cli row is
     never handshaken at all. And a command that does not resolve -- or a shim
     whose agent does not (``SHIM_REQUIRED_EXECUTABLES``), or a Mirasim row with
@@ -1623,10 +1626,11 @@ def _unconfigured_acp_preset_rows(configured: set[str], *, path: str | None) -> 
     """
     from raven.config.schema import SubagentsConfig
 
+    configured_keys = {preset_key_for(name) for name in configured}
     wanted = [
         preset
         for preset in third_party_subagent_presets()
-        if preset.get("kind") == "acp" and preset.get("name") not in configured
+        if preset.get("kind") == "acp" and preset.get("preset") not in configured_keys
     ]
     here = []
     mirasim: tuple[str, str] | None = None

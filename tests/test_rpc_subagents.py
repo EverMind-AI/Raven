@@ -198,6 +198,11 @@ async def test_a_preset_is_withheld_when_a_configured_row_holds_its_former_name(
         await subagents_add({"preset": "kiro"})
     assert caught.value.data == {"field": "name", "existing": "Kiro CLI"}
 
+    # The machines sheet reads the same predicate: the row is this preset, so the
+    # form must not offer a Connect the add would refuse.
+    sheet = {p["preset"]: p for p in (await subagents_presets({}))["presets"]}
+    assert sheet["kiro"]["connected_here"] is True
+
 
 async def test_presets_lists_what_a_machine_can_start_whether_or_not_an_entry_holds_it_and_where_each_runs(
     tmp_path: Path, monkeypatch

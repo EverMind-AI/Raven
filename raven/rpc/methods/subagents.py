@@ -28,8 +28,8 @@ from raven.agent.subagent.backends import acp_menus, acp_snapshot_for, agent_met
 from raven.agent.subagent.backends.env import refresh_login_shell_env
 from raven.agent.subagent.presets import (
     BUNDLED_SHIM_PRESETS,
-    THIRD_PARTY_SUBAGENT_PRESET_ALIASES,
     THIRD_PARTY_SUBAGENT_PRESETS,
+    preset_key_for,
     third_party_subagent_preset,
     third_party_subagent_presets,
 )
@@ -238,7 +238,6 @@ async def _rows(*, probe: bool = True) -> list[dict]:
     except Exception:  # noqa: BLE001 - the roster still renders with an unreadable host config
         host, host_raw = None, None
     configured = _as_configs(configured_raw)
-    claimed = {getattr(c, "preset", None) for c in configured}
     # A preset is also withheld when a configured row already occupies the name it
     # ships under, which a hand-written row may do without being that preset at
     # all. Two rows of one name is unusable: every verb here addresses a row by
@@ -251,16 +250,19 @@ async def _rows(*, probe: bool = True) -> list[dict]:
     # overlay lets its owner edit. What is a presentation collision stays a
     # presentation rule.
     taken_names = {getattr(c, "name", "") for c in configured}
-    # The add's duplicate guard resolves a row's name through `_preset_key`, so a
-    # row holding a former display name (``Kiro CLI``) would refuse the preset's
-    # default add; withholding it here keeps the offer and that refusal aligned.
-    taken_presets = {_preset_key(getattr(c, "name", "")) for c in configured}
+    # A row holds a preset through `_holds_preset` -- its `preset` field, the name
+    # the preset ships under, or a former display name the add resolves (``Kiro
+    # CLI``) -- so the offer cannot promise a Connect the add would refuse. A row
+    # that runs on a registered machine holds the preset there, not here, which is
+    # why the add's guard skips it too; its NAME still counts above, because two
+    # rows of one name are unusable on any machine.
+    local_rows = [c for c in configured if not str(getattr(c, "machine", "") or "").strip()]
+    taken_presets = {getattr(c, "preset", None) for c in local_rows}
+    taken_presets |= {_preset_key(getattr(c, "name", "")) for c in local_rows}
     presets = [
         p
         for p in third_party_subagent_presets()
-        if p.get("preset") not in claimed
-        and p.get("name") not in taken_names
-        and p.get("preset") not in taken_presets
+        if p.get("preset") not in taken_presets and p.get("name") not in taken_names
     ]
     preset_cfgs = _as_configs(presets)
 
@@ -632,11 +634,13 @@ def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine
     the machine has is named, switched off or not: switched off, the fix is
     to switch it back on rather than to make another.
 
-    ``machine`` empty is this computer, where the check is on the display name
-    instead, through the alias resolution ``_preset_key`` applies to an add's
-    selector: a row saved before a preset was renamed still carries the former
-    name (``Kiro CLI``), while the add now proposes ``Kiro``, so the schema's
-    duplicate-name check alone cannot see them as one entry.
+    ``machine`` empty is this computer, where the row is judged through
+    :func:`_holds_preset`, the same predicate the roster and the machines sheet
+    read: its `preset` field names the preset, or its name is the display name
+    the preset ships under or a former one (``Kiro CLI``) -- while the add now
+    proposes ``Kiro``, so the schema's duplicate-name check alone cannot see them
+    as one entry. A row that runs on a registered machine is not judged here: the
+    preset it holds, it holds there.
     """
     for row in existing:
         if str(row.get("machine") or "").strip() != machine:
@@ -644,7 +648,7 @@ def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine
         if machine:
             if str(row.get("preset") or "") != preset_name:
                 continue
-        elif _preset_key(row.get("name")) != preset_name:
+        elif not _holds_preset(row, preset_name):
             continue
         held = str(row.get("name") or "")
         on = row.get("enabled", True)
@@ -732,18 +736,35 @@ def _preset_key(asked: Any) -> Any:
     """The preset a caller named, by its key, display name or a former display name.
 
     Seen live: `{"preset": "CodeBuddy"}` was refused as an unknown preset, and
-    the caller went looking for the agent elsewhere.
+    the caller went looking for the agent elsewhere. The resolution itself lives
+    beside the preset table so the agent side can read it too.
     """
-    if not isinstance(asked, str) or asked in THIRD_PARTY_SUBAGENT_PRESETS:
-        return asked
-    wanted = asked.strip().lower()
-    for key, preset in THIRD_PARTY_SUBAGENT_PRESETS.items():
-        if wanted in (key.lower(), str(preset.get("name") or "").lower()):
-            return key
-    for key, aliases in THIRD_PARTY_SUBAGENT_PRESET_ALIASES.items():
-        if any(wanted == alias.lower() for alias in aliases):
-            return key
-    return asked
+    return preset_key_for(asked)
+
+
+def _preset_by_key(asked: Any) -> dict[str, Any] | None:
+    """The shipped preset a selector names, or None when no preset answers to it."""
+    key = preset_key_for(asked)
+    return THIRD_PARTY_SUBAGENT_PRESETS.get(key) if isinstance(key, str) else None
+
+
+def _row_field(row: Any, key: str) -> Any:
+    """One field of a stored row, read as written or as a loaded config object."""
+    if isinstance(row, dict):
+        return row.get(key)
+    return getattr(row, key, None)
+
+
+def _holds_preset(row: Any, preset_key: str) -> bool:
+    """Whether this stored row already occupies the preset ``preset_key``.
+
+    Three ways a row does: its `preset` field names the preset, its name is the
+    display name the preset ships under, or its name is a former display name the
+    add resolves to the same key (``Kiro CLI``). The roster, the add's duplicate
+    guard and the machines sheet all read this predicate, so what is offered,
+    what is refused and what is marked as already connected cannot drift apart.
+    """
+    return _row_field(row, "preset") == preset_key or _preset_key(_row_field(row, "name")) == preset_key
 
 
 def _factory_description(name: str, preset_name: str | None) -> str:
@@ -1815,11 +1836,15 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
     """
     name = params.get("name", "")
     source = params.get("source", "config")
-    cfg = _find(name, source)
-    # A preset selector -- including a former display name -- is tracked under
-    # the name the preset ships under, so a Test and its cancel address one run
-    # whichever spelling they use. A configured row keeps its exact name.
-    name = str(getattr(cfg, "name", "") or name)
+    # A preset's run is tracked under the name the preset ships under, whichever
+    # spelling its selector used (key, current display name or a former one), so a
+    # Test, its cancel and the connect proving the same row (`_run_once`) address
+    # one entry. A configured or discovered row keeps its exact name. Resolved
+    # before the lookup: a connect holds the preset's name from before its write,
+    # so a row that does not exist yet is a run already in flight, not a name
+    # nobody has.
+    preset = _preset_by_key(name) if source == "preset" else None
+    run_key = str(preset.get("name") or name) if preset is not None else name
 
     # A second call for a name already running is refused rather than started: a
     # concurrent `_RUNNING[name] = task` would silently overwrite the first task's
@@ -1828,15 +1853,17 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
     # uncancellable for up to the full test timeout. Refusing keeps one running
     # test per name, which keeps `subagents.test_cancel` able to reach it. The
     # run in flight may be a connect's proof (`_run_once`) rather than a test.
-    existing = _RUNNING.get(name)
+    existing = _RUNNING.get(run_key)
     if existing is not None and not existing.done():
         return {
             "ok": False,
-            "detail": f"{name!r} is already running (a test, or a connect proving it)",
+            "detail": f"{run_key!r} is already running (a test, or a connect proving it)",
             "elapsed_ms": 0,
             "reply": None,
             "cancelled": False,
         }
+
+    cfg = _find(name, source)
 
     async def _test() -> Any:
         # Inside the task, so a cancel reaches the capture too and a second
@@ -1845,7 +1872,7 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
         return await run_test(cfg, source=source)
 
     task = asyncio.ensure_future(_test())
-    _RUNNING[name] = task
+    _RUNNING[run_key] = task
     try:
         result = await task
     except asyncio.CancelledError:
@@ -1857,8 +1884,8 @@ async def subagents_test(params: dict, *, agent_loop_factory: "AgentLoopFactory 
         # Identity-checked: only remove this call's own entry, so a future
         # change to this map cannot resurrect the same class of bug where one
         # run's cleanup deletes a different run's still-live task.
-        if _RUNNING.get(name) is task:
-            _RUNNING.pop(name, None)
+        if _RUNNING.get(run_key) is task:
+            _RUNNING.pop(run_key, None)
 
     TestStateStore().record(
         cfg,
@@ -1907,14 +1934,17 @@ async def subagents_test_cancel(params: dict) -> dict:
     ping each hold, and each of those ends the child it launched, on this
     computer or through the machine's node. Neither leaves a process behind.
     """
-    task = _RUNNING.get(params.get("name", ""))
+    name = params.get("name", "")
+    task = _RUNNING.get(name)
     if task is None or task.done():
-        # A preset's Test is tracked under the name the preset ships under, so a
-        # cancel that still spells the former display name reaches the same run.
-        wanted = _preset_key(params.get("name", ""))
-        preset = THIRD_PARTY_SUBAGENT_PRESETS.get(wanted) if isinstance(wanted, str) else None
+        # The same key derivation the Test uses (`_preset_by_key`): a preset's run
+        # is tracked under the name it ships under, so a cancel spelling the key or
+        # a former display name reaches the run a Test started under the current
+        # one. The exact name is read first, so a configured row of that name is
+        # not shadowed by a preset's run.
+        preset = _preset_by_key(name)
         if preset is not None:
-            task = _RUNNING.get(str(preset.get("name") or ""))
+            task = _RUNNING.get(str(preset.get("name") or name))
     if task is None or task.done():
         return {"cancelled": False}
     task.cancel()
@@ -2191,7 +2221,10 @@ async def subagents_presets(params: dict) -> dict:
         if kind not in ("acp", "cli") or key in BUNDLED_SHIM_PRESETS:
             continue
         name = str(preset.get("name") or key)
-        holders = [c for c in configured if getattr(c, "preset", None) == key or getattr(c, "name", "") == name]
+        # The roster's own predicate, so a row saved under a former display name is
+        # reported as holding the preset here too -- the add refuses it, and this
+        # form must not grey it differently.
+        holders = [c for c in configured if _holds_preset(c, key)]
         # (machine, switched on, entry name) per holder: a machine's entry that
         # is switched off still holds the machine for the add's duplicate rule,
         # so the form has to see it -- as something to switch back on, by name
