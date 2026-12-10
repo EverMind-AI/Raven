@@ -6180,7 +6180,7 @@ async def test_the_verdict_rides_the_last_row_with_text_or_a_call_and_never_a_no
 
     asked: list[str] = []
     filing = ("A question went unanswered.", {"kind": permissions_turn.UNANSWERED_KIND, "text": "q"})
-    monkeypatch.setattr(permissions_turn, "unanswered_filing", lambda: filing if asked else None)
+    monkeypatch.setattr(permissions_turn, "unanswered_filing", lambda *_reported_by: filing if asked else None)
     _served(monkeypatch, [_tool_reply("message", _SEND), _tool_reply(), _reply(""), _reply("")])
     agent = _litellm_agent(workspace)
     _wire_message_tool(agent)
@@ -6225,7 +6225,7 @@ async def test_a_silent_runtime_turn_files_no_unanswered_notice(workspace, monke
 
     asked: list[str] = []
     filing = ("A question went unanswered.", {"kind": permissions_turn.UNANSWERED_KIND, "text": "q"})
-    monkeypatch.setattr(permissions_turn, "unanswered_filing", lambda: filing if asked else None)
+    monkeypatch.setattr(permissions_turn, "unanswered_filing", lambda *_reported_by: filing if asked else None)
     _served(monkeypatch, [_tool_reply("message", _SEND) if first else _tool_reply(), _reply(last)])
     agent = _litellm_agent(workspace)
     if first:

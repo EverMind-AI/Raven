@@ -12,8 +12,10 @@ emit callable (bound to ``RpcServer.send_frame`` in production), and every
 fail-safe path (timeout, internal error, connection EOF via :meth:`cancel_all`,
 and a surface that reports the question as undeliverable) resolves to the
 prompt's ``default`` rather than raising — the agent loop must always get a
-string back. The one exit that raises is the caller's own cancellation: a turn
-that was stopped has no loop left to hand a string to.
+string back. A timeout is the one fail-safe that says so in its type
+(:class:`TimedOutAnswer`), because the caller that renders the result must not
+have to infer it from elapsed time. The one exit that raises is the caller's
+own cancellation: a turn that was stopped has no loop left to hand a string to.
 
 A batch answer is a separate concern from a single question's answer: a page
 that renders a whole ``ask_user`` batch as one stepped form answers it in one
@@ -34,6 +36,8 @@ from typing import Any
 from uuid import uuid4
 
 from loguru import logger
+
+from raven.contracts.asking import TimedOutAnswer
 
 SendFrame = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -126,10 +130,12 @@ class QuestionBroker:
     ) -> str:
         """Emit a ``clarify.request`` and await the matching answer.
 
-        Returns ``default`` on timeout, EOF (:meth:`cancel_all`), an
-        undeliverable question, or any internal error. Raises only
-        ``CancelledError``, and only when a cancellation of the calling task
-        arrives while this wait is pending.
+        Returns ``default`` on EOF (:meth:`cancel_all`), an undeliverable
+        question, or any internal error, and as a :class:`TimedOutAnswer` when
+        this call's own wait times out -- the type says which exit it was, so a
+        caller never has to reconstruct the reason from a later clock read.
+        Raises only ``CancelledError``, and only when a cancellation of the
+        calling task arrives while this wait is pending.
 
         ``timeout_s`` of ``None`` takes :attr:`default_timeout_s`, and is echoed
         in the notification so a surface can show how long the question
@@ -227,7 +233,7 @@ class QuestionBroker:
             answered = True
             return answer
         except asyncio.TimeoutError:
-            return default
+            return TimedOutAnswer(default)
         except asyncio.CancelledError:
             # A stopped turn is not an unanswered question. Answered with the
             # default, the cancellation ended here and the turn went on: the

@@ -17,6 +17,8 @@ from typing import Any
 
 from loguru import logger
 
+from raven.contracts.asking import TimedOutAnswer
+
 
 class A2aQuestionBroker:
     """Puts a turn's question to an A2A caller by parking the task."""
@@ -57,7 +59,7 @@ class A2aQuestionBroker:
             return await asyncio.wait_for(future, timeout=timeout_s)
         except (TimeoutError, asyncio.TimeoutError):
             logger.info("a2a question on task {} timed out; using the default", conversation_id)
-            return default
+            return TimedOutAnswer(default)
         finally:
             self._waiting.pop(conversation_id, None)
 

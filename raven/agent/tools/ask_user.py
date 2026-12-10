@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from raven.acp_client.asker import held_question
-from raven.contracts.asking import QuestionResponder
+from raven.contracts.asking import QuestionResponder, TimedOutAnswer
 from raven.contracts.tool import Tool, ToolResult
 from raven.permissions.turn import current_tool_call_id, note_unanswered
 
@@ -579,9 +579,13 @@ class AskUserTool(Tool):
                         batch=batch,
                     )
                     if remaining > 0
-                    else ""
+                    else TimedOutAnswer("")
                 )
-                if answer:
+                # The broker says why the answer is empty; a later clock read
+                # cannot, because the platform's timer may fire inside one
+                # coarse resolution tick before this call's deadline.
+                timed_out = isinstance(answer, TimedOutAnswer)
+                if answer and not timed_out:
                     told.append(f'User answered: "{item.question}" -> "{answer}".')
                     picks.append(f"{item.question} -> {answer}" if len(prepared) > 1 else str(answer))
                 else:
@@ -589,7 +593,6 @@ class AskUserTool(Tool):
                     # the way it intended; without it the only signal is "no answer".
                     hint = f' recommended option was "{item.recommended}";' if item.recommended else ""
                     told.append(f'For "{item.question}": (user did not answer;{hint} proceed with best judgment).')
-                    timed_out = loop.time() >= deadline
                     missing = "Timed out waiting for an answer." if timed_out else "No answer received."
                     picks.append(f"{item.question} -> {missing}" if len(prepared) > 1 else missing)
                     if timed_out:

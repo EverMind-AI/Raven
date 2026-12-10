@@ -45,6 +45,18 @@ class _StubBroker:
         return self.answers.get(prompt, "")
 
 
+class _FixedBroker:
+    """Returns one scripted result, including a fail-safe status."""
+
+    default_timeout_s = 600.0
+
+    def __init__(self, answer: str) -> None:
+        self.answer = answer
+
+    async def await_question(self, cid: str, *, prompt: str, choices: list[str], **kwargs) -> str:
+        return self.answer
+
+
 def _tool(answers: dict[str, str], **kw) -> tuple[AskUserTool, _StubBroker]:
     broker = _StubBroker(answers, **kw)
     tool = AskUserTool(broker=broker, conversation_id="tui:test")  # type: ignore[arg-type]
@@ -92,6 +104,60 @@ async def test_unanswered_question_is_explicit_in_both_texts():
     assert result.display_text == "No answer received."
     assert tool.take_metadata() == {"ask_user_outcome": "unanswered"}
     assert tool.take_metadata() is None
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_signal_is_trusted_over_a_later_clock_read():
+    """The broker knows whether it timed out; the tool's clock may not.
+
+    A coarse platform timer can fire the timeout callback inside one resolution
+    tick before the tool's own deadline, so ``loop.time() >= deadline`` reads
+    false for a real timeout. The returned type has to decide the rendering.
+    """
+    from raven.contracts.asking import TimedOutAnswer
+
+    tool = AskUserTool(
+        broker=_FixedBroker(TimedOutAnswer("")),  # type: ignore[arg-type]
+        conversation_id="tui:test",
+        timeout_s=600.0,
+    )
+
+    result = await tool.execute(questions=[{"question": "Ship it?"}])
+
+    assert isinstance(result, ToolResult)
+    assert result.display_text == "Timed out waiting for an answer."
+    assert tool.take_metadata() == {"ask_user_outcome": "timed_out"}
+
+
+@pytest.mark.asyncio
+async def test_a_real_broker_timeout_renders_as_a_timeout():
+    from raven.rpc.question_broker import QuestionBroker
+
+    async def send_frame(_frame):
+        pass
+
+    tool = AskUserTool(broker=QuestionBroker(send_frame), conversation_id="tui:test", timeout_s=0.05)
+
+    result = await tool.execute(questions=[{"question": "Ship it?"}])
+
+    assert isinstance(result, ToolResult)
+    assert result.display_text == "Timed out waiting for an answer."
+    assert tool.take_metadata() == {"ask_user_outcome": "timed_out"}
+
+
+@pytest.mark.asyncio
+async def test_a_non_timeout_failure_still_reads_no_answer_received():
+    tool = AskUserTool(
+        broker=_FixedBroker(""),  # type: ignore[arg-type]
+        conversation_id="tui:test",
+        timeout_s=600.0,
+    )
+
+    result = await tool.execute(questions=[{"question": "Ship it?"}])
+
+    assert isinstance(result, ToolResult)
+    assert result.display_text == "No answer received."
+    assert tool.take_metadata() == {"ask_user_outcome": "unanswered"}
 
 
 @pytest.mark.asyncio
