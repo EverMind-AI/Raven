@@ -76,6 +76,7 @@ export interface ExtAgentRow {
      section too, whose only verb it cannot honour. Unlike `builtin` it is a
      real subprocess, so it is probed and it can be unready. Absent from a
      server that predates discovery. */
+  rook?: boolean
   vendored?: boolean
   /* Always false from this server: the fork-era venv build is gone, and
      `subagents.build` answers that there is nothing to build. Kept for wire

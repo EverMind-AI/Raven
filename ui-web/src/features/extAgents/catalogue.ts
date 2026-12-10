@@ -190,12 +190,14 @@ export function isOwnRow(row: ExtAgentRow): boolean {
 
 /* The one line under the name, or '' when the catalogue has nothing to say. */
 export function shortOf(row: ExtAgentRow): string {
+  if (row.rook) return t('gui.harness.rook_origin')
   const entry = entryOf(row)
   return entry ? t(entry.short) : ''
 }
 
 /* Who makes it, or '' for a row nobody catalogued. */
 export function byOf(row: ExtAgentRow): string {
+  if (row.rook) return t('gui.harness.title')
   const entry = entryOf(row)
   if (!entry) return isOwnRow(row) ? t(OWN_BY) : ''
   return entry.by ? t(entry.by) : entry.brand || ''

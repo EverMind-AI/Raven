@@ -236,6 +236,8 @@ async def _rows(*, probe: bool = True) -> list[dict]:
         host_raw = read_raw_or_raise(get_config_path())
     except Exception:  # noqa: BLE001 - the roster still renders with an unreadable host config
         host, host_raw = None, None
+    from raven.ops.harness_install import is_installed_rook
+
     configured = _as_configs(configured_raw)
     claimed = {getattr(c, "preset", None) for c in configured}
     # A preset is also withheld when a configured row already occupies the name it
@@ -400,6 +402,7 @@ async def _rows(*, probe: bool = True) -> list[dict]:
                 # config's); a preset row has none until it is configured.
                 "enabled": bool(getattr(cfg, "enabled", True)) if source != "preset" else False,
                 "configured": source == "config",
+                "rook": source == "config" and is_installed_rook(cfg),
                 # Discovered under ``agents/`` rather than written anywhere.
                 # The page needs to tell the two apart: one is deletable, the
                 # other is a folder on disk. "vendored" is the wire name.

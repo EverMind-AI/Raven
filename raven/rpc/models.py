@@ -130,6 +130,7 @@ class SubagentRow(_Strict):
             "the machine registry; null for this computer, and on a server that predates the field."
         ),
     )
+    rook: bool = Field(default=False, description="A local CLI sub-agent installed from a Raven Works run.")
     vendored: bool = Field(
         default=False,
         description=(

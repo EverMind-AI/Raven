@@ -61,7 +61,7 @@ it('expands the round evidence without moving the writing field or clearing its 
   ] })
   setCurrent('tui:harness-' + runId)
   const ui = render(<><div id="harness-purpose" /><RunChatStatus /><textarea aria-label="Composer" defaultValue="Keep units" /></>)
-  const toggle = await ui.findByRole('button', { name: /Harness.*Run details/i })
+  const toggle = await ui.findByRole('button', { name: /Raven Works.*Run details/i })
   expect(toggle.getAttribute('aria-expanded')).toBe('false')
   await ui.findByText('Continue from a round')
   expect(ui.queryByText(/Saved R1 and its output/)).toBeNull()

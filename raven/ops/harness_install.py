@@ -22,6 +22,16 @@ def install_root(job: str) -> Path:
     return raven_home().resolve() / "harness" / "installed" / job
 
 
+def is_installed_rook(cfg) -> bool:
+    if cfg.kind != "cli" or getattr(cfg, "machine", None):
+        return False
+    folder = Path(cfg.cwd or ".")
+    job = folder.parent.name
+    if not jobs.ID.fullmatch(job) or folder.parent != install_root(job):
+        return False
+    return (folder / "harness-version.json").is_file()
+
+
 def prepare(job: str) -> dict:
     directory = jobs.lookup(job)
     with locked(directory):

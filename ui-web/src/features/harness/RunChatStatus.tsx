@@ -129,7 +129,7 @@ function RunCard({ job }: { job: string }) {
   return <section className="harness-chat-status" aria-label={msg('run_details')}>
     <div className="harness-chat-panel">
       <button type="button" className="harness-chat-head" aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(!expanded)}>
-        <span className="harness-chat-brand"><AgentsGlyph size={17} /><strong>Harness</strong></span>
+        <span className="harness-chat-brand"><AgentsGlyph size={17} /><strong>{msg('title')}</strong></span>
         <span className="harness-phase" data-state={phase} data-live={Boolean(run && active)}>{msg(phaseLabel || 'loading_run')}</span>
         {round ? <span className="harness-round-number">{msg('numbered_round', { n: round })}</span> : null}
         <span className="harness-disclosure">{msg('run_panel')}<Icon icon={ArrowDown01Icon} size={14} /></span>

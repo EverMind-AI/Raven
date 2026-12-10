@@ -33,6 +33,13 @@ beforeEach(() => {
 })
 
 describe('the agent catalogue', () => {
+  it('labels installed Rooks by origin even after a rename', () => {
+    const r = row({ name: 'my inventory', preset: undefined, kind: 'cli', rook: true })
+    expect(shortOf(r)).toBe('gui.harness.rook_origin')
+    expect(byOf(r)).toBe('gui.harness.title')
+    expect(shortOf({ ...r, name: 'appworld-example', rook: false })).toBe('')
+  })
+
   it('answers a preset by its preset, whatever the row is called', () => {
     const r = row({ name: 'my coder', preset: 'claude_code' })
     expect(shortOf(r)).toBe('gui.agent.short_claude_code')

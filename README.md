@@ -339,9 +339,9 @@ The command opens the WebUI in your browser and keeps Raven running in the backg
 
 <p align="center"><em>Connectors: every agent Raven can delegate to, built-in and third-party alike, with whether it is connected.</em></p>
 
-### Self-host the Harness workbench
+### Self-host Raven Works
 
-Connect a model provider in Raven, then open **More → Harness workbench**. Upload your dataset, describe the task, and select the models that generate and execute its instructions. Choose AppWorld for simulator grading. [Setup and presets](docs/harness-workbench.md)
+Connect a model provider in Raven, then open **More → Raven Works**. Upload your dataset, describe the task, and select the models that generate and execute its instructions. Choose AppWorld for simulator grading. [Setup and presets](docs/harness-workbench.md)
 
 ```sh
 docker compose -f docker/harness.compose.yml up --build

@@ -84,7 +84,7 @@ def install_and_dispatch(record, directory, task):
     assert asyncio.run(dispatcher.dispatch(frame)) == response
     assert sum(agent["name"] == name for agent in get_agents()) == 1
     row = next(r for r in asyncio.run(subagents_list({"probe": False}))["rows"] if r["name"] == name)
-    assert row["enabled"] and row["configured"]
+    assert row["enabled"] and row["configured"] and row["rook"]
     assert jobs.history()["runs"][0]["installed_agent"] == name
     shutil.rmtree(directory)
     assert registry.backend(name) is not None

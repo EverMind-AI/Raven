@@ -323,9 +323,9 @@ raven web
 
 <p align="center"><em>连接：Raven 能委派的所有智能体，内置与第三方一视同仁，并标明是否已接入。</em></p>
 
-### 在本机运行 Harness 工坊
+### 在本机运行鸦作坊
 
-在仓库根目录执行下方命令，打开终端中的一次性登录链接。在 Raven 配置模型后进入 **更多 → Harness 工坊**，上传自己的数据并描述任务，分别选择生成指令和执行任务的模型。需要模拟器评分时可选择 AppWorld。[安装与使用说明](docs/harness-workbench.md)
+在仓库根目录执行下方命令，打开终端中的一次性登录链接。在 Raven 配置模型后进入 **更多 → 鸦作坊**，上传自己的数据并描述任务，分别选择生成指令和执行任务的模型。需要模拟器评分时可选择 AppWorld。[安装与使用说明](docs/harness-workbench.md)
 
 ```sh
 docker compose -f docker/harness.compose.yml up --build

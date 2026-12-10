@@ -40,6 +40,7 @@ export function extAgentRowOf(r: ExtAgentRowWire): ExtAgentRow {
        page needs the flag to keep a Connect button off a row that has no preset
        to connect from. This mapper is a whitelist -- a field it does not name is
        a field the island never sees. */
+    rook: !!r.rook,
     vendored: !!r.vendored,
     /* Always false from a current server: the fork-era venv build is gone
        and `subagents.build` answers that there is nothing to build. Carried

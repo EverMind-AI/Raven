@@ -3326,7 +3326,7 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.nav.tasks_board': 'Task Board',
     'gui.nav.import': 'Import session',
     'gui.nav.importing': 'Importing {name}…',
-    'gui.harness.title': 'Harness workbench',
+    'gui.harness.title': 'Raven Works',
     'gui.harness.generate': 'Generate a harness',
     'gui.harness.dataset': 'Data source',
     'gui.harness.configure': 'Model provider settings',
@@ -3359,7 +3359,7 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.harness.final_score': 'Selected training score',
     'gui.harness.baseline_valid': 'Valid baseline trials',
     'gui.harness.heldout_score': 'Held-out score',
-    'gui.harness.download': 'Download harness',
+    'gui.harness.download': 'Download Harness',
     'gui.harness.try': 'Try one task',
     'gui.harness.passed': 'Task passed',
     'gui.harness.missed': 'Task failed',
@@ -4270,10 +4270,11 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.harness.fork_waiting': 'Available once a round has saved its version.',
     'gui.harness.fork_no_round': 'This run has no saved round to continue from.',
     'gui.harness.run_panel': 'Run details',
-    'gui.harness.add_agent': 'Add as a Raven sub-agent',
-    'gui.harness.adding_agent': 'Adding sub-agent…',
-    'gui.harness.agent_added': 'Added to Connections · {name}',
-    'gui.harness.view_agents': 'View sub-agents'
+    'gui.harness.add_agent': 'Add as a Rook',
+    'gui.harness.adding_agent': 'Adding Rook…',
+    'gui.harness.agent_added': 'Rook “{name}” added to Raven',
+    'gui.harness.rook_origin': 'Rook · Made in Raven Works',
+    'gui.harness.view_agents': 'View in Connections'
   },
   zh: {
     'gui.act.ing.ask_user': '等待你回答',
@@ -7197,7 +7198,7 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.nav.tasks_board': '任务看板',
     'gui.nav.import': '导入会话',
     'gui.nav.importing': '正在导入 {name}…',
-    'gui.harness.title': 'Harness 工坊',
+    'gui.harness.title': '鸦作坊',
     'gui.harness.generate': '生成 Harness',
     'gui.harness.dataset': '数据来源',
     'gui.harness.configure': '模型服务商设置',
@@ -8116,9 +8117,10 @@ export const UI_TEXT: Record<Locale, Record<string, string>> = {
     'gui.harness.fork_waiting': '完成一轮并保存版本后可用。',
     'gui.harness.fork_no_round': '本次运行没有已保存的轮次版本。',
     'gui.harness.run_panel': '运行详情',
-    'gui.harness.add_agent': '加入 Raven 子智能体',
-    'gui.harness.adding_agent': '正在加入子智能体…',
-    'gui.harness.agent_added': '已加入连接 · {name}',
-    'gui.harness.view_agents': '查看子智能体'
+    'gui.harness.add_agent': '添加为巧鸦',
+    'gui.harness.adding_agent': '正在添加巧鸦…',
+    'gui.harness.agent_added': '巧鸦「{name}」已加入 Raven',
+    'gui.harness.rook_origin': '巧鸦 · 鸦作坊出品',
+    'gui.harness.view_agents': '在连接中查看'
   }
 } as Record<Locale, Record<string, string>>

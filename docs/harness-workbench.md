@@ -1,4 +1,4 @@
-# Run the Harness workbench on your own machine
+# Run Raven Works on your own machine
 
 From a normal Git clone of the workbench branch, start the local Raven Web UI with Docker and the Compose plugin.
 
@@ -10,7 +10,7 @@ The first launch installs Raven and AppWorld in separate Python environments, do
 
 1. Open the one-time sign-in link printed in the terminal for `localhost:18794`.
 2. Connect a text model in the first-run wizard or under **Settings → Model providers**. Select a tool-capable model for each role. The workbench uses Raven's provider settings, and both roles can share one model.
-3. Open **More → Harness workbench**. Under **My dataset**, choose one or more files and describe the task. Keep the original filenames and formats. Raven uploads the files and snapshots their bytes for this run. The strong model inspects the inputs and writes reusable worker instructions. The weak model applies those instructions to the data. With multiple rounds, the strong model receives the previous instructions and worker output for revision.
+3. Open **More → Raven Works**. Under **My dataset**, choose one or more files and describe the task. Keep the original filenames and formats. Raven uploads the files and snapshots their bytes for this run. The strong model inspects the inputs and writes reusable worker instructions. The weak model applies those instructions to the data. With multiple rounds, the strong model receives the previous instructions and worker output for revision.
 4. Inspect **Worker output** in the run card. **Try** repeats the task using the packaged instructions. **Download harness** exports the instructions, model choices, and CLI launcher. Uploaded files remain on the worker. To use a package in another compatible Raven, extract it under `$RAVEN_HOME/agents/`, configure the execution model, and dispatch a task. The launcher accepts plain text or a JSON request such as `{"task":"Summarize the records","files":["uploads/sample.records"]}` referencing uploads on the destination.
 5. Select **AppWorld** for a benchmark run with simulator grading. Paste training IDs, upload an ID list, or leave the field empty to use the installed split. The standard preset lets you set training and held-out counts and maximum rounds. Quick trial uses up to three training tasks for one round.
 

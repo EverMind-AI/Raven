@@ -2,7 +2,7 @@
 
 CAHO 是构建在本仓库原生 Raven AppWorld Harness 之上的因果对抗演进引擎。它与经典 [Evolver](../evolver/README.md) 共用 Harness 可编辑白名单、`raven-code` 编辑适配器和演进 Skill，可在同一模型组合和训练集上运行对照。
 
-在这个 Raven 分支中，从网页侧栏的「更多 → Harness 工坊」进入。工坊会固定当前 Raven 基线、选择 AppWorld 训练题并生成实验配置。下文保留原始 CAHO 实验配置的说明；其中的提交号和数据路径属于原实验仓库。新版网页的环境要求、产物格式和安装步骤见 [Harness 工坊指南](../docs/harness-workbench.md)。
+在这个 Raven 分支中，从网页侧栏的「更多 → 鸦作坊」进入。工坊会固定当前 Raven 基线、选择 AppWorld 训练题并生成实验配置。下文保留原始 CAHO 实验配置的说明；其中的提交号和数据路径属于原实验仓库。新版网页的环境要求、产物格式和安装步骤见 [鸦作坊指南](../docs/harness-workbench.md)。
 
 ---
 

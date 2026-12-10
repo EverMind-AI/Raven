@@ -11938,8 +11938,8 @@
       "zh": "正在导入 {name}…"
     },
     "gui.harness.title": {
-      "en": "Harness workbench",
-      "zh": "Harness 工坊"
+      "en": "Raven Works",
+      "zh": "鸦作坊"
     },
     "gui.harness.generate": {
       "en": "Generate a harness",
@@ -12062,7 +12062,7 @@
       "zh": "留出集成绩"
     },
     "gui.harness.download": {
-      "en": "Download harness",
+      "en": "Download Harness",
       "zh": "下载 Harness"
     },
     "gui.harness.try": {
@@ -15578,20 +15578,24 @@
       "zh": "运行详情"
     },
     "gui.harness.add_agent": {
-      "en": "Add as a Raven sub-agent",
-      "zh": "加入 Raven 子智能体"
+      "en": "Add as a Rook",
+      "zh": "添加为巧鸦"
     },
     "gui.harness.adding_agent": {
-      "en": "Adding sub-agent…",
-      "zh": "正在加入子智能体…"
+      "en": "Adding Rook…",
+      "zh": "正在添加巧鸦…"
     },
     "gui.harness.agent_added": {
-      "en": "Added to Connections · {name}",
-      "zh": "已加入连接 · {name}"
+      "en": "Rook “{name}” added to Raven",
+      "zh": "巧鸦「{name}」已加入 Raven"
+    },
+    "gui.harness.rook_origin": {
+      "en": "Rook · Made in Raven Works",
+      "zh": "巧鸦 · 鸦作坊出品"
     },
     "gui.harness.view_agents": {
-      "en": "View sub-agents",
-      "zh": "查看子智能体"
+      "en": "View in Connections",
+      "zh": "在连接中查看"
     }
   }
 }
