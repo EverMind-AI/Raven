@@ -1107,6 +1107,15 @@ export interface McpToolInfo {
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "SkillListRow".
+ */
+export interface SkillListRow {
+  name: string;
+  source: string;
+  blocked: boolean;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
  * via the `definition` "SkillInfo".
  */
 export interface SkillInfo {
@@ -8800,6 +8809,10 @@ export interface SkillsManageParams {
    * `project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from.
    */
   project_dir?: string | null;
+  /**
+   * `list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape.
+   */
+  include_rows?: boolean;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -8807,10 +8820,16 @@ export interface SkillsManageParams {
  */
 export interface SkillsManageResult {
   /**
-   * `list`: names grouped by source.
+   * `list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.
    */
   skills?: {
     [k: string]: string[];
+  };
+  /**
+   * `list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.
+   */
+  rows?: {
+    [k: string]: SkillListRow[];
   };
   /**
    * `inspect`: one skill's metadata (name, description, category, path, body, files, always, hub, hub_id, install), {} when unknown.

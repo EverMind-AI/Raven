@@ -7353,6 +7353,14 @@ class ProjectSkillRow(_Strict):
     blocked: bool = False
 
 
+class SkillListRow(_Strict):
+    """One `list` row: the skill's name, source and live block state."""
+
+    name: str
+    source: str
+    blocked: bool
+
+
 class SkillsManageParams(_Strict):
     action: str = Field(
         ...,
@@ -7365,10 +7373,21 @@ class SkillsManageParams(_Strict):
         default=None,
         description="`project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from.",
     )
+    include_rows: bool = Field(
+        default=False,
+        description="`list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape.",
+    )
 
 
 class SkillsManageResult(_Strict):
-    skills: dict[str, list[str]] | None = Field(default=None, description="`list`: names grouped by source.")
+    skills: dict[str, list[str]] | None = Field(
+        default=None,
+        description="`list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.",
+    )
+    rows: dict[str, list[SkillListRow]] | None = Field(
+        default=None,
+        description="`list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.",
+    )
     info: dict[str, JsonValue] | None = Field(
         default=None, description="`inspect`: one skill's metadata, {} when unknown."
     )

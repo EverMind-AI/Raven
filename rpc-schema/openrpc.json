@@ -10938,6 +10938,14 @@
             ],
             "description": "`project_list` / `inspect` / `open`: project directory to discover `.agents/skills` from."
           }
+        },
+        {
+          "name": "include_rows",
+          "required": false,
+          "schema": {
+            "type": "boolean",
+            "description": "`list`: also return `rows`, the per-skill block state; without it the answer stays inside the previously published shape."
+          }
         }
       ],
       "result": {
@@ -10952,7 +10960,17 @@
                 },
                 "type": "array"
               },
-              "description": "`list`: names grouped by source.",
+              "description": "`list`: skill names grouped by source; the only `list` field unless the request passes `include_rows`.",
+              "type": "object"
+            },
+            "rows": {
+              "additionalProperties": {
+                "items": {
+                  "$ref": "#/components/schemas/SkillListRow"
+                },
+                "type": "array"
+              },
+              "description": "`list`: rows with name, source and blocked status grouped by source; sent only when the request passes `include_rows`.",
               "type": "object"
             },
             "info": {
@@ -14887,6 +14905,26 @@
               "$ref": "#/components/schemas/JsonValue"
             },
             "description": "JSON Schema for the tool's input arguments."
+          }
+        }
+      },
+      "SkillListRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "source",
+          "blocked"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "blocked": {
+            "type": "boolean"
           }
         }
       },
