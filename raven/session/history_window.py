@@ -136,13 +136,26 @@ def _write_rows(path: Path, session_key: str, revision: SessionRevision, message
         )
 
 
+def _clear_unreadable(path: Path) -> bool:
+    """Remove a cache file no reader can use; True only if it is gone."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
 def discard(directory: Path, session_key: str) -> bool:
     """Delete this session's row, leaving other sessions' rows in the file.
 
     Returns False when the row cannot be removed (a lock or an I/O error), so
     the caller can report the residue instead of claiming it is gone. The file
-    is shared by the conversations of one chat id, so it is never unlinked
-    here: a reader of another key may still hold a row in it.
+    is shared by the conversations of one chat id, so a readable file is never
+    unlinked here: a reader of another key may still hold a row in it. A file
+    that is not a database at all, or whose table is narrower than this version
+    writes, holds no reachable row for any key, so it is cleared the way
+    ``load`` and ``save`` already clear it; otherwise a corrupt cache would
+    make deletion fail forever.
     """
     path = directory / HISTORY_WINDOW_FILENAME
     if not path.is_file():
@@ -150,7 +163,21 @@ def discard(directory: Path, session_key: str) -> bool:
     try:
         with closing(sqlite3.connect(path, timeout=_TIMEOUT)) as connection, connection:
             connection.execute("PRAGMA secure_delete = ON")
+            _check_layout(connection)
             connection.execute("DELETE FROM history_window WHERE session_key = ?", (session_key,))
+    except _IncompleteLayout:
+        logger.warning("Could not discard the incomplete history window for {}", session_key)
+        return _clear_unreadable(path)
+    except sqlite3.DatabaseError as error:
+        if type(error) is not sqlite3.DatabaseError:
+            # A lock or another transient failure: the row may still be there,
+            # so the session must be kept for a retry.
+            logger.warning("Could not discard the history window for {}", session_key)
+            return False
+        # Not a database SQLite can read at all, so every delete, load and save
+        # would fail on it; clearing it is the recovery the other two paths take.
+        logger.warning("Could not discard the history window for {}", session_key)
+        return _clear_unreadable(path)
     except (OSError, sqlite3.Error):
         logger.warning("Could not discard the history window for {}", session_key)
         return False

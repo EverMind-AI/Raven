@@ -1674,6 +1674,40 @@ def test_delete_reports_failure_when_the_cached_window_cannot_be_erased(tmp_path
     assert history_window.load(directory, "tui:bystander", session.revision, 1) == {"turn": "other"}
 
 
+def test_delete_clears_a_corrupt_window_file_and_removes_the_session(tmp_path: Path):
+    """A cache file SQLite cannot read must not make deletion fail forever.
+
+    The row is unreachable, so erasing it can never succeed, and keeping the
+    session for a retry would keep it forever. The file is cleared the way load
+    and save clear the same file, and the delete then removes the transcript.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del06")
+    session.add_message("user", "x")
+    mgr.save(session)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    cache.write_bytes(b"not a sqlite database")
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+def test_delete_clears_an_incomplete_window_layout_and_removes_the_session(tmp_path: Path):
+    """A narrower table no reader can use must not block the delete either."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del07")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    _narrow_layout(cache)
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
 class _DeleteProbe:
     """A paper-shaped observer (contracts/session_events.py) recording calls."""
 
