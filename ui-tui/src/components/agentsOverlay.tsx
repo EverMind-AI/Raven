@@ -1153,6 +1153,10 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   // since -- typing, moving the pin, leaving the pane -- moved this on, and the
   // late answer must not overwrite it.
   const draftEpochRef = useRef(0)
+  // Bumped by the navigation reset, which clears the draft with it. An epoch
+  // alone cannot say why a draft is gone once the pane the words were typed in
+  // is opened again, so a late answer tells that case apart instead of guessing.
+  const paneResetRef = useRef(0)
   // The submit whose steering status owns the flash line. Two submits to the
   // same instance write the same text, so an older answer needs more than the
   // text to know whether the status it sees is still its own to clear.
@@ -1236,6 +1240,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     // Reset detail scroll on navigation so the top of the new node shows.
     detailScrollRef.current?.scrollTo(0)
     draftEpochRef.current += 1
+    paneResetRef.current += 1
     setDraft('')
     setDraftPin(null)
     setComposing(true)
@@ -1357,6 +1362,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     const name = `${target.agent}/${target.handle}`
     const epoch = ++draftEpochRef.current
     const submittedFrom = screenIdRef.current
+    const submittedPaneReset = paneResetRef.current
     const steeringMessage = `steering ${name}…`
 
     // The pin fixes who hears the words; how they travel is read from that
@@ -1417,9 +1423,16 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       }
     }
 
-    // The failure row stays readable later, so name the cause that still holds:
-    // a pane that changed, or a composer that moved on in the same pane.
-    const staleReason = () => (screenIdRef.current === submittedFrom ? 'the composer moved on' : 'the pane changed')
+    // The failure row stays readable later, so name the cause that still holds.
+    // Back on the pane the words were typed in, the draft may still be gone
+    // because leaving that pane reset it, which is not the user typing since.
+    const staleReason = () => {
+      if (screenIdRef.current !== submittedFrom) {
+        return 'the pane changed'
+      }
+
+      return paneResetRef.current === submittedPaneReset ? 'the composer moved on' : 'the pane was reset'
+    }
 
     const deliver = (text: string, note?: string) => {
       // Echo before dispatch: the send marks the instance running before it
