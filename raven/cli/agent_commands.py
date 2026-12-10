@@ -192,9 +192,9 @@ async def _finish_background_work(
         if not wait.expired():
             raise
     running = await background_exec.live_records(conversation, execution_id=execution_id)
-    # reap only reads the record, checks liveness and signals the process group,
-    # then returns; the thread keeps those reads and the signal off the event
-    # loop, whose budget is the one reserved for reporting and persistence.
+    # reap only checks liveness and signals the process group, then returns; the
+    # thread keeps that probe and the signal off the event loop, whose budget is
+    # the one reserved for reporting and persistence.
     for task in running:
         await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
     stopped = bool(running)
@@ -346,15 +346,14 @@ async def _shutdown_after_one_shot(
 ) -> None:
     """Finish the one-shot shutdown without letting one step cost the result.
 
-    ``result_filed`` is the caller's ``budget is not None``: a timed run has
-    already filed its result when this runs, because the launcher sets a budget
-    only together with ``--result-json``, and the checkpoint is written before
-    any shutdown step. The launcher reads that file only when the exit code
-    matches the process, so a shutdown error has to be logged and skipped
-    rather than raised; each step still gets its turn, and the caller still
-    writes the final result. An untimed run has filed nothing and has nothing
-    to protect, so its shutdown keeps failing the process the way it did
-    before the deadline existed.
+    ``result_filed`` says a result file is already on disk: a timed run that
+    also named ``--result-json`` writes its checkpoint before any shutdown step,
+    and the launcher reads that file only when the exit code matches the
+    process. Such a run's shutdown error has to be logged and skipped rather
+    than raised; each step still gets its turn, and the caller still writes the
+    final result. A run with no result file has nothing to protect -- the
+    launcher's budget alone files none -- so its shutdown keeps failing the
+    process the way it did before the deadline existed.
     """
     steps: tuple[tuple[str, Callable[[], Awaitable[None]]], ...] = (
         ("render barrier", lambda: hub.wait_idle("cli")),
@@ -858,7 +857,9 @@ def register(app: typer.Typer) -> None:
                     outcome = await _settle_one_shot_outcome(
                         agent_loop, scheduler, session_id, await handle.result(), budget, report, checkpoint
                     )
-                await _shutdown_after_one_shot(hub, teardown, agent_loop, result_filed=budget is not None)
+                await _shutdown_after_one_shot(
+                    hub, teardown, agent_loop, result_filed=budget is not None and result_json is not None
+                )
                 return outcome
             finally:
                 # The loop's skill watcher is a daemon thread parked inside

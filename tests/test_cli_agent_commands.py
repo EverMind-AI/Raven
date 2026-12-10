@@ -1438,6 +1438,36 @@ def test_an_untimed_shutdown_fault_still_fails_the_run(tmp_config, tmp_path, mon
     assert result.exit_code == 1, result.output
 
 
+@pytest.mark.parametrize(("with_result", "filed"), [(False, False), (True, True)])
+def test_a_budget_alone_does_not_mean_a_result_was_filed(tmp_config, tmp_path, monkeypatch, with_result, filed):
+    """The launcher sets the one-shot budget from ``--timeout`` alone.
+
+    A run without ``--result-json`` writes nothing, so reading the budget as a
+    filed result would swallow a shutdown fault and report a clean exit for a
+    run whose teardown failed.
+    """
+    import time
+
+    from raven.agent import turn_clock
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, turn_clock.OneShotBudget(now + 30, now + 60, now + 65).encode())
+    seen: list[bool] = []
+
+    async def observe(*_args, **kwargs):
+        seen.append(kwargs["result_filed"])
+        raise SystemExit(99)
+
+    monkeypatch.setattr(agent_commands, "_shutdown_after_one_shot", observe)
+    args = ["--result-json", str(tmp_path / "result.json")] if with_result else []
+
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, args)
+
+    assert result.exit_code == 99, result.output
+    assert seen == [filed]
+
+
 def test_a_shutdown_fault_keeps_a_deadline_refusal_gradeable(tmp_config, tmp_path, monkeypatch):
     """A deadline stop that also refused a call must survive a shutdown fault.
 
