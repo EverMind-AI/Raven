@@ -132,7 +132,9 @@ mid-turn, steers it (`subagents.instance.steer`: the words are merged into the r
 and read before its next step, and the run announces them itself as a user row marked
 `steer`; the fold draws that row as a steer episode -- one indented line inside the turn,
 placed after the paragraph it cut into -- rather than as a new turn; `no_turn` falls back
-to a send, `unsupported` hands the text back to the draft). A draft pins the instance it
+to a send, `unsupported` hands the text back to the draft while that draft still owns the
+composer -- an answer that arrives after the pane changed leaves the failure in the
+transcript that asked instead). A draft pins the instance it
 was typed on: if the run's dag node is reassigned mid-draft, the words still go to the
 original instance, and only the send lane (send or steer) is decided against that
 instance when the draft is submitted. A watched run whose registry row disappears before
