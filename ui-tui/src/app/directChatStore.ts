@@ -179,6 +179,25 @@ export const appendDirectMessage = (key: string, msg: Msg) => {
   patchDirectChat({ transcripts })
 }
 
+/** Remove the exact row the caller appended; identity, not content. */
+export const removeDirectMessage = (key: string, msg: Msg) => {
+  const transcripts = new Map($directChat.get().transcripts)
+  const rows = transcripts.get(key)
+
+  if (rows === undefined) {
+    return
+  }
+
+  const next = rows.filter(row => row !== msg)
+
+  if (next.length === rows.length) {
+    return
+  }
+
+  transcripts.set(key, next)
+  patchDirectChat({ transcripts })
+}
+
 /**
  * Write a slash command's output to the chat it was typed in.
  *

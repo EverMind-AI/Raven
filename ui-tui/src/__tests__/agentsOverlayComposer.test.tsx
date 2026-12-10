@@ -173,6 +173,49 @@ describe('the detail pane composer', () => {
     app.unmount()
   })
 
+  it('does not echo a live prompt twice when the send is slow', async () => {
+    seed('completed')
+    let releaseSend: null | (() => void) = null
+    let sent = false
+    bindDirectSender(async () => {
+      sent = true
+      patchDirectChat({ running: [directKey('Coder', 'h1')] })
+      await new Promise<void>(resolve => {
+        releaseSend = resolve
+      })
+    })
+    const app = mount('injected', 't1', {
+      history: () => ({
+        turns: sent
+          ? [
+              { at_ms: 1, call_id: 'u1', content: 'carry on', role: 'user', live: true },
+              { at_ms: 2, call_id: 'a1', content: 'working on it', role: 'assistant', live: true }
+            ]
+          : []
+      })
+    })
+    await delay(150)
+
+    await app.type('carry on')
+    await app.type('\r')
+    await delay(200)
+
+    // The send is still in flight and the poll has already read the prompt
+    // back from the live turn.
+    const rows = getDirectTranscript(directKey('Coder', 'h1'))
+    expect(rows.map(m => m.text)).toContain('working on it')
+    expect(rows.filter(m => m.role === 'user').map(m => m.text)).toEqual(['carry on'])
+
+    releaseSend?.()
+    await delay(150)
+
+    // The settled acknowledgement must not append a second copy.
+    expect(getDirectTranscript(directKey('Coder', 'h1')).filter(m => m.role === 'user').map(m => m.text)).toEqual([
+      'carry on'
+    ])
+    app.unmount()
+  })
+
   it('steers the running turn instead, and echoes nothing itself', async () => {
     seed('running')
     const sent: unknown[] = []

@@ -32,6 +32,7 @@ import {
   type DirectTargetRef,
   getDirectChat,
   isTargetWorking,
+  removeDirectMessage,
   rowsOf
 } from '../app/directChatStore.js'
 import { fetchDirectHistory, scheduleInstanceRefresh } from '../app/directChatSync.js'
@@ -1365,20 +1366,22 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     }
 
     const deliver = (text: string, note?: string) => {
+      // Echo before dispatch: the send marks the instance running before it
+      // awaits the server, and the live read that follows already carries this
+      // prompt; an echo appended after that read would draw the words twice. A
+      // refused send removes this exact row again.
+      const echo = { role: 'user' as const, text }
+      appendDirectMessage(key, echo)
+      detailScrollRef.current?.scrollToBottom?.()
+
       sendDirect(target, text)
         .then(() => {
-          appendDirectMessage(key, { role: 'user', text })
-          // Only a resolved send counts as sent; a refused one must not claim
-          // the words left the composer.
           if (note !== undefined) {
             flashIfCurrent(note)
           }
-          // After the row is in: the pane scrolls to what it already holds, so
-          // a scroll that ran before the append left the words just sent below
-          // the fold.
-          detailScrollRef.current?.scrollToBottom?.()
         })
         .catch((e: Error) => {
+          removeDirectMessage(key, echo)
           appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail: e.message }) })
           flashIfCurrent(`send failed: ${e.message}`)
           restore()

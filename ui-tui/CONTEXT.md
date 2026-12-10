@@ -137,17 +137,17 @@ was typed on: if the run's dag node is reassigned mid-draft, the words still go 
 original instance, and only the send lane (send or steer) is decided against that
 instance when the draft is submitted. A watched run whose registry row disappears before
 its turn ends is still read: while a read reports the turn running the pane keeps polling
--- although it no longer reads as working -- until a read reports none, and that read
-settles the transcript. A run of reads that cannot answer is bounded: after
+-- although it no longer reads as working -- until a read reports none; the settled read
+that follows replaces the transcript. A run of reads that cannot answer is bounded: after
 `DIRECT_FOLLOW_MAX_UNANSWERED_READS` consecutive failures the continuation makes one last
 settled read: one that still reports the turn running re-arms the follow, one that answers
 with no running turn settles the transcript and stops, and one that cannot answer keeps what
 is on screen and stops, so a record nothing can open never blanks the pane. The read that
 answers with no running turn is also the one that owns the landing, so a settled read that
 cannot answer right after it is not taken for the end: the follow stays armed, counted
-against the same bound, and the next read that answers settles the transcript. Tab moves the
-keys between the composer and the pane, and Esc with a draft clears it before it goes back to
-the list. Any
+against the same bound, and the next read that answers with no running turn settles it. Tab
+moves the keys between the composer and the pane, and Esc with a draft clears it before it
+goes back to the list. Any
 other run (a stateless spawn, a graph node) polls its own per-step transcript
 (`subagent.context` for a spawn, `dag.node` for a graph node — the same message shape by
 design), read-only, and redraws it while the run works.

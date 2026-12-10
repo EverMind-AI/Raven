@@ -272,6 +272,56 @@ describe('useDirectStepPoll', () => {
     app.unmount()
   })
 
+  it('stops a follow whose landing read never answers, at the bound', async () => {
+    // The live read answers "no running turn" every time, but the settled read
+    // that would land it keeps failing. The bound must cover that path too.
+    let alternating = false
+    let reads = 0
+    const calls: { method: string; params: Record<string, unknown> }[] = []
+    const liveRows = [
+      { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+      { call_id: 'a', role: 'assistant', content: 'the answer so far', at_ms: 2, live: true }
+    ]
+    const landedRows = [
+      { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+      { call_id: 'a', role: 'assistant', content: 'the final answer', at_ms: 2 }
+    ]
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+
+      if (!alternating) {
+        return { turns: liveRows } as never
+      }
+
+      reads += 1
+
+      return (reads % 2 === 1 ? { turns: landedRows } : null) as never
+    }
+
+    const app = mount(rpc as never, true)
+    await vi.advanceTimersByTimeAsync(10)
+
+    // The registry row is gone; the view stops reading as working.
+    app.rerender(<Probe rpc={rpc as never} target={target} working={false} />)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+
+    alternating = true
+    reads = 0
+    const before = calls.length
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * (DIRECT_FOLLOW_MAX_UNANSWERED_READS - 2))
+    expect(calls.length).toBeGreaterThan(before)
+
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * 6)
+    const stopped = calls.length
+    await vi.advanceTimersByTimeAsync(2000)
+
+    expect(calls.length).toBe(stopped)
+    // The failed landings kept the last live snapshot rather than blanking it.
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+    app.unmount()
+  })
+
   it('re-arms the continuation when the capped read still reports a running turn', async () => {
     // A transport that recovers exactly when the cap runs out must not end the
     // follow: the settled read still carries the turn, so polling resumes and
