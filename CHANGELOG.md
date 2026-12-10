@@ -612,9 +612,11 @@ All notable changes to Raven are documented here.
 - The Mira adapter sends the platform route when you select a platform-only
   model, including when the Mira host defaults to your own account.
 
-- The Mira adapter clears the platform route a session kept when a turn
-  returns to a default model the menu does not list, so Mira routes that turn
-  by the default itself instead of the earlier selection.
+- The Mira adapter clears the platform route a session kept when the selected
+  model leaves the menu, or when a turn falls back to a default model the menu
+  does not list, including when the refreshed menu holds no relay model at all.
+  Mira then routes that turn by the current choice or default instead of the
+  earlier platform route.
 
 - The Mira adapter finds a host on whatever port its
   `run/local-<port>.token` names, instead of only 4939 and 4970, so a service

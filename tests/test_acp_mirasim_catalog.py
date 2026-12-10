@@ -142,7 +142,7 @@ def test_a_platform_only_default_model_outside_the_menu_keeps_its_route() -> Non
 
 
 def test_an_unlisted_default_on_an_agent_with_no_platform_route_still_sends_the_null() -> None:
-    """A menu with no relay row suppresses nothing: the null is Mira's default, a no-op for this agent."""
+    """A menu with no relay row suppresses nothing: the null is Mira's default and clears a kept cloud route."""
     doc = catalog_doc(
         defaultModel="qwen-next",
         models=[{"id": "qwen-max", "label": "Qwen Max"}],
