@@ -246,8 +246,10 @@ result and its code are kept instead. Any other provisional result, a
 turn finished and the run did not. A committed answer does not by itself exempt
 the run: a continuation the wrap-up window cut ends the turn on what streamed,
 and a deadline that stopped background, sub-agent or follow-up work after the
-turn completed relabels it; both land as `interrupted` with `124`. A deadline
-stop that also refused unattended actions keeps
+turn completed relabels it; both land as `interrupted` with `124`. A timed run
+also reaps the detached commands a follow-up turn leaves before it exits,
+whether or not the deadline was reached; an untimed run still waits for them. A
+deadline stop that also refused unattended actions keeps
 `error_category: actions_refused`, which a verifier may still grade. A
 committed reply is still printed. An interrupted continuation that ends on an
 already-committed partial answer can still return `0` when it was cut before

@@ -197,6 +197,8 @@ wall clock 早于剩余的硬超时；否则启动器会先按硬超时杀掉子
 已提交的回答本身并不豁免这次运行：在 wrap-up 窗口被切断的 continuation 会在已流出的内容上
 结束回合，而期限停止后台、子智能体或 follow-up 工作后也会重标注已完成的回合；两者都以
 `interrupted` 与 `124` 结束。
+有时限的运行在退出前也会清理 follow-up 回合留下的 detached 命令，无论是否已经到达期限；
+这项清理本身不会把已完成的回合改标为 `124`，没有时限的运行仍会等待这些命令。
 期限与被拒操作同时发生时保留 `error_category: actions_refused`，该结果仍可评分。
 已提交的回复仍会输出。
 带已提交 partial answer 的 interrupted continuation 在 wrap-up 提醒注入前被切断、

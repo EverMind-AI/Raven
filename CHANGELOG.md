@@ -335,7 +335,10 @@ All notable changes to Raven are documented here.
   A committed answer does not by itself exempt the run: a continuation the
   wrap-up window cut ends the turn on what streamed, and a deadline that
   stopped background, sub-agent or follow-up work after the turn completed
-  relabels it; both land as `interrupted` with `124`. The child's own `error`
+  relabels it; both land as `interrupted` with `124`.
+  A timed run also reaps the detached commands a follow-up turn leaves before
+  it exits, whether or not the deadline was reached; an untimed run still
+  waits for them. The child's own `error`
   or `cancelled` result, if it filed one, keeps its code instead. An
   interrupted continuation that ends on an already-committed partial answer
   can still return `0` when it was cut before the wrap-up reminder was
