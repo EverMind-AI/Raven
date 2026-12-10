@@ -47,11 +47,15 @@ export const DIRECT_STEP_POLL_MS = 400
 
 // How many consecutive unanswerable reads the continuation above will wait for
 // a record before its last settled read decides: one that still reports the
-// turn running re-arms the follow and resets this count; one that does not
-// settles the transcript and stops. At the poll interval that is about six
-// seconds -- long enough to ride out a dropped call or a reattaching gateway,
-// short enough that a record nothing can open does not leave the pane polling
-// forever over a snapshot nothing will replace.
+// turn running re-arms the follow and resets this count, one that answers with
+// no running turn settles the transcript and stops, and one that cannot answer
+// keeps what is on screen and stops. After a read that answered with no running
+// turn, an unanswerable settled read is counted here instead of ending the
+// follow, so a transport that fails on the landing read still lands the turn.
+// At the poll interval that is about six seconds -- long enough to ride out a
+// dropped call or a reattaching gateway, short enough that a record nothing can
+// open does not leave the pane polling forever over a snapshot nothing will
+// replace.
 export const DIRECT_FOLLOW_MAX_UNANSWERED_READS = 15
 
 // One `dag.node` per running-or-expanded node per tick, so a little slower than

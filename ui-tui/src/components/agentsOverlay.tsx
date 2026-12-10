@@ -1174,6 +1174,15 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   // registry signal (see `isTargetWorking`).
   const rowWorking = targetIsCurrent && (selected?.item.status === 'running' || selected?.item.status === 'queued')
   const conversationWorking = conversation !== null && (rowWorking || isTargetWorking(direct, conversation.target))
+  // Nothing on screen says the addressed instance is mid-turn, but the registry
+  // no longer lists its handle: the submit then asks the steer contract first
+  // and falls back to a send on `no_turn` (see `sendToInstance`), because only
+  // that call can say whether the run outlived its row. The hints below name
+  // that lane rather than promising a send the submit will not make first.
+  const steerFirst =
+    conversation !== null &&
+    !conversationWorking &&
+    !direct.instances.some(r => r.agent === conversation.target.agent && r.handle === conversation.target.handle)
 
   const cols = stdout?.columns ?? 80
   const rowsH = Math.max(8, (stdout?.rows ?? 24) - 10)
@@ -1364,13 +1373,16 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
           if (note !== undefined) {
             flashIfCurrent(note)
           }
+          // After the row is in: the pane scrolls to what it already holds, so
+          // a scroll that ran before the append left the words just sent below
+          // the fold.
+          detailScrollRef.current?.scrollToBottom?.()
         })
         .catch((e: Error) => {
           appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail: e.message }) })
           flashIfCurrent(`send failed: ${e.message}`)
           restore()
         })
-      detailScrollRef.current?.scrollToBottom?.()
     }
 
     setDraft('')
@@ -1699,7 +1711,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
               placeholder={
                 composing
                   ? `message ${conversation.target.agent}/${conversation.target.handle} · Enter to ${
-                      conversationWorking ? 'steer the running turn' : 'send'
+                      conversationWorking ? 'steer the running turn' : steerFirst ? 'steer, else send' : 'send'
                     }`
                   : 'Tab to type'
               }
@@ -1727,8 +1739,8 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
           </Text>
         ) : composerOn && composing ? (
           <Text color={t.color.muted} wrap="truncate-end">
-            Enter {conversationWorking ? 'steer' : 'send'} · Tab pane keys · PgUp/PgDn page · Esc clear draft / back to
-            list
+            Enter {conversationWorking ? 'steer' : steerFirst ? 'steer, else send' : 'send'} · Tab pane keys ·
+            PgUp/PgDn page · Esc clear draft / back to list
           </Text>
         ) : (
           <Text color={t.color.muted} wrap="truncate-end">

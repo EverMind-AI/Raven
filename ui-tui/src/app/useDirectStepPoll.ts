@@ -99,8 +99,17 @@ export const useDirectStepPoll = (
     // turn either, and polling it forever keeps a pane on a snapshot nothing
     // will replace.
     let unanswered = 0
+    // The continuation's own settled read, counted apart from the live reads
+    // above: between two of them sits a live read that answered, and the reset
+    // that read earns would otherwise let an alternating transport retry for
+    // ever. Bounded by the same limit.
+    let unansweredSettles = 0
 
-    const settle = async () => {
+    // `fromLanding` is true when a read has already reported no running turn:
+    // that read is the one that owns the end of the turn, so this settled read
+    // failing cannot be read as the end of anything. Called after the cap
+    // instead, no read has answered, and the last one failing ends the follow.
+    const settle = async (fromLanding: boolean) => {
       stopped = true
       const stillLive = await fetchDirectHistory(rpc, getSessionKey(), target, 'settled')
 
@@ -109,11 +118,21 @@ export const useDirectStepPoll = (
       }
 
       // A settled read that answers and still reports a running turn is not a
-      // dead record: keep the continuation armed and reset the count that would
-      // otherwise stop it. Only a read that cannot answer, or one that reports
-      // the turn gone, ends the follow.
+      // dead record: keep the continuation armed and reset the counts that would
+      // otherwise stop it.
       if (stillLive === true) {
         unanswered = 0
+        unansweredSettles = 0
+        stopped = false
+        return
+      }
+
+      // An unanswerable settled read right after the landing read kept the turn
+      // on screen and nothing else can replace it: keep following so the next
+      // read that answers lands the turn. The count stops a record that never
+      // answers again.
+      if (stillLive === null && fromLanding && unansweredSettles < DIRECT_FOLLOW_MAX_UNANSWERED_READS) {
+        unansweredSettles += 1
         stopped = false
         return
       }
@@ -138,7 +157,7 @@ export const useDirectStepPoll = (
           return
         }
 
-        await settle()
+        await settle(false)
         return
       }
 
@@ -151,7 +170,7 @@ export const useDirectStepPoll = (
         return
       }
 
-      await settle()
+      await settle(true)
     }
 
     // At once as well as on the interval: a view switched into mid-turn would

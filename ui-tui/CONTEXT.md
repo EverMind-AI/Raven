@@ -140,9 +140,13 @@ its turn ends is still read: while a read reports the turn running the pane keep
 -- although it no longer reads as working -- until a read reports none, and that read
 settles the transcript. A run of reads that cannot answer is bounded: after
 `DIRECT_FOLLOW_MAX_UNANSWERED_READS` consecutive failures the continuation makes one last
-settled read, which re-arms the follow if that read still reports the turn running and
-otherwise settles the transcript and stops. Tab moves the keys
-between the composer and the pane, and Esc with a draft clears it before it goes back to
+settled read: one that still reports the turn running re-arms the follow, one that answers
+with no running turn settles the transcript and stops, and one that cannot answer keeps what
+is on screen and stops, so a record nothing can open never blanks the pane. The read that
+answers with no running turn is also the one that owns the landing, so a settled read that
+cannot answer right after it is not taken for the end: the follow stays armed, counted
+against the same bound, and the next read that answers settles the transcript. Tab moves the
+keys between the composer and the pane, and Esc with a draft clears it before it goes back to
 the list. Any
 other run (a stateless spawn, a graph node) polls its own per-step transcript
 (`subagent.context` for a spawn, `dag.node` for a graph node — the same message shape by

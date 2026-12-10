@@ -180,6 +180,58 @@ describe('useDirectStepPoll', () => {
     app.unmount()
   })
 
+  it('keeps following when the settled read that lands the turn cannot answer', async () => {
+    // The read that reports the turn gone is the one that installs the settled
+    // transcript. When that very call is the one that fails, the turn has
+    // landed but the pane still holds its last live snapshot; ending the
+    // follow there left the snapshot on screen for good.
+    let landed = false
+    const planned: (null | unknown[])[] = []
+    const calls: { method: string; params: Record<string, unknown> }[] = []
+    const liveRows = [
+      { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+      { call_id: 'a', role: 'assistant', content: 'the answer so far', at_ms: 2, live: true }
+    ]
+    const landedRows = [
+      { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+      { call_id: 'a', role: 'assistant', content: 'the final answer', at_ms: 2 }
+    ]
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+
+      const next = planned.shift()
+
+      if (next !== undefined) {
+        return (next === null ? null : { turns: next }) as never
+      }
+
+      return { turns: landed ? landedRows : liveRows } as never
+    }
+
+    const app = mount(rpc as never, true)
+    await vi.advanceTimersByTimeAsync(10)
+
+    // The registry row is gone; the view stops reading as working.
+    app.rerender(<Probe rpc={rpc as never} target={target} working={false} />)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+
+    // The turn lands: the read that finds no running turn is answered, and the
+    // settled read owed on top of it gets a broken transport.
+    landed = true
+    planned.push(landedRows, null)
+
+    await vi.advanceTimersByTimeAsync(900)
+
+    // The failed settling read did not end the follow: the next read landed it.
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the final answer'])
+
+    const stopped = calls.length
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(calls.length).toBe(stopped)
+    app.unmount()
+  })
+
   it('stops following a record that never answers, after one last settled read', async () => {
     // A record nothing can open is not going to produce the answer. The
     // continuation rides out a dropped call or two (next test), but a run of
