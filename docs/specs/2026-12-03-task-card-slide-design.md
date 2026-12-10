@@ -8,9 +8,10 @@ RPC or board-ordering change. Front-end only.
 The conversation's tasks panel (the desk palette's Tasks tab, `TasksPanel` ->
 `BoardList`) draws one card per Task Group, newest first by `updated_at`
 (`store.openGroups`, `ui-web/src/features/tasks/store.ts:249`). Every Task Board
-write -- the post-turn update, Mark completed, Ignore -- replaces the whole board
-in the store (`onBoardUpdated`, `store.ts:161`). React keeps the keyed card
-elements, but a reorder moves the DOM nodes between frames with no transition,
+write that moves a group's `updated_at` -- the post-turn update, Mark completed --
+replaces the whole board in the store (`onBoardUpdated`, `store.ts:161`). React
+keeps the keyed card elements, but a reorder moves the DOM nodes between frames
+with no transition,
 so the group that just changed jumps to the top and the rest jump down: the
 reader sees a flash rather than a movement. The owner asked (2026-12-03) that a
 card slide to its new place instead.

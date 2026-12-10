@@ -141,7 +141,7 @@ async function setAside(group: TaskGroup, step: ProgressStep, question: string):
   const src = store.source()
   const key = sessionCurrent()
   if (!src?.ignoreQuestion || !key) return
-  const withdraw = store.applyIgnoreLocally(group.id, step.id, question, Date.now())
+  const withdraw = store.applyIgnoreLocally(group.id, step.id, question)
   try {
     const delta = await src.ignoreQuestion(key, group.id, step.id, question)
     if (store.onBoardUpdated(delta)) withdraw()

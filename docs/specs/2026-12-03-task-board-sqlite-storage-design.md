@@ -176,9 +176,9 @@ rows; the store does.
   the largest group (60 steps, 114 revisions), against 60 ms for a full row rewrite and
   59 ms for the current JSON save.
 - Reader actions get targeted verbs that do not load a Board at all:
-  - `ignore_question(session_dir, group_id, step_id, question, *, now_ms)` -- remove the
+  - `ignore_question(session_dir, group_id, step_id, question)` -- remove the
     first matching question, and when the group is `needs_you` and its latest step now asks
-    nothing, set `idle`; bump `updated_at`.
+    nothing, set `idle`; `updated_at` stays, so the card keeps its place in the order.
   - `set_group_status(session_dir, group_id, status, *, now_ms)` -- set the status and
     `updated_at`.
   Both run in `BEGIN IMMEDIATE` and bump `change_seq`. They must match
@@ -359,7 +359,8 @@ keep their current behavior unchanged.
 
 - remove the first question equal to the clicked text from that step;
 - when the group is `needs_you` and its latest step now asks nothing, set the group `idle`;
-- bump the group's `updated_at` (the panel's time line).
+- leave the group's `updated_at` alone: the panel orders cards by it, and a card rising
+  to the top for a set-aside would lose the reader's place.
 
 Then it sends `tasks.ignore_question`. On success it applies the returned delta. On refusal it
 withdraws that action's local edit and calls `refreshBoard()` to reconcile. This also restores

@@ -259,9 +259,13 @@ def save_board(session_dir: Path, board: Board, *, previous: Board | None = None
 
 
 def ignore_question_with_group(
-    session_dir: Path, group_id: str, step_id: str, question: str, *, now_ms: int
+    session_dir: Path, group_id: str, step_id: str, question: str
 ) -> tuple[WriteResult, TaskGroup | None]:
-    """Set one question aside in one transaction and return the updated group when changed."""
+    """Set one question aside in one transaction and return the updated group when changed.
+
+    The group's ``updated_at`` is left where it was, as ``board.ignore_question`` leaves
+    it: a set-aside question moves its card nowhere.
+    """
     directory = Path(session_dir)
     try:
         connection = _open_writer(directory)
@@ -304,11 +308,7 @@ def ignore_question_with_group(
                     is not None
                 )
                 if group["status"] == "needs_you" and not still_asking:
-                    connection.execute(
-                        "UPDATE grp SET status = 'idle', updated_at = ? WHERE id = ?", (now_ms, group_id)
-                    )
-                else:
-                    connection.execute("UPDATE grp SET updated_at = ? WHERE id = ?", (now_ms, group_id))
+                    connection.execute("UPDATE grp SET status = 'idle' WHERE id = ?", (group_id,))
                 change_seq = _bump(connection)
                 epoch = _board_epoch(connection)
                 try:
@@ -326,13 +326,13 @@ def ignore_question_with_group(
     return WriteResult(change_seq, (group_id,), (), False, epoch), updated
 
 
-def ignore_question(session_dir: Path, group_id: str, step_id: str, question: str, *, now_ms: int) -> WriteResult:
+def ignore_question(session_dir: Path, group_id: str, step_id: str, question: str) -> WriteResult:
     """Set one question aside the way ``board.ignore_question`` does, as a targeted write.
 
     ``KeyError`` for a group or step the board does not hold. A question the step no longer
     lists is not a write: the rows stay and ``change_seq`` does not move.
     """
-    return ignore_question_with_group(session_dir, group_id, step_id, question, now_ms=now_ms)[0]
+    return ignore_question_with_group(session_dir, group_id, step_id, question)[0]
 
 
 def set_group_status_with_group(

@@ -59,6 +59,7 @@ describe('a Task Board write in the offline library', () => {
       .not.toContain(question)
     assert('change_seq' in delta)
     expect(delta.change_seq).toBeGreaterThan(0)
+    expect(delta.upserted_groups.find((g) => g.id === group.id)!.updated_at).toBe(group.updated_at)
     expect(delta.upserted_groups.find((g) => g.id === group.id)!.steps.find((s) => s.id === step.id)!.questions)
       .not.toContain(question)
   })
