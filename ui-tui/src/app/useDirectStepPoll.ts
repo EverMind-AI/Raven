@@ -68,6 +68,10 @@ export const useDirectStepPoll = (
   // running turn left; that read is when the record holds the whole turn.
   const [follow, setFollow] = useState<{ key: string; live: boolean } | null>(null)
   const following = follow !== null && follow.key === viewKey && follow.live
+  // Read by the end-of-turn effect, which must not spend a settled read the
+  // armed continuation is already making.
+  const followingRef = useRef(following)
+  followingRef.current = following
 
   // What a read the caller made says about the continuation. Decided here so
   // every read site agrees: one that still carries the running turn keeps the
@@ -214,7 +218,11 @@ export const useDirectStepPoll = (
     // or a DAG node there is no `message.complete` addressed to this instance
     // either -- so without this the last thing on screen stays the final live
     // snapshot, whose rows the record has since replaced.
-    if (target === null || !was || working) {
+    //
+    // While the continuation is armed it already owns the landing: its settled
+    // read is the one that replaces the transcript, and this one would ask the
+    // same question again.
+    if (target === null || !was || working || followingRef.current) {
       return
     }
 
