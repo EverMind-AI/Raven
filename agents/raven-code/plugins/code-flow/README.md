@@ -15,6 +15,12 @@ the turn is on its last allowed iteration or its clock shows under 60 seconds.
 The extra prompt guidance is included when it fits beside repository
 instructions and workspace safety guidance.
 
+While verification is enabled, the turn holds its streamed reply and releases
+it in one piece once the loop has read it, because a review that rejects the
+answer has to be able to replace it. That applies to every turn of the process,
+including turns whose work triggers no review, so a reader sees the answer
+arrive at once rather than as it is typed.
+
 Known limitation: if a streamed reply is cut mid-answer, the text already
 sent to the reader cannot be recalled. A review that later rejects the joined
 answer replaces the stored and final reply, but a reader that had received
