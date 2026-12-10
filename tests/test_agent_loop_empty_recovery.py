@@ -2956,6 +2956,64 @@ async def test_a_rolled_back_cut_keeps_a_mid_turn_correction(workspace, monkeypa
     assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in stored)
 
 
+class _RejectsTheSecondCutChain(_Holds):
+    """Sends back the second cut chain's joined answer, after the model acted on the first."""
+
+    def __init__(self) -> None:
+        self.rejected = False
+
+    @property
+    def name(self) -> str:
+        return "RejectsTheSecondCutChain"
+
+    async def after_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        content = str(getattr(ctx.response, "content", "") or "")
+        if self.rejected or "SECOND-DRAFT" not in content or getattr(ctx.response, "tool_calls", None):
+            return HookDecision()
+        self.rejected = True
+        return HookDecision(
+            rollback=True,
+            rollback_inject=[{"role": "user", "content": "review the deliverables again"}],
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_rollback_keeps_a_cut_chain_the_model_already_acted_on(workspace, monkeypatch):
+    """Only the chain a rollback rejects comes out, not an earlier chain the model acted on.
+
+    The first cut pair is continued into a tool call, which clears the active mark. A
+    later cut pair gets its own mark, and its joined answer is rejected: the rollback
+    finds that chain by the mark, so the first chain's synthetic rows are still in the
+    re-sample request.
+    """
+    calls = _served(
+        monkeypatch,
+        [
+            _DyingStream("OLD-DRAFT "),
+            _tool_stream(),
+            _DyingStream("SECOND-DRAFT "),
+            _finished_stream("still the rejected draft"),
+            _finished_stream("clean answer"),
+        ],
+    )
+    hook = _RejectsTheSecondCutChain()
+    agent = _litellm_agent(workspace, hooks=[hook])
+    sink = _Sink()
+
+    out = await agent._process_message(_turn(), session_key="s1", on_token_delta=sink.delta)
+
+    assert hook.rejected, "the second chain's joined answer was sent back, which is what this covers"
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 5
+    resample = calls[4]["messages"]
+    kept = [m["content"] for m in resample if m.get("_recovery_synthetic")]
+    assert kept == ["OLD-DRAFT", NETWORK_CUT_CONTINUATION], "the acted-on chain's rows survive the rollback"
+    assert not any("SECOND-DRAFT" in str(m.get("content") or "") for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+
+
 @pytest.mark.asyncio
 async def test_a_continuation_that_comes_back_empty_delivers_what_streamed(workspace, monkeypatch):
     """The continuation answers with a finish and no words: the model is saying it had nothing to
