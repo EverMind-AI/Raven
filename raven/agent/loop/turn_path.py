@@ -804,10 +804,12 @@ _SAID_LOG_MAX_CHARS = 2000
 # drop them too, or it answers about a message nobody is going to keep.
 _TURN_TRANSIENT_KEYS = ("_recovery_synthetic", ATTACHED_IMAGE_KEY)
 
-# Marks the first synthetic row of a network-cut continuation pair. A key rather
-# than the row's identity: the window passes rewrite a message as a ``dict(m)``
-# copy, which keeps this mark, and a rollback that could not find the start of
-# the pair would leave the rejected prefix in the re-sample.
+# Marks the first synthetic row of a network-cut continuation pair, with the
+# value the pair was given. A key rather than the row's identity: the window
+# passes rewrite a message as a ``dict(m)`` copy, which keeps this mark, and a
+# rollback that could not find the start of the pair would leave the rejected
+# prefix in the re-sample. The value is per pair, so an older pair the model
+# already acted on is not swept in with the current one.
 _CUT_SCAFFOLD_KEY = "_cut_scaffold"
 
 # Tells a wrap-up call that named no cap from one whose turn is explicitly
@@ -1865,11 +1867,13 @@ class TurnPathMixin:
         # The silence gate of the call a cut answer is being continued from: what it held is not
         # shown at the cut, because the reply the turn ends on may still be a marker.
         carried_gate: SilenceGate | None = None
-        # Whether a network-cut continuation pair was raised. A rollback after a
+        # The mark of the current network-cut continuation pair. A rollback after a
         # continuation drops the pair with the rejected prefix, or the re-sample
-        # reads the rejected draft back as context; the pair's own marker says
-        # where it starts, so a pass that rewrote a row as a copy still loses it.
-        cut_scaffold = False
+        # reads the rejected draft back as context. The mark, not the row's
+        # identity, is what is found: a window pass that rewrote the row as a
+        # copy keeps it. One value per pair, so a pair the model already acted on
+        # keeps its own older mark and is not swept in with the current one.
+        cut_scaffold_mark: str | None = None
         # The first resend of an empty streamed reply asks without streaming (``unstreamed_next``),
         # once a turn (``unstreamed_spent``): a stream can come back empty where the same call made
         # plainly would not -- a stream wrapper that drops a chunk whose only payload is a refusal, a
@@ -2604,7 +2608,7 @@ class TurnPathMixin:
                 recovery.empty_streak.clear()
                 recovery.parts.clear()
                 carried_gate = None
-                cut_scaffold = False
+                cut_scaffold_mark = None
                 recovery.step_asks.clear()
                 if hook_ctx is not None:
                     hook_ctx.messages = messages
@@ -3205,7 +3209,7 @@ class TurnPathMixin:
                         clean = None
                         recovery.parts.clear()
                         carried_gate = None
-                        cut_scaffold = False
+                        cut_scaffold_mark = None
 
                 if not (clean or "").strip():
                     _stamp_context_used_on_kept(messages, response, measured_parts)
@@ -3414,9 +3418,9 @@ class TurnPathMixin:
                         carried_gate = silence_gate
                     messages = self.context.add_assistant_message(messages, clean)
                     messages[-1]["_recovery_synthetic"] = True
-                    if not cut_scaffold:
-                        messages[-1][_CUT_SCAFFOLD_KEY] = True
-                        cut_scaffold = True
+                    if cut_scaffold_mark is None:
+                        cut_scaffold_mark = uuid4().hex
+                        messages[-1][_CUT_SCAFFOLD_KEY] = cut_scaffold_mark
                     messages.append({"role": "user", "content": NETWORK_CUT_CONTINUATION, "_recovery_synthetic": True})
                     prev_had_tool_calls = False
                     merge_episode = True
@@ -3556,17 +3560,20 @@ class TurnPathMixin:
                         # cannot be recalled.
                         recovery.parts.clear()
                         carried_gate = None
-                        if cut_scaffold:
+                        if cut_scaffold_mark is not None:
                             # By the row's mark, not its identity: a pass that
                             # rewrote the row as a dict copy keeps the mark, and
                             # the rejected prefix has to go with it either way.
-                            at = next((i for i, m in enumerate(messages) if m.get(_CUT_SCAFFOLD_KEY)), None)
+                            at = next(
+                                (i for i, m in enumerate(messages) if m.get(_CUT_SCAFFOLD_KEY) == cut_scaffold_mark),
+                                None,
+                            )
                             if at is not None and at < iter_msg_base:
                                 # Stop at the iteration base: the rollback's injected
                                 # messages were just appended there and must be kept.
                                 log.drop(messages[at:iter_msg_base])
                                 del messages[at:iter_msg_base]
-                            cut_scaffold = False
+                            cut_scaffold_mark = None
                         continue
                     if draft is not None:
                         # A reply a hook replaced reaches the reader as replaced: a streamed
