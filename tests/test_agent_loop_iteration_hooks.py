@@ -933,6 +933,7 @@ async def test_expired_one_shot_budget_does_not_make_another_model_request(tmp_p
 async def test_a_stalled_continuation_ends_on_the_partial_not_the_wall_clock(tmp_path, monkeypatch):
     from raven.agent import turn_clock
     from raven.agent.loop.recovery import PARTIAL_STREAM_NOTE
+    from raven.cli._agent_result import AgentResult
     from raven.providers.base import ChatDelta
 
     now = time.monotonic()
@@ -972,6 +973,21 @@ async def test_a_stalled_continuation_ends_on_the_partial_not_the_wall_clock(tmp
     assert PARTIAL_STREAM_NOTE in str(result)
     assert seen[-1].status == "interrupted"
     assert seen[-1].stopped_by is None
+    # ``from_outcome`` reads the spine's record; the loop's own carries the model as ``last_model``.
+    outcome = TurnOutcome(
+        usage=Usage(0, 0, 0),
+        explicit_reply=True,
+        status=seen[-1].status,
+        stopped_by=seen[-1].stopped_by,
+        failure=seen[-1].failure,
+        iterations=seen[-1].iterations,
+        model=seen[-1].last_model,
+    )
+    record = AgentResult.from_outcome(
+        outcome, refused=False, model="fake/model", usage=None, elapsed_ms=0, deadline_enabled=True
+    )
+    assert record.exit_code == 0
+    assert record.stopped_by is None
 
 
 @pytest.mark.asyncio

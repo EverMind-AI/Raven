@@ -198,7 +198,7 @@ tokens excluding cached tokens, lists cache counts separately, and uses
 
 | Code | Meaning |
 | --- | --- |
-| `0` | The turn returned, including an interrupted turn that ended on an already-committed partial answer, with or without a launcher budget. Use `status` and `stopped_by` to identify that case. |
+| `0` | The turn returned, including an interrupted turn that ended on an already-committed partial answer when the one-shot deadline did not cut it (a wrap-up-window cut is `124`), with or without a launcher budget. Use `status` and `stopped_by` to identify that case. |
 | `1` | The turn or agent process failed. See `error_category`. |
 | `2` / `3` | Invalid invocation / actions refused because approval was unavailable. |
 | `10` / `11` | Credentials rejected or missing / billing or quota failure. |
@@ -244,7 +244,7 @@ result and its code are kept instead. Any other provisional result, a
 turn finished and the run did not. A committed answer does not by itself exempt
 the run: a continuation the wrap-up window cut ends the turn on what streamed,
 and a deadline that stopped background, sub-agent or follow-up work after the
-turn answered relabels it; both land as `interrupted` with `124`. A deadline
+turn completed relabels it; both land as `interrupted` with `124`. A deadline
 stop that also refused unattended actions keeps
 `error_category: actions_refused`, which a verifier may still grade. A
 committed reply is still printed. An interrupted continuation that ends on an

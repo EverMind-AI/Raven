@@ -334,7 +334,7 @@ All notable changes to Raven are documented here.
   `stopped_by: timeout` when the launcher's hard kill produced the record.
   A committed answer does not by itself exempt the run: a continuation the
   wrap-up window cut ends the turn on what streamed, and a deadline that
-  stopped background, sub-agent or follow-up work after the turn answered
+  stopped background, sub-agent or follow-up work after the turn completed
   relabels it; both land as `interrupted` with `124`. The child's own `error`
   or `cancelled` result, if it filed one, keeps its code instead. An
   interrupted continuation that ends on an already-committed partial answer
