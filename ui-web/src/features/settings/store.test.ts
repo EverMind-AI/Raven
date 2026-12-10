@@ -242,7 +242,42 @@ describe('settings store', () => {
     await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS * 3)
     expect(store.get().oauth?.expired).toBe(true)
     expect(store.get().oauth?.code).toBe('ABCD')
+    /* One read follows the stale answer, and a second without a completion
+       writes nothing more. */
+    expect(loads).toBe(2)
+    vi.useRealTimers()
+  })
+
+  it('a read that outlived the deadline without the completion is followed by one that finds it', async () => {
+    /* The read started under a live code answered from a snapshot built before
+       the sign-in landed. Closing on the expiry alone left the message over a
+       credential already written; one read after the deadline sees it. */
+    vi.useFakeTimers()
+    let loads = 0
+    let release: (v: SettingsSnapshot) => void = () => {}
+    const held = new Promise<SettingsSnapshot>((resolve) => { release = resolve })
+    const landed = (): SettingsSnapshot => ({
+      ...snapOf('m'),
+      providers: [{ id: 'openai_codex', name: 'OpenAI Codex', models: [], configured: [], on: true, kind: 'oauth', acceptsKey: false, oauthCompletedAttempt: 'a1' }],
+    })
+    setSources({ settings: {
+      load: async () => { loads += 1; return loads === 1 ? held : landed() },
+      reloadProviders: async () => landed(),
+      oauthLogin: async () => ({ verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 4, attempt_id: 'a1' }),
+    } as unknown as SettingsSource })
+    await store.oauthStart('openai_codex')
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
     expect(loads).toBe(1)
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS * 2)
+    expect(store.get().oauth?.expired).toBe(true)
+
+    release(snapOf('m'))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(loads).toBe(2)
+    expect(store.get().oauth).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
     vi.useRealTimers()
   })
 
