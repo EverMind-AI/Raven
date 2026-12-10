@@ -498,6 +498,57 @@ describe('the detail pane composer', () => {
     app.unmount()
   })
 
+  it('keeps reading when the pane opens on a run the record still reports live', async () => {
+    // The pane is opened after the registry row is already gone, so the view
+    // never reads as working: the arrival read is the only thing that can find
+    // the running turn, and its answer has to arm the poll. Dropping it left a
+    // single snapshot on screen and nothing to land the answer.
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({ instances: [] })
+    applyDagEvent({
+      payload: { nodes: [{ depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' }], run_id: 'run-1' },
+      type: 'dag.run_started'
+    })
+    updateNode('write', 'old', 'alpha', 'completed')
+
+    let landed = false
+    const app = mount('injected', 'run-1/write', {
+      history: () => ({
+        turns: landed
+          ? [
+              { at_ms: 1, call_id: 'h1', content: 'the old findings', role: 'user' },
+              { at_ms: 2, call_id: 'h2', content: 'the final answer', role: 'assistant' }
+            ]
+          : [
+              { at_ms: 1, call_id: 'h1', content: 'the old findings', role: 'user' },
+              { at_ms: 2, call_id: 'h2', content: 'the answer so far', role: 'assistant', live: true }
+            ]
+      })
+    })
+    await delay(150)
+
+    // The arrival read carried the turn as live: its rows are drawn...
+    expect(app.screen()).toContain('the answer so far')
+
+    // ...and the poll keeps reading even though the view looks idle.
+    const reads = app.calls.filter(c => c.method === 'subagents.instance.history').length
+    await delay(900)
+    expect(app.calls.filter(c => c.method === 'subagents.instance.history').length).toBeGreaterThan(reads)
+
+    landed = true
+    await delay(900)
+    expect(app.screen()).toContain('the final answer')
+
+    const settledReads = app.calls.filter(c => c.method === 'subagents.instance.history').length
+    await delay(900)
+    expect(app.calls.filter(c => c.method === 'subagents.instance.history').length).toBe(settledReads)
+    app.unmount()
+  })
+
   it('steers when a turn starts on the instance before the registry catches up', async () => {
     resetUiState()
     resetDirectChat()

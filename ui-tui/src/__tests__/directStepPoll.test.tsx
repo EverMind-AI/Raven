@@ -15,6 +15,7 @@ import type { DirectTargetRef } from '../app/directChatStore.js'
 
 import { directKey, getDirectTranscript, resetDirectChat } from '../app/directChatStore.js'
 import { useDirectStepPoll } from '../app/useDirectStepPoll.js'
+import { DIRECT_FOLLOW_MAX_UNANSWERED_READS, DIRECT_STEP_POLL_MS } from '../config/limits.js'
 
 const target: DirectTargetRef = { agent: 'Coder', handle: 'h1' }
 const key = directKey(target.agent, target.handle)
@@ -176,6 +177,99 @@ describe('useDirectStepPoll', () => {
     const stopped = calls.length
     await vi.advanceTimersByTimeAsync(1200)
     expect(calls.length).toBe(stopped)
+    app.unmount()
+  })
+
+  it('stops following a record that never answers, after one last settled read', async () => {
+    // A record nothing can open is not going to produce the answer. The
+    // continuation rides out a dropped call or two (next test), but a run of
+    // them must end it rather than poll a dead record for the rest of the
+    // session.
+    let reading = true
+    const calls: { method: string; params: Record<string, unknown> }[] = []
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+
+      if (!reading) {
+        return null
+      }
+
+      return {
+        turns: [
+          { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+          { call_id: 'a', role: 'assistant', content: 'the answer so far', at_ms: 2, live: true }
+        ]
+      } as never
+    }
+
+    const app = mount(rpc as never, true)
+    await vi.advanceTimersByTimeAsync(10)
+
+    // The registry row is gone while the run is still live.
+    app.rerender(<Probe rpc={rpc as never} target={target} working={false} />)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+
+    reading = false
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * DIRECT_FOLLOW_MAX_UNANSWERED_READS + 50)
+
+    const stopped = calls.length
+    await vi.advanceTimersByTimeAsync(2000)
+
+    expect(calls.length).toBe(stopped)
+    app.unmount()
+  })
+
+  it('rides out a run of reads that cannot answer', async () => {
+    // One dropped call is not the turn ending: the next read that answers must
+    // resume the continuation and still land the answer.
+    let dropped = 0
+    let landed = false
+    const calls: { method: string; params: Record<string, unknown> }[] = []
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+
+      if (landed) {
+        return {
+          turns: [
+            { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+            { call_id: 'a', role: 'assistant', content: 'the final answer', at_ms: 2 }
+          ]
+        } as never
+      }
+
+      if (dropped > 0) {
+        dropped -= 1
+
+        return null
+      }
+
+      return {
+        turns: [
+          { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+          { call_id: 'a', role: 'assistant', content: 'the answer so far', at_ms: 2, live: true }
+        ]
+      } as never
+    }
+
+    const app = mount(rpc as never, true)
+    await vi.advanceTimersByTimeAsync(10)
+
+    app.rerender(<Probe rpc={rpc as never} target={target} working={false} />)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+
+    dropped = 3
+    const before = calls.length
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * 3 + 50)
+
+    expect(calls.length).toBeGreaterThan(before)
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+
+    landed = true
+    await vi.advanceTimersByTimeAsync(1300)
+
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the final answer'])
     app.unmount()
   })
 

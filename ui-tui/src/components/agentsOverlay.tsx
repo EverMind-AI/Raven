@@ -506,16 +506,26 @@ export function InstanceConversation({
   const working = live || isTargetWorking(direct, stable)
   const workingRef = useRef(working)
   workingRef.current = working
+  const noteHistoryRead = useDirectStepPoll(rpc, readSid, stable, working)
 
   // An idle instance is read as settled, not entered: the store may still hold
   // the last live snapshot of a run that ended while this pane was closed, and
   // the entering read keeps whatever it finds. The turn that ran in between is
-  // on disk and nowhere else.
+  // on disk and nowhere else. Its answer goes to the poll: a run that outlived
+  // its registry row is still live, and only the continuation can land it.
   useEffect(() => {
-    void fetchDirectHistory(rpc, readSid(), stable, workingRef.current ? 'enter' : 'settled')
-  }, [rpc, stable])
+    let cancelled = false
 
-  useDirectStepPoll(rpc, readSid, stable, working)
+    void fetchDirectHistory(rpc, readSid(), stable, workingRef.current ? 'enter' : 'settled').then(hasLive => {
+      if (!cancelled) {
+        noteHistoryRead(hasLive)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [noteHistoryRead, rpc, stable])
 
   const rows = rowsOf(direct, stable)
   const tail = rows.slice(-CONVERSATION_TAIL_ROWS)

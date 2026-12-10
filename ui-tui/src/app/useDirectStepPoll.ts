@@ -9,11 +9,11 @@
 // test could reach while it lived there -- the reader and the folding were
 // covered, and whether anything ever *called* them was not.
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { DirectTargetRef } from './directChatStore.js'
 
-import { DIRECT_STEP_POLL_MS } from '../config/limits.js'
+import { DIRECT_FOLLOW_MAX_UNANSWERED_READS, DIRECT_STEP_POLL_MS } from '../config/limits.js'
 import { directKey } from './directChatStore.js'
 import { fetchDirectHistory } from './directChatSync.js'
 
@@ -38,13 +38,19 @@ type Rpc = <T extends object>(
  *
  * Only the view on screen is read. A turn the user is not looking at is caught
  * by the settled read when it ends.
+ *
+ * Returns the sink for a read the caller makes on its own -- the one a view makes
+ * on arrival. A read that finds the turn running there means the run outlived
+ * the registry row the view reads as `working` from, so the return value must be
+ * handed back here; otherwise the pane would paint one snapshot and stop, and
+ * an answer that lands later would never reach it.
  */
 export const useDirectStepPoll = (
   rpc: Rpc,
   getSessionKey: () => null | string,
   target: DirectTargetRef | null,
   working: boolean
-): void => {
+): ((hasLive: boolean | null) => void) => {
   const viewKey = target === null ? '' : directKey(target.agent, target.handle)
   // `target` is the dependency rather than its key: the store hands out the same
   // object until the view actually changes, so this arms the interval once per
@@ -61,6 +67,21 @@ export const useDirectStepPoll = (
   const [follow, setFollow] = useState<{ key: string; live: boolean } | null>(null)
   const following = follow !== null && follow.key === viewKey && follow.live
 
+  // What a read the caller made says about the continuation. Decided here so
+  // every read site agrees: one that still carries the running turn keeps the
+  // poll alive even though the view no longer reads as working. Only `true`
+  // changes anything -- a read that carries no live row is not proof the turn
+  // ended (the reader distinguishes those itself), and the end-of-turn read
+  // below is the one that owns clearing the continuation.
+  const noteHistoryRead = useCallback(
+    (hasLive: boolean | null) => {
+      if (hasLive === true) {
+        setFollow({ key: viewKey, live: true })
+      }
+    },
+    [viewKey]
+  )
+
   // A continuation belongs to the instance it was read for.
   useEffect(() => {
     setFollow(null)
@@ -73,25 +94,52 @@ export const useDirectStepPoll = (
 
     let cancelled = false
     let stopped = false
+    // Consecutive reads that could not answer, reset by any answer. A dropped
+    // call is not the turn ending; a record that never answers again is not a
+    // turn either, and polling it forever keeps a pane on a snapshot nothing
+    // will replace.
+    let unanswered = 0
 
-    const read = async () => {
-      const hasLive = await fetchDirectHistory(rpc, getSessionKey(), target, 'live')
-
-      // A read that cannot answer (null) keeps the continuation alive: one
-      // dropped call is not the turn ending. A `false` while the view still
-      // reads as working is the ordinary end-of-turn path below; the settled
-      // read owed by this continuation is only for when nothing else remains
-      // to replace the last live snapshot.
-      if (cancelled || stopped || hasLive !== false || working || !following) {
-        return
-      }
-
+    const settle = async () => {
       stopped = true
       await fetchDirectHistory(rpc, getSessionKey(), target, 'settled')
 
       if (!cancelled) {
         setFollow(null)
       }
+    }
+
+    const read = async () => {
+      const hasLive = await fetchDirectHistory(rpc, getSessionKey(), target, 'live')
+
+      if (cancelled || stopped) {
+        return
+      }
+
+      if (hasLive === null) {
+        unanswered += 1
+
+        // While the view still reads as working this is the live read of a turn
+        // the view knows about, and a transport that keeps failing is worth
+        // retrying until the turn itself ends.
+        if (working || unanswered < DIRECT_FOLLOW_MAX_UNANSWERED_READS) {
+          return
+        }
+
+        await settle()
+        return
+      }
+
+      unanswered = 0
+
+      // A `false` while the view still reads as working is the ordinary
+      // end-of-turn path below; the settled read owed by this continuation is
+      // only for when nothing else remains to replace the last live snapshot.
+      if (hasLive || working || !following) {
+        return
+      }
+
+      await settle()
     }
 
     // At once as well as on the interval: a view switched into mid-turn would
@@ -139,4 +187,6 @@ export const useDirectStepPoll = (
       cancelled = true
     }
   }, [getSessionKey, rpc, target, viewKey, working])
+
+  return noteHistoryRead
 }

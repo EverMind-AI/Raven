@@ -45,6 +45,13 @@ export const WHEEL_SCROLL_STEP = 1
 // enough that a folded read of one conversation is not a per-frame cost.
 export const DIRECT_STEP_POLL_MS = 400
 
+// How many consecutive unanswerable reads the continuation above will wait for
+// a record before it settles and stops. At the poll interval that is about six
+// seconds -- long enough to ride out a dropped call or a reattaching gateway,
+// short enough that a record nothing can open does not leave the pane polling
+// forever over a snapshot nothing will replace.
+export const DIRECT_FOLLOW_MAX_UNANSWERED_READS = 15
+
 // One `dag.node` per running-or-expanded node per tick, so a little slower than
 // the direct-chat poll, which is one call however many instances exist.
 export const DAG_NODE_POLL_MS = 500
