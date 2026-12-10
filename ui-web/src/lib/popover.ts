@@ -9,11 +9,13 @@
  */
 
 /* The settings dialog, which is the box a panel opened from a settings row has
-   to stay inside. `.smodal` is `position: relative` and carries a transform of
-   its own, so it is the containing block a `position: fixed` child resolves
-   against as well as the box that clips it -- the same arrangement page.css
-   records for the add-model drawer, "clipped by this dialog rather than
-   floating over the whole window". */
+   to stay inside. `.smodal` is `position: relative` and wears a transform only
+   while its entrance or exit runs -- not once it has settled -- so it is the
+   box that clips the panel, and during that animation it is also the containing
+   block a `position: fixed` child resolves against. Measuring the landing spot
+   below is right in both states; the arrangement is the one page.css records
+   for the add-model drawer, "clipped by this dialog rather than floating over
+   the whole window". */
 /* Two boxes, not one. The settings dialog is where this started; the agents
    page opens the same picker from a detail sheet of its own (`.dpanel`), and a
    panel that only knew about `.smodal` fell through to the window and ran off
@@ -53,13 +55,14 @@ function bounds(anchor: Element): { top: number; left: number; right: number; bo
  * Fixed rather than absolute because the row may live inside a scroller
  * (`.spanels`, `overflow-y: auto`), which clips an absolutely positioned child:
  * a 400px popover opened from a row in the lower half lost up to 333 of those
- * pixels. A fixed child resolves against `.smodal` instead, which is above the
- * scroller, so the scroller has nothing to clip.
+ * pixels. A fixed child leaves the scroller instead -- the dialog is its
+ * containing block while that dialog animates, the window once it settles --
+ * so the scroller has nothing to clip either way.
  *
  * The origin is measured rather than assumed. Which element a fixed box
- * resolves against depends on an ancestor having a transform, and `.smodal`'s
- * comes from an entry animation; reading where `top: 0` actually lands keeps
- * the arithmetic right whether that stays true or not.
+ * resolves against depends on an ancestor having a transform, and `.smodal`
+ * wears one only while it enters or leaves; reading where `top: 0` actually
+ * lands keeps the arithmetic right in both states.
  */
 /* The panel's full height, and the shelf below which it would rather go up. */
 const TALL = 400
@@ -71,8 +74,8 @@ const SHALLOW = 0.65
  * animation; `!important` is what takes the animation's transform out of the
  * reading -- author-important outranks the animation origin, so only the sample
  * changes and the panel still animates from its first frame. The dialog's own
- * transform stays in, because it is what makes a fixed box resolve against the
- * card rather than the window. */
+ * transform is deliberately left in: while the dialog's entrance runs it is
+ * what makes a fixed box resolve against the card rather than the window. */
 function parkedAt(pop: HTMLElement): { top: number; left: number } {
   pop.style.setProperty('transform', 'none', 'important')
   const rect = pop.getBoundingClientRect()
