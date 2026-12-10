@@ -94,6 +94,7 @@ export type TasksSetGroupStatusResult = TasksBoardDelta | TasksBoardSnapshot;
 export type TasksIgnoreQuestionResult = TasksBoardDelta | TasksBoardSnapshot;
 
 export interface BrowserTab {
+  id?: number;
   index: number;
   url: string;
   title: string;

@@ -13128,6 +13128,9 @@
       "BrowserTab": {
         "additionalProperties": false,
         "properties": {
+          "id": {
+            "type": "integer"
+          },
           "index": {
             "type": "integer"
           },

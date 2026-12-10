@@ -132,6 +132,7 @@ export type TasksIgnoreQuestionResult = TasksBoardDelta | TasksBoardSnapshot;
  * via the `definition` "BrowserTab".
  */
 export interface BrowserTab {
+  id?: number;
   index: number;
   url: string;
   title: string;
