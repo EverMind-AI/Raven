@@ -127,7 +127,7 @@ def supports(slug: str) -> bool:
     return slug in _STARTERS
 
 
-def pending() -> dict[str, asyncio.Task[Any]]:
+def pending() -> dict[str, asyncio.Task[None]]:
     return {k: t for k, t in _PENDING.items() if not t.done()}
 
 
