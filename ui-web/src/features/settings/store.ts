@@ -520,7 +520,9 @@ export function sheetPatch(patch: Partial<Sheet>): void {
 }
 
 /* Poll model.options for the flow that issued this code. An existing
-   credential also reads as authorized during re-authorization. */
+   credential also reads as authorized during re-authorization. An old gateway
+   sends no attempt id, so its fallback is decided here by this pre-request
+   snapshot, not by a later read. */
 export async function oauthStart(slug: string): Promise<void> {
   const alreadyAuthorized = get().snap.providers.some((p) => p.id === slug && p.on)
   const restarting = get().oauth !== null
