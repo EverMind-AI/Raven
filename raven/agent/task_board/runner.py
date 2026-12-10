@@ -8,9 +8,9 @@ started work too often went on the board as running, its question left off.
 The first attempt uses automatic tool choice. If the reply contains neither a
 board call nor its written JSON arguments, the next attempt requests the tool
 by name; a further miss returns to automatic choice, as does a call that was
-made but refused. The arguments are checked whole by :func:`apply_update`; a
-refusal goes back to the model with every fault it found, up to
-:data:`MAX_ATTEMPTS` times.
+made but refused, and a named attempt the provider would not take. The
+arguments are checked whole by :func:`apply_update`; a refusal goes back to the
+model with every fault it found, up to :data:`MAX_ATTEMPTS` times.
 When every attempt is refused, the last update the model sent is still written as
 far as the board can take it -- see :func:`salvage` -- and only a fault in every
 step, in a step that places work, or in where its work goes leaves no update to be had. Then the turn's dispatches
@@ -666,11 +666,21 @@ async def _ask(
         try:
             response = await call(rows, force_tool)
         except Exception as exc:
-            logger.warning("Task board update for {} failed at the provider: {}", session_key, exc)
-            return None
+            if not force_tool:
+                logger.warning("Task board update for {} failed at the provider: {}", session_key, exc)
+                return None
+            logger.warning("Task board update for {} could not ask for the tool by name: {}", session_key, exc)
+            force_tool = False
+            continue
         if response.finish_reason == "error":
-            logger.warning("Task board update for {} failed at the provider: {}", session_key, response.content)
-            return None
+            if not force_tool:
+                logger.warning("Task board update for {} failed at the provider: {}", session_key, response.content)
+                return None
+            logger.warning(
+                "Task board update for {} could not ask for the tool by name: {}", session_key, response.content
+            )
+            force_tool = False
+            continue
         tool_call = _the_call(response, "update", f"written_update_{attempt}")
         force_tool = tool_call is None and not force_tool
         if tool_call is None:
@@ -746,11 +756,21 @@ async def _ask_carry(
         try:
             response = await call(rows, force_tool)
         except Exception as exc:
-            logger.warning("Task board questions for {} failed at the provider: {}", session_key, exc)
-            return None
+            if not force_tool:
+                logger.warning("Task board questions for {} failed at the provider: {}", session_key, exc)
+                return None
+            logger.warning("Task board questions for {} could not ask for the tool by name: {}", session_key, exc)
+            force_tool = False
+            continue
         if response.finish_reason == "error":
-            logger.warning("Task board questions for {} failed at the provider: {}", session_key, response.content)
-            return None
+            if not force_tool:
+                logger.warning("Task board questions for {} failed at the provider: {}", session_key, response.content)
+                return None
+            logger.warning(
+                "Task board questions for {} could not ask for the tool by name: {}", session_key, response.content
+            )
+            force_tool = False
+            continue
         tool_call = _the_call(response, "carry", f"written_carry_{attempt}")
         force_tool = tool_call is None and not force_tool
         if tool_call is None:
