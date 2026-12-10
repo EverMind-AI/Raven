@@ -153,7 +153,7 @@ and stops, so a record nothing can open never blanks the pane. The landing belon
 settled read issued after a read that answers with no running turn -- the landing live read
 writes nothing itself -- so a settled read that cannot answer right after it is not taken for the end:
 the follow stays armed under the same limit (a separate count), and the settled read issued after
-the next read that answers replaces the transcript. While the follow is armed that settled read
+the next read that reports no running turn replaces the transcript. While the follow is armed that settled read
 is the only one: the read the pane would issue on leaving the working state is skipped, so a
 landing is settled once. Tab
 moves the keys between the composer and the pane, and Esc with a draft clears it before it

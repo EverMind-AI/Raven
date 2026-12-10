@@ -137,8 +137,8 @@ export const useDirectStepPoll = (
 
       // An unanswerable settled read right after the landing read kept the turn
       // on screen and nothing else can replace it: keep following so the next
-      // read that answers lands the turn. The count stops a record that never
-      // answers again.
+      // read that reports no running turn lands the turn. The count stops a
+      // record that never answers again.
       if (stillLive === null && fromLanding && unansweredSettles < DIRECT_FOLLOW_MAX_UNANSWERED_READS) {
         unansweredSettles += 1
         stopped = false
