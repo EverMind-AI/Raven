@@ -345,7 +345,16 @@ export async function tabsSync(): Promise<void> {
   try {
     const r = await chromium().tabs({ action: 'list' })
     const tabs = r.tabs || []
-    if (JSON.stringify(tabs) !== JSON.stringify(state.tabs)) set({ tabs })
+    if (JSON.stringify(tabs) !== JSON.stringify(state.tabs)) {
+      const p: Partial<BrowserState> = { tabs }
+      /* Another active tab is another page even when both hold the same url,
+         and the agent can switch it without going through tabsAct: the note
+         describes only the page it was refused on. */
+      if (tabs.find((tab) => tab.active)?.index !== state.tabs.find((tab) => tab.active)?.index) {
+        p.inputNote = ''
+      }
+      set(p)
+    }
   } catch {
     /* no browser.tabs here: the strip just stays empty */
   }
@@ -355,10 +364,12 @@ export async function tabsSync(): Promise<void> {
 export async function tabsAct(action: string, extra: { index?: number } = {}): Promise<void> {
   try {
     const r = await chromium().tabs({ action, ...extra })
-    /* A refusal answers ok:false with no started flag. That is not a stopped
-       browser: keep the panel on the page it already shows, and say why beside
-       it. `err` would draw the failed-navigation card over the whole stage and
-       offer a retry that re-opens the last url, which is not what was refused. */
+    /* browser.tabs answers ok:false for a tab action the driver refused. That
+       is not a stopped browser: keep the panel on the page it already shows,
+       and say why beside it. `err` would draw the failed-navigation card over
+       the whole stage and offer a retry that re-opens the last url, which is
+       not what was refused. A page-level refusal on a successful action stays
+       ok:true and is not this note. */
     if (r.ok === false) {
       if (r.error) set({ inputNote: r.error })
       return

@@ -123,8 +123,15 @@ async def browser_tabs(params: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": str(exc), "available": False}
     except Exception as exc:
         return _err(exc)
+    # The driver marks a tab action it refused; the panel reads ok:false as the
+    # transient note. A page-level _raven_refused is not marked, so it stays on
+    # a successful answer and is not reported as the tab action's refusal.
+    tab_refused = bool(state.pop("tab_refused", False))
     tabs = await b.tabs() if b.started else []
-    return {"ok": True, "tabs": tabs, "started": b.started, **state}
+    out: dict[str, Any] = {"ok": True, "tabs": tabs, "started": b.started, **state}
+    if tab_refused:
+        out["ok"] = False
+    return out
 
 
 async def browser_frame(params: dict[str, Any]) -> dict[str, Any]:

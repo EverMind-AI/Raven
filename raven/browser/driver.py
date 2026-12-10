@@ -892,7 +892,8 @@ class Browser:
         await self._ensure()
         if len(self._pages()) >= MAX_TABS:
             return await self._state(
-                error=f"tab limit reached ({MAX_TABS}); close one (with its index) before opening another"
+                error=f"tab limit reached ({MAX_TABS}); close one (with its index) before opening another",
+                tab_refused=True,
             )
         self._s.spawning += 1
         try:
@@ -928,12 +929,14 @@ class Browser:
         """
         pages = self._pages()
         if not (0 <= index < len(pages)):
-            return await self._state(error=f"no tab {index}")
+            return await self._state(error=f"no tab {index}", tab_refused=True)
         page = pages[index]
         if owner is not None:
             holder = self.owner_of(page)
             if holder is not None and holder != owner:
-                return await self._state(error=f"tab {index} is being used by another agent", page=page)
+                return await self._state(
+                    error=f"tab {index} is being used by another agent", page=page, tab_refused=True
+                )
             self._s.owners[owner] = _Owner(page, time.monotonic())
         else:
             self._s.touched = time.monotonic()
@@ -954,7 +957,7 @@ class Browser:
         """
         pages = self._pages()
         if not (0 <= index < len(pages)):
-            return await self._state(error=f"no tab {index}")
+            return await self._state(error=f"no tab {index}", tab_refused=True)
         victim = pages[index]
         if owner is not None:
             holder = self.owner_of(victim)
@@ -962,9 +965,12 @@ class Browser:
                 return await self._state(
                     error=f"tab {index} is the user's tab; activate it first if it must close",
                     page=victim,
+                    tab_refused=True,
                 )
             if holder != owner:
-                return await self._state(error=f"tab {index} is being used by another agent", page=victim)
+                return await self._state(
+                    error=f"tab {index} is being used by another agent", page=victim, tab_refused=True
+                )
         else:
             self._s.touched = time.monotonic()
         was_active = victim is self._s.page
@@ -1216,7 +1222,7 @@ class Browser:
         except Exception:
             return True, True
 
-    async def _state(self, error: str | None = None, *, page: Any = None) -> dict[str, Any]:
+    async def _state(self, error: str | None = None, *, page: Any = None, tab_refused: bool = False) -> dict[str, Any]:
         page = page if page is not None else self._s.page
         title = ""
         if page is not None:
@@ -1244,6 +1250,8 @@ class Browser:
             error, page._raven_refused = refused, ""
         if error:
             out["error"] = error
+        if tab_refused:
+            out["tab_refused"] = True
         return out
 
     async def state(self) -> dict[str, Any]:

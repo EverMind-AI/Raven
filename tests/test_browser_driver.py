@@ -2003,6 +2003,31 @@ async def test_the_tab_limit_answers_rather_than_opening_the_twenty_first() -> N
     assert "tab limit reached" in out["error"]
 
 
+async def test_a_refused_tab_action_answers_ok_false_but_a_page_refusal_does_not() -> None:
+    """The panel reads an ok:false tab answer as the transient note.
+
+    ``browser.tabs`` used to answer ok:true with the driver's state error, so
+    the panel dropped a tab-limit, invalid-index, held-tab or user's-tab
+    refusal. The driver marks only its own tab-action refusals; a page-level
+    refused navigation on a successful action stays ok:true and is not folded
+    into the tab answer.
+    """
+    b = get_browser()
+    pages = [_ActingPage(f"https://{i}.test") for i in range(driver_module.MAX_TABS)]
+    _driving(b, pages)
+
+    refused = await rpc_browser.browser_tabs({"action": "new"})
+
+    assert refused["ok"] is False
+    assert "tab limit reached" in refused["error"]
+
+    pages[0]._raven_refused = "the page refused a navigation"
+    activated = await rpc_browser.browser_tabs({"action": "activate", "index": 0})
+
+    assert activated["ok"] is True
+    assert activated["error"] == "the page refused a navigation"
+
+
 async def test_a_stream_that_cannot_restart_after_a_tab_switch_says_so_and_carries_on() -> None:
     """The reader loses the live view, not the session: a failed restream is
     logged where a raise would have taken the tab switch down with it."""
