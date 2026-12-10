@@ -1234,6 +1234,9 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     setDraft('')
     setDraftPin(null)
     setComposing(true)
+    // The steering status belongs to the pane the words were typed in; a pane
+    // opened since must not keep saying a steer is in flight elsewhere.
+    setFlash(prev => (prev.startsWith('steering ') ? '' : prev))
   }, [cursor, historyIndex, mode])
 
   useEffect(() => {
@@ -1341,6 +1344,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     const name = `${target.agent}/${target.handle}`
     const epoch = ++draftEpochRef.current
     const submittedFrom = screenIdRef.current
+    const steeringMessage = `steering ${name}…`
 
     // The pin fixes who hears the words; how they travel is read from that
     // instance at submit time. The registry is read again here, so a turn that
@@ -1382,6 +1386,23 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       }
     }
 
+    // A late answer that no longer owns the composer must not leave this
+    // submit's status line in a pane the user has since opened; another
+    // action's status line there is not this submit's to clear.
+    const clearStaleSteering = () => {
+      if (!stillOurs()) {
+        setFlash(prev => (prev === steeringMessage ? '' : prev))
+      }
+    }
+
+    // The words were consumed by a lane that can no longer hand them back;
+    // leave the failure in the transcript that asked for them.
+    const noteDropped = (detail: string) => {
+      if (!stillOurs()) {
+        appendDirectMessage(key, { role: 'system', text: uiText('gui.panel.error_x', '', { detail }) })
+      }
+    }
+
     const deliver = (text: string, note?: string) => {
       // Echo before dispatch: the send marks the instance running before it
       // awaits the server, and the live read that follows already carries this
@@ -1417,7 +1438,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       return deliver(content)
     }
 
-    setFlash(`steering ${name}…`)
+    setFlash(steeringMessage)
     rpc<SubagentsInstanceSteerResult>('subagents.instance.steer', {
       agent: target.agent,
       handle: target.handle,
@@ -1425,10 +1446,15 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       text: content
     })
       .then(r => {
+        clearStaleSteering()
+
         if (r?.status === 'injected') {
           flashIfCurrent(`steer landed — ${name} reads it before its next step`)
           scrollIfCurrent()
         } else if (r?.status === 'unsupported') {
+          noteDropped(
+            `${name} cannot take a message mid-turn; the draft was not restored because the pane changed`
+          )
           restore()
           flashIfCurrent(`${name} cannot take a message mid-turn; send it once the run lands`)
         } else if (r?.status === 'no_turn') {
@@ -1438,11 +1464,16 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
           deliver(content, `no turn to steer — sent to ${name}`)
         } else {
           // A status the contract does not define is not a send.
+          noteDropped(
+            `steer failed: unexpected answer from ${name}; the draft was not restored because the pane changed`
+          )
           restore()
           flashIfCurrent(`steer failed: unexpected answer from ${name}; draft kept`)
         }
       })
       .catch((e: Error) => {
+        clearStaleSteering()
+        noteDropped(`steer failed: ${e.message}; the draft was not restored because the pane changed`)
         restore()
         flashIfCurrent(`steer failed: ${e.message}`)
       })

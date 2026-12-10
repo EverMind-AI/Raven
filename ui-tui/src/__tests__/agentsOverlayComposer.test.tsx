@@ -80,15 +80,15 @@ const moveWrite = () => {
   patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
 }
 
-// A transcript tall enough that a pane opens on its top and a scroll to the
-// bottom would move the marked turn out of view.
-const longTurns = (): unknown[] =>
+// A transcript tall enough that a scroll to the bottom would move the marked
+// turn out of view.
+const longTurns = (topMarker = 'top-of-the-sibling'): unknown[] =>
   Array.from({ length: 8 }, (_, turn) => [
     {
       at_ms: turn * 2 + 1,
       call_id: `u${turn}`,
       content: [
-        turn === 2 ? 'top-of-the-sibling' : `user ${turn}`,
+        turn === 2 ? topMarker : `user ${turn}`,
         ...Array.from({ length: 20 }, (_, line) => `user ${turn} line ${line}`)
       ].join('\n'),
       role: 'user'
@@ -104,20 +104,23 @@ const longTurns = (): unknown[] =>
     }
   ]).flat()
 
+type SteerAnswer = 'injected' | 'no_turn' | 'reject' | 'unknown' | 'unsupported'
+
 const mount = (
-  steerStatus: 'injected' | 'no_turn' | 'reject' | 'unknown' | 'unsupported' = 'injected',
+  steerStatus: SteerAnswer = 'injected',
   focusId: null | string = 't1',
-  extra: { history?: () => { turns: unknown[] }; holdSteer?: boolean } = {}
+  extra: { history?: (params: Record<string, unknown>) => { turns: unknown[] }; holdSteer?: boolean } = {}
 ) => {
   const calls: { method: string; params: Record<string, unknown> }[] = []
-  let releaseSteer: (status: 'injected' | 'no_turn' | 'reject' | 'unsupported') => void = () => {}
+  let releaseSteer: (status: SteerAnswer) => void = () => {}
   const gw = {
     request: async (method: string, params: Record<string, unknown> = {}) => {
       calls.push({ method, params })
       if (method === 'subagents.instance.steer') {
         if (extra.holdSteer) {
           return await new Promise((resolve, reject) => {
-            releaseSteer = status => (status === 'reject' ? reject(new Error('boom')) : resolve({ status }))
+            releaseSteer = status =>
+              status === 'reject' ? reject(new Error('boom')) : resolve(status === 'unknown' ? {} : { status })
           })
         }
         if (steerStatus === 'reject') {
@@ -126,7 +129,7 @@ const mount = (
         return steerStatus === 'unknown' ? {} : { status: steerStatus }
       }
       if (method === 'subagents.instance.history') {
-        return extra.history ? extra.history() : { turns: [] }
+        return extra.history ? extra.history(params) : { turns: [] }
       }
       return {}
     }
@@ -155,7 +158,7 @@ const mount = (
 
   return {
     calls,
-    releaseSteer: (status: 'injected' | 'no_turn' | 'reject' | 'unsupported') => releaseSteer(status),
+    releaseSteer: (status: SteerAnswer) => releaseSteer(status),
     screen: () => terminal.text(),
     type: async (s: string) => {
       stdin.write(s)
@@ -238,6 +241,54 @@ describe('the detail pane composer', () => {
       'carry on'
     ])
     app.unmount()
+  })
+
+  it('keeps a record-backed prompt when a refused send cleans up', async () => {
+    seed('completed')
+    let rejectSend: (e: Error) => void = () => {}
+    let sent = false
+    bindDirectSender(async () => {
+      sent = true
+      patchDirectChat({ running: [directKey('Coder', 'h1')] })
+      await new Promise((_, reject) => {
+        rejectSend = reject
+      })
+    })
+    const app = mount('injected', 't1', {
+      history: () => ({
+        turns: sent
+          ? [
+              { at_ms: 1, call_id: 'u1', content: 'carry on', role: 'user', live: true },
+              { at_ms: 2, call_id: 'a1', content: 'working on it', role: 'assistant', live: true }
+            ]
+          : []
+      })
+    })
+    try {
+      await delay(150)
+
+      await app.type('carry on')
+      await app.type('\r')
+      await delay(250)
+
+      // The live read has rebuilt the transcript around the echoed row: the
+      // record now owns that prompt, and the streaming reply is after it.
+      const rows = getDirectTranscript(directKey('Coder', 'h1'))
+      expect(rows.filter(m => m.role === 'user').map(m => m.text)).toEqual(['carry on'])
+      expect(rows.at(-1)?.role).toBe('assistant')
+
+      rejectSend(new Error('transport lost'))
+      await delay(200)
+
+      // A refused send removes only the row it appended while that row is
+      // still the last one; the record-backed prompt must survive.
+      expect(getDirectTranscript(directKey('Coder', 'h1')).filter(m => m.role === 'user').map(m => m.text)).toEqual([
+        'carry on'
+      ])
+      expect(app.screen()).toContain('send failed: transport lost')
+    } finally {
+      app.unmount()
+    }
   })
 
   it('steers the running turn instead, and echoes nothing itself', async () => {
@@ -430,6 +481,78 @@ describe('the detail pane composer', () => {
     })
     expect(sent).toEqual([])
     app.unmount()
+  })
+
+  it('keeps a late steer answer out of the row a reorder moves under the cursor', async () => {
+    resetUiState()
+    resetDirectChat()
+    resetLiveAgents()
+    resetDirectSender()
+    patchUiState({ sid: 's1' })
+    patchDirectChat({ instances: [row('alpha', 'old'), row('beta', 'new')] })
+    applyDagEvent({
+      payload: {
+        nodes: [
+          { depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' },
+          { depends_on: [], id: 'read', instance: 'new', subagent: 'beta' }
+        ],
+        run_id: 'run-1'
+      },
+      type: 'dag.run_started'
+    })
+    updateNode('write', 'old', 'alpha', 'running')
+    updateNode('read', 'new', 'beta', 'running')
+    // No focusId: the focus effect re-seats the cursor whenever rows change.
+    const app = mount('injected', null, { holdSteer: true })
+    try {
+      await delay(150)
+
+      // Status sort, with the cursor on `write` while both rows run.
+      await app.type('s')
+      await app.type('s')
+      await app.type('s')
+      await app.type('\r')
+      await delay(150)
+      await app.type('use the old findings')
+      await delay(100)
+      await app.type('\r')
+      await delay(100)
+
+      // The addressed node completes and moves away while `read` keeps running,
+      // so the running row sorts above the fixed cursor. Cursor, mode and
+      // history do not change, so the epoch is not bumped: only the screen id
+      // differs when the answer arrives.
+      updateNode('write', 'other', 'gamma', 'completed', ['alpha', 'gamma'])
+      patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
+      await delay(200)
+      expect(app.screen()).toContain('message beta/new')
+
+      app.releaseSteer('reject')
+      await delay(200)
+
+      // The late answer must neither paint nor hand its draft into the row now
+      // under the cursor, and its own status must not linger there.
+      expect(app.screen()).not.toContain('steer failed')
+      expect(app.screen()).not.toContain('steering alpha/old')
+      const original = getDirectTranscript(directKey('alpha', 'old'))
+      const dropped = original.some(m => m.role === 'system' && m.text.includes('draft was not restored'))
+      expect(dropped).toBe(true)
+
+      await app.type('second words')
+      await delay(100)
+      await app.type('\r')
+      await delay(100)
+
+      const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+      expect(steers.at(-1)?.params, app.screen()).toEqual({
+        agent: 'beta',
+        handle: 'new',
+        session_key: 's1',
+        text: 'second words'
+      })
+    } finally {
+      app.unmount()
+    }
   })
 
   it('settles the addressed run under a draft and sends to it', async () => {
@@ -857,60 +980,73 @@ describe('the detail pane composer', () => {
     app.unmount()
   })
 
-  it('keeps the pane it was typed in when a late steer answer arrives', async () => {
-    resetUiState()
-    resetDirectChat()
-    resetLiveAgents()
-    resetDirectSender()
-    patchUiState({ sid: 's1' })
-    patchDirectChat({ instances: [row('alpha', 'old'), row('beta', 'new')] })
-    applyDagEvent({
-      payload: {
-        nodes: [
-          { depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' },
-          { depends_on: [], id: 'read', instance: 'new', subagent: 'beta' }
-        ],
-        run_id: 'run-1'
-      },
-      type: 'dag.run_started'
-    })
-    updateNode('write', 'old', 'alpha', 'running')
-    updateNode('read', 'new', 'beta', 'running')
-    const app = mount('injected', 'run-1/write', { holdSteer: true })
-    await delay(150)
+  it.each(['reject', 'unsupported', 'unknown'] as const)(
+    'keeps the pane it was typed in when a late %s steer answer arrives',
+    async answer => {
+      resetUiState()
+      resetDirectChat()
+      resetLiveAgents()
+      resetDirectSender()
+      patchUiState({ sid: 's1' })
+      patchDirectChat({ instances: [row('alpha', 'old'), row('beta', 'new')] })
+      applyDagEvent({
+        payload: {
+          nodes: [
+            { depends_on: [], id: 'write', instance: 'old', subagent: 'alpha' },
+            { depends_on: [], id: 'read', instance: 'new', subagent: 'beta' }
+          ],
+          run_id: 'run-1'
+        },
+        type: 'dag.run_started'
+      })
+      updateNode('write', 'old', 'alpha', 'running')
+      updateNode('read', 'new', 'beta', 'running')
+      const app = mount('injected', 'run-1/write', { holdSteer: true })
+      await delay(150)
 
-    await app.type('first words')
-    await app.type('\r')
-    await delay(100)
+      await app.type('first words')
+      await app.type('\r')
+      await delay(100)
 
-    // Leave the pane and open the sibling node while the answer is in flight.
-    await app.type('\t')
-    await app.type('h')
-    await delay(80)
-    await app.type('j')
-    await app.type('\r')
-    await delay(200)
-    app.releaseSteer('reject')
-    await delay(150)
+      // Leave the pane and open the sibling node while the answer is in flight.
+      await app.type('\t')
+      await app.type('h')
+      await delay(80)
+      await app.type('j')
+      await app.type('\r')
+      await delay(200)
+      app.releaseSteer(answer)
+      await delay(150)
 
-    // The late answer must not paint its failure into the pane now on screen.
-    expect(app.screen()).not.toContain('steer failed')
+      // The late answer must not paint its failure into the pane now on screen,
+      // and its own steering status must not linger there.
+      expect(app.screen()).not.toContain('steer failed')
+      expect(app.screen()).not.toContain('cannot take a message')
+      expect(app.screen()).not.toContain('unexpected answer')
+      expect(app.screen()).not.toContain('steering alpha/old')
 
-    await app.type('second words')
-    await app.type('\r')
-    await delay(100)
+      // The words could not be restored there, so the transcript that asked for
+      // them says so instead of losing the attempt silently.
+      const original = getDirectTranscript(directKey('alpha', 'old'))
+      const dropped = original.some(m => m.role === 'system' && m.text.includes('draft was not restored'))
+      expect(dropped).toBe(true)
 
-    // The next submit goes to the pane on screen, not to the one the stale
-    // answer tried to reopen.
-    const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
-    expect(steers.at(-1)?.params, app.screen()).toEqual({
-      agent: 'beta',
-      handle: 'new',
-      session_key: 's1',
-      text: 'second words'
-    })
-    app.unmount()
-  })
+      await app.type('second words')
+      await app.type('\r')
+      await delay(100)
+
+      // The next submit goes to the pane on screen, not to the one the stale
+      // answer tried to reopen.
+      const steers = app.calls.filter(c => c.method === 'subagents.instance.steer')
+      expect(steers.at(-1)?.params, app.screen()).toEqual({
+        agent: 'beta',
+        handle: 'new',
+        session_key: 's1',
+        text: 'second words'
+      })
+      app.unmount()
+    }
+  )
 
   it.each(['injected', 'no_turn'] as const)(
     'does not scroll a pane opened since when a late %s answer arrives',
@@ -933,7 +1069,11 @@ describe('the detail pane composer', () => {
       })
       updateNode('write', 'old', 'alpha', 'running')
       updateNode('read', 'new', 'beta', 'running')
-      const app = mount(status, 'run-1/write', { history: () => ({ turns: longTurns() }), holdSteer: true })
+      const app = mount(status, 'run-1/write', {
+        history: params =>
+          params.handle === 'new' ? { turns: longTurns() } : { turns: longTurns('top-of-original') },
+        holdSteer: true
+      })
 
       try {
         await delay(150)
@@ -943,9 +1083,9 @@ describe('the detail pane composer', () => {
         await delay(100)
 
         // Leave the pane and open the sibling while the answer is in flight. Its
-        // transcript is tall, and a pane opened on it lands at the bottom, so
-        // scroll it back to the top first: only from there would a scroll to the
-        // bottom move the marked turn out of view.
+        // transcript is tall; scroll it to the top so a scroll to the bottom
+        // would move the marked turn out of view. The composer and the unique
+        // marker prove the sibling transcript, not the one the draft came from.
         await app.type('\t')
         await app.type('h')
         await delay(80)
@@ -955,7 +1095,10 @@ describe('the detail pane composer', () => {
         await app.type('\t')
         await app.type('g')
         await delay(100)
+        expect(app.screen()).toContain('message beta/new')
         expect(app.screen()).toContain('top-of-the-sibling')
+        expect(app.screen()).not.toContain('top-of-original')
+        expect(app.screen()).not.toContain('steering alpha/old')
 
         app.releaseSteer(status)
         await delay(200)
@@ -963,6 +1106,7 @@ describe('the detail pane composer', () => {
         // The late answer belongs to the pane the draft was typed in; it must not
         // scroll the pane opened since.
         expect(app.screen()).toContain('top-of-the-sibling')
+        expect(app.screen()).not.toContain('top-of-original')
       } finally {
         // A failing assertion must not leave this overlay polling: its store
         // writes land in the next case's transcript.

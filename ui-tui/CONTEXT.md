@@ -142,9 +142,10 @@ that follows replaces the transcript when the record carries the turn -- an empt
 keeps what is on screen -- and one that cannot answer arms the same continuation
 rather than leaving its last snapshot, while one that never happened -- no session, or an
 entering read a transcript already on screen skipped -- arms nothing. A run of reads that
-cannot answer is bounded: after `DIRECT_FOLLOW_MAX_UNANSWERED_READS` consecutive failures the
-continuation makes one last settled read: one that still reports the turn running re-arms the
-follow, one that answers with no running turn settles the follow and stops -- the transcript is
+cannot answer is bounded once the view no longer reads as working: after
+`DIRECT_FOLLOW_MAX_UNANSWERED_READS` consecutive failures the continuation makes one last
+settled read: one that still reports the turn running re-arms the follow, one that answers with
+no running turn settles the follow and stops -- the transcript is
 replaced when the record carries the turn -- and one that cannot answer keeps what is on screen
 and stops, so a record nothing can open never blanks the pane. The landing belongs to the
 settled read issued after a read that answers with no running turn -- the landing live read
