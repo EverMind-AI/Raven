@@ -3,11 +3,12 @@
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import * as page from '../../state/page'
 import { resetTranslator, setTranslator } from '../../i18n/t'
 import { inspectFile } from './DatasetDetails'
 import { HarnessApp } from './HarnessPage'
 import { RunOverview } from './RunOverview'
-import { generate, openRunChat, uploadDataset } from './source'
+import { generate, inspectRun, openRunChat, uploadDataset } from './source'
 
 import type { HarnessRun } from './types'
 
@@ -126,4 +127,23 @@ it('keeps a stopped generation out of current runs and shows the last working st
   ui.rerender(<HarnessApp />)
   expect(ui.getByText('No runs in progress')).toBeTruthy()
   expect(ui.queryByText('Running')).toBeNull()
+})
+
+it('exposes pause on the workbench and starting versions in an expanded history row', async () => {
+  const fixture: HarnessRun = { id: 'history', created: 100, phase: 'done', model: 'custom',
+    mode: 'standard', train: [], dev: [], strong_model: 'editor', weak_model: 'worker' }
+  const report = { index: 1, outcome: 'retained', candidates: 1, version: 'H_0', examples: [] }
+  vi.mocked(inspectRun).mockResolvedValue({ rounds: [report, { ...report, index: 2 }] })
+  runs.push(fixture, { ...fixture, id: 'live', phase: 'editing', controls: true })
+  const view = vi.spyOn(page, 'get').mockReturnValue('harnessPage')
+  try {
+    const ui = render(<HarnessApp />)
+    expect(ui.getByRole('button', { name: 'Pause generation' })).toBeTruthy()
+    expect(ui.getByRole('button', { name: 'Stop now' })).toBeTruthy()
+    const history = ui.container.querySelector<HTMLDetailsElement>('.harness-history')!
+    fireEvent.click(history.querySelector('summary')!)
+    await waitFor(() => expect(within(history).getByText('Continue from a round')).toBeTruthy())
+    fireEvent.click(within(history).getByText('Continue from a round'))
+    expect(within(history).getByLabelText<HTMLSelectElement>('Starting version').options.length).toBe(2)
+  } finally { view.mockRestore() }
 })
