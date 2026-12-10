@@ -219,7 +219,13 @@ class _BrowserTool(Tool):
 
     async def _readback(self, owner: str, state: dict[str, Any], *, acted: bool) -> ToolResult:
         """State plus a compact snapshot; the snapshot is skipped on an error
-        so a failure reads as one and not as a page description."""
+        so a failure reads as one and not as a page description.
+
+        A busy browser at readback is not a busy one before the act: the
+        action already ran, so the answer says so and offers no retry.
+        """
+        from raven.browser import BrowserBusyError
+
         touched = self._touched(owner)
         if acted:
             self._mark(owner)
@@ -227,7 +233,20 @@ class _BrowserTool(Tool):
             text = render_state(state, touched=touched)
             return ToolResult(model_text=f"Error: {state['error']}\n{text}", ok=False, display_text=state["error"])
         b = _browser()
-        snap = await b.snapshot(owner=owner)
+        try:
+            snap = await b.snapshot(owner=owner)
+        except BrowserBusyError as exc:
+            text = render_state(state, touched=touched)
+            return ToolResult(
+                model_text=(
+                    f"Error: the action already ran, but the page could not be read back: {exc}. "
+                    "Do not repeat the action; use browser_tabs to see the tabs, then read the page again.\n"
+                    f"{text}"
+                ),
+                ok=False,
+                retryable=False,
+                display_text=state.get("title") or state.get("url") or "",
+            )
         merged = {**state, **{k: v for k, v in snap.items() if k not in ("error",)}}
         text = render_snapshot(merged, text_chars=ACTION_TEXT_CHARS, touched=touched)
         if snap.get("error"):
@@ -252,7 +271,7 @@ class _BrowserTool(Tool):
         except BrowserBusyAfterActError as exc:
             return ToolResult(
                 model_text=(
-                    f"Error: the action already ran; the tab it opened is held by another call ({exc}). "
+                    f"Error: the action already ran; the page this call landed on is held by another call ({exc}). "
                     "Do not repeat the action; read the page instead."
                 ),
                 ok=False,
@@ -261,8 +280,8 @@ class _BrowserTool(Tool):
         except BrowserUnavailableError as exc:
             return ToolResult(model_text=f"Error: the browser is unavailable: {exc}", ok=False, retryable=False)
         except BrowserBusyError as exc:
-            before = "" if self.reads_only else " before the action"
-            return ToolResult(model_text=f"Error: the browser was busy{before}; {exc}", ok=False)
+            before = "" if self.reads_only else " (before the action)"
+            return ToolResult(model_text=f"Error: {exc}{before}", ok=False)
 
 
 class _ActingTool(_BrowserTool):

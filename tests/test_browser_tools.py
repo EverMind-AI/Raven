@@ -308,6 +308,7 @@ async def test_a_busy_browser_is_a_retryable_error_rather_than_a_crash() -> None
 
     assert out.ok is False and out.retryable is True
     assert "tab limit reached" in out.model_text
+    assert "the browser was busy" not in out.model_text
     assert "before the action" in out.model_text
 
 
@@ -327,7 +328,8 @@ async def test_a_busy_read_does_not_claim_an_action_was_waiting() -> None:
     out = await BrowserSnapshotTool().execute()
 
     assert out.ok is False and out.retryable is True
-    assert "the browser was busy;" in out.model_text
+    assert "tab limit reached" in out.model_text
+    assert "the browser was busy" not in out.model_text
     assert "before the action" not in out.model_text
 
 
@@ -353,7 +355,43 @@ async def test_a_page_busy_after_an_act_is_not_retryable_and_says_so() -> None:
     assert out.ok is False
     assert out.retryable is False
     assert "already ran" in out.model_text
+    assert "page this call landed on" in out.model_text
+    assert "tab it opened" not in out.model_text
     assert "Do not repeat" in out.model_text
+
+
+async def test_a_busy_readback_after_an_act_does_not_claim_a_pre_action_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The action ran, then the owner's tab closed before the readback.
+
+    The readback then has no page to bind: the tab strip is full and the
+    front tab belongs to another owner, so the snapshot is refused as busy.
+    That refusal comes after the action, so the answer must not say the
+    browser was busy before it, and must not offer a retry that repeats it.
+    """
+    b = get_browser()
+    mine, theirs = _FakePage("https://a.test", "A"), _FakePage("https://b.test", "B")
+    fillers = [_FakePage("about:blank", f"tab{i}") for i in range(MAX_TABS - 1)]
+    _running(b, [mine, theirs, *fillers], active=1)
+    b._s.owners["session:me"] = _Owner(mine, time.monotonic())
+    b._s.owners["session:other"] = _Owner(theirs, time.monotonic())
+    monkeypatch.setattr(tools_mod, "current_owner", lambda: "session:me")
+
+    async def click_then_close(**kw: Any) -> dict[str, Any]:
+        mine._closed = True
+        return {"url": "https://a.test/", "title": "A", "started": True, "tab": 0, "tab_count": MAX_TABS}
+
+    b.click = click_then_close  # type: ignore[method-assign]
+
+    out = await BrowserClickTool().execute(ref="ref_1")
+
+    assert out.ok is False
+    assert out.retryable is False
+    assert "already ran" in out.model_text
+    assert "before the action" not in out.model_text
+    assert "tab limit reached" in out.model_text
+    assert "url: https://a.test/" in out.model_text
 
 
 async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
