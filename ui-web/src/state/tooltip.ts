@@ -64,7 +64,7 @@ function place(): void {
      first frame rather than the box that settles, which lands a label a few
      pixels off near an edge. Both properties are taken out of the sample the
      way lib/popover.ts's `parkedAt` takes the panel's entrance out of its own;
-     the entrance still runs, from where this measure settles it. */
+     the reflow after they go back is what lets the entrance run from there. */
   pill.style.setProperty('transition', 'none')
   pill.style.setProperty('transform', 'none')
   const tr = pill.getBoundingClientRect()
@@ -85,6 +85,11 @@ function place(): void {
   pill.style.top = `${Math.max(4, top)}px`
   pill.style.removeProperty('transform')
   pill.style.removeProperty('transition')
+  /* Removing the overrides and flipping `data-on` in one task would present
+     `transform: none` on both sides of the change and the entrance would never
+     start; this read commits the restored entrance as the before-change style
+     first. */
+  pill.getBoundingClientRect()
   pill.dataset.on = 'true'
 }
 
