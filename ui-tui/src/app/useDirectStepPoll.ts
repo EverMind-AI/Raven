@@ -65,9 +65,10 @@ export const useDirectStepPoll = (
   // A settled read can still find the turn running: the addressed instance may
   // leave the registry before its run ends, so the view stops reading as
   // working while the run is still live. Follow that read until one reports no
-  // running turn left; that read is when the record holds the whole turn.
-  const [follow, setFollow] = useState<{ key: string; live: boolean } | null>(null)
-  const following = follow !== null && follow.key === viewKey && follow.live
+  // running turn left; that read is when the record holds the whole turn. The
+  // key it armed for is the whole of that state.
+  const [follow, setFollow] = useState<string | null>(null)
+  const following = follow !== null && follow === viewKey
   // Read by the end-of-turn effect, which must not spend a settled read the
   // armed continuation is already making.
   const followingRef = useRef(following)
@@ -84,7 +85,7 @@ export const useDirectStepPoll = (
   const noteHistoryRead = useCallback(
     (hasLive: boolean | null | undefined) => {
       if (hasLive === true || hasLive === null) {
-        setFollow({ key: viewKey, live: true })
+        setFollow(viewKey)
       }
     },
     [viewKey]
@@ -235,7 +236,7 @@ export const useDirectStepPoll = (
 
       // The run outlived the registry row: keep reading until it lands.
       if (hasLive === true) {
-        setFollow({ key: viewKey, live: true })
+        setFollow(viewKey)
         return
       }
 
@@ -246,7 +247,7 @@ export const useDirectStepPoll = (
       // which reads again, lands the turn when a read answers, and stops after
       // its bound when the record never answers.
       if (hasLive === null) {
-        setFollow({ key: viewKey, live: true })
+        setFollow(viewKey)
         return
       }
 
