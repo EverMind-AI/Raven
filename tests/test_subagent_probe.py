@@ -1104,7 +1104,7 @@ class TestAutomaticSnapshotVerification:
         # This one pins the registry half. The preset half reads the machine's
         # own PATH, so leaving it live would make the assertions below depend on
         # which agents happen to be installed here.
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         manager = _FakeManager([fresh, missing, stale], with_refresh=True)
@@ -1149,11 +1149,56 @@ class TestAutomaticSnapshotVerification:
             "raven.acp_client.capabilities.SnapshotStore",
             lambda: type("S", (), {"record": staticmethod(lambda s: recorded.append(s.status))})(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([_FakeRow("refused"), _FakeRow("wedged"), _FakeRow("fine")]))
         assert sorted(recorded) == ["attention", "ready"]
+
+    async def test_a_machine_rows_former_name_keeps_the_local_preset_in_the_handshake(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A row on a registered machine holds its preset there, not here.
+
+        The boot-time key exclusion resolves a stored row's name the way an add
+        resolves a selector, so a machine row still named ``Kiro CLI`` used to
+        resolve to the Kiro key and drop the preset from this computer's
+        handshake -- while the roster, which reads only local rows, went on
+        offering it. The row's NAME still hides a preset of that exact name: two
+        rows of one name are unusable on any computer.
+        """
+        from raven.agent.subagent.probe import schedule_snapshot_verification
+
+        verified: list[str] = []
+
+        async def fake_verify(cfg: object) -> object:
+            verified.append(cfg.name)
+            return type("S", (), {"status": "ready", "needs_auth": False})()
+
+        async def fake_path() -> str:
+            return "/login/bin"
+
+        def kiro_only(exe: str, path: str | None = None) -> str | None:
+            return "/bin/kiro-cli" if exe == "kiro-cli" else None
+
+        monkeypatch.setattr(probe_mod, "acp_snapshot_for", lambda cfg: None)
+        monkeypatch.setattr(probe_mod, "_captured_login_path", fake_path)
+        monkeypatch.setattr(probe_mod.shutil, "which", kiro_only)
+        monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", fake_verify)
+        monkeypatch.setattr(
+            "raven.acp_client.capabilities.SnapshotStore",
+            lambda: type("S", (), {"record": staticmethod(lambda s: None)})(),
+        )
+
+        on_machine = _FakeRow("Kiro CLI", config=type("C", (), {"name": "Kiro CLI", "machine": "gpu-box"})())
+        monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
+        await schedule_snapshot_verification(_FakeManager([on_machine]))
+        assert "Kiro" in verified, "the preset this computer still offers must be handshaken"
+
+        verified.clear()
+        monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
+        await schedule_snapshot_verification(_FakeManager([_FakeRow("Kiro CLI")]))
+        assert "Kiro" not in verified, "a local row of that former name is the preset, not a second row"
 
     @staticmethod
     def _mirasim_boot(
@@ -1193,7 +1238,7 @@ class TestAutomaticSnapshotVerification:
         monkeypatch.setattr(
             probe_mod,
             "_unconfigured_acp_preset_rows",
-            lambda configured, path=None: [*(probe_mod._PresetRow(cfg) for cfg in configs), _FakeRow("a-preset")],
+            lambda configured, path=None, **_: [*(probe_mod._PresetRow(cfg) for cfg in configs), _FakeRow("a-preset")],
         )
         monkeypatch.setattr(mirasim_presets, "installed_agents", fake_installed, raising=False)
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
@@ -1259,7 +1304,7 @@ class TestAutomaticSnapshotVerification:
         monkeypatch.setattr(
             probe_mod,
             "_unconfigured_acp_preset_rows",
-            lambda configured, path=None: [_FakeRow("a-preset")] if configured else [],
+            lambda configured, path=None, **_: [_FakeRow("a-preset")] if configured else [],
         )
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
@@ -1310,7 +1355,7 @@ class TestAutomaticSnapshotVerification:
         # This one pins the registry half. The preset half reads the machine's
         # own PATH, so leaving it live would make the assertions below depend on
         # which agents happen to be installed here.
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([fine, refused]))
@@ -1354,7 +1399,7 @@ class TestAutomaticSnapshotVerification:
             "raven.acp_client.capabilities.SnapshotStore",
             lambda: type("S", (), {"record": staticmethod(lambda s: None)})(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([minted, complete]))
@@ -1386,7 +1431,7 @@ class TestAutomaticSnapshotVerification:
         # This one pins the registry half. The preset half reads the machine's
         # own PATH, so leaving it live would make the assertions below depend on
         # which agents happen to be installed here.
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         task = schedule_snapshot_verification(_FakeManager([make("boom"), make("after")]))
@@ -1445,7 +1490,7 @@ class TestAutomaticSnapshotVerification:
         # This one pins the registry half. The preset half reads the machine's
         # own PATH, so leaving it live would make the assertions below depend on
         # which agents happen to be installed here.
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         rows = [
@@ -1487,7 +1532,7 @@ class TestAutomaticSnapshotVerification:
             "raven.acp_client.capabilities.SnapshotStore",
             lambda: type("S", (), {"record": staticmethod(lambda s: None)})(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         task = schedule_snapshot_verification(_FakeManager([row]))
@@ -1531,7 +1576,7 @@ class TestAutomaticSnapshotVerification:
                 },
             )(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         task = schedule_snapshot_verification(_FakeManager([row]))
@@ -1580,7 +1625,7 @@ class TestAutomaticSnapshotVerification:
                 {"record": staticmethod(lambda s: None), "has_model_menu": staticmethod(lambda agent: True)},
             )(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([own, third_party]))
@@ -1633,7 +1678,7 @@ class TestAutomaticSnapshotVerification:
                 {"record": staticmethod(lambda s: None), "has_model_menu": staticmethod(lambda agent: True)},
             )(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([own]))
@@ -1680,7 +1725,7 @@ class TestAutomaticSnapshotVerification:
                 {"record": staticmethod(lambda s: None), "has_model_menu": staticmethod(lambda agent: True)},
             )(),
         )
-        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None: [])
+        monkeypatch.setattr(probe_mod, "_unconfigured_acp_preset_rows", lambda configured, path=None, **_: [])
         monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
 
         await schedule_snapshot_verification(_FakeManager([own]))

@@ -635,11 +635,12 @@ def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine
 
     ``machine`` empty is this computer, where the row is judged through
     :func:`_holds_preset`, the same predicate the roster and the machines sheet
-    read: its `preset` field names the preset, or its name is the display name
-    the preset ships under or a former one (``Kiro CLI``) -- while the add now
-    proposes ``Kiro``, so the schema's duplicate-name check alone cannot see them
-    as one entry. A row that runs on a registered machine is not judged here: the
-    preset it holds, it holds there.
+    read: its `preset` field names the preset, or its name resolves to one the
+    way an add resolves a selector -- the display name the preset ships under, a
+    former one (``Kiro CLI``), or the key itself, each read case- and
+    space-insensitively -- while the add now proposes ``Kiro``, so the schema's
+    duplicate-name check alone cannot see them as one entry. A row that runs on a
+    registered machine is not judged here: the preset it holds, it holds there.
     """
     for row in existing:
         if str(row.get("machine") or "").strip() != machine:
@@ -757,11 +758,13 @@ def _row_field(row: Any, key: str) -> Any:
 def _holds_preset(row: Any, preset_key: str) -> bool:
     """Whether this stored row already occupies the preset ``preset_key``.
 
-    Three ways a row does: its `preset` field names the preset, its name is the
-    display name the preset ships under, or its name is a former display name the
-    add resolves to the same key (``Kiro CLI``). The roster, the add's duplicate
-    guard and the machines sheet all read this predicate, so what is offered,
-    what is refused and what is marked as already connected cannot drift apart.
+    Whichever spelling a selector brings, one rule answers: the row's `preset`
+    field names the preset, or its name resolves to it the way an add resolves a
+    selector -- the display name the preset ships under, a former one
+    (``Kiro CLI``), or the key itself, each read case- and space-insensitively
+    (``kiro``, ``KIRO``, `` Kiro ``). The roster, the add's duplicate guard and
+    the machines sheet all read this predicate, so what is offered, what is
+    refused and what is marked as already connected cannot drift apart.
     """
     return _row_field(row, "preset") == preset_key or _preset_key(_row_field(row, "name")) == preset_key
 

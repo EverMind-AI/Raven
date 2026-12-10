@@ -1603,7 +1603,9 @@ class _PresetRow:
         self.enabled = False
 
 
-def _unconfigured_acp_preset_rows(configured: set[str], *, path: str | None) -> list[Any]:
+def _unconfigured_acp_preset_rows(
+    configured: set[str], *, configured_here: set[str] | None = None, path: str | None
+) -> list[Any]:
     """Shipped acp presets this machine could actually answer for.
 
     Three filters, each for its own reason. A configured name is the registry
@@ -1619,6 +1621,15 @@ def _unconfigured_acp_preset_rows(configured: set[str], *, path: str | None) -> 
     thing is the cost this filter exists to refuse. The shim half matters most
     where the command is Raven's own interpreter, which resolves on every machine.
 
+    ``configured`` carries every stored row's name, and a preset whose shipped
+    name one of them already occupies is withheld: two rows of one name are
+    unusable on any computer, the same rule the roster applies to every row.
+    ``configured_here`` names only the rows that run on this computer (``machine``
+    empty) and is the set the preset keys are resolved from, because a row on a
+    registered machine holds the preset there -- its former display name must not
+    talk this computer out of the handshake the roster still offers. Absent,
+    ``configured`` answers both, for a caller that holds one set.
+
     ``path`` is the login shell's, captured once by the caller -- the same PATH
     ``_probe_acp`` resolves against. Reading this process's instead would answer
     a different question from the one the row on screen was answered with, and
@@ -1626,7 +1637,8 @@ def _unconfigured_acp_preset_rows(configured: set[str], *, path: str | None) -> 
     """
     from raven.config.schema import SubagentsConfig
 
-    configured_keys = {preset_key_for(name) for name in configured}
+    key_source = configured if configured_here is None else configured_here
+    configured_keys = {preset_key_for(name) for name in key_source}
     wanted = [
         preset
         for preset in third_party_subagent_presets()
@@ -1695,15 +1707,35 @@ def schedule_snapshot_verification(manager: Any) -> asyncio.Task | None:
     # other half of the work, and whether any of them is on this machine cannot
     # be answered here -- that needs the login shell's PATH, and this is the
     # synchronous side.
+    # Every row's name still hides a preset of that exact name (two rows of one
+    # name are unusable anywhere), but only the rows that run here may resolve a
+    # preset key away: a machine row holds its preset there, and this computer
+    # still offers it.
+    configured_here = {
+        getattr(row, "name", "")
+        for row in live
+        if not str(getattr(getattr(row, "config", None), "machine", "") or "").strip()
+    }
     task = asyncio.create_task(
-        _verify_missing_snapshots(manager, rows, configured={getattr(row, "name", "") for row in live})
+        _verify_missing_snapshots(
+            manager,
+            rows,
+            configured={getattr(row, "name", "") for row in live},
+            configured_here=configured_here,
+        )
     )
     _VERIFY_TASKS.add(task)
     task.add_done_callback(_VERIFY_TASKS.discard)
     return task
 
 
-async def _verify_missing_snapshots(manager: Any, rows: list[Any], *, configured: set[str] | None = None) -> None:
+async def _verify_missing_snapshots(
+    manager: Any,
+    rows: list[Any],
+    *,
+    configured: set[str] | None = None,
+    configured_here: set[str] | None = None,
+) -> None:
     """One verification per row whose snapshot is missing, stale or a failure, sequentially, never raising.
 
     Sequential, not concurrent: every acp verify spawns a child process, and a
@@ -1723,7 +1755,10 @@ async def _verify_missing_snapshots(manager: Any, rows: list[Any], *, configured
     path: str | None = None
     if configured is not None:
         path = await _captured_login_path()
-        rows = [*rows, *_unconfigured_acp_preset_rows(configured, path=path)]
+        rows = [
+            *rows,
+            *_unconfigured_acp_preset_rows(configured, configured_here=configured_here, path=path),
+        ]
     # Asked once, and only once a Mirasim preset is about to be handshaken: the
     # question launches the adapter, which waits for the host's agent list to settle.
     mirasim_has: frozenset[str] | None = None
