@@ -4887,14 +4887,14 @@ class TurnPathMixin:
     ) -> None:
         """Start the host's post-turn task board call for the turn that just ended.
 
-        It sends the tools array, model, effort and tool choice the turn's last call
-        carried, through the same strategies, so it runs at the main model's settings
-        and reads the tools and the system message from that call's cached prefix.
+        It sends the turn's tools array, model and effort through the same strategies
+        to reuse the tools and system message from the turn's cached prefix.
         ``window`` is the turn's own (``TurnLog.cut_to_turn``): with the whole
         conversation in it, the model took earlier turns' events for this one's.
-        Nothing forces the tool: a forced choice voids Anthropic's cached messages
-        and several providers refuse one outright. The dispatches come from what the
-        turn added -- a spawn still in the history belongs to the turn that made it.
+        Only a retry after a missing call can force the tool: a forced choice voids
+        Anthropic's cached messages, and the provider can relax it to auto on refusal.
+        The dispatches come from what the turn added -- a spawn still in the history
+        belongs to the turn that made it.
         ``delegated`` (the request's mark of the result that opened the turn) and
         ``moved_on`` (the groups the notes it was shown named) say what the turn is
         about, when anything does; ``opening`` (the user's words, or the result's) and
@@ -4907,6 +4907,7 @@ class TurnPathMixin:
             run_post_turn,
             should_run,
         )
+        from raven.agent.task_board.tool import TOOL_NAME
 
         board = self.task_board
         if board is None or outcome is None:
@@ -4928,10 +4929,10 @@ class TurnPathMixin:
         effort = outcome.last_effort
         # A turn whose array lacked the tool -- withheld by a deploy's disabledTools --
         # leaves the model nothing to answer the instruction with.
-        if not any((t.get("function") or {}).get("name") == "task_board" for t in tools):
+        if not any((t.get("function") or {}).get("name") == TOOL_NAME for t in tools):
             return
 
-        async def call(rows: list[dict]) -> LLMResponse:
+        async def call(rows: list[dict], force_tool: bool) -> LLMResponse:
             with _llm_purpose("task_board"), usage_context.bind(key):
                 call_messages, call_tools, call_model = await self.strategies.before_llm_call(rows, tools, model)
                 return await self.provider.chat_with_retry(
@@ -4940,6 +4941,7 @@ class TurnPathMixin:
                     model=call_model,
                     fallback_models=fallback_models,
                     reasoning_effort=effort,
+                    tool_choice={"type": "function", "function": {"name": TOOL_NAME}} if force_tool else None,
                 )
 
         async def summarize(rows: list[dict]) -> str:

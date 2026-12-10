@@ -5,10 +5,12 @@ rows and its tools array plus one instruction asking for a ``task_board`` call. 
 with the sentences of the reply that end in a question mark (:func:`asked`), for
 the model to sort onto the steps of the matters they ask about: a reply that also
 started work too often went on the board as running, its question left off.
-Nothing forces the tool -- the choice stays the turn's own -- so an answer in text
-is asked again, unless its whole text is the call written out, which is read as
-the call. The arguments are checked whole by :func:`apply_update`; a refusal goes
-back to the model with every fault it found, up to :data:`MAX_ATTEMPTS` times.
+The first attempt uses automatic tool choice. If the reply contains neither a
+board call nor its written JSON arguments, the next attempt requests the tool
+by name; a further miss returns to automatic choice, as does a call that was
+made but refused, and a named attempt the provider would not take. The
+arguments are checked whole by :func:`apply_update`; a refusal goes back to the
+model with every fault it found, up to :data:`MAX_ATTEMPTS` times.
 When every attempt is refused, the last update the model sent is still written as
 far as the board can take it -- see :func:`salvage` -- and only a fault in every
 step, in a step that places work, or in where its work goes leaves no update to be had. Then the turn's dispatches
@@ -76,13 +78,13 @@ CARRY_TEMPLATE = "task_board_carry"
 # loss and about half the latency.
 RECALL_SUMMARY_REASONING_EFFORT = "none"
 
-_PROSE = "Answer with a task_board call (action=update), not with text."
+_PROSE = "Call task_board with action=update. If you cannot call it, return only the JSON arguments."
 _NOT_UPDATE = "Only action=update is accepted here; the board is already in the instruction above."
 _REFUSED = (
     "Rejected, and nothing was written. Call task_board again with action=update, sending the whole update with"
     " each of these fixed:"
 )
-_CARRY_PROSE = "Answer with a task_board call (action=carry), not with text."
+_CARRY_PROSE = "Call task_board with action=carry. If you cannot call it, return only the JSON arguments."
 _NOT_CARRY = "Only action=carry is accepted here; the board is already in the instruction above."
 _CARRY_REFUSED = (
     "Rejected, and nothing was written. Call task_board again with action=carry, sending the whole answer with"
@@ -625,7 +627,7 @@ async def _ask(
     board: Board,
     *,
     session_key: str,
-    call: Callable[[list[dict]], Awaitable[LLMResponse]],
+    call: Callable[[list[dict], bool], Awaitable[LLMResponse]],
     window: list[dict],
     dispatches: list[Dispatch],
     turn_at: str,
@@ -659,18 +661,30 @@ async def _ask(
     known = {group.id for group in board.groups}
     rows = list(window) + [{"role": "user", "content": instruction}]
     last: dict[str, Any] | None = None
+    force_tool = False
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            response = await call(rows)
+            response = await call(rows, force_tool)
         except Exception as exc:
-            logger.warning("Task board update for {} failed at the provider: {}", session_key, exc)
-            return None
+            if not force_tool:
+                logger.warning("Task board update for {} failed at the provider: {}", session_key, exc)
+                return None
+            logger.warning("Task board update for {} could not ask for the tool by name: {}", session_key, exc)
+            force_tool = False
+            continue
         if response.finish_reason == "error":
-            logger.warning("Task board update for {} failed at the provider: {}", session_key, response.content)
-            return None
+            if not force_tool:
+                logger.warning("Task board update for {} failed at the provider: {}", session_key, response.content)
+                return None
+            logger.warning(
+                "Task board update for {} could not ask for the tool by name: {}", session_key, response.content
+            )
+            force_tool = False
+            continue
         tool_call = _the_call(response, "update", f"written_update_{attempt}")
+        force_tool = tool_call is None and not force_tool
         if tool_call is None:
-            _refused(session_key, attempt, "answered in text")
+            _refused(session_key, attempt, "no task_board call or JSON arguments")
             rows += [{"role": "assistant", "content": response.content or ""}, {"role": "user", "content": _PROSE}]
             continue
         if tool_call.written:
@@ -724,7 +738,7 @@ async def _ask_carry(
     waiting: Sequence[tuple[TaskGroup, TaskGroup]],
     *,
     session_key: str,
-    call: Callable[[list[dict]], Awaitable[LLMResponse]],
+    call: Callable[[list[dict], bool], Awaitable[LLMResponse]],
     exchange: list[dict],
     turn_at: str,
     now_ms: Callable[[], int],
@@ -737,18 +751,30 @@ async def _ask_carry(
     """
     eligible = [group.id for _before, group in waiting]
     rows = list(exchange) + [{"role": "user", "content": build_carry_instruction(waiting)}]
+    force_tool = False
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            response = await call(rows)
+            response = await call(rows, force_tool)
         except Exception as exc:
-            logger.warning("Task board questions for {} failed at the provider: {}", session_key, exc)
-            return None
+            if not force_tool:
+                logger.warning("Task board questions for {} failed at the provider: {}", session_key, exc)
+                return None
+            logger.warning("Task board questions for {} could not ask for the tool by name: {}", session_key, exc)
+            force_tool = False
+            continue
         if response.finish_reason == "error":
-            logger.warning("Task board questions for {} failed at the provider: {}", session_key, response.content)
-            return None
+            if not force_tool:
+                logger.warning("Task board questions for {} failed at the provider: {}", session_key, response.content)
+                return None
+            logger.warning(
+                "Task board questions for {} could not ask for the tool by name: {}", session_key, response.content
+            )
+            force_tool = False
+            continue
         tool_call = _the_call(response, "carry", f"written_carry_{attempt}")
+        force_tool = tool_call is None and not force_tool
         if tool_call is None:
-            _refused(session_key, attempt, "answered in text", what="questions")
+            _refused(session_key, attempt, "no task_board call or JSON arguments", what="questions")
             rows += [
                 {"role": "assistant", "content": response.content or ""},
                 {"role": "user", "content": _CARRY_PROSE},
@@ -857,7 +883,7 @@ async def _run_post_turn(
     service: TaskBoardService,
     *,
     session_key: str,
-    call: Callable[[list[dict]], Awaitable[LLMResponse]],
+    call: Callable[[list[dict], bool], Awaitable[LLMResponse]],
     window: list[dict],
     dispatches: list[Dispatch],
     turn_at: str,

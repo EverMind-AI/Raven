@@ -1,10 +1,11 @@
 """The ``task_board`` tool: how the host model reads its own Task Board back.
 
-One schema carries both actions on purpose. The post-turn call sends the turn's
-own tools array, byte for byte, so a provider that caches by prefix reads the
-tools and the system message from cache; an update-only schema sent there alone
-would miss it from the first token. During a turn ``update`` is refused -- the board is kept
-by the post-turn call, which reads that call's arguments itself.
+One schema carries all three actions on purpose. The post-turn call sends the
+turn's own tools array, byte for byte, so a provider that caches by prefix reads
+the tools and the system message from cache; an update-only schema sent there
+alone would miss it from the first token. During a turn ``update`` and ``carry``
+are refused -- the board is kept by the post-turn call, which reads that call's
+arguments itself.
 """
 
 from __future__ import annotations
@@ -80,11 +81,11 @@ class TaskBoardTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "This conversation's task board -- one group per matter, one step per turn that moved it -- "
-            "kept for you after every turn, so never call action=update. action=recall: alone lists the "
-            "groups, with the questions they still wait on; group_id gives one group's thread; query "
-            "finds a matter by its words; include_turns adds each step's turn. action=carry belongs to "
-            "the after-turn pass; never call it."
+            "This conversation's task board -- one group per matter, one step per turn that moved it. "
+            "During the conversation, use action=recall. Alone it lists the groups and their open questions; "
+            "group_id gives one group's thread; query finds a matter by its words; include_turns adds each "
+            "step's turn. Use action=update or action=carry only when the host's post-turn instruction "
+            "requests that action."
         )
 
     @property

@@ -178,8 +178,8 @@ otherwise -- so a run the model believed still going cannot leave a ghost behind
 
 ### 2. The `task_board` tool
 
-One tool, registered in the host's main registry only, with two actions. One schema serves
-both on purpose: the post-turn call (3) must send the turn's own tools array byte for byte,
+One tool, registered in the host's main registry only, with three actions. One schema serves
+all three: the post-turn call (3) must send the turn's own tools array byte for byte,
 because prompt caching matches the request prefix in the order tools, system, messages -- a
 second schema present only in the post-turn call would miss the cache from its first token.
 
@@ -189,9 +189,9 @@ second schema present only in the post-turn call would miss the cache from its f
 product agent the host runs never sees the tool; the five product configs also set
 `taskBoard.enabled: false`, so a product served standalone does not either. The tool is
 resident under tool-search compaction (`DEFAULT_ALWAYS_VISIBLE`,
-`raven/agent/tools/tool_search.py`): the post-turn call forces it by name.
+`raven/agent/tools/tool_search.py`) so the post-turn call can reuse the tool list.
 
-**Schema.** One description and seven properties: `action` (`"recall" | "update"`),
+**Schema.** One description and seven properties: `action` (`"recall" | "update" | "carry"`),
 `query`, `group_id`, `include_turns`, `steps` / `groups` as arrays of objects whose only
 declared fields are their lists -- `tasks` and `questions` on a step, `questions` on a carry
 entry -- each an array of strings, and `matters` (3, What a turn may write), typed whole:
@@ -201,8 +201,9 @@ pinned as an increment beside A2A's in `tests/test_agent_loop_token_budget.py`. 
 the shape is stated instead by the post-turn instruction (3), once per turn. The lists and
 `matters` cannot be left to it: a provider that builds a call's JSON from the model's XML by
 the schema (MiniMax) tells a list or a boolean from text by nothing else, and sends an
-undeclared list as `{"item": ...}`, which the update and carry rules refuse every time. The description also tells the model never to call `update`
-itself -- a live model did, mid-turn, when it only said the board was kept for it.
+undeclared list as `{"item": ...}`, which the update and carry rules refuse every time.
+The description allows `update` and `carry` only when the host's post-turn instruction
+requests them. During the conversation, the model uses `recall`.
 
 The update's shape, as the post-turn instruction states it:
 
@@ -358,13 +359,15 @@ dispatch list and the model never places them; they belong to the step that plac
 they descend from, and the page and recall resolve them there by lineage.
 
 **Call.** `provider.chat_with_retry` under `_llm_purpose("task_board")` so tracing and usage
-accounting name it, with the turn's own `tool_choice` -- nothing forces the tool. A forced
-choice would cost the cache it is meant to share: on Anthropic a `tool_choice` change keeps
-the tools and system tiers but invalidates the messages tier, the whole history. And several
-providers refuse one outright: the newest Claude models answer a forced `tool`/`any` with a
-400, and some OpenRouter routes take only `auto`, `none` or `required`. The instruction asks
-for the call; an answer in text is asked again (6.2). It runs at the main model's settings, none of them configured for the board: the
-model, fallbacks and effort the turn's last call ran at (`LoopOutcome.last_model` /
+accounting name it. The first attempt uses automatic tool choice so it can reuse the
+cached prefix. If the model returns neither a board call nor its JSON arguments, the next
+attempt requests `task_board` by name; if that attempt returns neither a board call nor its
+JSON arguments either, the following attempt is automatic again, and a call that was made
+but refused is retried automatically too. The provider can retry with `auto` if the upstream
+refuses that choice, and an attempt the provider refuses in any other way is asked again
+automatically rather than ending the call. The board keeps the same tools and accepts valid
+JSON arguments on any attempt. It runs at the main model's settings, none of them configured
+for the board: the model, fallbacks and effort the turn's last call ran at (`LoopOutcome.last_model` /
 `last_effort`; passed as the turn passes it, None included, since a key left out is filled
 from the provider's copy frozen at construction). Taken from the turn rather
 than re-read from config, because a conversation can pin its own model and effort, the router
@@ -612,13 +615,15 @@ them before its own. Until then the page shows them under Unassigned (5.5). Ever
 attempt is logged with its faults, a salvage with a warning, and an update that never landed
 with a warning even when it left nothing new to park.
 
-6.2 **An answer in text.** With the tool choice left to the model, a reply may carry text, or
-another tool's call, instead of `task_board`. A reply whose whole text is the call written
-out -- a JSON object naming the action asked for, bare or in a fence -- is read as that call,
-and a refusal of it goes back as the result of the call it stood for: shown its own text
-again, a model tends to write the call out again. Any other text counts as a failed attempt
-under 3's limit: the reply is kept as text -- another tool's call is never run -- and the
-model is told to answer with the call.
+6.2 **An answer in text.** The first attempt leaves the tool choice to the model, so a reply
+may carry text, or another tool's call, instead of `task_board`. A reply whose whole text is
+the call written out -- a JSON object naming the action asked for, bare or in a fence -- is
+read as that call, and a refusal of it goes back as the result of the call it stood for:
+shown its own text again, a model tends to write the call out again. Any other text counts
+as a failed attempt under 3's limit: the reply is kept as text -- another tool's call is
+never run -- and the model is told to call `task_board` or return only its JSON arguments.
+The next attempt then requests the tool by name, and a further miss returns to automatic
+choice (3, Call).
 
 6.3 **History edits.** A step never points at a turn the log no longer holds. `session.undo`
 drops the steps whose `turn_at` belongs to a turn it removed, and groups left with no steps.

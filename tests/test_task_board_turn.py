@@ -15,7 +15,7 @@ from raven.agent.loop import AgentLoop
 from raven.agent.loop.bundles import EngineWiring, ToolWiring, TurnPolicy
 from raven.agent.task_board import files as board_files
 from raven.agent.task_board import service as board_service
-from raven.agent.task_board.board import Board, ProgressStep, TaskGroup, TaskLink
+from raven.agent.task_board.board import Board, Pending, ProgressStep, TaskGroup, TaskLink
 from raven.agent.task_board.store import BOARD_DB_FILENAME, load_board, save_board
 from raven.config.schema import TaskBoardConfig
 from raven.contracts.llm_provider import ErrorClassification, LLMResponse, ToolCallRequest
@@ -252,6 +252,59 @@ def _update(**args: Any) -> LLMResponse:
     return LLMResponse(
         content="", tool_calls=[ToolCallRequest(id="tb", name="task_board", arguments={"action": "update", **args})]
     )
+
+
+@pytest.mark.parametrize("reject_forced_choice", [False, True])
+async def test_an_empty_board_reply_retries_the_tool_and_places_spawn_and_dag(tmp_path, reject_forced_choice):
+    run_id = "20261209T030325Z-abcdef12"
+    dag = Pending(f"dag:{run_id}", "Check the blank page", "2026-12-09T03:03:25", "earlier-turn")
+    spawn = ToolCallRequest(
+        id="sp1", name="spawn", arguments={"node_id": "locate_bug", "task_summary": "Locate the bug"}
+    )
+    update = _update(
+        steps=[
+            {
+                "new_title": "Fix the blank page",
+                "new_summary": "Checking the cause",
+                "title": "Dispatched the checks",
+                "summary": "The DAG and subagent are checking the cause.",
+                "status": "running",
+                "tasks": [dag.handle, "spawn:locate_bug"],
+            }
+        ]
+    )
+    replies = [
+        LLMResponse(content="", tool_calls=[spawn]),
+        LLMResponse(content="The subagent is checking the blank page."),
+        LLMResponse(content="", finish_reason="stop"),
+    ]
+    if reject_forced_choice:
+        replies.append(
+            LLMResponse(
+                content="HTTP 400: unsupported tool_choice",
+                finish_reason="error",
+                error_classification=ErrorClassification("invalid_request", refuses_forced_tool_choice=True),
+            )
+        )
+    provider = Recording([*replies, update])
+    agent = _agent(tmp_path, provider)
+    agent.tools.register(_ReceiptSpawn())
+    session_dir = agent.sessions.session_dir(KEY)
+    save_board(session_dir, Board([], [dag]))
+
+    await agent._process_message(_turn(), session_key=KEY)
+    await _drain(agent)
+
+    first, retry, *rest = provider.requests[2:]
+    assert first["purpose"] == retry["purpose"] == "task_board"
+    assert first["tool_choice"] is None
+    assert retry["tool_choice"] == {"type": "function", "function": {"name": "task_board"}}
+    assert retry["tools"] == first["tools"]
+    assert [request["tool_choice"] for request in rest] == (["auto"] if reject_forced_choice else [])
+    board = load_board(session_dir)
+    assert board.unassigned == []
+    step = board.groups[0].steps[-1]
+    assert [(task.kind, task.id) for task in step.tasks] == [("dag", run_id), ("spawn", "locate_bug")]
 
 
 async def test_a_dispatch_from_an_earlier_turn_is_not_placed_again(tmp_path):
