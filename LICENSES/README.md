@@ -66,7 +66,7 @@ history.
   vendor marks above: `raven.svg` and the four marks for the shipped Raven agents
   (`raven-code.svg`, `raven-design.svg`, `raven-oncall.svg` and `raven-research.svg`) are
   this project's own artwork, drawn here and not upstream's; `miromind.svg` is MiroMind's
-  own favicon; `mirasim.svg` is the mark mirasim.ai serves for itself at `/icon.svg`, copied
+  own favicon; `mirasim.svg` is the mark mira.pro serves for itself at `/icon.svg`, copied
   byte for byte from the drawing its `marks.tsx` shares; `minimax-code.svg` is MiniMax
   Code's own product icon, the 256x256 app icon extracted from the desktop app and resampled
   to 96x96 inside an SVG wrapper for the 20px slot, the artwork unaltered in design or

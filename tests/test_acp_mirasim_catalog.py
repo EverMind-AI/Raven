@@ -117,6 +117,18 @@ def test_an_unlisted_default_without_a_route_clears_a_previous_platform_route() 
     assert catalog.route_for("qwen-next") == DEFAULT_ROUTE
 
 
+def test_a_choice_the_menu_dropped_clears_a_previous_platform_route() -> None:
+    """A model that left the menu is no default, and its turn must still not keep the cloud route."""
+    doc = catalog_doc(
+        defaultModel="qwen-max",
+        models=[{"id": "qwen-max", "label": "Qwen Max"}, {"id": "glm-5.4-flash", "label": "GLM-5.4 Flash"}],
+        routeByModel={"glm-5.4-flash": "relay"},
+    )
+    catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), doc)
+    assert not catalog.offers_model("glm-5.3-flash")
+    assert catalog.route_for("glm-5.3-flash") == DEFAULT_ROUTE
+
+
 def test_a_platform_only_default_model_outside_the_menu_keeps_its_route() -> None:
     """The host may name a default its menu does not list; its route is still the model's."""
     doc = catalog_doc(

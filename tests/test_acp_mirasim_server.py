@@ -459,6 +459,35 @@ async def test_loading_a_session_on_an_unlisted_default_clears_the_platform_rout
     assert harness.host.session().route is None
 
 
+async def test_a_model_that_left_the_menu_clears_the_platform_route(harness: Harness) -> None:
+    """A selection the catalog dropped is not the default, and it still must not keep the cloud route."""
+    catalog = harness.host.catalogs["qwen"]
+    catalog["models"].append({"id": "glm-5.3-flash", "label": "GLM 5.3 Flash"})
+    catalog["routeByModel"] = {"glm-5.3-flash": "relay"}
+    harness.use("qwen")
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="glm-5.3-flash")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    assert harness.host.session().route == "cloud"
+
+    # The next catalog keeps a platform model but drops this one, and adds
+    # another. A second session picking the new one is what makes the adapter
+    # read the menus again; this session still holds the model it chose.
+    catalog["models"] = [
+        {"id": "qwen-max", "label": "Qwen Max"},
+        {"id": "glm-5.4-flash", "label": "GLM 5.4 Flash"},
+    ]
+    catalog["routeByModel"] = {"glm-5.4-flash": "relay"}
+    other = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=other, configId="model", value="glm-5.4-flash")
+
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("the model is gone"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "glm-5.3-flash"
+    assert "route" in sent and sent["route"] is None
+    assert harness.host.session().route is None
+
+
 async def test_an_unoffered_model_or_effort_is_refused_with_what_is_offered(harness: Harness) -> None:
     sid = await harness.new()
     error = await harness.refused("session/set_config_option", sessionId=sid, configId="model", value="gpt-9")
