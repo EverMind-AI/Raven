@@ -261,14 +261,14 @@ def test_mailbox_search_fetch_returns_batch_when_store_fails(monkeypatch, failur
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("failure", "stored"),
     [
-        imaplib.IMAP4.abort("connection dropped"),
-        imaplib.IMAP4.error("store failed"),
-        ("NO", [b"STORE failed"]),
+        (imaplib.IMAP4.abort("connection dropped"), []),
+        (imaplib.IMAP4.error("store failed"), [(b"2", "\\Seen")]),
+        (("NO", [b"STORE failed"]), [(b"2", "\\Seen")]),
     ],
 )
-def test_mailbox_search_fetch_returns_batch_when_undecodable_id_fails_to_store(monkeypatch, failure):
+def test_mailbox_search_fetch_returns_batch_when_undecodable_id_fails_to_store(monkeypatch, failure, stored):
     class _UndecodableIdIMAP(_FakeIMAP):
         search_result = b"\xff 2"
 
@@ -292,6 +292,7 @@ def test_mailbox_search_fetch_returns_batch_when_undecodable_id_fails_to_store(m
     with patch.object(logger, "warning") as warning:
         assert mb.search_fetch(("UNSEEN",), mark_seen=True, limit=0) == [("11", b"raw1"), ("12", b"raw2")]
     warning.assert_called_once()
+    assert client.stored == stored
 
 
 def test_mailbox_search_fetch_limit_keeps_newest(monkeypatch):
