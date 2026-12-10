@@ -39,15 +39,14 @@ cancel is one frame:
 Every turn names its model, and its effort when the model takes one, because a
 continued Mira conversation otherwise keeps the ones it last ran on, and Raven
 re-asserts its own choice on every route into a session. The route travels with
-a new turn's ``prompt`` frame, not the one a steer sends: a turn of an agent the
-platform also runs (``PLATFORM_ROUTE_AGENTS`` in :mod:`.catalog`) always names
-one, and so does any turn holding a model -- ``cloud`` for the platform's quota
-(including a ``platform:`` copy of the agent's own model), ``local`` for the
-user's own account (``own:``), and an explicit ``null`` for Mira's default. A
-platform-only model sends ``cloud`` on any agent, even where Mira's default is
-the user's own account; a choice that is neither a platform-only model nor
-route-prefixed sends that ``null``, which is also what clears a cloud route the
-session kept from a model that has since left the menu.
+a new turn's ``prompt`` frame, not the one a steer sends: every turn names one --
+``cloud`` for the platform's quota (including a ``platform:`` copy of the
+agent's own model), ``local`` for the user's own account (``own:``), and an
+explicit ``null`` for Mira's default. A platform-only model sends ``cloud`` on
+any agent, even where Mira's default is the user's own account; a choice that is
+neither a platform-only model nor route-prefixed sends that ``null``, which is
+also what clears a cloud route the session kept from a model that has since left
+the menu -- or a turn with no menu to name a model at all.
 
 The host is shared: the user's own turns run on it, and a turn can start with
 nobody here having asked -- a background job's report, a scheduled wake, a
@@ -884,8 +883,7 @@ class MirasimAgent:
         if effort := self._effort(session, catalog, model):
             frame["effort"] = effort
         route = catalog.route_for(model)
-        if route is not None:
-            frame["route"] = WIRE_ROUTES[route]
+        frame["route"] = WIRE_ROUTES[route]
         if content.attachments:
             frame["attachments"] = list(content.attachments)
         if content.paths:

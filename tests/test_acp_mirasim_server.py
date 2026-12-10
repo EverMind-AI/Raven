@@ -545,6 +545,34 @@ async def test_deleting_the_last_relay_model_clears_the_platform_route(harness: 
     assert harness.host.session().route is None
 
 
+async def test_a_restored_session_without_a_menu_still_clears_the_platform_route(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restored turn with no menu to name a model still must not keep the cloud route."""
+    catalog = harness.host.catalogs["qwen"]
+    catalog["models"].append({"id": "glm-5.3-flash", "label": "GLM 5.3 Flash"})
+    catalog["routeByModel"] = {"glm-5.3-flash": "relay"}
+    harness.use("qwen")
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="glm-5.3-flash")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    assert harness.host.session().route == "cloud"
+
+    # The adapter restarts and the host never answers the menu read, so the
+    # restored session has no model to name. Omitting the route would leave the
+    # cloud route in place; the turn must send the explicit null instead.
+    monkeypatch.setattr(server_mod, "QUERY_TIMEOUT_S", 0.2)
+    harness.host.silent.add("getCatalog")
+    harness.use("qwen")
+    loaded = await harness.ok("session/load", sessionId=sid, cwd=str(harness.tmp_path), mcpServers=[])
+    assert loaded["_meta"] == {"raven": {"modelMenuUnread": True}}
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("no menu this time"))
+    sent = harness.prompts()[-1]
+    assert "model" not in sent
+    assert "route" in sent and sent["route"] is None
+    assert harness.host.session().route is None
+
+
 async def test_an_unoffered_model_or_effort_is_refused_with_what_is_offered(harness: Harness) -> None:
     sid = await harness.new()
     error = await harness.refused("session/set_config_option", sessionId=sid, configId="model", value="gpt-9")

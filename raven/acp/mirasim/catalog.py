@@ -136,15 +136,14 @@ class AgentCatalog:
                 return rest
         return choice
 
-    def route_for(self, choice: str | None) -> str | None:
+    def route_for(self, choice: str | None) -> str:
         """The route a turn on ``choice`` runs on.
 
         ``own`` or ``platform`` for a menu entry that names one, and for a
         default marked ``relay`` even where the menu does not list it. ``default``
-        for a selection left to Mira, which goes out as an explicit ``null``: it
-        is the only wire signal that clears a cloud route the session kept.
-        ``None`` for an agent outside :data:`PLATFORM_ROUTE_AGENTS` with nothing
-        chosen, whose turns name no route at all.
+        for every other selection, and for a turn with nothing chosen: it goes
+        out as an explicit ``null``, the only wire signal that clears a route the
+        session kept -- including one kept before a menu could be read.
         """
         entry = self.model(choice)
         if entry is not None:
@@ -167,10 +166,10 @@ class AgentCatalog:
         # for an unlisted default: a model that left the menu is still a
         # selection the session holds, and the menu may have dropped its last
         # relay row along with it, so a menu with no relay row today says nothing
-        # about the route an earlier one gave this session. The explicit null is
-        # Mira's default, and it clears a cloud route the session kept even when
-        # the current menu offers no platform route at all.
-        return DEFAULT_ROUTE if choice is not None or self.agent in PLATFORM_ROUTE_AGENTS else None
+        # about the route an earlier one gave this session. A turn with nothing
+        # chosen sends it too: a restored session whose menu could not be read
+        # has no model to name, and the route it kept is still the session's.
+        return DEFAULT_ROUTE
 
     def offers_model(self, model_id: str) -> bool:
         return model_id in self._by_id

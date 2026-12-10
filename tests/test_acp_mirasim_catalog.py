@@ -99,7 +99,7 @@ def test_a_choice_names_the_model_mirasim_runs_and_the_route_it_runs_on() -> Non
 
 def test_an_agent_without_dual_route_models_can_choose_a_platform_only_model() -> None:
     catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), catalog_doc())
-    assert catalog.route_for("sonnet") == DEFAULT_ROUTE and catalog.route_for(None) is None
+    assert catalog.route_for("sonnet") == DEFAULT_ROUTE and catalog.route_for(None) == DEFAULT_ROUTE
     assert catalog.route_for("glm-5.3-flash") == PLATFORM_ROUTE
     assert catalog.mirasim_model("sonnet") == "sonnet"
     assert not catalog.offers_model("platform:sonnet") and not catalog.offers_model("own:sonnet")
