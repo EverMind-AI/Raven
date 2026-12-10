@@ -177,4 +177,8 @@ def _message_key(key: Any, message_count: int) -> MessageKey | None:
 
 
 def _messages(rows: Any) -> bool:
-    return isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get("role"), str) for row in rows)
+    return (
+        isinstance(rows, list)
+        and bool(rows)
+        and all(isinstance(row, dict) and isinstance(row.get("role"), str) for row in rows)
+    )

@@ -79,15 +79,15 @@ def load(directory: Path, session_key: str, revision: SessionRevision, message_c
             path.unlink()
         logger.warning("Could not read the history window layout for {}", session_key)
     except sqlite3.DatabaseError as error:
-        if type(error) is sqlite3.DatabaseError:
-            # Not a database SQLite can read at all -- a torn or foreign file --
-            # so every load and every save would fail on it. Clearing it lets
-            # the next save start a new one; the window is a cache, never the
-            # only copy of anything.
+        if type(error) is sqlite3.DatabaseError or _permanently_unwritable(error):
+            # Not a database SQLite can read, or a file no open can reach again:
+            # every load and every save would fail on it. Clearing it lets the
+            # next save start a new one; the window is a cache, never the only
+            # copy of anything.
             with suppress(OSError):
                 path.unlink()
         logger.warning("Could not load the history window for {}", session_key)
-    except (OSError, sqlite3.Error, ValueError, RecursionError):
+    except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError):
         logger.warning("Could not load the history window for {}", session_key)
     return None
 
@@ -102,12 +102,12 @@ def save(
         try:
             _write(path, session_key, revision, message_count, encoded)
         except sqlite3.DatabaseError as error:
-            if type(error) is not sqlite3.DatabaseError:
+            if type(error) is not sqlite3.DatabaseError and not _permanently_unwritable(error):
                 raise
-            # Not a database SQLite can read at all, so this save and every
-            # later one would fail on it. Clearing it starts a new one here,
-            # because a builder that already holds its window never loads
-            # again to notice.
+            # Not a database SQLite can read, or a file no write can reach again:
+            # this save and every later one would fail on it. Clearing it starts
+            # a new one here, because a builder that already holds its window
+            # never loads again to notice.
             with suppress(OSError):
                 path.unlink()
             _write(path, session_key, revision, message_count, encoded)
@@ -221,8 +221,11 @@ def discard(directory: Path, session_key: str) -> bool:
         if type(error) is sqlite3.DatabaseError:
             # Not a database SQLite can read at all, so every delete, load and save
             # would fail on it; clearing it is the recovery the other two paths take.
-            logger.warning("Could not discard the history window for {}", session_key)
-            return _clear_unreadable(path)
+            if _clear_unreadable(path):
+                logger.warning("The history window was not a database for {}; cleared the file", session_key)
+                return True
+            logger.warning("Could not remove the unreadable history window file for {}", session_key)
+            return False
         if not _permanently_unwritable(error):
             # A lock or another transient failure: the row may still be there,
             # so the session must be kept for a retry.

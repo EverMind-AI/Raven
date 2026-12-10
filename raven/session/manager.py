@@ -26,7 +26,6 @@ from raven.session.transcript import parse_transcript_record, transcript_records
 from raven.session.turn_shape import TakeBack, TakeBackStep
 from raven.utils.atomic_io import atomic_replace, locked_append, write_transaction
 from raven.utils.paths import ensure_dir, safe_filename, safe_path_segment
-from raven.utils.portable_lock import LockTimeoutError
 
 # Channel for subagent transcripts. Defined here, not in the subagent package,
 # because this module has to know which sessions to keep out of an unfiltered
@@ -1070,7 +1069,9 @@ class SessionManager:
         later load, so a view with derived rows must be projected from the log.
         Those repair rows never reach the file, so the file's own row count --
         what a rewrite last wrote, plus what an append added -- is compared
-        with the copy's record rather than with ``message_count``.
+        with the copy's record rather than with ``message_count``. The
+        transcript lock is taken in blocking mode, so this waits for the
+        current writer rather than timing out.
         """
         path = self.session_path(session.key)
         try:
@@ -1091,7 +1092,7 @@ class SessionManager:
                     and len(_filed_rows(session.messages)) == session._persisted_file_count
                 ):
                     history_window.save(self.session_dir(session.key), session.key, revision, message_count, payload)
-        except (OSError, LockTimeoutError):
+        except OSError:
             logger.warning("Could not lock the transcript to save the history window for {}", session.key)
 
     @staticmethod
@@ -1730,6 +1731,8 @@ class SessionManager:
         with the removal outcome, and the directory the session lived in when the
         observer declares ``session_dir``; an observer that raises is logged and
         skipped (paper: contracts/session_events.py), so none can change this verdict.
+        The transcript lock is taken in blocking mode, so a delete waits for the
+        current writer rather than timing out.
         """
         path = self.session_path(key)
         # Resolved while the transcript is still there to find: a session another process
@@ -1757,7 +1760,7 @@ class SessionManager:
                         )
         except FileNotFoundError:
             pass
-        except (OSError, LockTimeoutError):
+        except OSError:
             logger.warning("session.delete: failed to remove file for {}", key)
         self.invalidate(key)
         # A removed file is never hit (its stat fails), but a later session
