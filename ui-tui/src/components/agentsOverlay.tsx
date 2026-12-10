@@ -1070,6 +1070,19 @@ function DiffView({
 
 // ── Main overlay ─────────────────────────────────────────────────────
 
+/**
+ * A draft's addressed conversation, and the row it was typed on.
+ *
+ * The row decides which node the detail header describes: a status reorder can
+ * move another row under a cursor that did not move, so no navigation ran to
+ * clear the draft and the pane must keep naming the node its words are pinned
+ * to rather than the row the sort put there.
+ */
+interface DraftPin {
+  conversation: InstanceConversationRef
+  rowId: string
+}
+
 export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onClose, t }: AgentsOverlayProps) {
   const turnSubagents = useTurnSelector(state => state.subagents)
   const liveAgentRows = useStore($liveAgents)
@@ -1146,7 +1159,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
 
   const selected = rows[cursor] ?? null
   const currentConversation = selected ? conversationOf(selected.item, instances) : null
-  const [draftPin, setDraftPin] = useState<InstanceConversationRef | null>(null)
+  const [draftPin, setDraftPin] = useState<DraftPin | null>(null)
   // Bumped by every edit, navigation and submit. A steer answer arrives later
   // than the send it belongs to, and may only hand its text back while the
   // draft it was sent from is still the composer's own: anything the user did
@@ -1190,7 +1203,15 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   // carries no working state -- whether the words steer or start a turn is
   // decided when they are sent: the registry is read again then, and the row
   // on screen contributes the status it shows at that point.
-  const conversation = draft.length > 0 && draftPin ? draftPin : currentConversation
+  const conversation = draft.length > 0 && draftPin ? draftPin.conversation : currentConversation
+  // The header follows the transcript rather than the cursor: while a draft is
+  // pinned, a reorder can put another row under a cursor that did not move, and
+  // the pane above those words must keep describing the node they were typed
+  // on. A pinned row a filter has since hidden falls back to the cursor's own.
+  const pinnedIndex = draft.length > 0 && draftPin !== null ? rows.findIndex(r => r.item.id === draftPin.rowId) : -1
+  const pinnedRow = pinnedIndex >= 0 ? rows[pinnedIndex] : null
+  const detailNode = pinnedRow ?? selected
+  const detailId = formatRowId(pinnedRow !== null ? pinnedIndex : cursor).trim()
   const composerOn = mode === 'detail' && conversation?.resumable === true
   // The pin routes the draft; it must not freeze what the transcript sees.
   // While the row on screen still names the pinned target, that row's status
@@ -1377,6 +1398,9 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
     const epoch = ++draftEpochRef.current
     const submittedFrom = screenIdRef.current
     const submittedPaneReset = paneResetRef.current
+    // The row the words were typed on, restored with the draft: the header must
+    // stay on that node while the restored draft is pinned again.
+    const submittedRowId = draftPin?.rowId ?? selected?.item.id ?? ''
     const steeringMessage = `steering ${name}…`
 
     // The pin fixes who hears the words; how they travel is read from that
@@ -1405,7 +1429,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
       }
 
       setDraft(content)
-      setDraftPin(conversation)
+      setDraftPin({ conversation, rowId: submittedRowId })
     }
 
     const flashIfCurrent = (message: string) => {
@@ -1773,14 +1797,14 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
         <Box flexBasis={0} flexDirection="row" flexGrow={1} flexShrink={1} minHeight={0}>
           <ScrollBox flexDirection="column" flexGrow={1} flexShrink={1} ref={detailScrollRef}>
             <Box flexDirection="column" paddingBottom={4} paddingRight={1}>
-              {selected ? (
+              {detailNode ? (
                 <Detail
                   cols={cols}
                   conversation={conversation}
                   gw={gw}
-                  id={formatRowId(cursor).trim()}
+                  id={detailId}
                   live={conversationWorking}
-                  node={selected}
+                  node={detailNode}
                   rpc={rpc}
                   t={t}
                 />
@@ -1810,7 +1834,7 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
                 draftEpochRef.current += 1
                 setDraft(next)
                 if (next.length > 0 && !draftPin && conversation) {
-                  setDraftPin(conversation)
+                  setDraftPin({ conversation, rowId: selected?.item.id ?? '' })
                 } else if (next.length === 0) {
                   setDraftPin(null)
                 }

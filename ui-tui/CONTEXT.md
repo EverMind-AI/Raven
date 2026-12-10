@@ -137,7 +137,9 @@ composer -- an answer that arrives after the pane changed leaves the failure in 
 transcript that asked instead). A draft pins the instance it
 was typed on: if the run's dag node is reassigned mid-draft, the words still go to the
 original instance, and only the send lane (send or steer) is decided against that
-instance when the draft is submitted. A watched run whose registry row disappears before
+instance when the draft is submitted. The pane keeps describing the row the words were
+typed on, so a status sort that slides another row under a stationary cursor leaves the
+header and the transcript addressed there. A watched run whose registry row disappears before
 its turn ends is still read: while a read reports the turn running the pane keeps polling
 -- although it no longer reads as working -- until a read reports none; the settled read
 that follows replaces the transcript when the record carries the turn -- an empty record

@@ -473,7 +473,7 @@ describe('the detail pane composer', () => {
     app.unmount()
   })
 
-  it('steers the pinned instance when a status reorder moves another row under the cursor', async () => {
+  it('keeps the pinned header and target when a status reorder moves another row under the cursor', async () => {
     resetUiState()
     resetDirectChat()
     resetLiveAgents()
@@ -516,6 +516,13 @@ describe('the detail pane composer', () => {
     updateNode('read', 'new', 'beta', 'failed')
     patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
     await delay(200)
+
+    // The header above the words keeps naming the node they were typed on, not
+    // the row the sort moved under a cursor that did not move. The pane is
+    // drawn from the pinned row, so the goal and the numbered id follow it
+    // while the transcript below stays the addressed instance's.
+    expect(app.screen()).toContain('write · gamma · dag run-1')
+    expect(app.screen()).not.toContain('read · beta · dag run-1')
 
     await app.type('\r')
     await delay(100)
