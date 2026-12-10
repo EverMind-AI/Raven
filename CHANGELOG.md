@@ -615,7 +615,9 @@ All notable changes to Raven are documented here.
 - The Mira adapter clears the platform route a session kept when the selected
   model leaves the menu, or when a turn falls back to a default model the menu
   does not list, including when the refreshed menu holds no relay model at all.
-  A default the catalog itself marks as a platform model keeps that route.
+  A route-prefixed choice the menu no longer lists is sent as the model id
+  behind the prefix. A default the catalog itself marks as a platform model
+  keeps that route.
   Mira otherwise routes that turn by the current choice or default instead of
   the earlier platform route.
 
