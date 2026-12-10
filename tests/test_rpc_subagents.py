@@ -867,6 +867,30 @@ async def test_add_preserves_the_existing_mirasim_entry(config_path: Path) -> No
     assert _stored(config_path) == before
 
 
+async def test_add_refuses_a_legacy_name_held_without_preset_provenance(config_path: Path) -> None:
+    """A hand-written row under the preset's old name still holds that name.
+
+    ``_rows`` matches a configured row by preset lineage or shipped name, so it
+    still offers the preset; an add that compared only ``preset`` wrote the
+    preset beside the row.
+    """
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    legacy_name = "Claude Code-Mirasim"
+    row = third_party_subagent_preset("mirasim_claude")
+    row["name"] = legacy_name
+    row.pop("preset", None)
+    doc = json.loads(config_path.read_text())
+    doc["subagents"]["agents"].append(row)
+    config_path.write_text(json.dumps(doc), encoding="utf-8")
+    before = _stored(config_path)
+
+    with pytest.raises(ConfigValidationError, match="already configured as 'Claude Code-Mirasim'"):
+        await subagents_add({"preset": "mirasim_claude", "force": True})
+
+    assert _stored(config_path) == before
+
+
 async def test_mira_add_rechecks_the_legacy_name_after_the_ping(
     config_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5242,6 +5266,27 @@ async def test_add_on_a_machine_refuses_a_row_that_names_the_preset_only_in_its_
 
     assert caught.value.data == {"field": "machine", "machine": "ravenx2", "existing": saved_name}
     assert _stored(config_path) == before
+
+
+async def test_machine_add_rechecks_the_one_preset_per_machine_rule_after_the_ping(
+    config_path: Path, registry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A concurrent add on the same machine is refused by the rule it broke."""
+
+    async def ping(cfg):
+        await subagents_add({"preset": "claude_code", "machine": "ravenx2", "name": "lab", "force": True})
+        return await _pings_ok(cfg)
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", ping)
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", _no_record)
+
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": "claude_code", "machine": "ravenx2"})
+
+    said = str(caught.value)
+    assert "'claude_code'" in said and "'ravenx2'" in said and "'lab'" in said and "(connected)" in said
+    assert caught.value.data == {"field": "machine", "machine": "ravenx2", "existing": "lab"}
+    assert [e["name"] for e in _stored(config_path) if e.get("machine") == "ravenx2"] == ["lab"]
 
 
 async def test_add_on_a_machine_names_the_switched_off_entry_of_the_preset_there(

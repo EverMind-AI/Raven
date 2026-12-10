@@ -613,7 +613,11 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     # ping when it ran -- and before the write: the list read before them
     # would revert every other `subagents.*` write that landed meanwhile. Only
     # this call's own entry is carried across; `force` skips the ping, not this.
+    # Both duplicate checks run against this list, so a concurrent add that
+    # broke either rule is refused with that rule's own reason.
     existing = _read_agents()
+    if machine and not name:
+        _refuse_a_second_entry_there(existing, preset_name, machine)
     _refuse_mira_name_collision(existing, preset_name, legacy_name)
     entries = [*existing, entry]
     try:
@@ -625,7 +629,13 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
 
 
 def _refuse_mira_name_collision(existing: list[dict], preset: str, legacy_name: str | None) -> None:
-    if legacy_name and any(row.get("name") == legacy_name and row.get("preset") == preset for row in existing):
+    # A hand-written row may hold the legacy name without naming the preset.
+    # `_rows` matches a configured row by preset lineage or shipped name, so it
+    # still offers this one; without this check the add writes the same agent's
+    # second row beside the hand-written row.
+    if legacy_name and any(
+        row.get("name") == legacy_name and row.get("preset") in (None, preset) for row in existing
+    ):
         raise ConfigValidationError(
             f"preset {preset!r} is already configured as {legacy_name!r}",
             data={"field": "name", "existing": legacy_name},
