@@ -13264,6 +13264,13 @@
               "null"
             ]
           }
+        },
+        {
+          "name": "evaluation",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/HarnessEvaluationSettings"
+          }
         }
       ],
       "result": {
@@ -21305,6 +21312,9 @@
           },
           "previous_attempt": {
             "type": "string"
+          },
+          "evaluation": {
+            "$ref": "#/components/schemas/HarnessEvaluationSettings"
           }
         },
         "required": [
@@ -21654,6 +21664,44 @@
           "round_index",
           "created",
           "compare"
+        ]
+      },
+      "HarnessEvaluationSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16
+          },
+          "task_timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600
+          },
+          "repair_targets_per_round": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "retest_interval": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "retest_trials": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "concurrency",
+          "task_timeout_s",
+          "repair_targets_per_round",
+          "retest_interval",
+          "retest_trials"
         ]
       }
     },

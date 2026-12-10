@@ -128,12 +128,13 @@ def test_official_splits_and_web_provider_work_on_first_install(tmp_path, monkey
     assert frozen.stat().st_mode & 0o077 == 0
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Worker uses POSIX advisory locks")
+@pytest.mark.skipif(os.name != "posix", reason="Worker uses POSIX advisory locks")
 @pytest.mark.parametrize(("params", "strong", "weak"), [
     ({"model": "mixed"}, "tokrouter/gpt-6.2-sol", "deepseek/deepseek-flash"),
     ({"strong_model": "deepseek/deepseek-flash", "weak_model": "custom/runner"}, "deepseek/deepseek-flash", "custom/runner"),
     ({"strong_model": "custom/runner", "weak_model": "tokrouter/gpt-6.2-sol"}, "custom/runner", "tokrouter/gpt-6.2-sol"),
-    ({"model": "deepseek"}, "deepseek/deepseek-flash", "deepseek/deepseek-flash"),
+    ({"model": "deepseek", "evaluation": {"concurrency": 2, "task_timeout_s": 600, "repair_targets_per_round": 1,
+                                         "retest_interval": 2, "retest_trials": 4}}, "deepseek/deepseek-flash", "deepseek/deepseek-flash"),
 ])
 def test_selected_roles_reach_native_caho_and_subject(tmp_path, monkeypatch, params, strong, weak):
     from raven.rpc.models import HarnessStartParams
@@ -156,7 +157,8 @@ def test_selected_roles_reach_native_caho_and_subject(tmp_path, monkeypatch, par
 
     with monkeypatch.context() as patch:
         patch.setattr(jobs.subprocess, "Popen", spawn)
-        record = jobs.launch(**HarnessStartParams(mode="smoke", tasks=[], **params).model_dump())
+        mode = "standard" if "evaluation" in params else "smoke"
+        record = jobs.launch(**HarnessStartParams(mode=mode, tasks=[], **params).model_dump())
     directory = jobs.lookup(record["id"])
     assert (record["strong_model"], record["weak_model"]) == (strong, weak)
     frozen = json.loads((directory / "subject.json").read_text())
@@ -172,6 +174,13 @@ def test_selected_roles_reach_native_caho_and_subject(tmp_path, monkeypatch, par
     with pytest.raises(InterruptedError, match="native config ready"):
         jobs.generate(directory, record)
     native = json.loads((directory / "native.json").read_text())
+    if settings := params.get("evaluation"):
+        assert record["evaluation"] == settings
+        assert native["subject"]["conc"] == 2
+        assert native["subject"]["task_timeout_s"] == 600
+        assert native["caho"]["repair_targets_per_round"] == 1
+        assert native["caho"]["periodic_k3_every"] == 2
+        assert native["caho"]["periodic_k"] == 4
     assert native["editor"]["model"] == native["meta_model"]["model"] == strong
     assert Path(native["subject"]["runtime_config"]) == directory / "subject.json"
 

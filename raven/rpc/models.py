@@ -7848,7 +7848,16 @@ class HarnessListParams(_StrictParams):
     pass
 
 
+class HarnessEvaluationSettings(_Strict):
+    concurrency: int = Field(ge=1, le=16)
+    task_timeout_s: int = Field(ge=1, le=3600)
+    repair_targets_per_round: int = Field(ge=1, le=8)
+    retest_interval: int = Field(ge=1, le=50)
+    retest_trials: int = Field(ge=1, le=10)
+
+
 class HarnessStartParams(_StrictParams):
+    evaluation: HarnessEvaluationSettings | None = None
     model: Literal["deepseek", "mixed"] | None = None
     strong_model: str | None = None
     weak_model: str | None = None
@@ -8028,6 +8037,7 @@ class HarnessProgress(_Strict):
 
 
 class HarnessRun(_Strict):
+    evaluation: HarnessEvaluationSettings | None = None
     controls: bool = False
     parent_run: str | None = None
     parent_round: int | None = None

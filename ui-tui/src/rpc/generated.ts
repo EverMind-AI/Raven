@@ -3966,6 +3966,7 @@ export interface HarnessRun {
   parent_version?: string;
   attempt_name?: string;
   previous_attempt?: string;
+  evaluation?: HarnessEvaluationSettings;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -4006,6 +4007,17 @@ export interface HarnessEvent {
   phase: string;
   at: number;
   round_index?: number | null;
+}
+/**
+ * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
+ * via the `definition` "HarnessEvaluationSettings".
+ */
+export interface HarnessEvaluationSettings {
+  concurrency: number;
+  task_timeout_s: number;
+  repair_targets_per_round: number;
+  retest_interval: number;
+  retest_trials: number;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema
@@ -9788,6 +9800,7 @@ export interface HarnessStartParams {
   optimization_goal?: string;
   candidates?: number;
   tool_iterations?: number | null;
+  evaluation?: HarnessEvaluationSettings;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

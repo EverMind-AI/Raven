@@ -7,6 +7,7 @@ import { t } from '../../i18n/t'
 import * as lang from '../../state/lang'
 import * as page from '../../state/page'
 import { isOpen, openSection, subscribeOpen } from '../../state/settings'
+import { defaultEvaluation, evaluationFields, retestRounds } from './evaluation'
 import { DatasetDetails } from './DatasetDetails'
 import { RunActivity } from './RunActivity'
 import { isRunning, RunOverview, runName, statusKey } from './RunOverview'
@@ -61,6 +62,7 @@ export function HarnessApp() {
   const [proposal, setProposal] = useState<{ input: string; text: string }>()
   const [previewing, setPreviewing] = useState(false)
   const [candidates, setCandidates] = useState(3)
+  const [evaluation, setEvaluation] = useState(defaultEvaluation)
   const [toolLimit, setToolLimit] = useState('')
   const [strong, setStrong] = useState('')
   const [weak, setWeak] = useState('')
@@ -114,10 +116,11 @@ export function HarnessApp() {
       await openRunChat(result.id)
     } else {
       const tasks = ids.trim().split(/\s+/).filter(Boolean)
-      const limits = mode === 'standard' ? { max_rounds: rounds, train_limit: train, dev_limit: dev, candidates } : {}
+      const limits = mode === 'standard' ? { max_rounds: rounds, train_limit: train, dev_limit: dev, candidates, evaluation } : {}
       await openRunChat((await generate({ ...roles, mode, tasks, ...limits })).id)
     }
   }
+  const retests = retestRounds(rounds, evaluation.retest_interval)
   const chosen = new Set(ids.trim().split(/\s+/).filter(Boolean)).size
   return <div className="harness-workbench">
     {error && <p className="harness-refresh-error" role="alert">{label('refresh_error')} {error}</p>}
@@ -169,8 +172,23 @@ export function HarnessApp() {
             <button type="button" className="mini" onClick={() => selectPreset('standard')}>{label('switch_standard')}</button>
           </>}
           {custom && <label>{label('tool_limit')}<input type="number" min={2} max={200} placeholder={label('provider_default')} value={toolLimit} onChange={e => setToolLimit(e.target.value)} /></label>}
-          {!custom && mode === 'standard' && <label>{label('candidate_limit')}<input required type="number" min={1} max={8} value={candidates || ''} onChange={e => setCandidates(Number(e.target.value))} /></label>}
+          {!custom && mode === 'standard' && <div className="harness-limits">
+            <label>{label('candidate_limit')}<input required type="number" min={1} max={8} value={candidates || ''}
+              onChange={e => {
+                const count = Number(e.target.value)
+                setCandidates(count)
+                if (count >= 1 && evaluation.repair_targets_per_round > count) {
+                  setEvaluation({ ...evaluation, repair_targets_per_round: count })
+                }
+              }} /></label>
+            {evaluationFields.map(({ key, max }) => <label key={key}>{label(key)}
+              <input required type="number" min={1} max={key === 'repair_targets_per_round' ? candidates : max}
+                value={evaluation[key] || ''} onChange={e => setEvaluation({ ...evaluation, [key]: Number(e.target.value) })} />
+            </label>)}
+          </div>}
         </details>
+        {!custom && mode === 'standard' && retests.length > 0 && evaluation.retest_trials >= 1 && evaluation.retest_trials <= 10 &&
+          <p className="harness-retest-plan">{t('gui.harness.retest_plan', { rounds: retests.join(', '), trials: evaluation.retest_trials })}</p>}
         {!custom && mode === 'smoke' && !data?.available && <small>{t('gui.harness.plan', { count: 3, rounds: 1, dev: 0 })}</small>}
       </TwoPaneSection>
       <TwoPaneFoot><button className="mini go" disabled={!ready}>{label(pending ? 'preparing' : 'start')}</button></TwoPaneFoot>

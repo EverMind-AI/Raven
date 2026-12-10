@@ -268,6 +268,7 @@ def test_native_fork_uses_checkpoint_commit_and_restores_completed_state(tmp_pat
             train=["a"],
             dev=["b"],
             mode="standard",
+            evaluation=dict(concurrency=2, task_timeout_s=600, repair_targets_per_round=2, retest_interval=3, retest_trials=4),
         ),
     )
     (directory / "subject.json").write_text("{}")
@@ -299,7 +300,10 @@ def test_native_fork_uses_checkpoint_commit_and_restores_completed_state(tmp_pat
     )
     with pytest.raises(InterruptedError, match="Captured"):
         jobs.generate(fork, child)
-    assert rounds.load(fork / "native.json")["base_sha"] == selected_sha
+    native = rounds.load(fork / "native.json")
+    assert native["base_sha"] == selected_sha
+    assert native["subject"]["task_timeout_s"] == 600
+    assert native["caho"]["periodic_k"] == 4
     work = rounds.work_path(fork, child)
     for version in ("H_0", "H_1"):
         anchor = work / "clean_anchors" / version

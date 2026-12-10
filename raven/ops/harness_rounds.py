@@ -278,7 +278,7 @@ def inspect(directory, record):
             other = load(path)
             if all(
                 record.get(k) == other.get(k)
-                for k in ("dataset", "strong_model", "weak_model", "train", "dev", "files", "candidates")
+                for k in ("dataset", "strong_model", "weak_model", "train", "dev", "files", "candidates", "evaluation")
             ):
                 history.extend(report_at(p)["duration"] for p in checkpoints(path.parent)[-3:])
                 if len(history) >= 3:

@@ -96,7 +96,7 @@ def _lock():
 
 def launch(model=None, mode="smoke", tasks=None, *, strong_model=None, weak_model=None, trial=None,
            files=None, goal="", max_rounds=None, train_limit=12, dev_limit=6,
-           optimization_goal="", candidates=3, tool_iterations=None, resume=None, parent=None, start_round=None) -> dict:
+           optimization_goal="", candidates=3, tool_iterations=None, evaluation=None, resume=None, parent=None, start_round=None) -> dict:
     from raven.config.loader import load_config
 
     if model not in (None, "deepseek", "mixed") or mode not in ("smoke", "standard"):
@@ -134,7 +134,7 @@ def launch(model=None, mode="smoke", tasks=None, *, strong_model=None, weak_mode
             directory = runs() / uuid.uuid4().hex
             directory.mkdir(mode=0o700)
             record = {k: original[k] for k in ("model", "mode", "train", "dev", "dataset", "goal", "files",
-                      "candidates", "tool_iterations", "optimization_goal", "max_rounds") if k in original}
+                      "candidates", "tool_iterations", "optimization_goal", "max_rounds", "evaluation") if k in original}
             record.update(id=directory.name, created=time.time(), parent_run=parent, parent_round=start_round,
                           parent_version=seed["report"]["version"], controls=True, coach_enabled=True,
                           strong_model=strong_model, weak_model=weak_model)
@@ -161,6 +161,11 @@ def launch(model=None, mode="smoke", tasks=None, *, strong_model=None, weak_mode
                 strong_model, weak_model = strong_model or options[0], weak_model or options[0]
             role_connection(config, strong_model, "strong")
             dataset = bool(files)
+            if evaluation is not None:
+                if dataset or mode != "standard":
+                    raise ValueError("Evaluation settings require AppWorld standard evaluation.")
+                if evaluation["repair_targets_per_round"] > candidates:
+                    raise ValueError("Repair targets per round cannot exceed the candidate limit.")
             if goal.strip() and not dataset:
                 raise ValueError("Select at least one file for the dataset.")
             if not dataset and mode == "smoke" and max_rounds not in (None, 1):
@@ -180,6 +185,8 @@ def launch(model=None, mode="smoke", tasks=None, *, strong_model=None, weak_mode
             record = dict(id=directory.name, model=preset, strong_model=strong_model, weak_model=weak_model,
                           mode=mode, train=train, dev=dev, created=time.time(), coach_enabled=True, controls=True,
                           optimization_goal=optimization_goal.strip())
+            if evaluation is not None:
+                record["evaluation"] = evaluation
             if dataset and tool_iterations is not None:
                 record["tool_iterations"] = tool_iterations
             if not dataset:
@@ -307,6 +314,10 @@ def generate(directory: Path, record: dict) -> None:
     if record.get("coach_enabled"):
         cfg["caho"].update(coach_directory=str(directory), optimization_goal=record["optimization_goal"])
         cfg["editor"]["k_candidates"] = record["candidates"]
+    if settings := record.get("evaluation"):
+        cfg["subject"].update(conc=settings["concurrency"], task_timeout_s=settings["task_timeout_s"])
+        cfg["caho"].update(repair_targets_per_round=settings["repair_targets_per_round"],
+                           periodic_k3_every=settings["retest_interval"], periodic_k=settings["retest_trials"])
     config = directory / "native.json"
     smoke = record["mode"] == "smoke"
     from raven.ops.harness_rounds import checkpoints, report_at, restore_native, work_path

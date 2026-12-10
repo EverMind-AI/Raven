@@ -3,7 +3,7 @@
 // Source of truth: rpc-schema/openrpc.json (OpenRPC 1.2.6).
 // Drift check: `npm run gen:check` (CI runs this; a stale file fails the build).
 //
-// 275 methods, 169 component schemas.
+// 275 methods, 170 component schemas.
 
 /* eslint-disable */
 /**
@@ -3327,6 +3327,7 @@ export interface HarnessRun {
   parent_version?: string;
   attempt_name?: string;
   previous_attempt?: string;
+  evaluation?: HarnessEvaluationSettings;
 }
 export interface HarnessTrial {
   task: string;
@@ -3351,6 +3352,13 @@ export interface HarnessEvent {
   phase: string;
   at: number;
   round_index?: number | null;
+}
+export interface HarnessEvaluationSettings {
+  concurrency: number;
+  task_timeout_s: number;
+  repair_targets_per_round: number;
+  retest_interval: number;
+  retest_trials: number;
 }
 export interface HarnessCounts {
   train: number;
@@ -7438,6 +7446,7 @@ export interface HarnessStartParams {
   optimization_goal?: string;
   candidates?: number;
   tool_iterations?: number | null;
+  evaluation?: HarnessEvaluationSettings;
 }
 export interface HarnessStartResult {
   id: string;

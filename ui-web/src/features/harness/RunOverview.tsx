@@ -1,6 +1,8 @@
 /* The current run and its observed milestones, including partially completed runs. */
+import { Fragment } from 'react'
 import { t } from '../../i18n/t'
 
+import { evaluationFields } from './evaluation'
 import { isRunning, lastWorkingStage, statusKey } from './runState'
 export { isRunning, statusKey } from './runState'
 
@@ -16,6 +18,7 @@ const duration = (seconds: number) => seconds < 60 ? msg('seconds', { n: seconds
 
 export function RunOverview({ run: r, busy, replay, children }: { run: HarnessRun; busy: boolean; replay: () => void; children?: ReactNode }) {
   const running = isRunning(r)
+  const evaluation = r.evaluation
   const custom = r.dataset === 'files'
   const p = r.progress
   const replaying = r.phase === 'trying' || p?.stage === 'trying'
@@ -78,6 +81,9 @@ export function RunOverview({ run: r, busy, replay, children }: { run: HarnessRu
       <dl><dt>{msg('strong_model')}</dt><dd>{r.strong_model}</dd><dt>{msg('weak_model')}</dt><dd>{r.weak_model}</dd></dl>
       {r.optimization_goal && <p>{msg('objective')} · {r.optimization_goal}</p>}
       {r.candidates != null && <p>{msg('candidate_limit')} · {r.candidates}</p>}
+      {evaluation && <dl>{evaluationFields.map(({ key }) => <Fragment key={key}>
+        <dt>{msg(key)}</dt><dd>{evaluation[key]}</dd>
+      </Fragment>)}</dl>}
       {r.tool_iterations != null && <p>{msg('tool_limit')} · {r.tool_iterations}</p>}
       {r.files?.length ? <p>{r.files.map(f => f.replace(/^uploads\//, '')).join(' · ')}</p> : null}
       {r.changed?.length ? <p>{r.changed.join(', ')}</p> : null}
