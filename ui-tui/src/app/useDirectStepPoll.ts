@@ -69,13 +69,15 @@ export const useDirectStepPoll = (
 
   // What a read the caller made says about the continuation. Decided here so
   // every read site agrees: one that still carries the running turn keeps the
-  // poll alive even though the view no longer reads as working. Only `true`
-  // changes anything -- a read that carries no live row is not proof the turn
-  // ended (the reader distinguishes those itself), and the end-of-turn read
-  // below is the one that owns clearing the continuation.
+  // poll alive even though the view no longer reads as working, and one that
+  // could not answer arms the same continuation -- an entry read is the only
+  // one an idle view gets, so a dropped call there is not the turn ending.
+  // Only `false` changes nothing: the reader distinguishes "no running turn"
+  // from "could not answer" itself, and the end-of-turn read below is the one
+  // that owns clearing the continuation.
   const noteHistoryRead = useCallback(
     (hasLive: boolean | null) => {
-      if (hasLive === true) {
+      if (hasLive !== false) {
         setFollow({ key: viewKey, live: true })
       }
     },
@@ -141,6 +143,13 @@ export const useDirectStepPoll = (
     }
 
     const read = async () => {
+      // Checked before the call as well as after it: a tick that lands between
+      // a stop and the effect's cleanup must not spend a read the continuation
+      // has already finished with.
+      if (cancelled || stopped) {
+        return
+      }
+
       const hasLive = await fetchDirectHistory(rpc, getSessionKey(), target, 'live')
 
       if (cancelled || stopped) {

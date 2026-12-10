@@ -149,10 +149,11 @@ const replaceRows = (key: string, next: Msg[]) => {
  * record while rows are on screen answers `false` too: it looked, found no
  * running turn, and declined to replace rows that record cannot account for, so
  * a caller must not go on polling for it. `null` is a missing session, a read
- * the enter guard skipped, a result carrying no turns, or a failed call. A
- * caller following a run that left the registry before it ended uses this to
- * keep reading even though the view no longer reads as working, and to know
- * when the turn has landed.
+ * the enter guard skipped, a result whose `turns` field is absent (a quiet
+ * failed call answers `null`), or a thrown call; an empty `turns` list is an
+ * answer (`false`), not `null`. A caller following a run that left the
+ * registry before it ended uses this to keep reading even though the view no
+ * longer reads as working, and to know when the turn has landed.
  */
 export const fetchDirectHistory = async (
   rpc: Rpc,

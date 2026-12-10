@@ -380,10 +380,12 @@ describe('useDirectStepPoll', () => {
     // The landing read keeps its own count, so the bound has to hold on that
     // path too: one cycle fewer and the turn was not given the reads it is
     // owed, one more and a record that cannot answer is polled past the limit.
-    // A cycle is one live read plus the settled read it owes, so the number the
-    // continuation may spend is exact rather than "grew, then went quiet".
+    // A cycle is one live read plus the settled read it owes; the fake records
+    // the failed landings themselves, so the count does not depend on how many
+    // timer ticks fit around the continuation's teardown.
     let alternating = false
     let reads = 0
+    let failedLandings = 0
     const calls: { method: string; params: Record<string, unknown> }[] = []
     const liveRows = [
       { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
@@ -404,7 +406,13 @@ describe('useDirectStepPoll', () => {
 
       // The live read answers "no running turn" (which the reader drops without
       // touching the rows), and the settled read it then owes cannot answer.
-      return (reads % 2 === 1 ? { turns: landedRows } : null) as never
+      if (reads % 2 === 1) {
+        return { turns: landedRows } as never
+      }
+
+      failedLandings += 1
+
+      return null
     }
 
     const app = mount(rpc as never, true)
@@ -416,20 +424,80 @@ describe('useDirectStepPoll', () => {
 
     alternating = true
     reads = 0
+    failedLandings = 0
     const before = calls.length
 
     // The continuation stops on the cycle that takes its landing count past the
-    // bound, so everything it can spend is the bound's worth of cycles plus the
-    // one that reports the stop -- never fewer, which a shorter count would do,
-    // and never more, which a longer one would.
+    // bound: the fake sees the bound's worth of failed landings plus the one
+    // that reports the stop, never fewer and never more. Each landing spends
+    // exactly one live read and one settled read; the early return in `read()`
+    // keeps ticks after the stop off the wire, so the total is exact too.
     await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * (DIRECT_FOLLOW_MAX_UNANSWERED_READS + 2))
-    expect(calls.length - before).toBe((DIRECT_FOLLOW_MAX_UNANSWERED_READS + 1) * 2)
+    expect(failedLandings).toBe(DIRECT_FOLLOW_MAX_UNANSWERED_READS + 1)
+    expect(calls.length - before).toBe(failedLandings * 2)
 
     const stopped = calls.length
     await vi.advanceTimersByTimeAsync(2000)
     expect(calls.length).toBe(stopped)
     // The failed landings kept the last live snapshot rather than blanking it.
     expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+    app.unmount()
+  })
+
+  it('arms the continuation when an entry read cannot answer', async () => {
+    // An idle view's arrival read is the only read it gets: a dropped call
+    // there must start the same bounded follow rather than leave the last
+    // snapshot (or the reading placeholder) on screen until the pane is
+    // reopened.
+    let reading = true
+    const calls: { method: string; params: Record<string, unknown> }[] = []
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+
+      if (reading) {
+        return null
+      }
+
+      return {
+        turns: [
+          { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+          { call_id: 'a', role: 'assistant', content: 'the final answer', at_ms: 2 }
+        ]
+      } as never
+    }
+
+    const EntryReadProbe = ({ fire }: { fire: boolean }) => {
+      const note = useDirectStepPoll(rpc as never, () => 's1', target, false)
+
+      React.useEffect(() => {
+        if (fire) {
+          note(null)
+        }
+      }, [fire, note])
+
+      return null
+    }
+
+    const app = renderSync(<EntryReadProbe fire={false} />, { stdout: new PassThrough() as never })
+    await vi.advanceTimersByTimeAsync(0)
+
+    // Idle and not following: nothing is read before the entry read fails.
+    expect(calls).toEqual([])
+
+    app.rerender(<EntryReadProbe fire />)
+    await vi.advanceTimersByTimeAsync(10)
+
+    // The failed entry read armed the follow: its first live read is already out.
+    expect(calls.length).toBeGreaterThanOrEqual(1)
+
+    reading = false
+    await vi.advanceTimersByTimeAsync(1300)
+
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the final answer'])
+
+    const stopped = calls.length
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(calls.length).toBe(stopped)
     app.unmount()
   })
 
