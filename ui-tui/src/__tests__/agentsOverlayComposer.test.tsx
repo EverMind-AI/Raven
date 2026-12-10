@@ -1134,6 +1134,42 @@ describe('the detail pane composer', () => {
     }
   )
 
+  it('names the pane reset when the same pane is opened again before a late answer', async () => {
+    seed('running')
+    const app = mount('injected', 't1', { holdSteer: true })
+    try {
+      await delay(150)
+
+      await app.type('first words')
+      await app.type('\r')
+      await delay(100)
+
+      // Leave the pane and open the same row again: the draft is gone because
+      // leaving reset it, not because the user typed since. The epoch alone
+      // cannot tell those apart, and blaming the composer would name an edit
+      // nobody made.
+      await app.type('\t')
+      await app.type('h')
+      await delay(80)
+      await app.type('\r')
+      await delay(200)
+
+      app.releaseSteer('unsupported')
+      await delay(150)
+
+      const noted = getDirectTranscript(directKey('Coder', 'h1'))
+        .filter(m => m.role === 'system')
+        .map(m => m.text)
+        .join('\n')
+
+      expect(noted).toContain('draft was not restored because the pane was reset')
+      expect(noted).not.toContain('composer moved on')
+      expect(noted).not.toContain('the pane changed')
+    } finally {
+      app.unmount()
+    }
+  })
+
   it.each(['injected', 'no_turn'] as const)(
     'does not scroll a pane opened since when a late %s answer arrives',
     async status => {
