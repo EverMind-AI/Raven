@@ -796,6 +796,36 @@ def test_a_stale_copy_cannot_recreate_a_deleted_transcript(tmp_path: Path, has_m
     assert [row["content"] for row in SessionManager(tmp_path).get_or_create(key).messages] == ["fresh start"]
 
 
+def test_a_transient_open_failure_is_not_a_deleted_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """EACCES and EMFILE must surface as themselves, not as the deletion conflict.
+
+    ``_stamp`` returning None is the save's evidence that the transcript is
+    gone: the deletion guard drops the cached copy and the rows it has not
+    saved on that reading. An open that fails for another reason is not that
+    evidence, so it propagates and the copy stays where it is.
+    """
+    key = "tui:20260610_100000_transient"
+    manager = SessionManager(tmp_path)
+    stale = manager.get_or_create(key)
+    stale.add_message("user", "written before the failure")
+    manager.save(stale)
+    stamp = stale._file_stamp
+    assert stamp is not None
+
+    stale.add_message("assistant", "held in memory")
+
+    def _denied(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(manager_mod, "open", _denied, raising=False)
+    with pytest.raises(PermissionError):
+        manager.save(stale)
+
+    assert manager.get_or_create(key) is stale, "the guard dropped a copy whose file was never deleted"
+    assert stale._file_stamp == stamp
+    assert manager.session_path(key).exists()
+
+
 def _a_same_length_rewrite(tmp_path: Path, key: str) -> tuple[SessionManager, Session, Path, tuple]:
     """Let a second writer replace one turn with another of exactly the same length.
 

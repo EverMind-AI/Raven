@@ -297,12 +297,16 @@ def _stamp(path: Path) -> tuple[int, int, str] | None:
     ticks, which can be as coarse as a millisecond, so a rewrite of the same
     length lands in the tick the copy already recorded and both halves compare
     equal. The tail digest is the content anchor that tells those apart.
+
+    Only a missing file reads as None: another ``OSError`` (``EACCES``,
+    ``EMFILE``) propagates, because the deletion guard reads None as evidence
+    the transcript is gone and drops the cached copy on it.
     """
     try:
         with open(path, "rb") as handle:
             st = os.fstat(handle.fileno())
             return (st.st_size, st.st_mtime_ns, _tail_stamp(handle, st.st_size))
-    except OSError:
+    except FileNotFoundError:
         return None
 
 

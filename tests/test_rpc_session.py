@@ -774,6 +774,38 @@ async def test_session_close_reports_a_transcript_another_process_wrote(
         await session_close({"session_id": session_key})
 
 
+async def test_session_close_on_a_deleted_transcript_answers_session_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The close path end to end: deleted transcript -> refused flush -> -32002.
+
+    The manager test pins the deletion conflict and the dispatcher test pins the
+    mapping; this runs the route a TUI close takes through both.
+    """
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:20260610_143052_gone01"
+    mgr = SessionManager(tmp_path)
+    stale = mgr.get_or_create(session_key)
+    stale.add_message("user", "written before deletion")
+    mgr.save(stale)
+    assert SessionManager(tmp_path).delete(session_key)
+    stale.add_message("assistant", "closed after deletion")
+    monkeypatch.setattr("raven.session.resolve.build_manager", lambda cfg: mgr)
+
+    dispatcher = Dispatcher()
+    register_session_methods(dispatcher)
+    resp = await dispatcher.dispatch(
+        {"jsonrpc": "2.0", "id": 12, "method": "session.close", "params": {"session_id": session_key}}
+    )
+
+    assert resp["error"]["code"] == -32002
+    assert resp["error"]["message"] == "session_locked"
+    assert "was deleted since this copy last read or wrote it" in resp["error"]["data"]["detail"]
+
+
 async def test_session_close_returns_ok_for_unknown_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """close with an unknown/absent session_key must not raise and returns ok."""
     cfg = load_config()
