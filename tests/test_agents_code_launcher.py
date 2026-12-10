@@ -914,9 +914,7 @@ def test_a_hard_timeout_keeps_the_provisional_error_or_cancelled_result(
         ("cancelled", None, 130, "cancelled: Raven-Code reported a cancellation; this answer was committed"),
     ],
 )
-def test_a_committed_answer_reports_the_provisional_ending(
-    cli_run, tmp_path, capsys, status, category, code, note
-):
+def test_a_committed_answer_reports_the_provisional_ending(cli_run, tmp_path, capsys, status, category, code, note):
     """A committed reply is still printed after a hard kill, but its note names
     the error or cancellation the child filed rather than a timeout."""
     invoke, calls = cli_run
