@@ -173,6 +173,34 @@ async def _wait_for_background_work(
         await asyncio.sleep(_BACKGROUND_POLL_S)
 
 
+async def _reap_follow_up_commands(conversation: str, *, report_until: float) -> None:
+    """Kill the detached commands a follow-up turn left, before shutdown.
+
+    A follow-up turn carries no report, so its commands are recorded with
+    ``execution_id=None`` and the execution-scoped reap never sees them.
+    Cancelling its lane stops the turn, not a detached process, and the atexit
+    reaper only runs on a normal exit; a launcher kill at the deadline would
+    leave the command running. The answer is already filed, so reaping these
+    does not change the outcome.
+    """
+    from raven.agent.tools import background_exec
+
+    reaping = asyncio.timeout(max(0.0, report_until - time.monotonic()))
+    try:
+        async with reaping:
+            leftovers = [
+                task
+                for task in await background_exec.live_records(conversation)
+                if task.get("execution_id") is None
+            ]
+            for task in leftovers:
+                await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
+    except TimeoutError:
+        if not reaping.expired():
+            raise
+        logger.warning("one-shot cleanup ran out of reporting time before reaping follow-up commands")
+
+
 async def _finish_background_work(
     agent_loop, scheduler, conversation: str, *, budget: turn_clock.OneShotBudget, execution_id: str
 ) -> bool:
@@ -181,8 +209,8 @@ async def _finish_background_work(
     The wait and the first reap stay within this execution: a sub-agent's
     commands belong to the sub-agent's own execution. A follow-up turn carries
     no report, so its commands are recorded with no execution id and the lane
-    check stops the turn but not the detached process; those are reaped too,
-    once the lanes are settled (see ``_wait_for_background_work``).
+    check stops the turn but not the detached process; those are reaped on
+    both exits, within the report window.
     """
     from raven.agent.tools import background_exec
 
@@ -190,6 +218,7 @@ async def _finish_background_work(
     try:
         async with wait:
             await _wait_for_background_work(agent_loop, scheduler, conversation, execution_id=execution_id)
+        await _reap_follow_up_commands(conversation, report_until=budget.report_until)
         return False
     except TimeoutError:
         if not wait.expired():
@@ -227,27 +256,7 @@ async def _finish_background_work(
             for lane in lanes:
                 scheduler.cancel_conversation(lane)
             stopped = True
-        # A follow-up turn carries no report, so the commands it starts are
-        # recorded with ``execution_id=None`` and the reap above never sees them.
-        # Cancelling its lane stops the turn, not a detached process, and the
-        # atexit reaper only runs when this process exits normally -- a launcher
-        # kill at the deadline would leave the command running. The answer is
-        # already what this turn reported, so reaping these does not change the
-        # outcome.
-        reaping = asyncio.timeout(max(0.0, budget.report_until - time.monotonic()))
-        try:
-            async with reaping:
-                leftovers = [
-                    task
-                    for task in await background_exec.live_records(conversation)
-                    if task.get("execution_id") is None
-                ]
-                for task in leftovers:
-                    await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
-        except TimeoutError:
-            if not reaping.expired():
-                raise
-            logger.warning("one-shot cleanup ran out of reporting time before reaping follow-up commands")
+        await _reap_follow_up_commands(conversation, report_until=budget.report_until)
     except Exception:
         logger.exception("one-shot cleanup failed after the deadline; keeping the stop it already observed")
     return stopped

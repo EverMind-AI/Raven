@@ -1396,6 +1396,65 @@ async def test_a_deadline_reaps_a_follow_up_turns_command_after_the_lanes_are_id
 
 
 @pytest.mark.asyncio
+async def test_a_normal_exit_reaps_a_follow_up_turns_command(monkeypatch):
+    """The wait returning on its own must still reap a follow-up command.
+
+    The production wait returns as soon as the lanes are idle, which is before
+    the deadline when a follow-up turn already ended. Its detached command is
+    invisible to the execution-scoped wait and must not be left to the atexit
+    reaper alone: a shutdown that outlives the launcher's hard kill would leave
+    it running.
+    """
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 60, now + 120, now + 125)
+    reaped = []
+
+    async def wait(*args, **kwargs):
+        return None
+
+    async def live(session_key, *, execution_id=None):
+        assert session_key == "cli:session"
+        if execution_id is None:
+            return [{"task_id": "follow-up-command", "execution_id": None}]
+        return []
+
+    def reap(task_id, *, force, data):
+        reaped.append((task_id, force))
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+    monkeypatch.setattr(background_exec, "reap", reap)
+
+    stopped = await agent_commands._finish_background_work(
+        SimpleNamespace(subagents=None),
+        Scheduler(),
+        "cli:session",
+        budget=budget,
+        execution_id="this-run",
+    )
+
+    assert reaped == [("follow-up-command", True)]
+    assert stopped is False
+
+
+@pytest.mark.asyncio
 async def test_a_deadline_cancels_running_subagents_and_reports_the_stop(monkeypatch):
     import asyncio
     import time
