@@ -144,6 +144,12 @@ class AgentCatalog:
         for every other selection, and for a turn with nothing chosen: it goes
         out as an explicit ``null``, the only wire signal that clears a route the
         session kept -- including one kept before a menu could be read.
+
+        A route-prefixed value the menu no longer lists is decided by the model
+        behind the prefix, the id :meth:`mirasim_model` puts on the wire: the
+        menu may have turned that model into a platform-only row since the
+        session chose the prefixed copy, and ``null`` would leave the session on
+        a route that model does not run on.
         """
         entry = self.model(choice)
         if entry is not None:
@@ -152,6 +158,9 @@ class AgentCatalog:
             if entry.session_route:
                 return entry.session_route
         elif choice is not None:
+            wire = self.mirasim_model(choice)
+            if wire != choice:
+                return self.route_for(wire)
             # The host may name a default its menu does not list, and
             # ``routeByModel`` may leave that id unmarked. The default still
             # runs on the route the model has by itself -- platform credit for

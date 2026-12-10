@@ -516,6 +516,39 @@ async def test_a_route_prefixed_choice_the_menu_dropped_sends_the_model_behind_i
     assert harness.host.session().route is None
 
 
+async def test_a_dropped_route_prefix_keeps_the_route_of_the_model_behind_it(harness: Harness) -> None:
+    """The refreshed menu may turn the chosen copy's model into a platform-only row.
+
+    This session holds ``platform:sonnet``; the next catalog drops every copy and
+    marks the bare id ``relay``. The bare id goes on the wire, and the turn names
+    ``cloud``: ``null`` would leave the conversation on a route that row does not
+    run on.
+    """
+    sid = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=sid, configId="model", value="platform:sonnet")
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("start on the platform"))
+    first = harness.prompts()[0]
+    assert (first["model"], first["route"]) == ("sonnet", "cloud")
+
+    # Sonnet itself becomes the platform's row, so the prefixed copies are gone.
+    # A second session picking a model only the new catalog lists is what makes
+    # the adapter read again; this session keeps the prefixed value it chose.
+    catalog = harness.host.catalogs["claude"]
+    catalog["models"] = [
+        {"id": "sonnet", "label": "Sonnet"},
+        {"id": "glm-5.4-flash", "label": "GLM 5.4 Flash"},
+    ]
+    catalog["routeByModel"] = {"sonnet": "relay", "glm-5.4-flash": "relay"}
+    other = await harness.new()
+    await harness.ok("session/set_config_option", sessionId=other, configId="model", value="glm-5.4-flash")
+
+    await harness.ok("session/prompt", sessionId=sid, prompt=text("the copies are gone"))
+    sent = harness.prompts()[-1]
+    assert sent["model"] == "sonnet"
+    assert sent["route"] == "cloud"
+    assert harness.host.session().route == "cloud"
+
+
 async def test_deleting_the_last_relay_model_clears_the_platform_route(harness: Harness) -> None:
     """A refreshed menu that holds no relay row at all must still clear the route this session kept."""
     catalog = harness.host.catalogs["qwen"]

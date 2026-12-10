@@ -147,6 +147,29 @@ def test_a_route_prefixed_choice_the_menu_dropped_sends_the_model_behind_it() ->
     assert catalog.mirasim_model(None) is None
 
 
+def test_a_dropped_route_prefix_keeps_the_route_of_the_model_behind_it() -> None:
+    """The menu may turn the model behind a dropped prefix into a platform-only row.
+
+    The session still holds ``platform:sonnet`` or ``own:sonnet`` from a menu
+    that offered copies; this one offers the bare id as ``relay`` instead. The
+    bare id goes on the wire, and the turn must name ``cloud``: ``null`` would
+    leave the session on a route that row does not run on.
+    """
+    doc = catalog_doc(
+        defaultModel="opus",
+        models=[{"id": "opus", "label": "Opus"}, {"id": "sonnet", "label": "Sonnet"}],
+        routeByModel={"sonnet": "relay"},
+        effortByModel={},
+    )
+    catalog = read_catalog("claude", agent_entry(ROWS, "claude"), doc)
+    assert not catalog.offers_model("platform:sonnet") and not catalog.offers_model("own:sonnet")
+    assert catalog.route_for("platform:sonnet") == PLATFORM_ROUTE
+    assert catalog.route_for("own:sonnet") == PLATFORM_ROUTE
+    assert catalog.mirasim_model("platform:sonnet") == "sonnet"
+    # A model the menu does not run on the platform is still Mira's default.
+    assert catalog.route_for("platform:qwen-max") == DEFAULT_ROUTE
+
+
 def test_a_platform_only_default_model_outside_the_menu_keeps_its_route() -> None:
     """The host may name a default its menu does not list; its route is still the model's."""
     doc = catalog_doc(
