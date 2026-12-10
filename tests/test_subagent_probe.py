@@ -1200,6 +1200,12 @@ class TestAutomaticSnapshotVerification:
         await schedule_snapshot_verification(_FakeManager([_FakeRow("Kiro CLI")]))
         assert "Kiro" not in verified, "a local row of that former name is the preset, not a second row"
 
+        verified.clear()
+        monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
+        recorded_preset = _FakeRow("My Kiro", config=type("C", (), {"name": "My Kiro", "preset": "kiro"})())
+        await schedule_snapshot_verification(_FakeManager([recorded_preset]))
+        assert "Kiro" not in verified, "a local row that records the preset holds it under any name"
+
     @staticmethod
     def _mirasim_boot(
         monkeypatch: pytest.MonkeyPatch, snapshot: object, installed: frozenset[str], own_host: str | None = None

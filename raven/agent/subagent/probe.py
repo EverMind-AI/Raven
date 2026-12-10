@@ -1624,11 +1624,14 @@ def _unconfigured_acp_preset_rows(
     ``configured`` carries every stored row's name, and a preset whose shipped
     name one of them already occupies is withheld: two rows of one name are
     unusable on any computer, the same rule the roster applies to every row.
-    ``configured_here`` names only the rows that run on this computer (``machine``
-    empty) and is the set the preset keys are resolved from, because a row on a
-    registered machine holds the preset there -- its former display name must not
-    talk this computer out of the handshake the roster still offers. Absent,
-    ``configured`` answers both, for a caller that holds one set.
+    ``configured_here`` covers only the rows that run on this computer (``machine``
+    empty) and is the set the preset keys are resolved from: each such row's name,
+    and the key its own ``preset`` field records, because a local row saved under
+    a name of its own still occupies its preset in the roster. A row on a
+    registered machine holds the preset there, so it is absent from this set --
+    its former display name must not talk this computer out of the handshake the
+    roster still offers. Absent, ``configured`` answers both, for a caller that
+    holds one set.
 
     ``path`` is the login shell's, captured once by the caller -- the same PATH
     ``_probe_acp`` resolves against. Reading this process's instead would answer
@@ -1708,14 +1711,20 @@ def schedule_snapshot_verification(manager: Any) -> asyncio.Task | None:
     # be answered here -- that needs the login shell's PATH, and this is the
     # synchronous side.
     # Every row's name still hides a preset of that exact name (two rows of one
-    # name are unusable anywhere), but only the rows that run here may resolve a
-    # preset key away: a machine row holds its preset there, and this computer
-    # still offers it.
-    configured_here = {
-        getattr(row, "name", "")
-        for row in live
-        if not str(getattr(getattr(row, "config", None), "machine", "") or "").strip()
-    }
+    # name are unusable anywhere), but only the rows that run here may hide a
+    # preset by key: a machine row holds its preset there, and this computer
+    # still offers it. A local row's recorded `preset` travels beside its name,
+    # so one saved under a name of its own suppresses the preset the roster also
+    # withholds, instead of handshaking it again under the shipped name.
+    configured_here: set[str] = set()
+    for row in live:
+        cfg = getattr(row, "config", None)
+        if str(getattr(cfg, "machine", "") or "").strip():
+            continue
+        configured_here.add(getattr(row, "name", ""))
+        preset = str(getattr(cfg, "preset", "") or "")
+        if preset:
+            configured_here.add(preset)
     task = asyncio.create_task(
         _verify_missing_snapshots(
             manager,

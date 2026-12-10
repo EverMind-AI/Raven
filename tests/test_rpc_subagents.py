@@ -4813,7 +4813,13 @@ async def test_add_takes_a_preset_by_the_name_it_is_shown_under(
 async def test_add_kiro_accepts_its_old_preset_name(
     config_path: Path, monkeypatch: pytest.MonkeyPatch, preset: str
 ) -> None:
+    async def _unmeasured(cfg: object) -> None:
+        return None
+
     monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _pings_ok)
+    # The gate records capabilities after the row answers; on a machine where
+    # `kiro-cli` resolves that is a real launch against the agent.
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", _unmeasured)
     assert await subagents_add({"preset": preset}) == {"added": True, "name": "Kiro"}
     assert next(e for e in _stored(config_path) if e["name"] == "Kiro")["preset"] == "kiro"
 
