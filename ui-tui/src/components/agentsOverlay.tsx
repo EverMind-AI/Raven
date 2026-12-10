@@ -1241,6 +1241,14 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   }, [cursor, historyIndex, mode])
 
   useEffect(() => {
+    // A reorder can move another row under a cursor that did not move, so the
+    // navigation reset above does not run and the status would outlive its pane
+    // until the answer arrives -- which it may never. Only the status: the draft
+    // and the pane's scroll belong to the user's keystrokes, not to a reorder.
+    setFlash(prev => (prev.startsWith('steering ') ? '' : prev))
+  }, [screenId])
+
+  useEffect(() => {
     // Warm caps + paused flag on open, and settle the live rows against disk.
     gw.request<DelegationStatusResponse>('delegation.status', {})
       .then(r => applyDelegationStatus(asRpcResult<DelegationStatusResponse>(r)))

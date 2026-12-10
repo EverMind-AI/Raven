@@ -570,6 +570,10 @@ describe('the detail pane composer', () => {
       patchDirectChat({ instances: [row('beta', 'new'), row('gamma', 'other')] })
       await delay(200)
       expect(app.screen()).toContain('message beta/new')
+      // The status named the pane the words were typed in, and no navigation
+      // ran to clear it: a reorder alone must not leave it in the pane now on
+      // screen while the answer is still out. It is held here, not released.
+      expect(app.screen()).not.toContain('steering alpha/old')
 
       app.releaseSteer('reject')
       await delay(200)
