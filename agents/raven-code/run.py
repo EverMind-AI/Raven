@@ -880,6 +880,25 @@ def _interrupted_answer_note(
     return ""
 
 
+def _preserved_failure(result: AgentResult | _ProcessResult, *, timed_out: bool) -> str | None:
+    """The status an error or cancellation filed before a hard kill keeps."""
+    if timed_out and not isinstance(result, _ProcessResult) and result.status in ("error", "cancelled"):
+        return result.status
+    return None
+
+
+def _hard_timeout_line(
+    result: AgentResult | _ProcessResult, code: int, timeout: int, preserved_failure: str | None
+) -> str:
+    """The line a hard-killed run prints when no answer was committed."""
+    if preserved_failure == "error":
+        category = f" ({result.error_category})" if result.error_category else ""
+        return f"FAILED: Raven-Code exited {code}{category}. See {_LOG_FILE}"
+    if preserved_failure == "cancelled":
+        return f"CANCELLED: Raven-Code reported a cancellation before the hard deadline. See {_LOG_FILE}"
+    return f"TIMEOUT: Raven-Code was killed after {timeout}s before it committed an answer. See {_LOG_FILE}"
+
+
 def run_task(args: argparse.Namespace) -> int:
     """Host one adjudicated CLI turn on installed raven's ``raven agent -m``.
 
@@ -1065,9 +1084,7 @@ def run_task(args: argparse.Namespace) -> int:
     deadline_reached = timed_out or code == _EXIT_TIMEOUT
     signal_number = -rc if rc is not None and rc < 0 else None
     windows_cancelled = sys.platform == "win32" and result.status == "cancelled"
-    preserved_failure = None
-    if timed_out and not isinstance(result, _ProcessResult) and result.status in ("error", "cancelled"):
-        preserved_failure = result.status
+    preserved_failure = _preserved_failure(result, timed_out=timed_out)
     if (
         code
         and not deadline_reached
@@ -1083,22 +1100,9 @@ def run_task(args: argparse.Namespace) -> int:
         log(f"[run] {changes.splitlines()[0]}")
 
     if answer is None and timed_out:
-        if preserved_failure == "error":
-            category = f" ({result.error_category})" if result.error_category else ""
-            log(f"[run] the child filed an error before the hard deadline; keeping exit {code}")
-            print(f"FAILED: Raven-Code exited {code}{category}. See {_LOG_FILE}", flush=True)
-        elif preserved_failure == "cancelled":
-            log(f"[run] the child filed a cancellation before the hard deadline; keeping exit {code}")
-            print(
-                f"CANCELLED: Raven-Code reported a cancellation before the hard deadline. See {_LOG_FILE}",
-                flush=True,
-            )
-        else:
-            log(f"[run] TIMEOUT: killed after {args.timeout}s with nothing committed")
-            print(
-                f"TIMEOUT: Raven-Code was killed after {args.timeout}s before it committed an answer. See {_LOG_FILE}",
-                flush=True,
-            )
+        line = _hard_timeout_line(result, code, args.timeout, preserved_failure)
+        log(f"[run] {line}")
+        print(line, flush=True)
         return finish(result, code)
     elif answer is None and deadline_reached:
         print("TIMEOUT: Raven-Code reached its deadline before it committed an answer.", flush=True)
