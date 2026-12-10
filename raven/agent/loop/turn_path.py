@@ -2427,6 +2427,11 @@ class TurnPathMixin:
                         if continuing:
                             final_content = await _end_on_the_partial(response)
                             break
+                        # The cancelled call produced nothing, so it must not spend
+                        # an iteration: the next pass is the one that injects the
+                        # wrap-up reminder, and an iteration cap reached here would
+                        # skip it and report the stop as the cap.
+                        iteration -= 1
                         continue
                     if not continuing:
                         raise

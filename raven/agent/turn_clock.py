@@ -94,7 +94,16 @@ async def record_phase(phase: str, turn_started_at: float) -> None:
     directory = usage_context.telemetry_dir()
     if directory is None:
         return
-    row = json.dumps({"phase": phase, "elapsed_ms": int((time.monotonic() - turn_started_at) * 1000)})
+    # One file serves every turn of the process, sub-agents included, so a row
+    # names the turn it measured: elapsed milliseconds alone would not say which.
+    row = json.dumps(
+        {
+            "phase": phase,
+            "elapsed_ms": int((time.monotonic() - turn_started_at) * 1000),
+            "session_key": session_key() or None,
+            "execution_id": execution_id(),
+        }
+    )
     path = Path(directory) / "one-shot-timing.jsonl"
 
     def append() -> None:

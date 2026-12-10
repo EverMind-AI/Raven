@@ -1389,10 +1389,17 @@ def test_a_shutdown_fault_still_reports_an_unattended_refusal(tmp_config, tmp_pa
     """teardown hands its refusals over only after the scheduler shuts down.
 
     A fault in that step skips the hand-over, and the final write must not read
-    the empty copy: that replaced a refused run with a clean one.
+    the empty copy: that replaced a refused run with a clean one. The filed
+    result is what makes the fault survivable here, so this is a timed run.
     """
+    import time
+
+    from raven.agent import turn_clock
     from raven.permissions.turn import note_refusal
     from raven.spine.scheduler import Scheduler
+
+    now = time.monotonic()
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, turn_clock.OneShotBudget(now + 30, now + 60, now + 65).encode())
 
     async def fail_shutdown(self, grace):
         raise RuntimeError("shutdown failed")
@@ -1409,6 +1416,26 @@ def test_a_shutdown_fault_still_reports_an_unattended_refusal(tmp_config, tmp_pa
     assert result.exit_code == 3, result.output
     record = json.loads(path.read_text(encoding="utf-8"))
     assert (record["status"], record["error_category"], record["exit_code"]) == ("completed", "actions_refused", 3)
+
+
+def test_an_untimed_shutdown_fault_still_fails_the_run(tmp_config, tmp_path, monkeypatch):
+    """With no result filed there is nothing to protect from a shutdown fault.
+
+    An untimed run writes its result after the shutdown, so swallowing the
+    failure would report a clean exit for a run that never filed one; the fault
+    has to reach the caller instead.
+    """
+    from raven.spine.scheduler import Scheduler
+
+    async def fail_shutdown(self, grace):
+        raise RuntimeError("shutdown failed")
+
+    monkeypatch.setattr(Scheduler, "shutdown", fail_shutdown)
+
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, [])
+
+    assert isinstance(result.exception, RuntimeError), result.output
+    assert result.exit_code == 1, result.output
 
 
 def test_a_shutdown_fault_keeps_a_deadline_refusal_gradeable(tmp_config, tmp_path, monkeypatch):

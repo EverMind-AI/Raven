@@ -835,7 +835,47 @@ async def test_one_shot_wrap_up_can_write_after_a_stalled_model_call(tmp_path, m
     assert "nearing its deadline" in str(second_call["messages"])
     assert str(final_call["messages"]).count("nearing its deadline") == 1
     timing = (telemetry / "one-shot-timing.jsonl").read_text().splitlines()
-    assert [json.loads(line)["phase"] for line in timing] == ["work", "wrap_up", "finish"]
+    rows = [json.loads(line) for line in timing]
+    assert [row["phase"] for row in rows] == ["work", "wrap_up", "finish"]
+    # The file serves every turn of the process, so a row has to name its own.
+    assert all({"session_key", "execution_id"} <= set(row) for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_a_call_cut_at_the_wrap_up_moment_does_not_spend_the_iteration_cap(tmp_path, monkeypatch):
+    """The cancelled call produced nothing, so it must not count against the cap.
+
+    The pass that injects the wrap-up reminder is the next one; spending an
+    iteration here would reach the cap first, skip that reminder, and report the
+    stop as the iteration cap rather than the clock.
+    """
+    from raven.agent import turn_clock
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 0.02, now + 100, now + 101)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+    seen = []
+
+    class Provider(_ScriptedProvider):
+        async def chat_with_retry(self, **kwargs):
+            nonlocal now
+            response = await super().chat_with_retry(**kwargs)
+            if len(self.calls) == 1:
+                try:
+                    await asyncio.Future()
+                finally:
+                    now = budget.wrap_up_at
+            return response
+
+    provider = Provider([_text("discarded"), _text("Ready.")])
+    loop = _loop(tmp_path, provider, [], max_iterations=1)
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await asyncio.wait_for(loop._process_message(_req("Write report.txt."), outcome_sink=seen), 3)
+
+    assert result is not None and "Ready." in str(result)
+    assert len(provider.calls) == 2
+    assert "nearing its deadline" in str(provider.calls[-1]["messages"])
+    assert seen[-1].stopped_by is None
 
 
 @pytest.mark.asyncio

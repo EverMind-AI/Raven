@@ -192,8 +192,10 @@ async def _finish_background_work(
         if not wait.expired():
             raise
     running = await background_exec.live_records(conversation, execution_id=execution_id)
+    # A reap signals a whole process group and can wait on it; the budget this
+    # call guards is the one reserved for reporting and persistence.
     for task in running:
-        background_exec.reap(task["task_id"], force=True, data=task)
+        await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
     stopped = bool(running)
     subagents = getattr(agent_loop, "subagents", None)
     if subagents is not None and subagents.get_running_count():
@@ -338,13 +340,17 @@ def _one_shot_report(budget: turn_clock.OneShotBudget | None) -> TurnReport | No
     return TurnReport(uuid4().hex) if budget is not None else None
 
 
-async def _shutdown_after_one_shot(hub: Any, teardown: Callable[[], Awaitable[None]], agent_loop: Any) -> None:
+async def _shutdown_after_one_shot(
+    hub: Any, teardown: Callable[[], Awaitable[None]], agent_loop: Any, *, result_filed: bool
+) -> None:
     """Finish the one-shot shutdown without letting one step cost the result.
 
     A timed run has already filed its result when this runs. The launcher reads
     that file only when the exit code matches the process, so a shutdown error
     has to be logged and skipped rather than raised; each step still gets its
-    turn, and the caller still writes the final result.
+    turn, and the caller still writes the final result. A run that filed
+    nothing has nothing to protect, so its shutdown keeps failing the process
+    the way it did before the deadline existed.
     """
     steps: tuple[tuple[str, Callable[[], Awaitable[None]]], ...] = (
         ("render barrier", lambda: hub.wait_idle("cli")),
@@ -352,6 +358,9 @@ async def _shutdown_after_one_shot(hub: Any, teardown: Callable[[], Awaitable[No
         ("MCP shutdown", agent_loop.close_mcp),
     )
     for label, step in steps:
+        if not result_filed:
+            await step()
+            continue
         try:
             await step()
         except Exception:
@@ -845,7 +854,7 @@ def register(app: typer.Typer) -> None:
                     outcome = await _settle_one_shot_outcome(
                         agent_loop, scheduler, session_id, await handle.result(), budget, report, checkpoint
                     )
-                await _shutdown_after_one_shot(hub, teardown, agent_loop)
+                await _shutdown_after_one_shot(hub, teardown, agent_loop, result_filed=budget is not None)
                 return outcome
             finally:
                 # The loop's skill watcher is a daemon thread parked inside

@@ -894,7 +894,7 @@ def _interrupted_answer_note(
     if hard_timeout is not None:
         return f"timed out: killed after {hard_timeout}s, after this answer was committed"
     if code == _EXIT_TIMEOUT:
-        return "timed out: Raven-Code saved its progress before the hard deadline"
+        return "timed out: Raven-Code reached its deadline after this answer was committed"
     if signal_number is not None:
         return f"killed by signal {signal_number}: this answer was committed before the process died"
     if windows_cancelled:
