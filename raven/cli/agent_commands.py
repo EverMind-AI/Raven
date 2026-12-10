@@ -192,8 +192,9 @@ async def _finish_background_work(
         if not wait.expired():
             raise
     running = await background_exec.live_records(conversation, execution_id=execution_id)
-    # A reap signals a whole process group and can wait on it; the budget this
-    # call guards is the one reserved for reporting and persistence.
+    # reap only reads the record, checks liveness and signals the process group,
+    # then returns; the thread keeps those reads and the signal off the event
+    # loop, whose budget is the one reserved for reporting and persistence.
     for task in running:
         await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
     stopped = bool(running)
@@ -345,12 +346,15 @@ async def _shutdown_after_one_shot(
 ) -> None:
     """Finish the one-shot shutdown without letting one step cost the result.
 
-    A timed run has already filed its result when this runs. The launcher reads
-    that file only when the exit code matches the process, so a shutdown error
-    has to be logged and skipped rather than raised; each step still gets its
-    turn, and the caller still writes the final result. A run that filed
-    nothing has nothing to protect, so its shutdown keeps failing the process
-    the way it did before the deadline existed.
+    ``result_filed`` is the caller's ``budget is not None``: a timed run has
+    already filed its result when this runs, because the launcher sets a budget
+    only together with ``--result-json``, and the checkpoint is written before
+    any shutdown step. The launcher reads that file only when the exit code
+    matches the process, so a shutdown error has to be logged and skipped
+    rather than raised; each step still gets its turn, and the caller still
+    writes the final result. An untimed run has filed nothing and has nothing
+    to protect, so its shutdown keeps failing the process the way it did
+    before the deadline existed.
     """
     steps: tuple[tuple[str, Callable[[], Awaitable[None]]], ...] = (
         ("render barrier", lambda: hub.wait_idle("cli")),
