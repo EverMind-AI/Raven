@@ -263,7 +263,12 @@ async def _finish_background_work(
             stopped = True
         await _reap_follow_up_commands(conversation, report_until=budget.report_until)
     except Exception:
-        logger.exception("one-shot cleanup failed after the deadline; keeping the stop it already observed")
+        # Reached only after the wait above expired, so work was still running at
+        # the deadline. A cleanup that faults cannot prove it had ended, and
+        # calling the run completed would tell a verifier the opposite of what
+        # happened.
+        logger.exception("one-shot cleanup failed after the deadline; keeping the deadline stop")
+        stopped = True
     return stopped
 
 

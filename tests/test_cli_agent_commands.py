@@ -1685,6 +1685,68 @@ async def test_a_scan_fault_after_the_expired_wait_keeps_the_deadline_stop(monke
 
 
 @pytest.mark.asyncio
+async def test_a_cancel_fault_after_the_empty_scan_keeps_the_deadline_stop(monkeypatch):
+    """The running count proved a sub-agent was still running at the deadline.
+
+    The command scan found nothing, so the stop was not recorded before the
+    cancel raised. A cleanup that faults cannot prove the deadline cut no work,
+    and reporting the run as completed would tell a verifier the opposite.
+    """
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+    from raven.spine import TurnOutcome, Usage
+    from raven.spine.turn import TurnReport
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    class Subagents:
+        def get_running_count(self):
+            return 1
+
+        async def cancel_by_session(self, session_key, *, reason):
+            raise RuntimeError("the cancel faulted")
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    saved = []
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
+
+    assert [item.status for item in saved] == ["completed", "interrupted"]
+    assert (outcome.status, outcome.stopped_by) == ("interrupted", "wall_clock")
+
+
+@pytest.mark.asyncio
 async def test_a_subagent_cancel_past_the_report_deadline_still_stops(monkeypatch):
     import asyncio
     import time
