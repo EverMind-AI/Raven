@@ -147,8 +147,9 @@ class AgentCatalog:
         # for an unlisted default: a model that left the menu is still a
         # selection the session holds, and the menu may have dropped its last
         # relay row along with it, so a menu with no relay row today says nothing
-        # about the route an earlier one gave this session. A null is Mira's
-        # default, and a no-op for an agent the platform does not route.
+        # about the route an earlier one gave this session. The explicit null is
+        # Mira's default, and it clears a cloud route the session kept even when
+        # the current menu offers no platform route at all.
         return DEFAULT_ROUTE if choice is not None or self.agent in PLATFORM_ROUTE_AGENTS else None
 
     def offers_model(self, model_id: str) -> bool:
