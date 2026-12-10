@@ -2847,6 +2847,61 @@ async def test_a_rejected_cut_answer_takes_its_prefix_out_of_the_re_sample(works
     assert not any(row.get("content") == NETWORK_CUT_CONTINUATION for row in wire)
 
 
+class _RewritesTheScaffoldRow(_RejectsTheJoinedCutAnswer):
+    """Replaces the cut scaffolding with a copy, as a window pass rewrites a row."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.copied = False
+
+    @property
+    def name(self) -> str:
+        return "RewritesTheScaffoldRow"
+
+    async def before_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        for index, message in enumerate(ctx.messages):
+            if message.get("_recovery_synthetic") and message.get("role") == "assistant":
+                ctx.messages[index] = dict(message)
+                self.copied = True
+        return HookDecision()
+
+
+@pytest.mark.asyncio
+async def test_a_rewritten_scaffold_row_leaves_no_rejected_prefix_behind(workspace, monkeypatch):
+    """A rollback still finds the scaffolding after a pass rewrote its row as a copy.
+
+    The row is located by its own mark rather than by object identity, so the
+    rejected prefix and the continuation prompt leave the re-sample request even
+    when the window replaced the row with a ``dict(m)`` copy.
+    """
+    prefix = "REJECTED-DRAFT "
+    calls = _served(
+        monkeypatch,
+        [_DyingStream(prefix), _finished_stream("still the rejected draft"), _finished_stream("clean answer")],
+    )
+    question = f"Prepare the report.\n\n{SILENCE_INSTRUCTION}"
+    hook = _RewritesTheScaffoldRow()
+    agent = _litellm_agent(workspace, hooks=[hook])
+    sink = _Sink()
+
+    out = await agent._process_message(
+        _turn(question, origin=Origin.CRON), session_key="s1", origin=Origin.CRON, on_token_delta=sink.delta
+    )
+
+    assert hook.copied, "the scaffolding row was rewritten as a copy, which is what this covers"
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 3
+    resample = calls[2]["messages"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in resample)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+    stored = agent.sessions.get_or_create("s1").messages
+    assert [m["content"] for m in stored if m["role"] == "assistant"] == ["clean answer"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in stored)
+
+
 @pytest.mark.asyncio
 async def test_a_continuation_that_comes_back_empty_delivers_what_streamed(workspace, monkeypatch):
     """The continuation answers with a finish and no words: the model is saying it had nothing to
