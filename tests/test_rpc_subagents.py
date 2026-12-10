@@ -5157,6 +5157,40 @@ async def test_add_on_a_machine_refuses_a_preset_the_machine_already_has_before_
     assert out == {"added": True, "name": "claude_code@ravenx"}
 
 
+@pytest.mark.parametrize("saved_name", ["Kiro", "Kiro CLI"])
+async def test_add_on_a_machine_refuses_a_row_that_names_the_preset_only_in_its_name(
+    config_path: Path, registry: Path, monkeypatch: pytest.MonkeyPatch, saved_name: str
+) -> None:
+    """The machines sheet marks a row whose name resolves to the preset, so the
+    add on that machine has to refuse it too: a hand-written former name carries
+    no provenance field to compare."""
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    raw["subagents"]["agents"].append(
+        {
+            "name": saved_name,
+            "kind": "acp",
+            "command": "kiro-cli acp --agent-engine=v3",
+            "machine": "ravenx2",
+            "enabled": True,
+        }
+    )
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+    before = _stored(config_path)
+
+    sheet = {p["preset"]: p for p in (await subagents_presets({}))["presets"]}
+    assert sheet["kiro"]["on_machines"] == ["ravenx2"]
+
+    async def _never(cfg: object) -> object:
+        pytest.fail("the duplicate is refused before the agent is pinged")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _never)
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": "kiro", "machine": "ravenx2"})
+
+    assert caught.value.data == {"field": "machine", "machine": "ravenx2", "existing": saved_name}
+    assert _stored(config_path) == before
+
+
 async def test_add_on_a_machine_names_the_switched_off_entry_of_the_preset_there(
     config_path: Path, registry: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
