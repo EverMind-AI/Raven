@@ -37,6 +37,10 @@ _PENDING: dict[str, asyncio.Task[None]] = {}
 #: the attempt answers with it.
 _HANDOFFS: dict[str, asyncio.Future[tuple[dict[str, str], float]]] = {}
 
+#: The newest completed attempt per provider, for the life of this process and
+#: never pruned: after a disconnect or a sign-out ``model.options`` still
+#: reports it. A page only closes its prompt on it when the same reply also
+#: reads the provider as ``on``, and a new flow mints a new attempt id.
 _COMPLETED: dict[str, str] = {}
 
 #: The handoff wait: how long the vendor gets to answer the device-code request

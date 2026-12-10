@@ -544,26 +544,37 @@ export const OAUTH_POLL_MS = 3000
 async function oauthPoll(): Promise<void> {
   const o = get().oauth
   if (!o) { oauthStop(); return }
+  /* The completion outranks the clock. A sign-in that lands just before the
+     code expires is still a completion when the read that sees it returns
+     after it, and one another reload already read into the snapshot must not
+     be drawn as expired at the tick boundary either. */
+  if (oauthSettle(o)) return
   /* Checked before the provider read as well as after it: a slow
      `model.options` must not keep a dead code on screen or the poll armed. */
   if (oauthExpire(o)) return
   await refresh()
   if (get().oauth !== o) return
-  if (oauthExpire(o)) return
+  if (oauthSettle(o)) return
+  oauthExpire(o)
+}
+
+/* Close the prompt on this attempt's own completion. The row must be on and
+   carry this attempt: a credential that was already present reads as `on`
+   from the first read on, and is not a completion of this flow. */
+function oauthSettle(o: Oauth): boolean {
   const p = get().snap.providers.find((x) => x.id === o.slug)
   const landed = o.attemptId ? o.attemptId === p?.oauthCompletedAttempt : !o.alreadyAuthorized
-  if (p?.on && landed) {
-    oauthStop()
-    /* The add form that started this flow is done with it: left pointing at a
-       slug that is now connected, it silently redrew itself for the next
-       unconnected vendor. */
-    set({ oauth: null, provAdd: get().provAdd === o.slug ? null : get().provAdd })
-    /* The one provider write that does not go through this store, so no
-       write's reload carries it to the pickers: onboarding's role slots read
-       the provider as signed out and said it had no model added. */
-    reloadOffer()
-    return
-  }
+  if (!(p?.on && landed)) return false
+  oauthStop()
+  /* The add form that started this flow is done with it: left pointing at a
+     slug that is now connected, it silently redrew itself for the next
+     unconnected vendor. */
+  set({ oauth: null, provAdd: get().provAdd === o.slug ? null : get().provAdd })
+  /* The one provider write that does not go through this store, so no
+     write's reload carries it to the pickers: onboarding's role slots read
+     the provider as signed out and said it had no model added. */
+  reloadOffer()
+  return true
 }
 
 function oauthExpire(o: Oauth): boolean {

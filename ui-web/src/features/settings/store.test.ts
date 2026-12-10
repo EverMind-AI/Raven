@@ -246,6 +246,65 @@ describe('settings store', () => {
     vi.useRealTimers()
   })
 
+  it('a completion the read returns after the deadline still closes the prompt', async () => {
+    /* The last poll can start while the code is valid and return after it.
+       The completion it carries happened before the deadline, so the clock
+       must not turn it into "expired" with the credential already written. */
+    vi.useFakeTimers()
+    let loads = 0
+    let release: (v: SettingsSnapshot) => void = () => {}
+    const held = new Promise<SettingsSnapshot>((resolve) => { release = resolve })
+    setSources({ settings: {
+      load: async () => { loads += 1; return held },
+      reloadProviders: async () => held,
+      oauthLogin: async () => ({ verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 4, attempt_id: 'a1' }),
+    } as unknown as SettingsSource })
+    await store.oauthStart('openai_codex')
+    const until = store.get().oauth?.until ?? 0
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
+    expect(loads).toBe(1)
+    expect(store.get().oauth?.expired).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1050)
+    expect(Date.now()).toBeGreaterThan(until)
+    release({
+      ...snapOf('m'),
+      providers: [{ id: 'openai_codex', name: 'OpenAI Codex', models: [], configured: [], on: true, kind: 'oauth', acceptsKey: false, oauthCompletedAttempt: 'a1' }],
+    })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(store.get().oauth).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
+  })
+
+  it('a completion already in the snapshot wins over the deadline at the tick boundary', async () => {
+    /* Another reload can read the completion into the snapshot between two
+       polls. The tick that follows is past the deadline but must close on
+       that record instead of drawing the code as expired. */
+    vi.useFakeTimers()
+    let loads = 0
+    setSources({ settings: {
+      load: async () => { loads += 1; return snapOf('m') },
+      reloadProviders: async () => snapOf('m'),
+      oauthLogin: async () => ({ verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 1, attempt_id: 'a1' }),
+    } as unknown as SettingsSource })
+    await store.oauthStart('openai_codex')
+    store.set({
+      snap: {
+        ...snapOf('m'),
+        providers: [{ id: 'openai_codex', name: 'OpenAI Codex', models: [], configured: [], on: true, kind: 'oauth', acceptsKey: false, oauthCompletedAttempt: 'a1' }],
+      },
+    })
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
+    expect(store.get().oauth).toBeNull()
+    expect(loads).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
+  })
+
   it('a reauthorization an older gateway cannot report keeps its code until expiry', async () => {
     /* No attempt id and the provider was already on when the flow started: a
        later `on` read cannot say whether this sign-in landed, so closing on it
