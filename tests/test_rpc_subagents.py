@@ -906,9 +906,8 @@ async def test_add_preserves_the_existing_mirasim_entry(config_path: Path) -> No
 async def test_add_refuses_a_legacy_name_held_without_preset_provenance(config_path: Path) -> None:
     """A hand-written row under the preset's old name still holds that name.
 
-    ``_rows`` matches a configured row by preset lineage or shipped name, so it
-    still offers the preset; an add that compared only ``preset`` wrote the
-    preset beside the row.
+    The roster withholds the preset by that rule, and the boot's backfill skips
+    it; an add that compared only ``preset`` wrote the preset beside the row.
     """
     from raven.agent.subagent.presets import third_party_subagent_preset
 

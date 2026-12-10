@@ -121,12 +121,31 @@ class AgentCatalog:
         return self._by_id.get(model_id or "")
 
     def mirasim_model(self, choice: str | None) -> str | None:
-        """The id Mira runs for ``choice``: the model behind its route prefix, else ``choice`` itself."""
+        """The id Mira runs for ``choice``: the model behind its route prefix, else ``choice`` itself.
+
+        A route-prefixed value the menu no longer lists is Raven's own spelling,
+        not an id Mira names, so the model behind the prefix is what goes on the
+        wire rather than the prefixed value the host would refuse.
+        """
         entry = self.model(choice)
-        return (entry.model or entry.id) if entry is not None else choice
+        if entry is not None:
+            return entry.model or entry.id
+        if choice is not None:
+            prefix, sep, rest = choice.partition(":")
+            if sep and rest and prefix in (OWN_ROUTE, PLATFORM_ROUTE):
+                return rest
+        return choice
 
     def route_for(self, choice: str | None) -> str | None:
-        """The route for a selected model, falling back to Mira's session default."""
+        """The route a turn on ``choice`` runs on.
+
+        ``own`` or ``platform`` for a menu entry that names one, and for a
+        default marked ``relay`` even where the menu does not list it. ``default``
+        for a selection left to Mira, which goes out as an explicit ``null``: it
+        is the only wire signal that clears a cloud route the session kept.
+        ``None`` for an agent outside :data:`PLATFORM_ROUTE_AGENTS` with nothing
+        chosen, whose turns name no route at all.
+        """
         entry = self.model(choice)
         if entry is not None:
             if entry.route == "relay":

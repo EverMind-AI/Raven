@@ -129,6 +129,24 @@ def test_a_choice_the_menu_dropped_clears_a_previous_platform_route() -> None:
     assert catalog.route_for("glm-5.3-flash") == DEFAULT_ROUTE
 
 
+def test_a_route_prefixed_choice_the_menu_dropped_sends_the_model_behind_it() -> None:
+    """A prefixed value is Raven's spelling, not a model id: the id behind it goes on the wire."""
+    doc = catalog_doc(
+        defaultModel="opus",
+        models=[{"id": "opus", "label": "Opus"}],
+        routeByModel={"opus": "relay"},
+        effortByModel={},
+    )
+    catalog = read_catalog("claude", agent_entry(ROWS, "claude"), doc)
+    assert not catalog.offers_model("platform:sonnet") and not catalog.offers_model("own:sonnet")
+    assert catalog.mirasim_model("platform:sonnet") == "sonnet"
+    assert catalog.mirasim_model("own:sonnet") == "sonnet"
+    assert catalog.route_for("platform:sonnet") == DEFAULT_ROUTE
+    # A value with a colon that is not a route prefix is an id of its own.
+    assert catalog.mirasim_model("profile:abc") == "profile:abc"
+    assert catalog.mirasim_model(None) is None
+
+
 def test_a_platform_only_default_model_outside_the_menu_keeps_its_route() -> None:
     """The host may name a default its menu does not list; its route is still the model's."""
     doc = catalog_doc(
