@@ -478,28 +478,30 @@ describe('useDirectStepPoll', () => {
       return null
     }
 
+    // Real timers: arming lands as a state update set from inside the effect,
+    // and it is the renderer's own scheduler that has to flush it. Fake timers
+    // do not drive that scheduler, so the poll would never start under them.
+    vi.useRealTimers()
+
     const app = renderSync(<EntryReadProbe fire={false} />, { stdout: new PassThrough() as never })
-    await vi.advanceTimersByTimeAsync(0)
+    await new Promise(resolve => setTimeout(resolve, 25))
 
     // Idle and not following: nothing is read before the entry read fails.
     expect(calls).toEqual([])
 
     app.rerender(<EntryReadProbe fire />)
-    // Arming lands as a state update, and the poll reads on the render that
-    // follows it, so one interval gives that chain room instead of assuming
-    // how the harness flushes the effect.
-    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS)
 
     // The failed entry read armed the follow: its first live read is already out.
-    expect(calls.length).toBeGreaterThanOrEqual(1)
+    await vi.waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(1))
 
     reading = false
-    await vi.advanceTimersByTimeAsync(1300)
-
-    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the final answer'])
+    await vi.waitFor(
+      () => expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the final answer']),
+      { timeout: 3000 }
+    )
 
     const stopped = calls.length
-    await vi.advanceTimersByTimeAsync(1200)
+    await new Promise(resolve => setTimeout(resolve, DIRECT_STEP_POLL_MS * 3))
     expect(calls.length).toBe(stopped)
     app.unmount()
   })
