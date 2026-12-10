@@ -1680,7 +1680,8 @@ async def test_a_spent_share_does_not_queue_behind_a_woken_waiter() -> None:
         woken = asyncio.get_running_loop().create_future()
         woken.set_result(True)
         # The state release() leaves before the woken waiter runs: the queue is
-        # non-empty while the held flag is already clear.
+        # non-empty while the held flag is already clear. No public API exposes
+        # that window, so this reads the CPython 3.12 fields directly.
         lock._waiters = deque([woken])
         lock._locked = False
         started = time.monotonic()

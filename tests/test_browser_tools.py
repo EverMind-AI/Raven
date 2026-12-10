@@ -358,6 +358,7 @@ async def test_a_page_busy_after_an_act_is_not_retryable_and_says_so() -> None:
     assert "page this call landed on" in out.model_text
     assert "tab it opened" not in out.model_text
     assert "Do not repeat" in out.model_text
+    assert out.model_text.count("the browser page is busy") == 1
 
 
 async def test_a_busy_readback_after_an_act_does_not_claim_a_pre_action_wait(

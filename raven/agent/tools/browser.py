@@ -240,8 +240,8 @@ class _BrowserTool(Tool):
             return ToolResult(
                 model_text=(
                     f"Error: the action already ran, but the page could not be read back: {exc}. "
-                    "Do not repeat the action; call browser_tabs with action=\"list\" first, then use "
-                    "action=\"activate\" with that tab's index, or action=\"close\" on a tab you hold to free one, "
+                    'Do not repeat the action; call browser_tabs with action="list" first, then use '
+                    'action="activate" with that tab\'s index, or action="close" on a tab you hold to free one, '
                     "then read the page again.\n"
                     f"{text}"
                 ),
@@ -264,8 +264,8 @@ class _BrowserTool(Tool):
         except BrowserBusyTabCreatedError as exc:
             return ToolResult(
                 model_text=(
-                    f"Error: {exc}. Do not open another tab; call browser_tabs with action=\"list\" first, "
-                    "then use action=\"activate\" with that tab's index, then browser_navigate."
+                    f'Error: {exc}. Do not open another tab; call browser_tabs with action="list" first, '
+                    'then use action="activate" with that tab\'s index, then browser_navigate.'
                 ),
                 ok=False,
                 retryable=False,
@@ -273,7 +273,7 @@ class _BrowserTool(Tool):
         except BrowserBusyAfterActError as exc:
             return ToolResult(
                 model_text=(
-                    f"Error: the action already ran; the page this call landed on is held by another call ({exc}). "
+                    f"Error: the action already ran, but the page this call landed on could not be read back: {exc}. "
                     "Do not repeat the action; read the page instead."
                 ),
                 ok=False,

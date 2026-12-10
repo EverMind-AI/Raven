@@ -248,7 +248,7 @@ async def _locked(lock: asyncio.Lock, *, tab: int | None = None, deadline: float
             f" (tab {tab})" if tab is not None else "",
         )
         reason = (
-            "this call's queue share is spent and the page lock is not free"
+            "this call's queue share is spent and the lock is held or a woken waiter is ahead"
             if limit <= 0
             else f"waited {max(limit, 0.0):g}s for the page lock"
         )
