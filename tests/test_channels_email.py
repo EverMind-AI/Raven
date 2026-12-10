@@ -260,6 +260,40 @@ def test_mailbox_search_fetch_returns_batch_when_store_fails(monkeypatch, failur
     assert mb.search_fetch(("UNSEEN",), mark_seen=False, limit=0) == unseen
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        imaplib.IMAP4.abort("connection dropped"),
+        imaplib.IMAP4.error("store failed"),
+        ("NO", [b"STORE failed"]),
+    ],
+)
+def test_mailbox_search_fetch_returns_batch_when_undecodable_id_fails_to_store(monkeypatch, failure):
+    class _UndecodableIdIMAP(_FakeIMAP):
+        search_result = b"\xff 2"
+
+        def fetch(self, imap_id, spec):
+            self.fetched_ids.append(imap_id)
+            n = len(self.fetched_ids)
+            header = f"{n} (UID 1{n} BODY[] {{4}}".encode()
+            return ("OK", [(header, f"raw{n}".encode()), b")"])
+
+        def store(self, imap_id, flag, value):
+            if imap_id == b"\xff":
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+            return super().store(imap_id, flag, value)
+
+    client = _UndecodableIdIMAP("h", 1)
+    monkeypatch.setattr("raven.channels.adapters.email.mailbox.imaplib.IMAP4_SSL", lambda h, p: client)
+    mb = EmailMailbox(_cfg())
+
+    with patch.object(logger, "warning") as warning:
+        assert mb.search_fetch(("UNSEEN",), mark_seen=True, limit=0) == [("11", b"raw1"), ("12", b"raw2")]
+    warning.assert_called_once()
+
+
 def test_mailbox_search_fetch_limit_keeps_newest(monkeypatch):
     class _Many(_FakeIMAP):
         search_result = b"1 2 3 4 5"
