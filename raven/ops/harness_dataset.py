@@ -18,6 +18,13 @@ from pathlib import Path
 from raven.ops.harness_models import role_connection
 
 
+def agent_description(goal: str) -> str:
+    return (
+        f'{goal[:500]} For uploaded files, pass a JSON object with "task" and "files", '
+        'for example {"task":"Summarize","files":["uploads/input.csv"]}.'
+    )
+
+
 def snapshot_uploads(workspace: Path, references: list[str], destination: Path) -> None:
     """Copy regular files from the upload directory without following links."""
     from raven.rpc.files import MAX_UPLOAD_BYTES
@@ -209,7 +216,7 @@ async def generate(directory: Path, record: dict) -> None:
                 "name": "dataset-" + record["id"][:12],
                 "kind": "cli",
                 "enabled": True,
-                "description": "Apply the generated dataset instructions to a request.",
+                "description": agent_description(record["goal"]),
                 "command": "{PYTHON} {SUBAGENT_DIR}/run.py {prompt}",
                 "cwd": "{SUBAGENT_DIR}",
                 "timeout": 600,

@@ -36,6 +36,33 @@ def test_abandoned_job_has_a_terminal_state(tmp_path, monkeypatch):
         jobs.lookup("../private")
 
 
+async def dispatch_after_restart(name, task):
+    """Fresh process: reload the roster and submit a normal parent-agent spawn."""
+    import asyncio
+    from raven.agent.subagent.manager import SubagentManager
+    from raven.agent.subagent.spawn_tool import SpawnTool
+    from raven.config.loader import load_config
+    from raven.providers.factory import make_provider
+    from raven.sandbox.config import SandboxConfig
+
+    config = load_config()
+    manager = SubagentManager(provider=make_provider(config, model="custom/runner"),
+                              workspace=config.workspace_path, model="custom/runner",
+                              agents=config.subagents.agents, sandbox_config=SandboxConfig(backend="none"))
+    assert name in manager.registry.roster_text()
+    tool = SpawnTool(manager)
+    key = "tui:harness-reuse-fixture"
+    tool.set_context("tui", "harness-reuse-fixture", key)
+    receipt = await tool.execute(task_summary="Use the installed Harness", prompt_template=task,
+                                 subagent=name, node_id="reuse")
+    assert "started" in receipt, receipt
+    async with asyncio.timeout(60):
+        while manager.get_running_count():
+            await asyncio.sleep(0.05)
+    output, = manager.session_dir_for(key).rglob("reuse.out.md")
+    print(output.read_text())
+
+
 def install_and_dispatch(record, directory, task):
     import asyncio
     from types import SimpleNamespace
@@ -60,8 +87,15 @@ def install_and_dispatch(record, directory, task):
     assert row["enabled"] and row["configured"]
     assert jobs.history()["runs"][0]["installed_agent"] == name
     shutil.rmtree(directory)
-    backend = registry.backend(name)
-    return asyncio.run(backend.run(task, task_id="installed", workspace=directory.parent, executor=None))
+    assert registry.backend(name) is not None
+    result = subprocess.run([
+        sys.executable, "-c",
+        "import asyncio,sys; from tests.test_harness_workbench import dispatch_after_restart; "
+        "asyncio.run(dispatch_after_restart(*sys.argv[1:]))",
+        name, task,
+    ], capture_output=True, text=True, timeout=90)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
 
 
 def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypatch):
@@ -74,6 +108,10 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
     def git(*args):
         return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
 
+    (source / "selected.txt").write_text("baseline")
+    git("add", "selected.txt")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
+    base = git("rev-parse", "HEAD")
     (source / "selected.txt").write_text("graded")
     benchmark = source / "benchmarks/appworld"
     benchmark.mkdir(parents=True)
@@ -105,7 +143,7 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
     )
     monkeypatch.setattr(jobs, "ROOT", source)
     monkeypatch.setattr(jobs, "environment", lambda: tmp_path)
-    record = {"id": "b" * 32, "base": sha, "train": ["82e2fac_2"], "weak_model": "custom/runner"}
+    record = {"id": "b" * 32, "base": base, "train": ["82e2fac_2"], "weak_model": "custom/runner"}
     digest = jobs.package(tmp_path, record, sha)
     archive = tmp_path / "harness.tar.gz"
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
@@ -117,6 +155,7 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
     manifest = json.loads((home / "harness-version.json").read_text())
     assert (manifest["selected"], manifest["strong_model"], manifest["weak_model"]) == (
         sha, "tokrouter/gpt-6.2-sol", "custom/runner")
+    assert manifest["base"] == base != sha
     row, = discover_product_rows(roster)
     assert row.enabled and row.kind == "cli"
     assert row.test_prompt == record["train"][0]
@@ -141,7 +180,7 @@ def test_selected_source_package_is_discovered_and_dispatched(tmp_path, monkeypa
     shutil.copyfile(archive, directory / "harness.tar.gz")
     record.update(phase="done", sha256=digest, mode="standard", dev=[], model="custom", created=1)
     jobs.write(directory / "job.json", record)
-    assert json.loads(install_and_dispatch(record, directory, "82e2fac_2"))["passed"]
+    assert json.loads(install_and_dispatch(record, directory, "82e2fac_3")) == {"task": "82e2fac_3", "passed": True}
 
 
 
@@ -308,13 +347,17 @@ def test_dataset_generation_and_replay_through_model_provider(tmp_path, monkeypa
             seen.append(model)
             messages = payload["messages"]
             if messages[-1]["role"] == "tool":
-                assert "sample-material" in messages[-1]["content"]
-                message = {"role": "assistant", "content": "Summarize the dataset." if "editor" in model else "Read one sample."}
+                content = messages[-1]["content"]
+                assert "sample-material" in content
+                new_input = "fresh-reuse-sample-material" in content
+                if new_input:
+                    assert "Summarize the dataset." in messages[0]["content"]
+                message = {"role": "assistant", "content": "Summarize the dataset." if "editor" in model else ("Read fresh input." if new_input else "Read one sample.")}
                 finish = "stop"
             else:
                 message = {"role": "assistant", "content": None, "tool_calls": [{
                     "id": "read1", "type": "function", "function": {"name": "read_dataset",
-                    "arguments": json.dumps({"name": "sample.records"})},
+                    "arguments": json.dumps({"name": next(iter(json.loads(messages[1]["content"])["files_in_bytes"]))})},
                 }]}
                 finish = "tool_calls"
             response = json.dumps({"id": "fixture", "object": "chat.completion", "created": 1, "model": model,
@@ -375,7 +418,10 @@ def test_dataset_generation_and_replay_through_model_provider(tmp_path, monkeypa
         assert (directory / "samples" / receipt["id"] / "inputs/sample.records").read_bytes() == b"new sample-material"
         assert (directory / "inputs/sample.records").read_bytes() == b"sample-material"
         assert (directory / "job.json").read_bytes() == original
-        assert "Read one sample." in install_and_dispatch(record, directory, request)
+        (uploads / "sample.records").unlink()
+        (uploads / "fresh.records").write_text("fresh-reuse-sample-material")
+        fresh_request = json.dumps({"task": "Inspect the fresh input", "files": ["uploads/fresh.records"]})
+        assert "Read fresh input." in install_and_dispatch(record, directory, fresh_request)
     finally:
         server.shutdown()
         server.server_close()

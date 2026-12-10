@@ -53,8 +53,10 @@ def prepare(job: str) -> dict:
         row = _package_row(root, name).model_dump(by_alias=True, exclude_none=True)
         row["env"] = {**row.get("env", {}), "RAVEN_HOME": str(raven_home().resolve())}
         if record.get("dataset") == "files":
+            from raven.ops.harness_dataset import agent_description
+
             if record.get("goal"):
-                row["description"] = record["goal"][:500]
+                row["description"] = agent_description(record["goal"])
         else:
             row.setdefault("testPrompt", record["train"][0])
             row["env"]["RAVEN_HARNESS_APPWORLD"] = str(jobs.environment())
