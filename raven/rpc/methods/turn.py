@@ -169,8 +169,13 @@ def is_session_busy(session_key: str) -> bool:
     records. A direct chat submitted through ``turn.send`` is in
     ``_active_turns``; a turn that lands on a direct lane without passing
     through it is covered by ``has_session_inflight``. The lane match here
-    cuts a session key at ``#`` via ``session_of``, so such a key is left to
-    that probe as well.
+    cuts a lane at its first ``#`` via ``session_of``, so it cannot recover a
+    parent key that itself contains ``#``: the deeper session is left to the
+    exact probe, and a key that is only a prefix of that parent -- ``tui:parent``
+    for a lane of ``tui:parent#thread`` -- is reported busy while only the
+    deeper session runs. The lane match stays as this surface's own view for
+    when no scheduler can answer; ``_active_turns`` holds lane strings alone,
+    with no record of where the parent key ends.
     """
     if is_session_answering(session_key) or any(session_of(lane) == session_key for lane in _active_turns):
         return True
