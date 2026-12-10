@@ -220,6 +220,82 @@ describe('useDirectStepPoll', () => {
     app.unmount()
   })
 
+  it('re-arms the continuation when the capped read still reports a running turn', async () => {
+    // A transport that recovers exactly when the cap runs out must not end the
+    // follow: the settled read still carries the turn, so polling resumes and
+    // the final answer still lands.
+    let failing = false
+    let failures = 0
+    let recovered = false
+    let landed = false
+    const calls: { method: string; params: Record<string, unknown> }[] = []
+    const rpc = async (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params: params ?? {} })
+
+      if (landed) {
+        return {
+          turns: [
+            { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+            { call_id: 'a', role: 'assistant', content: 'the final answer', at_ms: 2 }
+          ]
+        } as never
+      }
+
+      if (failing) {
+        if (failures < DIRECT_FOLLOW_MAX_UNANSWERED_READS) {
+          failures += 1
+
+          return null
+        }
+
+        // The continuation's last settled read: the transport is back, and the
+        // record still reports the turn running.
+        failing = false
+        recovered = true
+
+        return {
+          turns: [
+            { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+            { call_id: 'a', role: 'assistant', content: 'the answer so far', at_ms: 2, live: true }
+          ]
+        } as never
+      }
+
+      return {
+        turns: [
+          { call_id: 'u', role: 'user', content: 'the task', at_ms: 1 },
+          { call_id: 'a', role: 'assistant', content: 'the answer so far', at_ms: 2, live: true }
+        ]
+      } as never
+    }
+
+    const app = mount(rpc as never, true)
+    await vi.advanceTimersByTimeAsync(10)
+
+    // The registry row is gone; the view stops reading as working.
+    app.rerender(<Probe rpc={rpc as never} target={target} working={false} />)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the answer so far'])
+
+    failing = true
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * DIRECT_FOLLOW_MAX_UNANSWERED_READS + 50)
+    expect(recovered).toBe(true)
+
+    // The settled read answered and still carried the turn: keep following.
+    const afterRecovery = calls.length
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS * 2)
+    expect(calls.length).toBeGreaterThan(afterRecovery)
+
+    landed = true
+    await vi.advanceTimersByTimeAsync(1300)
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['the task', 'the final answer'])
+
+    const stopped = calls.length
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(calls.length).toBe(stopped)
+    app.unmount()
+  })
+
   it('rides out a run of reads that cannot answer', async () => {
     // One dropped call is not the turn ending: the next read that answers must
     // resume the continuation and still land the answer.

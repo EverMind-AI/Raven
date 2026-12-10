@@ -138,7 +138,10 @@ original instance, and only the send lane (send or steer) is decided against tha
 instance when the draft is submitted. A watched run whose registry row disappears before
 its turn ends is still read: while a read reports the turn running the pane keeps polling
 -- although it no longer reads as working -- until a read reports none, and that read
-settles the transcript. Tab moves the keys
+settles the transcript. A run of reads that cannot answer is bounded: after
+`DIRECT_FOLLOW_MAX_UNANSWERED_READS` consecutive failures the continuation makes one last
+settled read, which re-arms the follow if that read still reports the turn running and
+otherwise settles the transcript and stops. Tab moves the keys
 between the composer and the pane, and Esc with a draft clears it before it goes back to
 the list. Any
 other run (a stateless spawn, a graph node) polls its own per-step transcript

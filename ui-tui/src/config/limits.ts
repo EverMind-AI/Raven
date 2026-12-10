@@ -46,7 +46,9 @@ export const WHEEL_SCROLL_STEP = 1
 export const DIRECT_STEP_POLL_MS = 400
 
 // How many consecutive unanswerable reads the continuation above will wait for
-// a record before it settles and stops. At the poll interval that is about six
+// a record before its last settled read decides: one that still reports the
+// turn running re-arms the follow and resets this count; one that does not
+// settles the transcript and stops. At the poll interval that is about six
 // seconds -- long enough to ride out a dropped call or a reattaching gateway,
 // short enough that a record nothing can open does not leave the pane polling
 // forever over a snapshot nothing will replace.

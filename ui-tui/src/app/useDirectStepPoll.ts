@@ -102,11 +102,23 @@ export const useDirectStepPoll = (
 
     const settle = async () => {
       stopped = true
-      await fetchDirectHistory(rpc, getSessionKey(), target, 'settled')
+      const stillLive = await fetchDirectHistory(rpc, getSessionKey(), target, 'settled')
 
-      if (!cancelled) {
-        setFollow(null)
+      if (cancelled) {
+        return
       }
+
+      // A settled read that answers and still reports a running turn is not a
+      // dead record: keep the continuation armed and reset the count that would
+      // otherwise stop it. Only a read that cannot answer, or one that reports
+      // the turn gone, ends the follow.
+      if (stillLive === true) {
+        unanswered = 0
+        stopped = false
+        return
+      }
+
+      setFollow(null)
     }
 
     const read = async () => {
