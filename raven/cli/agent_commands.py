@@ -22,6 +22,7 @@ from typing import Any, NoReturn, TypeVar
 from uuid import uuid4
 
 import typer
+from loguru import logger
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.text import Text
@@ -112,6 +113,11 @@ def _report_unanswered(questions: list) -> None:
     )
 
 
+def _one_shot_lanes(conversation: str) -> set[str]:
+    """The conversation's own lane plus the lane a sub-agent follow-up lands on."""
+    return {conversation, "cli:direct"}
+
+
 async def _wait_for_background_work(
     agent_loop, scheduler, conversation: str, *, execution_id: str | None = None
 ) -> None:
@@ -128,7 +134,7 @@ async def _wait_for_background_work(
     from raven.agent.tools import background_exec
 
     subagents = getattr(agent_loop, "subagents", None)
-    lanes = {conversation, "cli:direct"}
+    lanes = _one_shot_lanes(conversation)
     selection = {"execution_id": execution_id} if execution_id is not None else {}
 
     async def background_running() -> bool:
@@ -176,20 +182,29 @@ async def _finish_background_work(
     running = await background_exec.live_records(conversation, execution_id=execution_id)
     for task in running:
         background_exec.reap(task["task_id"], force=True, data=task)
+    stopped = bool(running)
     subagents = getattr(agent_loop, "subagents", None)
     if subagents is not None and subagents.get_running_count():
         cancel = asyncio.timeout(max(0.0, budget.report_until - time.monotonic()))
         try:
             async with cancel:
-                return bool(
-                    await subagents.cancel_by_session(conversation, reason="the one-shot deadline was reached")
-                    or running
+                cancelled = await subagents.cancel_by_session(
+                    conversation, reason="the one-shot deadline was reached"
                 )
+                stopped = bool(cancelled) or stopped
         except TimeoutError:
             if not cancel.expired():
                 raise
-            return True
-    return bool(running)
+            stopped = True
+    # A sub-agent's follow-up turn outlives the running count that scheduled it:
+    # the checks above can see an idle record set and no running sub-agent while
+    # the turn is already on its lane.
+    lanes = _one_shot_lanes(conversation)
+    if any(scheduler.has_inflight(lane) or scheduler.is_busy(lane) for lane in lanes):
+        for lane in lanes:
+            scheduler.cancel_conversation(lane)
+        stopped = True
+    return stopped
 
 
 async def _settle_one_shot_outcome(
@@ -207,9 +222,15 @@ async def _settle_one_shot_outcome(
     # Filed before the drain: the launcher may kill this process during shutdown,
     # and a cleanup that fails must not cost the result already answered.
     checkpoint(outcome)
-    stopped = await _finish_background_work(
-        agent_loop, scheduler, conversation, budget=budget, execution_id=report.execution_id
-    )
+    try:
+        stopped = await _finish_background_work(
+            agent_loop, scheduler, conversation, budget=budget, execution_id=report.execution_id
+        )
+    except Exception:
+        # The turn's own answer is filed already. A cleanup fault must not fail
+        # the process, or the launcher discards that result as unmatched.
+        logger.exception("one-shot background cleanup failed; keeping the filed result")
+        return outcome
     if stopped and isinstance(outcome, TurnOutcome) and outcome.status == "completed":
         outcome = replace(outcome, status="interrupted", stopped_by="wall_clock")
     checkpoint(outcome)
@@ -484,8 +505,6 @@ def register(app: typer.Typer) -> None:
             raise typer.Exit(AgentExitCode.USAGE)
 
         now_fn = _parse_fake_now_or_report(fake_now, setup_failure)
-
-        from loguru import logger
 
         from raven.agent.loop.bundles import HostWiring, TurnPolicy
         from raven.agent.loop.recovery import limits_from_defaults

@@ -230,9 +230,12 @@ output write failures, and abrupt termination can leave the result unwritten.
 When an external runner supplies a time budget, pass the remaining seconds as
 `--timeout` to Raven-Code. The launcher reserves part of that budget for the
 agent to finish and verify the deliverables with tools, then leaves time to
-write the final result. An interrupted run returns `124` and still prints a
-committed reply. If the runner has its own hard deadline, leave it time to
-collect the result. Keep `--timeout 0` when the runner provides no budget.
+write the final result. A run stopped by the hard deadline returns `124` and
+still prints a committed reply. An interrupted continuation that ends on an
+already-committed partial answer can still return `0`; read `status` and
+`stopped_by` to tell the two apart. If the runner has its own hard deadline,
+leave it time to collect the result. Keep `--timeout 0` when the runner
+provides no budget.
 
 Pass `--usage-dir PATH` to stream token counters to `usage-YYYY-MM-DD.jsonl`
 and, on timed runs, phase timings to `one-shot-timing.jsonl`. Give each run

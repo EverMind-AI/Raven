@@ -802,6 +802,10 @@ def _read_timeout_result(path: Path | None) -> AgentResult | None:
     result = _read_agent_result(path, None) if path is not None else None
     if result is None or result.exit_code == _EXIT_TIMEOUT:
         return result
+    # An error or cancellation the child filed before it hung is the actionable
+    # ending; the hard kill that follows must not relabel it as a timeout.
+    if result.status in ("error", "cancelled"):
+        return result
     return result.model_copy(
         update={"status": "interrupted", "stopped_by": "timeout", "exit_code": _EXIT_TIMEOUT, "error_category": None}
     )

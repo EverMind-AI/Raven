@@ -1142,10 +1142,21 @@ async def test_deadline_reaps_only_background_commands_owned_by_the_current_exec
     monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
     monkeypatch.setattr(background_exec, "live_records", live)
     monkeypatch.setattr(background_exec, "reap", reap)
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return False
+
+        def is_busy(self, lane):
+            return False
+
+        def cancel_conversation(self, lane):
+            raise AssertionError("no lane is busy; the scheduler must not be asked to cancel one")
+
     saved = []
     outcome = await agent_commands._settle_one_shot_outcome(
         SimpleNamespace(subagents=None),
-        None,
+        Scheduler(),
         "cli:session",
         TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
         budget,
@@ -1176,17 +1187,97 @@ async def test_the_one_shot_result_is_filed_before_the_background_cleanup(monkey
 
     monkeypatch.setattr(agent_commands, "_finish_background_work", fail)
     saved = []
-    with pytest.raises(RuntimeError, match="cleanup failed"):
-        await agent_commands._settle_one_shot_outcome(
-            SimpleNamespace(subagents=None),
-            None,
-            "cli:session",
-            TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
-            budget,
-            TurnReport("this-run"),
-            saved.append,
-        )
+    outcome = await agent_commands._settle_one_shot_outcome(
+        SimpleNamespace(subagents=None),
+        None,
+        "cli:session",
+        TurnOutcome(usage=Usage(0, 0, 0), explicit_reply=True),
+        budget,
+        TurnReport("this-run"),
+        saved.append,
+    )
     assert [item.status for item in saved] == ["completed"]
+    assert outcome is not None and outcome.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_stops_a_follow_up_turn_that_outlived_the_subagent_count(monkeypatch):
+    """An idle background record set and no running sub-agent do not mean the
+    lane is idle: a sub-agent's completion submits its follow-up turn after the
+    count drops, and the hard deadline has to stop that turn instead of leaving
+    teardown to cancel it unobserved."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from raven.agent import turn_clock
+    from raven.agent.tools import background_exec
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 2, now - 1, now + 1)
+
+    async def wait(*args, **kwargs):
+        await asyncio.Future()
+
+    async def live(*args, **kwargs):
+        return []
+
+    cancelled = []
+
+    class Scheduler:
+        def has_inflight(self, lane):
+            return lane == "cli:direct"
+
+        def is_busy(self, lane):
+            return lane == "cli:direct"
+
+        def cancel_conversation(self, lane):
+            cancelled.append(lane)
+            return 1
+
+    class Subagents:
+        def get_running_count(self):
+            return 0
+
+    monkeypatch.setattr(agent_commands, "_wait_for_background_work", wait)
+    monkeypatch.setattr(background_exec, "live_records", live)
+
+    stopped = await agent_commands._finish_background_work(
+        SimpleNamespace(subagents=Subagents()),
+        Scheduler(),
+        "cli:session",
+        budget=budget,
+        execution_id="this-run",
+    )
+
+    assert stopped is True
+    assert set(cancelled) == {"cli:session", "cli:direct"}
+
+
+def test_a_cleanup_failure_keeps_the_exit_code_aligned_with_the_filed_result(tmp_config, tmp_path, monkeypatch):
+    """The launcher reads a child result only when its exit_code matches the
+    process return code. A cleanup fault after the checkpoint must therefore
+    leave both at 0 rather than fail the process and discard the answer."""
+    import time
+
+    from raven.agent import turn_clock
+    from raven.cli import agent_commands
+
+    now = time.monotonic()
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, turn_clock.OneShotBudget(now - 2, now - 1, now + 1).encode())
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr(agent_commands, "_finish_background_work", fail)
+    path = tmp_path / "result.json"
+
+    result, _ = _invoke_agent_capturing_session(monkeypatch, tmp_path, ["--result-json", str(path)])
+
+    assert result.exit_code == 0, result.output
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["status"], record["exit_code"]) == ("completed", 0)
 
 
 def test_result_json_keeps_failure_class_after_a_salvaged_reply(tmp_config, tmp_path, monkeypatch):

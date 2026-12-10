@@ -955,6 +955,43 @@ async def test_a_stalled_watch_judgement_cannot_hold_the_turn_past_its_deadline(
 
 
 @pytest.mark.asyncio
+async def test_a_stalled_watch_judgement_released_at_the_work_deadline_still_checkpoints(tmp_path, monkeypatch):
+    """The note budget is the work window, not only the wrap-up moment.
+
+    A judgement that consumes the work window is cut at ``work_until``; the turn
+    then stops on its wall clock, still returns a static fallback, and keeps the
+    tool call/result pair it has to checkpoint.
+    """
+    from raven.agent import turn_clock
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now, now + 0.05, now + 30)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+    provider = _ScriptedProvider([_tool_call("list_dir", {"path": "."}), _text("")])
+    loop = _loop(tmp_path, provider, [])
+    seen = []
+
+    async def stalled(*_args, **_kwargs):
+        nonlocal now
+        try:
+            await asyncio.Future()
+        finally:
+            now = budget.work_until
+
+    monkeypatch.setattr(loop, "_note_watch_work", stalled)
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await asyncio.wait_for(loop._process_message(_req("Look around."), outcome_sink=seen), 3)
+
+    assert result is not None and "reached the time limit" in str(result).lower()
+    assert seen[-1].status == "interrupted"
+    assert seen[-1].stopped_by == "wall_clock"
+    assert not provider.calls[-1]["tools"], "the wrap-up never exposes tools"
+    rows = provider.calls[-1]["messages"]
+    assert any(row.get("tool_calls") for row in rows if row["role"] == "assistant")
+    assert [row["tool_call_id"] for row in rows if row["role"] == "tool"] == ["c1"]
+
+
+@pytest.mark.asyncio
 async def test_the_loop_sets_the_turn_clock_from_its_budget(tmp_path):
     """Tools read the same deadline the loop checks between iterations.
 

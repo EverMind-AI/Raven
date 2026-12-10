@@ -183,8 +183,9 @@ Raven-Code 启动器搭配较旧的 Raven 核心时仍可提供 ACP 服务和运
 
 外部运行器如果给出时间预算，可以通过 `--timeout` 把剩余秒数传给 Raven-Code。
 启动器会留出一段时间让 agent 继续用工具完成并验证交付物，再保留写入结果的时间。
-到达时限的运行返回 `124`，并输出已提交的回复。若运行器也有硬截止时间，需预留
-采集结果的时间。运行器没有提供预算时，保持 `--timeout 0`。
+被硬期限停止的运行返回 `124`，并输出已提交的回复。带已提交 partial answer 的
+interrupted continuation 仍可能返回 `0`，需结合 `status` 与 `stopped_by` 判断。
+若运行器也有硬截止时间，需预留采集结果的时间。运行器没有提供预算时，保持 `--timeout 0`。
 
 通过 `--usage-dir PATH` 可以把 token 计数持续写入 `usage-YYYY-MM-DD.jsonl`，
 有时限的运行还会把阶段耗时写入 `one-shot-timing.jsonl`。每次运行使用独立目录。
