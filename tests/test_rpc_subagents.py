@@ -883,6 +883,27 @@ async def test_mira_add_rechecks_the_legacy_name_after_the_ping(
     assert [row["name"] for row in _stored(config_path) if row.get("preset") == preset] == [legacy_name]
 
 
+async def test_mira_force_add_rechecks_the_legacy_name_after_model_validation(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forced add still re-reads after model validation, so a concurrent legacy add survives."""
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    preset = "mirasim_claude"
+    name = third_party_subagent_preset(preset)["name"]
+    legacy_name = "Claude Code-Mirasim"
+
+    async def handshake(cfg):
+        await subagents_add({"preset": preset, "name": legacy_name, "force": True})
+        return _menu(name, "platform:opus")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.acp_snapshot_for", lambda cfg: None)
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", handshake)
+    with pytest.raises(ConfigValidationError, match="already configured as 'Claude Code-Mirasim'"):
+        await subagents_add({"preset": preset, "model": "platform:opus", "force": True})
+    assert [row["name"] for row in _stored(config_path) if row.get("preset") == preset] == [legacy_name]
+
+
 async def test_add_preserves_empty_mcps_and_false_secret_policy(
     config_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

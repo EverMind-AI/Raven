@@ -609,12 +609,13 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     # while reading as a refusal to whoever sent them.
     if entry.get("enabled") and params.get("force") is not True:
         await _refuse_unless_it_answers(entries, str(entry["name"]), refusal="so it was not added")
-        # Re-read over the ping, the same way the switch does: the list read
-        # before it would revert every other `subagents.*` write that landed
-        # during it. Only this call's own entry is carried across.
-        existing = _read_agents()
-        _refuse_mira_name_collision(existing, preset_name, legacy_name)
-        entries = [*existing, entry]
+    # Re-read after every await above -- the model check, and the readiness
+    # ping when it ran -- and before the write: the list read before them
+    # would revert every other `subagents.*` write that landed meanwhile. Only
+    # this call's own entry is carried across; `force` skips the ping, not this.
+    existing = _read_agents()
+    _refuse_mira_name_collision(existing, preset_name, legacy_name)
+    entries = [*existing, entry]
     try:
         set_agents(entries, config_path=get_config_path())
     except (ValueError, ValidationError) as exc:
