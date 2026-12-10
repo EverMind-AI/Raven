@@ -43,14 +43,16 @@ type Rpc = <T extends object>(
  * on arrival. A read that finds the turn running there means the run outlived
  * the registry row the view reads as `working` from, so the return value must be
  * handed back here; otherwise the pane would paint one snapshot and stop, and
- * an answer that lands later would never reach it.
+ * an answer that lands later would never reach it. A read that never happened --
+ * no session, or the enter guard skipping a transcript that already holds rows --
+ * carries no such news and arms nothing.
  */
 export const useDirectStepPoll = (
   rpc: Rpc,
   getSessionKey: () => null | string,
   target: DirectTargetRef | null,
   working: boolean
-): ((hasLive: boolean | null) => void) => {
+): ((hasLive: boolean | null | undefined) => void) => {
   const viewKey = target === null ? '' : directKey(target.agent, target.handle)
   // `target` is the dependency rather than its key: the store hands out the same
   // object until the view actually changes, so this arms the interval once per
@@ -72,12 +74,12 @@ export const useDirectStepPoll = (
   // poll alive even though the view no longer reads as working, and one that
   // could not answer arms the same continuation -- an entry read is the only
   // one an idle view gets, so a dropped call there is not the turn ending.
-  // Only `false` changes nothing: the reader distinguishes "no running turn"
-  // from "could not answer" itself, and the end-of-turn read below is the one
-  // that owns clearing the continuation.
+  // `false` (no running turn) and `undefined` (no read happened: no session, or
+  // the enter guard skipped a transcript that already holds rows) both leave it
+  // alone, and the end-of-turn read below is the one that owns clearing it.
   const noteHistoryRead = useCallback(
-    (hasLive: boolean | null) => {
-      if (hasLive !== false) {
+    (hasLive: boolean | null | undefined) => {
+      if (hasLive === true || hasLive === null) {
         setFollow({ key: viewKey, live: true })
       }
     },
@@ -153,6 +155,14 @@ export const useDirectStepPoll = (
       const hasLive = await fetchDirectHistory(rpc, getSessionKey(), target, 'live')
 
       if (cancelled || stopped) {
+        return
+      }
+
+      // A live read is never skipped by the enter guard, so no attempt behind
+      // it means there is no session: nothing to read now or on a later tick.
+      if (hasLive === undefined) {
+        stopped = true
+        setFollow(null)
         return
       }
 

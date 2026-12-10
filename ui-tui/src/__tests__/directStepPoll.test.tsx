@@ -485,7 +485,10 @@ describe('useDirectStepPoll', () => {
     expect(calls).toEqual([])
 
     app.rerender(<EntryReadProbe fire />)
-    await vi.advanceTimersByTimeAsync(10)
+    // Arming lands as a state update, and the poll reads on the render that
+    // follows it, so one interval gives that chain room instead of assuming
+    // how the harness flushes the effect.
+    await vi.advanceTimersByTimeAsync(DIRECT_STEP_POLL_MS)
 
     // The failed entry read armed the follow: its first live read is already out.
     expect(calls.length).toBeGreaterThanOrEqual(1)
