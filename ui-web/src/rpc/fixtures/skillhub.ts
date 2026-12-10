@@ -63,7 +63,7 @@ const HUB_FIXTURE: Entry[] = [
    name holding an astral character beside a BMP one in U+E000..U+FFFF, where
    the high surrogate sorts before that BMP unit but after its code point --
    and the offline answer is meant to be the order a gateway sends. */
-const byCodePoint = (a: string, b: string): number => {
+export const byCodePoint = (a: string, b: string): number => {
   const left = Array.from(a, (ch) => ch.codePointAt(0) ?? 0)
   const right = Array.from(b, (ch) => ch.codePointAt(0) ?? 0)
   const shared = Math.min(left.length, right.length)

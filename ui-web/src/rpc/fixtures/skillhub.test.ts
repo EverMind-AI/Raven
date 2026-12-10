@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { FixtureTransport } from '../fixtureTransport'
 import { demoFixtures } from './index'
-import { createSkillhub } from './skillhub'
+import { byCodePoint, createSkillhub } from './skillhub'
 
 import type { ExtFixture } from './ext'
 
@@ -36,10 +36,10 @@ describe('the offline skills.manage list', () => {
     const answer = await list({ include_rows: true })
 
     const buckets = Object.keys(answer.rows ?? {})
-    expect(buckets).toEqual([...buckets].sort())
+    expect(buckets).toEqual([...buckets].sort(byCodePoint))
     for (const [bucket, rows] of Object.entries(answer.rows ?? {})) {
       const names = rows.map((row) => row.name)
-      expect(names).toEqual([...names].sort())
+      expect(names).toEqual([...names].sort(byCodePoint))
       for (const row of rows) expect(row.source).toBe(bucket)
     }
     expect(Object.keys(answer.skills ?? {})).toEqual(buckets)
