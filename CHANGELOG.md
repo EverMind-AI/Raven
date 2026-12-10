@@ -612,9 +612,20 @@ All notable changes to Raven are documented here.
 - The Mira adapter sends the platform route when you select a platform-only
   model, including when the Mira host defaults to your own account.
 
+- The Mira adapter clears the platform route a session kept when a turn
+  returns to a default model the menu does not list, so Mira routes that turn
+  by the default itself instead of the earlier selection.
+
 - The Mira adapter finds a host on whatever port its
   `run/local-<port>.token` names, instead of only 4939 and 4970, so a service
   whose default port was taken is reachable again.
+
+- Adding a sub-agent re-reads the roster after the model check, even when
+  `force` skips the readiness check, so another sub-agent write that landed
+  meanwhile is not overwritten. The fresh list also gets the
+  one-preset-per-machine and legacy-name checks again: a concurrent duplicate
+  is refused with the rule it broke, and a hand-written row holding a preset's
+  old name without a `preset` field now counts as that name already taken.
 
 ## v0.2.7 - 2026-11-03
 

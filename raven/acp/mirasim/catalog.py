@@ -135,9 +135,16 @@ class AgentCatalog:
             if any(model.route == "relay" for model in self.models):
                 return DEFAULT_ROUTE
         elif choice is not None and choice == self.default_model:
-            # The host may name a default its menu does not list. Its route is
-            # still the model's: a platform-only one runs on platform credit,
-            # and any other has to clear a platform route the session kept.
+            # The host may name a default its menu does not list, and
+            # ``routeByModel`` may leave that id unmarked. The default still
+            # runs on the route the model has by itself -- platform credit for
+            # a platform-only model -- so only a relay mark says ``cloud``; an
+            # unmarked default is left to Mira rather than guessed.
+            #
+            # The relay row is also why this returns DEFAULT_ROUTE for an agent
+            # outside :data:`PLATFORM_ROUTE_AGENTS`: the explicit null is the
+            # only wire signal that clears a cloud route the session kept from
+            # an earlier choice.
             if self._default_route == "relay":
                 return PLATFORM_ROUTE
             if any(model.route == "relay" for model in self.models):
