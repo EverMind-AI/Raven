@@ -101,7 +101,7 @@ const waitForRequests = async (
 describe('SkillsHub blocked marker', () => {
   it('marks a blocked skill without hiding it', async () => {
     const app = mount({
-      skills: {
+      rows: {
         workspace: [
           { blocked: false, name: 'active', source: 'workspace' },
           { blocked: true, name: 'paused', source: 'workspace' }
@@ -187,7 +187,7 @@ describe('SkillsHub blocked marker', () => {
   it('keeps the marker readable when the name overruns a narrow overlay', async () => {
     const app = mount(
       {
-        skills: {
+        rows: {
           workspace: [{ blocked: true, name: 'a-name-long-enough-to-overrun-the-overlay-width', source: 'workspace' }]
         }
       },
