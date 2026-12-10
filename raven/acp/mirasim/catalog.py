@@ -20,7 +20,8 @@ platform ``deepseek-flash`` and an own-key profile that also reaches DeepSeek --
 and the label alone cannot say which one bills where.
 
 The ``prompt`` frame's ``route`` selects platform credit (``cloud``) or the
-user's own account (``local``) on any turn, with ``null`` for Mira's default.
+user's own account (``local``) on a new turn, with ``null`` for Mira's default;
+a steer's frame joins the running turn and names no route.
 A platform-only model needs ``cloud`` even when Mira's default is the user's
 own account. The platform also runs the own models of the
 agents in :data:`PLATFORM_ROUTE_AGENTS`, so for those each own model is
