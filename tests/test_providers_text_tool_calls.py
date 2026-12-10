@@ -79,9 +79,14 @@ def test_a_block_cut_before_its_arguments_is_no_empty_call():
         assert recover_text_tool_calls(_reply(content, finish_reason="length"), _OFFERED) is None, content
 
     bare = "<use_mcp_tool><tool_name>web_search</tool_name></use_mcp_tool>"
-    recovered = recover_text_tool_calls(_reply(bare), _OFFERED)
-    assert recovered is not None
-    assert recovered.tool_calls[0].arguments == {}
+    for content in (
+        bare,
+        f"<toolbox>{bare.removesuffix('</use_mcp_tool>')}</toolbox>",
+        f"{bare.removesuffix('</use_mcp_tool>')}\n{_BLOCK}",
+    ):
+        recovered = recover_text_tool_calls(_reply(content), _OFFERED)
+        assert recovered is not None, content
+        assert recovered.tool_calls[0].arguments == {}, content
 
 
 def test_repaired_arguments_are_flagged_on_the_call():

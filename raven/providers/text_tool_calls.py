@@ -20,7 +20,9 @@ report gate took it for a draft, and the turn spent its budget re-sampling it.
 This module turns such a reply back into the calls it meant. A block whose closing
 tag is missing ends where the ``<toolbox>`` wrapper closes, where the next block opens,
 or at the end of the reply: the same model, on another turn, left it out every time
-and the turn ended on the text. Its ``<arguments>`` must still be closed. Only names
+and the turn ended on the text. A terminated block may omit ``<arguments>`` entirely
+and call with ``{}``; one cut before the element is left as text, since the model may
+not have written arguments at all. Only names
 among the tools the step offered become calls, and the arguments must be a JSON
 object; a reply holding anything else is left as it came. Blocks are read only outside
 the model's thinking - a paired ``<think>`` block, or the text before an orphan closing
