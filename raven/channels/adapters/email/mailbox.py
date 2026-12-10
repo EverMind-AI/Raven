@@ -26,11 +26,12 @@ class EmailMailbox:
     def search_fetch(self, search_criteria: tuple[str, ...], *, mark_seen: bool, limit: int) -> list[tuple[str, bytes]]:
         """Search the mailbox and return ``(uid, raw_bytes)`` per match, newest
         ``limit`` only when ``limit > 0``. Once the fetch loop completes, attempt
-        to mark each message in the batch seen when ``mark_seen`` is set; an IMAP
-        abort (including a read-only refusal) ends the remaining attempts. Log
-        marking failures and still return the batch. Marking reuses the SEARCH
-        sequence numbers, so no concurrent EXPUNGE may renumber the mailbox
-        between SEARCH and STORE. Dedup/parsing are the caller's concern.
+        to mark seen every message whose body was fetched and extracted when
+        ``mark_seen`` is set; an IMAP abort (including a read-only refusal) ends
+        the remaining attempts. Log marking failures and still return the batch.
+        Marking reuses the SEARCH sequence numbers, so it assumes no concurrent
+        EXPUNGE renumbers the mailbox between SEARCH and STORE. Dedup/parsing are
+        the caller's concern.
         """
         results: list[tuple[str, bytes]] = []
         ids_to_mark: list[bytes] = []
