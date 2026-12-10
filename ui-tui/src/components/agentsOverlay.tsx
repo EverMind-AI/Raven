@@ -1165,9 +1165,9 @@ export function AgentsOverlay({ focusId = null, gw, initialHistoryIndex = 0, onC
   // same instance write the same text, so an older answer needs more than the
   // text to know whether the status it sees is still its own to clear.
   const steeringEpochRef = useRef(0)
-  // The pane on screen, read from a ref: the epoch bump for a navigation rides a
-  // passive effect, and an answer can resolve before it runs, so the pane an
-  // answer belongs to has to be compared from the render that is up.
+  // The pane on screen, read from a ref: an answer can resolve between the
+  // render that changed it and the effects that follow, so the pane an answer
+  // belongs to has to be compared from the render that is up.
   const screenId = `${mode}:${selected?.item.id ?? ''}`
   const screenIdRef = useRef(screenId)
   screenIdRef.current = screenId
