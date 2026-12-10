@@ -52,6 +52,9 @@ async def test_deliverable_checks_expire_after_a_new_file_change(edit_after_veri
     if edit_after_verification:
         _tool_step(ctx, "exec", _file_written=[{"path": "report.csv"}])
         assert not (await hook.after_iteration(ctx)).rollback
+        # A read-only batch must not clear the review the new file change made due.
+        _tool_step(ctx, "read_file", content="The report is unchanged.")
+        assert not (await hook.after_iteration(ctx)).rollback
 
     ctx.response = LLMResponse(content="The report is ready.")
     outcome = await hook.after_iteration(ctx)
