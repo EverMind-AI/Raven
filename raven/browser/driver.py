@@ -242,11 +242,17 @@ async def _locked(lock: asyncio.Lock, *, tab: int | None = None, deadline: float
         # The acquire was cancelled before it took the lock, so nothing is held
         # here: either a holder still has it or it was released with a woken
         # waiter queued ahead of this attempt.
-        logger.info(
-            "browser: waited {:.1f}s for the page lock and gave up{}",
-            time.monotonic() - started,
-            f" (tab {tab})" if tab is not None else "",
-        )
+        if limit <= 0:
+            logger.info(
+                "browser: the call's queue share is spent and the page lock is held or a woken waiter is ahead{}",
+                f" (tab {tab})" if tab is not None else "",
+            )
+        else:
+            logger.info(
+                "browser: waited {:.1f}s for the page lock and gave up{}",
+                time.monotonic() - started,
+                f" (tab {tab})" if tab is not None else "",
+            )
         reason = (
             "this call's queue share is spent and the lock is held or a woken waiter is ahead"
             if limit <= 0

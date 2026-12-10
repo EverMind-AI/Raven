@@ -384,6 +384,12 @@ export function tabTick(on: boolean): void {
 export function input(payload: Record<string, unknown>): void {
   chromium()
     .input(payload)
+    /* A busy page answers browser.input as a result, not a rejection, so a key
+       that could not be taken needs its reason read out to be shown at all. */
+    .then((r) => {
+      const res = r as { ok?: boolean; error?: string } | null | undefined
+      if (res && res.ok === false && res.error) set({ err: res.error })
+    })
     .catch((e: unknown) => set({ err: (e as Error).message || String(e) }))
   /* Pushed frames show the result on their own; only the poll fallback needs
      to go and look. */

@@ -1719,6 +1719,35 @@ async def test_a_spent_share_reports_the_settle_as_after_the_act() -> None:
     assert "error" not in await b._landed_state(page, deadline=time.monotonic() - 1.0)
 
 
+async def test_a_spent_share_logs_the_reason_instead_of_a_zero_wait() -> None:
+    """A queue that ran out is not a wait of 0 s, and the log says which.
+
+    The model-facing sentence already names the spent share; the same give-up
+    used to be logged as ``waited 0.0s`` because the second acquisition had no
+    time left to wait.
+    """
+    from loguru import logger
+
+    from raven.browser.driver import BrowserBusyAfterActError
+
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    lock = driver_module._act_lock(page)
+    await lock.acquire()
+    try:
+        with pytest.raises(BrowserBusyAfterActError):
+            await b._landed_state(page, deadline=time.monotonic() - 1.0)
+    finally:
+        lock.release()
+        logger.remove(sink)
+
+    assert any("queue share is spent" in line for line in lines), lines
+    assert not any("waited 0.0s" in line for line in lines), lines
+
+
 async def test_a_popup_click_draws_both_waits_from_one_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     """The click and the settle after it share the call's one share.
 

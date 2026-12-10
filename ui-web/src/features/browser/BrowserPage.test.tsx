@@ -292,6 +292,36 @@ describe('browser island, embedded shape (the rpc source)', () => {
     expect(calls.filter(([k]) => k === 'open').length).toBe(asked + 1)
   })
 
+  it('shows the reason a key could not be pressed instead of dropping it', async () => {
+    const { calls } = chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      input: async (p) => {
+        calls.push(['input', p])
+        return { ok: false, error: 'the browser page is busy: waited 45s for the page lock' }
+      },
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(calls).toContainEqual(['input', { kind: 'key', key: 'Escape' }])
+    expect(await screen.findByText('the browser page is busy: waited 45s for the page lock')).toBeTruthy()
+  })
+
+  it('leaves the page alone when the key lands', async () => {
+    chromium({
+      frame: async () => ({ started: true, url: 'https://example.com/a' }),
+      input: async () => ({ ok: true }),
+    })
+    mount()
+    await screen.findByText('gui.br.waiting')
+    await act(async () => {
+      store.input({ kind: 'key', key: 'Escape' })
+    })
+    expect(screen.queryByText('gui.br.error')).toBeNull()
+  })
+
   it('keeps its rendered shape', async () => {
     chromium({
       frame: async () => ({ started: true, url: 'https://example.com/a', title: 'Example' }),
