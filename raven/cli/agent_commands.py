@@ -130,6 +130,13 @@ async def _wait_for_background_work(
     Background commands are counted on their own: a command adopted past its
     limit outlives the call that started it, and returning before it ends
     would leave the reader with a task id and no output.
+
+    ``execution_id`` narrows that count to the commands this execution started.
+    A one-shot deadline passes it because it owns only the primary turn's work:
+    a sub-agent's commands belong to the sub-agent's own execution, and a
+    follow-up turn carries no report at all, so neither is waited for here. The
+    lane checks below still cover their turns; only their commands are outside
+    this wait.
     """
     from raven.agent.tools import background_exec
 
@@ -169,6 +176,11 @@ async def _wait_for_background_work(
 async def _finish_background_work(
     agent_loop, scheduler, conversation: str, *, budget: turn_clock.OneShotBudget, execution_id: str
 ) -> bool:
+    """Stop what the deadline interrupts, keeping the same execution scope as the wait.
+
+    Only this execution's commands are reaped; a sub-agent's and a follow-up
+    turn's are outside it by construction (see ``_wait_for_background_work``).
+    """
     from raven.agent.tools import background_exec
 
     wait = asyncio.timeout(max(0.0, budget.work_until - time.monotonic()))

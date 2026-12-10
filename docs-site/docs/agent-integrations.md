@@ -198,7 +198,7 @@ tokens excluding cached tokens, lists cache counts separately, and uses
 
 | Code | Meaning |
 | --- | --- |
-| `0` | The turn returned; without a launcher budget, this includes a partial answer after a turn budget expired. Use `status` and `stopped_by` to identify that case. |
+| `0` | The turn returned, including an interrupted turn that ended on an already-committed partial answer, with or without a launcher budget. Use `status` and `stopped_by` to identify that case. |
 | `1` | The turn or agent process failed. See `error_category`. |
 | `2` / `3` | Invalid invocation / actions refused because approval was unavailable. |
 | `10` / `11` | Credentials rejected or missing / billing or quota failure. |

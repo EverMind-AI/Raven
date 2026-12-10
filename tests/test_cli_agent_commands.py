@@ -1098,6 +1098,42 @@ def test_one_shot_hard_budget_reports_a_gradeable_timeout(tmp_config, tmp_path, 
     assert turn_clock.one_shot_budget() is None
 
 
+def test_a_one_shot_deadline_keeps_a_refusal_gradeable(tmp_config, tmp_path, monkeypatch):
+    """A deadline stop and an unattended refusal can both be true.
+
+    The exit code still says the clock ended the turn, but the category has to
+    keep the refusal: a verifier grading on ``can_grade()`` otherwise sees a
+    plain timeout and loses the one signal that says nothing was done."""
+    import time
+
+    from raven.agent import turn_clock
+    from raven.cli._agent_result import AgentResult
+    from raven.permissions.turn import note_refusal
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 30, now + 60, now + 65)
+    monkeypatch.setenv(turn_clock.ONE_SHOT_BUDGET_ENV, budget.encode())
+    path = tmp_path / "result.json"
+
+    def refuse() -> None:
+        reason = "This call requires user approval (ask tier), but this turn is not interactive"
+        note_refusal("write_file", "write_file path=report.md", reason, "unattended")
+
+    result, _ = _invoke_agent_capturing_session(
+        monkeypatch,
+        tmp_path,
+        ["--result-json", str(path)],
+        during_turn=refuse,
+        turn_fields={"status": "interrupted", "stopped_by": "wall_clock"},
+    )
+
+    assert result.exit_code == 124, result.output
+    record = AgentResult.model_validate_json(path.read_text(encoding="utf-8"))
+    assert (record.status, record.stopped_by, record.exit_code) == ("interrupted", "wall_clock", 124)
+    assert record.error_category == "actions_refused"
+    assert record.can_grade()
+
+
 def test_malformed_one_shot_budget_fails_before_starting_the_agent(tmp_config, tmp_path, monkeypatch):
     from raven.agent import turn_clock
 

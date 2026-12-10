@@ -866,7 +866,10 @@ def _interrupted_answer_note(
 ) -> str:
     if preserved_failure == "error":
         category = f" ({error_category})" if error_category else ""
-        return f"failed: Raven-Code exited {code}{category}; this answer was committed before the process stopped"
+        return (
+            f"failed: Raven-Code reported exit code {code}{category}; "
+            "this answer was committed before the process stopped"
+        )
     if preserved_failure == "cancelled":
         return "cancelled: Raven-Code reported a cancellation; this answer was committed before the process stopped"
     if hard_timeout is not None:
@@ -893,7 +896,7 @@ def _hard_timeout_line(
     """The line a hard-killed run prints when no answer was committed."""
     if preserved_failure == "error":
         category = f" ({result.error_category})" if result.error_category else ""
-        return f"FAILED: Raven-Code exited {code}{category}. See {_LOG_FILE}"
+        return f"FAILED: Raven-Code reported exit code {code}{category}. See {_LOG_FILE}"
     if preserved_failure == "cancelled":
         return f"CANCELLED: Raven-Code reported a cancellation before the hard deadline. See {_LOG_FILE}"
     return f"TIMEOUT: Raven-Code was killed after {timeout}s before it committed an answer. See {_LOG_FILE}"

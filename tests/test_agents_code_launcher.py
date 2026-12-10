@@ -900,7 +900,7 @@ def test_a_hard_timeout_keeps_the_provisional_error_or_cancelled_result(
     out = capsys.readouterr().out
     assert "TIMEOUT" not in out
     if status == "error":
-        assert f"FAILED: Raven-Code exited {code} (auth)" in out
+        assert f"FAILED: Raven-Code reported exit code {code} (auth)" in out
     else:
         assert "CANCELLED: Raven-Code reported a cancellation" in out
     record = json.loads(path.read_text(encoding="utf-8"))
@@ -910,7 +910,7 @@ def test_a_hard_timeout_keeps_the_provisional_error_or_cancelled_result(
 @pytest.mark.parametrize(
     ("status", "category", "code", "note"),
     [
-        ("error", "auth", 10, "failed: Raven-Code exited 10 (auth); this answer was committed"),
+        ("error", "auth", 10, "failed: Raven-Code reported exit code 10 (auth); this answer was committed"),
         ("cancelled", None, 130, "cancelled: Raven-Code reported a cancellation; this answer was committed"),
     ],
 )

@@ -910,7 +910,10 @@ class TurnBudgets:
     cancelling a call in flight throws away a finished generation and leaves no
     answer, and a deadline landing between a tool result and the model reading it
     produces a trajectory nothing can interpret. The cost is an overrun of at most
-    one iteration, and that is the intended trade rather than an oversight.
+    one iteration, and that is the intended trade rather than an oversight. A
+    one-shot budget is the exception its launcher docs describe: at its wrap-up
+    moment the loop does end the call in flight, because the time reserved for
+    reporting cannot be spent waiting on a generation.
 
     ``dead_end_retries`` is how many times a turn that produced no answer may be
     run again from the original question. Re-run, never salvaged: squeezing an

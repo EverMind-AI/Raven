@@ -2116,11 +2116,14 @@ class TurnPathMixin:
             if report and report.requested.is_set():
                 stopped_by = "report_now"
                 break
-            # Checked here and not mid-generation: cancelling a call in flight
-            # discards a finished generation and leaves no answer, and a deadline
-            # landing between a tool result and the model reading it produces a
-            # trajectory nothing can interpret. The cost is an overrun of at most
-            # one iteration, which the budget's own docstring states.
+            # Checked here and not mid-generation for the turn's own budget:
+            # cancelling a call in flight discards a finished generation and
+            # leaves no answer, and a deadline landing between a tool result and
+            # the model reading it produces a trajectory nothing can interpret.
+            # The cost is an overrun of at most one iteration. A one-shot budget
+            # is the one exception: its wrap-up moment ends the call in flight
+            # (``call_timeout`` below) so the reserved time is actually left for
+            # reporting and persistence.
             now = monotonic()
             if work_deadline is not None and now >= work_deadline:
                 stopped_by = "wall_clock"
@@ -3618,6 +3621,12 @@ class TurnPathMixin:
                         _stamp_context_used(messages, response, measured_parts)
                         break
                 else:
+                    # No hook read this reply, so nothing can still take it back: a
+                    # draft held because the budget wants the answer on record goes
+                    # out here, as the hook branch above releases it, before the
+                    # silence rule settles what may be a marker.
+                    if draft is not None:
+                        await draft.release()
                     await _settle_silence(silence_gate, silent=ends_silent, dropped_marker=dropped_marker)
 
                 if kind is ReplyKind.NETWORK_CUT and action is RecoveryAction.COMPLETE and not ends_silent:
