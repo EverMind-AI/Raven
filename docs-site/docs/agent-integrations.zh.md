@@ -190,7 +190,7 @@ Raven-Code 启动器搭配较旧的 Raven 核心时仍可提供 ACP 服务和运
 启动器会留出一段时间让 agent 继续用工具完成并验证交付物，再保留写入结果的时间。
 到达单次运行期限的运行返回 `124`：agent 在预算内自行停下，或启动器在硬边界杀死进程；
 若此前已归档 `error` 或 `cancelled` 结果，则保留该结果及其退出码。除此以外的
-provisional 结果（`completed` 在内）会被改写为 `interrupted` 并返回 `124`：回合完成了，
+临时结果（`provisional`，`completed` 在内）会被改写为 `interrupted` 并返回 `124`：回合完成了，
 这次运行没有。
 期限与被拒操作同时发生时保留 `error_category: actions_refused`，该结果仍可评分。
 已提交的回复仍会输出。
