@@ -276,6 +276,12 @@ async def test_presets_lists_what_a_machine_can_start_whether_or_not_an_entry_ho
     assert {p["kind"] for p in out["presets"]} <= {"acp", "cli"}
     assert all(p["description"] for p in out["presets"])
 
+    # The roster reads the same boundary from the other side: a preset a row
+    # holds only on a registered machine is still on offer here, because the
+    # local Connect the add allows must not be hidden by a row that runs there.
+    names = {row["name"] for row in (await subagents_list({"probe": False}))["rows"]}
+    assert "Codex" in names
+
 
 async def test_list_leaves_out_a_hidden_row(tmp_path: Path, monkeypatch) -> None:
     """The page shows the roster the model reads; a row reached only through

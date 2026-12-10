@@ -620,18 +620,18 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
 def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine: str) -> None:
     """Refuse a default-named add of a preset the target already carries.
 
-    One preset is added once per machine -- that is what the default name
-    says -- and the machine is reached by more than one route: the chat's
-    ``raven_config``, the preset's own sheet, the machine's sheet. Seen live
-    (2026-10-19): one route had put Claude Code on a machine under one name,
-    and the next would have put it there again under the default, two rows of
-    one agent on one machine with nothing to tell them apart. Judged on the
-    preset and the machine, not the name, since the routes spell the name
-    differently; judged before the ping, so no prompt is spent on it; and
-    only under the default name -- a caller that names the new entry means a
-    second one (two working directories, say), and is allowed it. The entry
-    the machine has is named, switched off or not: switched off, the fix is
-    to switch it back on rather than to make another.
+    One preset is added once per target -- this computer, or a registered
+    machine, which is what the default name says -- and a target is reached by
+    more than one route: the chat's ``raven_config``, the preset's own sheet, the
+    machine's sheet. Seen live (2026-10-19): one route had put Claude Code on a
+    machine under one name, and the next would have put it there again under the
+    default, two rows of one agent on one target with nothing to tell them
+    apart. Judged on the preset and where it runs, not the name, since the
+    routes spell the name differently; judged before the ping, so no prompt is
+    spent on it; and only under the default name -- a caller that names the new
+    entry means a second one (two working directories, say), and is allowed it.
+    The entry the target has is named, switched off or not: switched off, the
+    fix is to switch it back on rather than to make another.
 
     ``machine`` empty is this computer, where the row is judged through
     :func:`_holds_preset`, the same predicate the roster and the machines sheet

@@ -1805,6 +1805,24 @@ def test_only_resolvable_unconfigured_acp_presets_are_offered_for_verification(
     # would skip an agent the page is reporting as installed.
     assert set(seen_paths) == {"/login/shell/bin"}
 
+    # The key clause, against the shipped table: a row saved under a preset's
+    # former display name is that preset, so the boot does not handshake it a
+    # second time. The substituted table above cannot show this -- `preset_key_for`
+    # reads the shipped names, so only a real preset answers the resolution.
+    from raven.agent.subagent.presets import third_party_subagent_presets as shipped_presets
+
+    def kiro_only(exe: str, path: str | None = None) -> str | None:
+        return "/bin/kiro-cli" if exe == "kiro-cli" else None
+
+    with pytest.MonkeyPatch.context() as real_table:
+        real_table.setattr(probe_mod, "third_party_subagent_presets", shipped_presets)
+        real_table.setattr(probe_mod.shutil, "which", kiro_only)
+        assert probe_mod._unconfigured_acp_preset_rows({"Kiro CLI"}, path="/login/shell/bin") == []
+        # The control: with nothing configured the row is offered, so the empty
+        # answer above is the former name and not a table that resolves nothing.
+        here = [row.name for row in probe_mod._unconfigured_acp_preset_rows(set(), path="/login/shell/bin")]
+        assert here == ["Kiro"]
+
 
 def test_a_shim_preset_whose_agent_is_absent_is_not_offered_for_verification(
     monkeypatch: pytest.MonkeyPatch,
