@@ -38,9 +38,11 @@ _PENDING: dict[str, asyncio.Task[None]] = {}
 _HANDOFFS: dict[str, asyncio.Future[tuple[dict[str, str], float]]] = {}
 
 #: The newest completed attempt per provider, for the life of this process and
-#: never pruned: after a disconnect or a sign-out ``model.options`` still
-#: reports it. A page only closes its prompt on it when the same reply also
-#: reads the provider as ``on``, and a new flow mints a new attempt id.
+#: never pruned: after a disconnect or a sign-out a full ``model.options``
+#: read (``include_providers=true``) still reports it. A selection-only read
+#: carries no ``oauth_completed_attempts``. A page only closes its prompt on
+#: the attempt when the same reply also reads the provider as ``on``, and a
+#: new flow mints a new attempt id.
 _COMPLETED: dict[str, str] = {}
 
 #: The handoff wait: how long the vendor gets to answer the device-code request

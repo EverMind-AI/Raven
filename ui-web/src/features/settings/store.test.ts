@@ -246,6 +246,89 @@ describe('settings store', () => {
     vi.useRealTimers()
   })
 
+  it('a matching completion returned after the second tick clears the expiry', async () => {
+    /* The tick past the deadline withdraws the poll and draws the code
+       expired while the read started under it is still outstanding. If that
+       read carries this attempt's completion, the prompt must close instead
+       of staying on the expiry message over a written credential. */
+    vi.useFakeTimers()
+    let loads = 0
+    let release: (v: SettingsSnapshot) => void = () => {}
+    const held = new Promise<SettingsSnapshot>((resolve) => { release = resolve })
+    setSources({ settings: {
+      load: async () => { loads += 1; return held },
+      reloadProviders: async () => snapOf('m'),
+      oauthLogin: async () => ({ verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 4, attempt_id: 'a1' }),
+    } as unknown as SettingsSource })
+    await store.oauthStart('openai_codex')
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
+    expect(loads).toBe(1)
+    expect(store.get().oauth?.expired).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS * 2)
+    expect(store.get().oauth?.expired).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+
+    release({
+      ...snapOf('m'),
+      providers: [{ id: 'openai_codex', name: 'OpenAI Codex', models: [], configured: [], on: true, kind: 'oauth', acceptsKey: false, oauthCompletedAttempt: 'a1' }],
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.get().oauth).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
+  })
+
+  it('a completion recorded after the last live poll is read once the deadline passes', async () => {
+    /* The read a tick makes while the code is live returns first; the sign-in
+       lands afterwards. The tick past the deadline must read once more before
+       withdrawing, or that completion is drawn as expired. */
+    vi.useFakeTimers()
+    let loads = 0
+    let on = false
+    const data = (): SettingsSnapshot => ({
+      ...snapOf('m'),
+      providers: [{ id: 'openai_codex', name: 'OpenAI Codex', models: [], configured: [], on, kind: 'oauth', acceptsKey: false, ...(on ? { oauthCompletedAttempt: 'a1' } : {}) }],
+    })
+    setSources({ settings: {
+      load: async () => { loads += 1; return data() },
+      reloadProviders: async () => data(),
+      oauthLogin: async () => ({ verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 4, attempt_id: 'a1' }),
+    } as unknown as SettingsSource })
+    await store.oauthStart('openai_codex')
+
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
+    expect(loads).toBe(1)
+    expect(store.get().oauth?.expired).toBe(false)
+
+    on = true
+    await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS + 50)
+    expect(store.get().oauth).toBeNull()
+    expect(loads).toBe(2)
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
+  })
+
+  it('a second start answered with seconds left reads before the first interval', async () => {
+    /* A re-click is answered with the pending code's remaining seconds. With
+       less than one interval left, waiting for the first tick would never read
+       the provider while the code was still live. */
+    vi.useFakeTimers()
+    let loads = 0
+    setSources({ settings: {
+      load: async () => { loads += 1; return snapOf('m') },
+      reloadProviders: async () => snapOf('m'),
+      oauthLogin: async () => ({ verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 2, attempt_id: 'a1' }),
+    } as unknown as SettingsSource })
+    await store.oauthStart('openai_codex')
+    expect(loads).toBe(0)
+
+    await store.oauthStart('openai_codex')
+    expect(loads).toBe(1)
+    vi.useRealTimers()
+  })
+
   it('a completion the read returns after the deadline still closes the prompt', async () => {
     /* The last poll can start while the code is valid and return after it.
        The completion it carries happened before the deadline, so the clock

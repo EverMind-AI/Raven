@@ -523,6 +523,7 @@ export function sheetPatch(patch: Partial<Sheet>): void {
    credential also reads as authorized during re-authorization. */
 export async function oauthStart(slug: string): Promise<void> {
   const alreadyAuthorized = get().snap.providers.some((p) => p.id === slug && p.on)
+  const restarting = get().oauth !== null
   let r
   try {
     r = await source().oauthLogin(slug)
@@ -537,6 +538,9 @@ export async function oauthStart(slug: string): Promise<void> {
   const until = Date.now() + r.expires_in * 1000
   set({ oauth: { slug, uri: r.verification_uri, code: r.user_code, until, expired: false, attemptId: r.attempt_id, alreadyAuthorized } })
   oauthTimer = setInterval(() => { void oauthPoll() }, OAUTH_POLL_MS)
+  /* A second start can be answered with less time than the first interval
+     waits, so the code would die before its first read. */
+  if (restarting && r.expires_in * 1000 <= OAUTH_POLL_MS) void oauthPoll()
 }
 
 export const OAUTH_POLL_MS = 3000
@@ -544,16 +548,33 @@ export const OAUTH_POLL_MS = 3000
 async function oauthPoll(): Promise<void> {
   const o = get().oauth
   if (!o) { oauthStop(); return }
-  /* The completion outranks the clock. A sign-in that lands just before the
-     code expires is still a completion when the read that sees it returns
-     after it, and one another reload already read into the snapshot must not
-     be drawn as expired at the tick boundary either. */
+  /* A completion another reload already read into the snapshot outranks the
+     clock at the tick boundary. */
   if (oauthSettle(o)) return
-  /* Checked before the provider read as well as after it: a slow
-     `model.options` must not keep a dead code on screen or the poll armed. */
-  if (oauthExpire(o)) return
+  /* A read from an earlier tick was started while the code was live and may
+     carry this attempt's completion. Do not start another; if the clock has
+     run out, draw the dead code at once and withdraw the poll, then let that
+     read clear the verdict when it returns. */
+  const read = loading
+  if (read) {
+    if (oauthExpire(o)) watchSettle(o, read)
+    return
+  }
+  if (oauthExpire(o)) {
+    /* The clock ran out with no read outstanding: one read after the deadline
+       can still find a completion that landed since the previous tick. */
+    watchSettle(o, refresh())
+    return
+  }
   await refresh()
-  if (get().oauth !== o) return
+  const cur = get().oauth
+  if (!cur) return
+  if (cur !== o) {
+    /* Another tick drew this attempt expired while the read was out; the read
+       may still carry its completion. */
+    if (cur.expired && sameAttempt(cur, o)) oauthSettle(cur)
+    return
+  }
   if (oauthSettle(o)) return
   oauthExpire(o)
 }
@@ -575,6 +596,20 @@ function oauthSettle(o: Oauth): boolean {
      the provider as signed out and said it had no model added. */
   reloadOffer()
   return true
+}
+
+/* The expiry copy `oauthExpire` writes keeps the attempt's own identity, so a
+   read that returns later can tell it from a newer flow on the same vendor. */
+const sameAttempt = (a: Oauth, b: Oauth): boolean =>
+  a.slug === b.slug && a.until === b.until && a.attemptId === b.attemptId
+
+/* A read that outlived the code may still carry its completion: clear the
+   expiry verdict and close the prompt when it does. */
+function watchSettle(o: Oauth, read: Promise<void>): void {
+  void read.then(() => {
+    const cur = get().oauth
+    if (cur?.expired && sameAttempt(cur, o)) oauthSettle(cur)
+  })
 }
 
 function oauthExpire(o: Oauth): boolean {
