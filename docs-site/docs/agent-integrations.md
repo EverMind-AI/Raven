@@ -248,15 +248,16 @@ the run: a continuation the wrap-up window cut ends the turn on what streamed,
 and a deadline that stopped background, sub-agent or follow-up work after the
 turn completed relabels it; both land as `interrupted` with `124`. A timed run
 also reaps the detached commands a follow-up turn leaves before it exits,
-whether or not the deadline was reached; an untimed run still waits for them. A
-deadline stop that also refused unattended actions keeps
-`error_category: actions_refused`, which a verifier may still grade. A
-committed reply is still printed. An interrupted continuation that ends on an
-already-committed partial answer can still return `0` when it was cut before
-the wrap-up reminder was injected, or when the continuation itself failed; read
-`status` (and `answer_committed`; `stopped_by` is null on that path) to tell it
-apart. If the runner has its own hard deadline, leave it time to collect the
-result. Keep `--timeout 0` when the runner provides no budget.
+whether or not the deadline was reached; an untimed run still waits for them.
+That cleanup alone does not relabel a completed turn; only a deadline that
+stopped work still running does. A deadline stop that also refused unattended
+actions keeps `error_category: actions_refused`, which a verifier may still
+grade. A committed reply is still printed. An interrupted continuation that
+ends on an already-committed partial answer can still return `0` when it was
+cut before the wrap-up reminder was injected, or when the continuation itself
+failed; read `status` (and `answer_committed`; `stopped_by` is null on that
+path) to tell it apart. If the runner has its own hard deadline, leave it time
+to collect the result. Keep `--timeout 0` when the runner provides no budget.
 
 Pass `--usage-dir PATH` to stream token counters to `usage-YYYY-MM-DD.jsonl`
 and, on timed runs, phase timings to `one-shot-timing.jsonl`. The counters come
