@@ -1134,6 +1134,13 @@ describe('the detail pane composer', () => {
     }
   )
 
+  // Pinned here is the wording a dropped draft gets, not the moment the reset
+  // tokens move. The answer is released after the navigation has committed and
+  // its passive effects have run, so an implementation that bumped both tokens
+  // from the reset effect would still pass. Landing an answer between that
+  // commit and the effects needs control of the React root's scheduler, and no
+  // arrangement of the harness's keystrokes and waits places it there
+  // deterministically; that window therefore has no case in this suite.
   it('names the pane reset when the same pane is opened again before a late answer', async () => {
     seed('running')
     const app = mount('injected', 't1', { holdSteer: true })
