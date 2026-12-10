@@ -1723,7 +1723,10 @@
               "description": "Seconds the code stays valid; the gateway polls until then."
             },
             "attempt_id": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "description": "Appears in oauth_completed_attempts once sign-in succeeds."
             }
           }

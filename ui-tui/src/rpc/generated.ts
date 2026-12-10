@@ -4628,7 +4628,7 @@ export interface ModelOauthLoginResult {
   /**
    * Appears in oauth_completed_attempts once sign-in succeeds.
    */
-  attempt_id?: string;
+  attempt_id?: string | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

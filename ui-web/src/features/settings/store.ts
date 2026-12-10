@@ -536,7 +536,7 @@ export async function oauthStart(slug: string): Promise<void> {
   /* `expires_in` is the time the code has left, and a second start can be
      answered with seconds: watching any longer draws a dead code as live. */
   const until = Date.now() + r.expires_in * 1000
-  set({ oauth: { slug, uri: r.verification_uri, code: r.user_code, until, expired: false, attemptId: r.attempt_id, alreadyAuthorized } })
+  set({ oauth: { slug, uri: r.verification_uri, code: r.user_code, until, expired: false, attemptId: r.attempt_id ?? undefined, alreadyAuthorized } })
   oauthTimer = setInterval(() => { void oauthPoll() }, OAUTH_POLL_MS)
   /* A second start can be answered with less time than the first interval
      waits, so the code would die before its first read. */
@@ -563,7 +563,7 @@ async function oauthPoll(): Promise<void> {
   if (oauthExpire(o)) {
     /* The clock ran out with no read outstanding: one read after the deadline
        can still find a completion that landed since the previous tick. */
-    watchSettle(o, refresh())
+    settleOn(o, refresh())
     return
   }
   await refresh()
@@ -576,7 +576,7 @@ async function oauthPoll(): Promise<void> {
     return
   }
   if (oauthSettle(o)) return
-  oauthExpire(o)
+  if (oauthExpire(o)) settleOn(o, refresh())
 }
 
 /* Close the prompt on this attempt's own completion. The row must be on and
@@ -604,8 +604,21 @@ const sameAttempt = (a: Oauth, b: Oauth): boolean =>
   a.slug === b.slug && a.until === b.until && a.attemptId === b.attemptId
 
 /* A read that outlived the code may still carry its completion: clear the
-   expiry verdict and close the prompt when it does. */
+   expiry verdict and close the prompt when it does. A read that answered from
+   a snapshot built before the completion landed closes nothing, so one read
+   after the deadline follows it. */
 function watchSettle(o: Oauth, read: Promise<void>): void {
+  void read.then(() => {
+    const cur = get().oauth
+    if (!cur?.expired || !sameAttempt(cur, o)) return
+    if (oauthSettle(cur)) return
+    settleOn(cur, refresh())
+  })
+}
+
+/* One read past the deadline, for a completion the read before it could not
+   have seen. */
+function settleOn(o: Oauth, read: Promise<void>): void {
   void read.then(() => {
     const cur = get().oauth
     if (cur?.expired && sameAttempt(cur, o)) oauthSettle(cur)
