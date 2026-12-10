@@ -210,6 +210,7 @@ function frameMeta(head: FrameHead): boolean {
   const p: Partial<BrowserState> = { avail: true, started: true }
   if (head.vw) patch({ vp: [head.vw, head.vh || state.vp[1]] })
   if (head.url) p.url = head.url
+  if (navved) p.inputNote = ''
   let stopped = false
   if (typeof head.loading === 'boolean' && head.loading !== state.loading) {
     p.loading = head.loading
@@ -264,6 +265,7 @@ export async function poll(force: boolean): Promise<void> {
       lastBlob = null
       p.hasFrame = false
     }
+    if ((r.url || '') !== state.url) p.inputNote = ''
     set(p)
     /* Repaint-only-on-shape-change is the render diff now, but the frame and
        chrome below still belong to the unchanged-shape path alone. */
@@ -363,6 +365,10 @@ export async function tabsAct(action: string, extra: { index?: number } = {}): P
     if (typeof r.loading === 'boolean') p.loading = r.loading
     if (typeof r.can_back === 'boolean') p.canBack = r.can_back
     if (typeof r.can_forward === 'boolean') p.canFwd = r.can_forward
+    /* Another tab is another page even when both hold the same url, so a note
+       about the page the reader just left must not travel with the switch. */
+    const moved = p.url !== undefined && p.url !== state.url
+    if (moved || action === 'new' || action === 'activate') p.inputNote = ''
     set(p)
     if (action === 'new' && urlEl) {
       urlEl.focus()

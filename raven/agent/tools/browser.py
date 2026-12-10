@@ -274,7 +274,7 @@ class _BrowserTool(Tool):
             return ToolResult(
                 model_text=(
                     f"Error: the action already ran, but the page this call landed on could not be read back: {exc}. "
-                    "Do not repeat the action; read the page instead."
+                    "Do not repeat the action; call browser_snapshot to read the page instead."
                 ),
                 ok=False,
                 retryable=False,
@@ -284,7 +284,7 @@ class _BrowserTool(Tool):
         except BrowserBusyError as exc:
             reads = self.reads_only if reads_only is None else reads_only
             before = "" if reads else " (before the action)"
-            return ToolResult(model_text=f"Error: {exc}{before}", ok=False)
+            return ToolResult(model_text=f"Error{before}: {exc}", ok=False)
 
 
 class _ActingTool(_BrowserTool):

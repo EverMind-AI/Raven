@@ -309,7 +309,7 @@ async def test_a_busy_browser_is_a_retryable_error_rather_than_a_crash() -> None
     assert out.ok is False and out.retryable is True
     assert "tab limit reached" in out.model_text
     assert "the browser was busy" not in out.model_text
-    assert "before the action" in out.model_text
+    assert "Error (before the action):" in out.model_text
 
 
 async def test_a_busy_read_does_not_claim_an_action_was_waiting() -> None:
@@ -358,6 +358,7 @@ async def test_a_page_busy_after_an_act_is_not_retryable_and_says_so() -> None:
     assert "page this call landed on" in out.model_text
     assert "tab it opened" not in out.model_text
     assert "Do not repeat" in out.model_text
+    assert "browser_snapshot" in out.model_text
     assert out.model_text.count("the browser page is busy") == 1
 
 
@@ -397,7 +398,7 @@ async def test_a_busy_readback_after_an_act_does_not_claim_a_pre_action_wait(
     assert 'action="activate"' in out.model_text
     assert 'action="close"' in out.model_text
     assert 'action="list" first' in out.model_text
-    assert 'with the index of the tab you want to read' in out.model_text
+    assert "with the index of the tab you want to read" in out.model_text
     assert "see the tabs, then read the page again" not in out.model_text
 
 
