@@ -346,7 +346,7 @@ class TestAttaching:
         server = TestServer(app)
         await server.start_server()
         try:
-            with pytest.raises(serve_commands._DevAttachRefused):
+            with pytest.raises(serve_commands._DevAttachRefusedError):
                 await serve_commands._attach(server.port, "t", "boot", dev_instance="a" * 32)
         finally:
             await server.close()

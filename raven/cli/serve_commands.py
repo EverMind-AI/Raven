@@ -746,7 +746,7 @@ def _read_serve_state() -> Optional[tuple[int, str, int, str]]:
     return port, token, pid, boot
 
 
-class _DevAttachRefused(RuntimeError):
+class _DevAttachRefusedError(RuntimeError):
     """The dev gateway refused a sign-in link for a reason the operator can act on.
 
     Deliberately not an ``OSError``: aiohttp rewrites those raised while a
@@ -793,7 +793,7 @@ async def _attach(
             # and a connection this process had to open again carries no such
             # proof. Raised as the refusal the caller already reports, so it is
             # not folded into the generic "did not answer".
-            raise _DevAttachRefused(
+            raise _DevAttachRefusedError(
                 "the gateway closed the verified connection before minting a sign-in link; "
                 "run `raven web-dev --print-url` again"
             )
@@ -1817,7 +1817,7 @@ def _web_dev(*, print_url: bool = False) -> None:
             raise typer.Exit(1)
         try:
             attached = asyncio.run(_attach(port, token, boot_id, _retry=False, dev_instance=instance))
-        except (_DevAttachRefused, PermissionError) as exc:
+        except (_DevAttachRefusedError, PermissionError) as exc:
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(1) from None
         if attached is None:

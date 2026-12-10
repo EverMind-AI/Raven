@@ -10,12 +10,11 @@
 
 /* The settings dialog, which is the box a panel opened from a settings row has
    to stay inside. `.smodal` is `position: relative` and wears a transform only
-   while its entrance or exit runs -- not once it has settled -- so it is the
-   box that clips the panel, and during that animation it is also the containing
-   block a `position: fixed` child resolves against. Measuring the landing spot
-   below is right in both states; the arrangement is the one page.css records
-   for the add-model drawer, "clipped by this dialog rather than floating over
-   the whole window". */
+   while its entrance or exit runs -- not once it has settled. The dialog is
+   the box the width is measured against, and while it animates it is also the
+   containing block a `position: fixed` child resolves against. Measuring the
+   landing spot below is right in whichever state the panel opens in; the
+   arrangement is the one page.css records for the add-model drawer. */
 /* Two boxes, not one. The settings dialog is where this started; the agents
    page opens the same picker from a detail sheet of its own (`.dpanel`), and a
    panel that only knew about `.smodal` fell through to the window and ran off
@@ -62,7 +61,7 @@ function bounds(anchor: Element): { top: number; left: number; right: number; bo
  * The origin is measured rather than assumed. Which element a fixed box
  * resolves against depends on an ancestor having a transform, and `.smodal`
  * wears one only while it enters or leaves; reading where `top: 0` actually
- * lands keeps the arithmetic right in both states.
+ * lands keeps the arithmetic right in whichever state it is read.
  */
 /* The panel's full height, and the shelf below which it would rather go up. */
 const TALL = 400

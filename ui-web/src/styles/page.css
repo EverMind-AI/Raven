@@ -4519,7 +4519,6 @@ details[open] summary { margin-bottom: 8px; }
 /* No entry fade: a translucent frame shows the chat header underneath,
    which reads as a leftover title flashing in the corner. */
 .page[data-open="true"] { display: flex; }
-@keyframes pgin { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .page[data-open="true"] { animation: none; } }
 /* Same header treatment as the chat: no rule and no fade, so page headers and
    the chat header read as one idiom. A fade over this strip has to be drawn
@@ -6666,7 +6665,6 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   animation: toast-in var(--enter-toast) var(--spring-toast) both;
 }
 @keyframes toast-in { from { opacity: 0; transform: translateY(12px) scale(.96); } }
-@keyframes rise { from { opacity: 0; transform: translateY(7px); } }
 .toast .t { color: var(--text); }
 .toast button { color: var(--amber); font-size: 12.5px; white-space: nowrap; }
 .toast button:hover { text-decoration: underline; }
