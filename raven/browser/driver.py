@@ -224,7 +224,8 @@ async def _locked(lock: asyncio.Lock, *, tab: int | None = None, deadline: float
     call can take two locks -- a popup settle after the opener's -- so its
     second wait is drawn from what the first one left: the queue cannot spend
     the tool's ceiling on its own. Unset, the acquisition is bounded by
-    ``LOCK_WAIT_TIMEOUT_S``.
+    ``LOCK_WAIT_TIMEOUT_S``. A spent share still takes a lock that is free and
+    unwaited; it only refuses one that would make the caller queue.
 
     ``tab`` is the page's position in the tab strip when the wait began. It
     is local, carries no page content, credential, session or owner identity,
@@ -235,12 +236,12 @@ async def _locked(lock: asyncio.Lock, *, tab: int | None = None, deadline: float
     try:
         if limit <= 0 and lock.locked():
             raise TimeoutError
-        async with asyncio.timeout(limit if limit > 0 else None):
+        async with asyncio.timeout(limit if limit > 0 else 0):
             await lock.acquire()
     except TimeoutError:
-        # Either the acquire was cancelled or the call's share was already
-        # spent, so the lock was never taken: the holder still has it, and the
-        # next caller queues behind them.
+        # The acquire was cancelled before it took the lock, so nothing is held
+        # here: either a holder still has it or it was released with a woken
+        # waiter queued ahead of this attempt.
         logger.info(
             "browser: waited {:.1f}s for the page lock and gave up{}",
             time.monotonic() - started,

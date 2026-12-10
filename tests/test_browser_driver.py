@@ -13,6 +13,7 @@ import base64
 import shlex
 import sys
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -1658,6 +1659,37 @@ async def test_a_call_whose_share_is_spent_still_takes_a_free_lock() -> None:
         assert lock.locked()
 
     assert not lock.locked()
+
+
+async def test_a_spent_share_does_not_queue_behind_a_woken_waiter() -> None:
+    """A released lock with a woken waiter must not absorb a spent share.
+
+    ``Lock.release`` clears the held flag before the woken waiter resumes, so
+    ``locked()`` is false while that waiter is still queued. A spent share must
+    not enter an unbounded acquire behind it: the settle after an act reports
+    the after-act busy at once instead of waiting for the tool ceiling.
+    """
+    from raven.browser.driver import BrowserBusyAfterActError
+
+    b = get_browser()
+    page = _ActingPage()
+    _driving(b, [page])
+    lock: Any = driver_module._act_lock(page)
+    await lock.acquire()
+    try:
+        woken = asyncio.get_running_loop().create_future()
+        woken.set_result(True)
+        # The state release() leaves before the woken waiter runs: the queue is
+        # non-empty while the held flag is already clear.
+        lock._waiters = deque([woken])
+        lock._locked = False
+        started = time.monotonic()
+        with pytest.raises(BrowserBusyAfterActError):
+            await asyncio.wait_for(b._landed_state(page, deadline=started - 1.0), timeout=0.5)
+        assert time.monotonic() - started < 0.5
+    finally:
+        lock._waiters = None
+        lock._locked = False
 
 
 async def test_a_spent_share_reports_the_settle_as_after_the_act() -> None:
