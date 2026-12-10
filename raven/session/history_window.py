@@ -27,22 +27,25 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS history_window (
 _COLUMNS = ("session_key", "version", "scope", "message_count", "payload")
 
 
-class _IncompleteLayout(Exception):
+class _IncompleteLayoutError(Exception):
     """A readable file whose ``history_window`` table is narrower than this version writes."""
 
 
-def _check_layout(connection: sqlite3.Connection) -> None:
+def _check_layout(connection: sqlite3.Connection) -> set[str]:
     """Refuse a table that is missing a column this version reads or writes.
 
     ``CREATE TABLE IF NOT EXISTS`` leaves an older, narrower table in place, so
     every upsert into it fails while the file itself stays readable. Reading the
     layout first lets both paths take the recovery an unreadable file already
-    gets: clear the file and let the next save build the table again.
+    gets: clear the file and let the next save build the table again. Returns
+    the columns found; an empty set means no table exists yet, which a save
+    creates and a discard has no row to erase from.
     """
     columns = {row[1] for row in connection.execute("PRAGMA table_info(history_window)")}
     if columns and not set(_COLUMNS) <= columns:
         missing = sorted(set(_COLUMNS) - columns)
-        raise _IncompleteLayout(f"history_window is missing {missing}")
+        raise _IncompleteLayoutError(f"history_window is missing {missing}")
+    return columns
 
 
 def load(directory: Path, session_key: str, revision: SessionRevision, message_count: int) -> dict[str, Any] | None:
@@ -63,7 +66,7 @@ def load(directory: Path, session_key: str, revision: SessionRevision, message_c
         if row is not None:
             payload = json.loads(row[0])
             return payload if isinstance(payload, dict) else None
-    except _IncompleteLayout:
+    except _IncompleteLayoutError:
         with suppress(OSError):
             path.unlink()
         logger.warning("Could not read the history window layout for {}", session_key)
@@ -100,21 +103,27 @@ def save(
             with suppress(OSError):
                 path.unlink()
             _write(path, session_key, revision, message_count, encoded)
-    except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError, _IncompleteLayout):
+    except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError, _IncompleteLayoutError):
         logger.warning("Could not save the history window for {}", session_key)
 
 
-def _write(path: Path, session_key: str, revision: SessionRevision, message_count: int, encoded: str) -> None:
+def _create_private_file(path: Path) -> None:
+    """Create the cache file owner-only if it is absent, leaving an existing file alone."""
     with suppress(FileExistsError):
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+
+
+def _write(path: Path, session_key: str, revision: SessionRevision, message_count: int, encoded: str) -> None:
+    _create_private_file(path)
     try:
         _write_rows(path, session_key, revision, message_count, encoded)
-    except _IncompleteLayout:
+    except _IncompleteLayoutError:
         # A readable file whose table is narrower than this version writes: every
         # upsert would fail on it, and a builder that already holds its window
         # never loads again to notice, so clear it and build the table here.
         with suppress(OSError):
             path.unlink()
+        _create_private_file(path)
         _write_rows(path, session_key, revision, message_count, encoded)
 
 
@@ -150,22 +159,30 @@ def discard(directory: Path, session_key: str) -> bool:
 
     Returns False when the row cannot be removed (a lock or an I/O error), so
     the caller can report the residue instead of claiming it is gone. The file
-    is shared by the conversations of one chat id, so a readable file is never
-    unlinked here: a reader of another key may still hold a row in it. A file
-    that is not a database at all, or whose table is narrower than this version
-    writes, holds no reachable row for any key, so it is cleared the way
-    ``load`` and ``save`` already clear it; otherwise a corrupt cache would
-    make deletion fail forever.
+    is shared by the conversations of one chat id, so a readable file with rows
+    in it is never unlinked here: a reader of another key may still hold one.
+    A file that is not a database at all, that has no ``history_window`` table,
+    or whose table is narrower than this version writes, holds no reachable row
+    for any key, so it is cleared the way an unreadable file already is;
+    otherwise such a cache would make deletion fail forever.
     """
     path = directory / HISTORY_WINDOW_FILENAME
     if not path.is_file():
         return True
+    clear = False
     try:
         with closing(sqlite3.connect(path, timeout=_TIMEOUT)) as connection, connection:
             connection.execute("PRAGMA secure_delete = ON")
-            _check_layout(connection)
-            connection.execute("DELETE FROM history_window WHERE session_key = ?", (session_key,))
-    except _IncompleteLayout:
+            if not _check_layout(connection):
+                # No table means no row for any key -- what an interrupted first
+                # write leaves behind. The delete has nothing to erase there, and
+                # reporting it as a lock failure would repeat forever, so the file
+                # takes an unreadable one's recovery. The unlink waits until this
+                # connection closes, because Windows cannot remove an open file.
+                clear = True
+            else:
+                connection.execute("DELETE FROM history_window WHERE session_key = ?", (session_key,))
+    except _IncompleteLayoutError:
         logger.warning("Could not discard the incomplete history window for {}", session_key)
         return _clear_unreadable(path)
     except sqlite3.DatabaseError as error:
@@ -181,4 +198,7 @@ def discard(directory: Path, session_key: str) -> bool:
     except (OSError, sqlite3.Error):
         logger.warning("Could not discard the history window for {}", session_key)
         return False
+    if clear:
+        logger.warning("Could not discard the history window before its table existed for {}", session_key)
+        return _clear_unreadable(path)
     return True

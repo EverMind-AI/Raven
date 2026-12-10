@@ -1232,8 +1232,9 @@ async def session_delete(
     Returns {deleted: session_id} only when a file was actually removed;
     {deleted: null} otherwise (unknown id, missing param, or removal failure)
     so the UI can tell a typo from a real removal. ``still_on_disk`` splits that
-    null: true only for a removal the filesystem refused, which is the one case
-    a client must keep listing.
+    null: true only when a file remains on disk because the removal was refused
+    -- by the filesystem, or by a cached history-window row that could not be
+    erased -- which is the one case a client must keep listing.
     """
     session_key = params.get("session_id", "")
     if imported.is_imported_key(session_key):

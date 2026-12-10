@@ -1686,7 +1686,29 @@ def test_delete_clears_a_corrupt_window_file_and_removes_the_session(tmp_path: P
     session.add_message("user", "x")
     mgr.save(session)
     cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_bytes(b"not a sqlite database")
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+def test_delete_clears_a_window_file_without_its_table_and_removes_the_session(tmp_path: Path):
+    """A cache file whose first write never built the table holds no row to erase.
+
+    An interrupted first save leaves a readable SQLite file with no
+    ``history_window`` table. Reporting the missing table as a transient lock
+    would make deletion fail on it forever, so it takes the unreadable-file
+    recovery and the transcript goes with it.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del08")
+    session.add_message("user", "x")
+    mgr.save(session)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(cache).close()
 
     assert mgr.delete(session.key) is True
     assert not mgr.session_path(session.key).exists()
