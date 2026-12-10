@@ -221,13 +221,20 @@ async def _finish_background_work(
     except TimeoutError:
         if not wait.expired():
             raise
-    running = await background_exec.live_records(conversation, execution_id=execution_id)
-    # reap only checks liveness and signals the process group, then returns; the
-    # thread keeps that probe and the signal off the event loop, whose budget is
-    # the one reserved for reporting and persistence.
-    for task in running:
-        await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
-    stopped = bool(running)
+    try:
+        running = await background_exec.live_records(conversation, execution_id=execution_id)
+        # reap only checks liveness and signals the process group, then returns; the
+        # thread keeps that probe and the signal off the event loop, whose budget is
+        # the one reserved for reporting and persistence.
+        for task in running:
+            await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
+        stopped = bool(running)
+    except Exception:
+        # Reached only after the wait above expired, so work was still running at
+        # the deadline. A scan that fails cannot prove there was none, and calling
+        # that run completed would tell a verifier the opposite of what happened.
+        logger.exception("one-shot cleanup could not scan for running commands; keeping the deadline stop")
+        stopped = True
     # The caller has filed the turn's answer before calling this, so a fault
     # below costs the cleanup, never the result -- but it must not also discard
     # a stop this function already saw, or a run the deadline did cut would be
