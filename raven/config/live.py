@@ -30,11 +30,16 @@ visible at the call site.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
+import os
+import threading
 import weakref
+from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
@@ -75,6 +80,21 @@ __all__ = [
 #: A ContextVar for the reason the model binding is one: work detached during a
 #: turn copies the context, so a sub-agent keeps the values its turn started on.
 _HELD: ContextVar[dict[str, Any] | None] = ContextVar("raven_live_held", default=None)
+#: Pinned snapshots keyed by resolved config path for the current async task,
+#: so synchronous readers across ``LiveConfig`` instances (e.g. ``self._live_config``
+#: and ``default_live()``) reuse the off-loop read instead of hitting disk on the loop.
+_Snapshot = tuple[dict[str, Any], bool]
+_PINNED_BY_PATH: ContextVar[dict[Path, _Snapshot] | None] = ContextVar("raven_live_pinned_by_path", default=None)
+
+
+@dataclass
+class _PathState:
+    generation: int = 0
+    published_generation: int = 0
+    published_bytes: bytes | None = None
+    failed_read: tuple[int, bytes] | None = None
+    snapshot: _Snapshot = field(default_factory=lambda: ({}, False))
+    admitted: dict[str, Any] = field(default_factory=dict)
 
 
 @contextmanager
@@ -129,59 +149,100 @@ class LiveConfig:
 
     def __init__(self, path: Path | None = None):
         self._path = path
-        self._bytes: bytes | None = None
-        self._raw: dict[str, Any] = {}
-        self._loaded = False
-        # Whether ``_raw`` is an answer: a file that parsed as an object, or no
-        # file. Before either, ``_raw`` is only the empty start.
-        self._answered = False
-        # The last slice each reader successfully admitted, keyed by reader
-        # slot. The slice-level form of the torn-read rule above: a candidate
-        # the schema rejects keeps the last admitted answer serving, and a
-        # section that leaves the file forgets it (see ``_admit``).
-        self._admitted: dict[str, Any] = {}
+        self._lock = threading.RLock()
+        self._states: dict[Path, _PathState] = defaultdict(_PathState)
 
     def path(self) -> Path:
         """Resolved per read, not captured: the tests and ``raven --config`` move
         it, and a path captured at construction outlives the move."""
         if self._path is not None:
-            return self._path
+            return Path(os.path.abspath(self._path))
         from raven.config.loader import get_config_path
 
-        return get_config_path()
+        return Path(os.path.abspath(get_config_path()))
 
     def raw(self) -> dict[str, Any]:
         """The file as parsed JSON, re-parsing it only if its bytes changed."""
+        return self._current_snapshot(self.path())[0]
+
+    @staticmethod
+    def pinned_snapshot(path: Path) -> _Snapshot | None:
+        """Return the task's pin for a normalized config path without reading disk."""
+        pinned = _PINNED_BY_PATH.get()
+        return pinned.get(path) if pinned is not None else None
+
+    def _current_snapshot(self, path: Path) -> _Snapshot:
+        return self.pinned_snapshot(path) or self._read_uncached(path)
+
+    async def refresh_async(self) -> tuple[Path, _Snapshot]:
+        """Read and parse off the event loop, returning the path and snapshot pair."""
         path = self.path()
+        return path, await asyncio.to_thread(self._read_uncached, path)
+
+    def _read_uncached(self, path: Path) -> _Snapshot:
+        """Read without consulting the pin; a slow read cannot overwrite a newer publish."""
+        with self._lock:
+            state = self._states[path]
+            state.generation += 1
+            generation = state.generation
+
         try:
             data = path.read_bytes()
         except FileNotFoundError:
             # Absent is a real answer and a stable one: no file, no preferences.
             # Distinguished from a failed parse below, which keeps what it had.
-            self._bytes, self._raw, self._loaded, self._answered = None, {}, True, True
-            return self._raw
+            data = None
         except OSError as exc:
             logger.debug("live config: {} is not readable right now ({})", path, exc)
-            return self._raw
-        if self._loaded and data == self._bytes:
-            return self._raw
+            with self._lock:
+                return state.snapshot
+
+        with self._lock:
+            if generation < state.published_generation:
+                return state.snapshot
+            if state.published_generation and data == state.published_bytes:
+                state.published_generation = generation
+                return state.snapshot
+            if state.failed_read is not None and data == state.failed_read[1]:
+                return state.snapshot
+
+        snapshot: _Snapshot
+        if data is None:
+            snapshot = ({}, True)
+        else:
+            try:
+                parsed = json.loads(data.decode("utf-8"))
+            except Exception as exc:  # noqa: BLE001 - a torn read is not worth a turn
+                # These exact bytes are remembered so the same broken file is not
+                # re-parsed every turn, while the snapshot keeps the last good answer: a
+                # config is briefly unparseable every time something rewrites it, and
+                # that instant must not change any answer. The write that lands next
+                # differs in content, so it is seen.
+                logger.debug("live config: {} is not readable right now ({})", path, exc)
+                with self._lock:
+                    if state.failed_read is None or generation > state.failed_read[0]:
+                        state.failed_read = generation, data
+                    return state.snapshot
+            else:
+                snapshot = (parsed, True) if isinstance(parsed, dict) else ({}, False)
+
+        with self._lock:
+            if generation > state.published_generation:
+                state.published_generation = generation
+                state.published_bytes = data
+                state.snapshot = snapshot
+            return state.snapshot
+
+    @contextmanager
+    def use_snapshot(self, path: Path, snapshot: _Snapshot) -> Iterator[None]:
+        """Serve the same snapshot to all readers of ``path`` without re-reading disk."""
+        existing = _PINNED_BY_PATH.get()
+        updated = {**(existing or {}), path: snapshot}
+        token = _PINNED_BY_PATH.set(updated)
         try:
-            parsed = json.loads(data.decode("utf-8"))
-        except Exception as exc:  # noqa: BLE001 - a torn read is not worth a turn
-            # These exact bytes are remembered so the same broken file is not
-            # re-parsed every turn, while ``_raw`` keeps the last good answer: a
-            # config is briefly unparseable every time something rewrites it, and
-            # that instant must not change any answer. The write that lands next
-            # differs in content, so it is seen.
-            logger.debug("live config: {} is not readable right now ({})", path, exc)
-            self._bytes = data
-            self._loaded = True
-            return self._raw
-        self._bytes = data
-        self._raw = parsed if isinstance(parsed, dict) else {}
-        self._answered = isinstance(parsed, dict)
-        self._loaded = True
-        return self._raw
+            yield
+        finally:
+            _PINNED_BY_PATH.reset(token)
 
     def readable(self) -> bool:
         """Whether :meth:`raw` is an answer: the file parsed as an object, or there is none.
@@ -190,8 +251,7 @@ class LiveConfig:
         something other than an object, leaves ``raw`` empty without saying
         anything; a reader that must not mistake that for "no preferences" asks.
         """
-        self.raw()
-        return self._answered
+        return self._current_snapshot(self.path())[1]
 
     def get(self, dotted: str, default: Any = None) -> Any:
         """One dotted key, the way the settings surface names them."""
@@ -221,7 +281,7 @@ def disabled_playbook_names(live: LiveConfig) -> frozenset[str]:
     return frozenset(str(x) for x in value if isinstance(x, str))
 
 
-def _admit(live: LiveConfig, slot: str, *, present: bool, value: Any) -> Any:
+def _admit(live: LiveConfig, slot: str, *, present: bool, value: Any, path: Path | None = None) -> Any:
     """Dispense one reader's answer with last-good memory.
 
     ``present`` False -- the section left the file -- forgets the memory and
@@ -230,13 +290,16 @@ def _admit(live: LiveConfig, slot: str, *, present: bool, value: Any) -> Any:
     answer serving: a rejected edit must not roll a credential back to the
     boot value, and must not revoke what the last valid file granted.
     """
-    if not present:
-        live._admitted.pop(slot, None)
-        return None
-    if value is None:
-        return live._admitted.get(slot)
-    live._admitted[slot] = value
-    return value
+    path = live.path() if path is None else path
+    with live._lock:
+        admitted = live._states[path].admitted
+        if not present:
+            admitted.pop(slot, None)
+            return None
+        if value is None:
+            return admitted.get(slot)
+        admitted[slot] = value
+        return value
 
 
 def cron_default_timezone(live: LiveConfig) -> str | None:
@@ -829,9 +892,6 @@ def project_skills_enabled(live: LiveConfig) -> bool:
     return answer
 
 
-_LAST_VALID_PERMISSIONS: "weakref.WeakKeyDictionary[LiveConfig, Any]" = weakref.WeakKeyDictionary()
-
-
 def permissions_config(live: LiveConfig) -> "Any":
     """The permission gate's config, read live and validated.
 
@@ -849,21 +909,21 @@ def permissions_config(live: LiveConfig) -> "Any":
     """
     from raven.config.schema import PermissionsConfig
 
-    node = live.raw().get("permissions")
+    path = live.path()
+    node = live._current_snapshot(path)[0].get("permissions")
     if not isinstance(node, dict):
         node = {}
     try:
         validated = PermissionsConfig.model_validate(node)
     except Exception as exc:  # noqa: BLE001 - a torn or wrong node keeps the last good policy
-        kept = _LAST_VALID_PERMISSIONS.get(live)
+        kept = _admit(live, "permissions", present=True, value=None, path=path)
         logger.warning(
             "live config: permissions node is not valid right now ({}); keeping the {} policy",
             exc,
             "last validated" if kept is not None else "default",
         )
         return kept if kept is not None else PermissionsConfig()
-    _LAST_VALID_PERMISSIONS[live] = validated
-    return validated
+    return _admit(live, "permissions", present=True, value=validated, path=path)
 
 
 def network_permissions_of(raw: dict[str, Any]) -> Any:
@@ -894,9 +954,6 @@ def network_permissions_of(raw: dict[str, Any]) -> Any:
     return NetworkPermissions.model_validate(node)
 
 
-_LAST_VALID_NETWORK: "weakref.WeakKeyDictionary[LiveConfig, Any]" = weakref.WeakKeyDictionary()
-
-
 def network_permissions(live: LiveConfig) -> Any:
     """What sandboxes may reach, read live the way the loader reads it.
 
@@ -908,17 +965,18 @@ def network_permissions(live: LiveConfig) -> Any:
     """
     from raven.config.schema import NetworkPermissions
 
+    path = live.path()
+    raw, readable = live._current_snapshot(path)
     try:
-        if not live.readable():
+        if not readable:
             raise ValueError("the config file has not parsed as an object")
-        network = network_permissions_of(live.raw())
+        network = network_permissions_of(raw)
     except Exception as exc:  # noqa: BLE001 - a torn or wrong section keeps the last good one
-        kept = _LAST_VALID_NETWORK.get(live)
+        kept = _admit(live, "network_permissions", present=True, value=None, path=path)
         logger.warning(
             "live config: permissions.network is not valid right now ({}); keeping the {}",
             exc,
             "last validated set" if kept is not None else "network closed",
         )
         return kept if kept is not None else NetworkPermissions(default="closed")
-    _LAST_VALID_NETWORK[live] = network
-    return network
+    return _admit(live, "network_permissions", present=True, value=network, path=path)

@@ -931,7 +931,7 @@ def build_app(
             """
             if _request.path == "/" or _request.path.startswith("/assets/"):
                 response.headers.setdefault("Cache-Control", "no-cache")
-            if _request.path == "/" and page_behind is not None and page_behind():
+            if _request.path == "/" and page_behind is not None and await asyncio.to_thread(page_behind):
                 response.headers["X-Raven-Page-Behind"] = "sources"
 
         app.on_response_prepare.append(revalidate)

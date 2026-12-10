@@ -577,6 +577,68 @@ def workspace_relative(path: str, workspace: Path | str | None) -> str:
 SNAPSHOT_TEXT_MAX_BYTES = 256 * 1024
 
 
+def compute_snapshot_changes(
+    before: workdir_snapshot.Snapshot | None,
+    after: workdir_snapshot.Snapshot | None,
+    workspace: Path | str | None,
+    *,
+    already: Collection[str] = (),
+    seen_created: Collection[str] = (),
+) -> tuple[tuple[str, str, str, int, int, int | None], ...]:
+    """Compute file changes from two directory snapshots without mutating run state.
+
+    Returns ``(real_path, display_path, op, add, delete, size)`` records so a
+    worker thread can perform path resolution and line-counting I/O while the
+    owning event loop applies the resulting changes to ``RunActivity``.
+    """
+    created, modified, deleted = workdir_snapshot.diff(before, after)
+    if not (created or modified or deleted):
+        return ()
+    accounted = {os.path.realpath(path) for path in already}
+    seen = set(seen_created)
+    changes: list[tuple[str, str, str, int, int, int | None]] = []
+    for path in created:
+        real = os.path.realpath(path)
+        if real in accounted or real in seen:
+            continue
+        seen.add(real)
+        size = (after or {})[path][0]
+        changes.append((real, workspace_relative(path, workspace), "add", _line_count(path, size), 0, size))
+    for path in modified:
+        real = os.path.realpath(path)
+        if real in accounted:
+            continue
+        changes.append((real, workspace_relative(path, workspace), "write", 0, 0, (after or {})[path][0]))
+    for path in deleted:
+        real = os.path.realpath(path)
+        if real in accounted:
+            continue
+        seen.discard(real)
+        changes.append((real, workspace_relative(path, workspace), "delete", 0, 0, None))
+    return tuple(changes)
+
+
+def apply_snapshot_changes(
+    changes: Collection[tuple[str, str, str, int, int, int | None]],
+    *,
+    run: "RunActivity | None" = None,
+    seen_created: set[str] | None = None,
+) -> None:
+    """Apply precomputed snapshot changes to ``run`` on the owning event loop."""
+    if not changes:
+        return
+    target = run if run is not None else _current.get()
+    for real, rel_path, op, add, delete, size in changes:
+        if op == "add":
+            if seen_created is not None:
+                if real in seen_created:
+                    continue
+                seen_created.add(real)
+        elif op == "delete" and seen_created is not None:
+            seen_created.discard(real)
+        record_file_change(target, rel_path, op, add, delete, size)
+
+
 def record_snapshot_changes(
     before: workdir_snapshot.Snapshot | None,
     after: workdir_snapshot.Snapshot | None,
@@ -605,30 +667,14 @@ def record_snapshot_changes(
     takes the path back out, so a file created again after being removed counts
     again.
     """
-    created, modified, deleted = workdir_snapshot.diff(before, after)
-    if not (created or modified or deleted):
-        return
-    accounted = {os.path.realpath(path) for path in already}
-    target = run if run is not None else _current.get()
-    for path in created:
-        real = os.path.realpath(path)
-        if real in accounted or (seen_created is not None and real in seen_created):
-            continue
-        if seen_created is not None:
-            seen_created.add(real)
-        size = (after or {})[path][0]
-        record_file_change(target, workspace_relative(path, workspace), "add", _line_count(path, size), 0, size)
-    for path in modified:
-        if os.path.realpath(path) in accounted:
-            continue
-        record_file_change(target, workspace_relative(path, workspace), "write", 0, 0, (after or {})[path][0])
-    for path in deleted:
-        real = os.path.realpath(path)
-        if real in accounted:
-            continue
-        if seen_created is not None:
-            seen_created.discard(real)
-        record_file_change(target, workspace_relative(path, workspace), "delete", 0, 0, None)
+    changes = compute_snapshot_changes(
+        before,
+        after,
+        workspace,
+        already=already,
+        seen_created=seen_created or (),
+    )
+    apply_snapshot_changes(changes, run=run, seen_created=seen_created)
 
 
 def _line_count(path: str, size: int) -> int:
@@ -963,6 +1009,8 @@ def note_transcript(messages: list[dict[str, Any]] | None) -> None:
 
 __all__ = [
     "append_closing",
+    "apply_snapshot_changes",
+    "compute_snapshot_changes",
     "RunActivity",
     "collecting",
     "current",
