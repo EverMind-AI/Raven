@@ -236,6 +236,7 @@ def test_mailbox_search_fetch_retries_unseen_batch_after_disconnect(monkeypatch)
     ("failure", "stored", "unseen"),
     [
         (imaplib.IMAP4.abort("connection dropped"), [], [("11", b"raw1"), ("12", b"raw2")]),
+        (imaplib.IMAP4.error("store failed"), [(b"2", "\\Seen")], [("11", b"raw1")]),
         (("NO", [b"STORE failed"]), [(b"2", "\\Seen")], [("11", b"raw1")]),
     ],
 )
