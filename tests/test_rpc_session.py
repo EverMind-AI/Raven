@@ -2667,6 +2667,54 @@ async def test_session_delete_rejects_a_running_session(
     assert mgr.exists(key), "a running writer must keep its transcript"
 
 
+async def test_session_busy_guard_sees_a_queued_turn_before_its_worker_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A submit is accepted one loop tick before its worker dequeues it.
+
+    The guard is what makes ``session.delete`` and the other session-level
+    operations wait out that window: a turn sitting in the lane's queue is
+    neither in ``_active_turns`` nor running, so only the scheduler's queue
+    view can report it. Nothing is awaited between the submit and the
+    assertions, which is the window itself.
+    """
+    key = "tui:parent#thread"
+    target = ("Coder", "handle")
+    started = asyncio.Event()
+
+    async def run(req, emit, drain):
+        started.set()
+        await asyncio.Future()
+
+    async def sink(event):
+        pass
+
+    scheduler = Scheduler(SimpleNamespace(run=run), OriginPools(user=1, system=1), sink)
+    monkeypatch.setattr(turn_module, "_active_turns", {})
+    monkeypatch.setattr(turn_module, "_scheduler", scheduler)
+    try:
+        scheduler.submit(
+            TurnRequest(
+                origin=Origin.CRON,
+                source=Source(channel="tui", chat_id="parent#thread", sender_id="cron", chat_type=ChatType.DM),
+                text="scheduled work",
+                conversation=direct_lane(key, *target),
+                direct_target=target,
+                parent_session=key,
+            )
+        )
+        assert started.is_set() is False
+        assert scheduler.has_session_inflight(key) is True
+        assert turn_module.is_session_busy(key) is True
+        assert turn_module.is_turn_active(key) is False
+        assert turn_module.is_session_answering(key) is False
+        assert turn_module.is_session_busy("tui:parent") is False
+    finally:
+        await scheduler.shutdown(grace=0)
+
+    assert turn_module.is_session_busy(key) is False
+
+
 async def test_session_delete_rejects_a_cron_turn_on_a_direct_lane(monkeypatch: pytest.MonkeyPatch) -> None:
     key = "tui:parent#thread"
     target = ("Coder", "handle")

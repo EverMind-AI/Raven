@@ -111,10 +111,25 @@ def _message_text(content: Any, cap: int = 120) -> str:
 
 
 def _parse_transcript_record(line: bytes, *, first: bool) -> Any:
+    """Parse one transcript record, taking a byte order mark only from the first.
+
+    A Windows editor that saves UTF-8 with a BOM puts it in front of the
+    metadata line; every later record is plain UTF-8, so a BOM in its middle
+    is content rather than framing.
+    """
     return json.loads(line.decode("utf-8-sig" if first else "utf-8").strip())
 
 
 def _transcript_records(path: Path, lines: Iterator[bytes]) -> Iterator[Any]:
+    """Yield a transcript's records, dropping only the damage a crash can leave.
+
+    Iteration stops at a line without its terminating newline: that is the
+    tail of an append that never finished. Such a tail is dropped when it does
+    not parse, but a complete last record written without its newline is still
+    a record and is yielded. Damage before the tail is not expected: invalid
+    UTF-8 on a terminated line raises, while a terminated line that does not
+    parse as JSON is skipped (with a debug log unless it is blank).
+    """
     for index, line in enumerate(lines):
         terminated = line.endswith(b"\n")
         try:
@@ -251,6 +266,14 @@ alone leaves it alone, so the pair is a cheap tell, not a checksum of the file.
 
 
 def _discard_torn_tail(path: Path) -> None:
+    """Cut an unparseable unterminated last record so the next append starts clean.
+
+    A crash can leave the final append cut mid-record. The final line is
+    parsed before it is cut: a complete record that merely lacks its newline
+    is kept, and only a fragment is truncated back to the preceding newline.
+    A missing or empty file is left alone. The caller holds the write lock, so
+    the check and the append that follows are one critical section.
+    """
     try:
         f = path.open("r+b")
     except FileNotFoundError:
@@ -279,7 +302,11 @@ def _discard_torn_tail(path: Path) -> None:
 
 
 def _append_transcript(path: Path, lines: list[str]) -> None:
-    # The caller holds the write lock so another writer cannot race tail recovery.
+    """Recover a torn tail, then append records, under the caller's write lock.
+
+    Recovery and append must be one critical section: a writer landing between
+    them would leave its record behind the fragment this call cuts away.
+    """
     _discard_torn_tail(path)
     locked_append(path, lines)
 
@@ -903,8 +930,12 @@ def append_turn_meta(session_path: Path, patches: list[dict], *, session: Sessio
     is the copy that wrote them. Its stamp moves past this record only when
     nothing else was written since (``_writing_as``): the record folds nothing
     in, so another client's metadata record has to stay ahead of the stamp for
-    the save that does.
+    the save that does. A transcript deleted since its rows were written is
+    left alone: this record describes rows that are no longer there, and
+    recreating the file would revive a session somebody removed.
     """
+    if not session_path.is_file():
+        return
     if not patches:
         return
     payload = json.dumps({"_type": "turn_meta", "patches": patches}, ensure_ascii=False)

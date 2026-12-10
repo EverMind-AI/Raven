@@ -159,7 +159,8 @@ def is_turn_active(session_key: str) -> bool:
 
 
 def is_session_busy(session_key: str) -> bool:
-    """True if *any* lane of this session has a turn in flight.
+    """True if any lane of this session holds a turn: running, or queued and
+    not yet started by its worker.
 
     ``is_turn_active`` answers for one lane, which is what ``turn.send`` needs:
     a direct chat is refused only by that instance still answering. The
