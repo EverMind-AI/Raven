@@ -59,13 +59,14 @@ export const DIRECT_STEP_POLL_MS = 400
 // it owes -- two calls per tick, but still about six seconds. It doubles the
 // calls, not the wall clock: the settled read runs inside the same cycle, and
 // `stopped` only keeps the interval from opening a second read while it is out.
-// Only a settled read slower than the interval pushes each cycle to the next
-// tick: one that overruns a single tick puts the bound at about twelve seconds,
-// while a slower read stretches each cycle by its own duration, and the client
-// sets no per-request timeout. Either way it is long enough to ride out a
-// dropped call or a reattaching gateway, and short enough that a record nothing
-// can open does not leave the pane polling forever over a snapshot nothing will
-// replace.
+// Only a read slower than the interval costs extra ticks: a settled read that
+// overruns a single tick puts the bound at about thirteen seconds (sixteen
+// cycles), one slower than that rounds its cycle up to the tick after it
+// returns, and a live read that slow only lets the next tick set another read
+// going beside it. The client sets no per-request timeout. Either way it is long
+// enough to ride out a dropped call or a reattaching gateway, and short enough
+// that a record nothing can open does not leave the pane polling forever over a
+// snapshot nothing will replace.
 export const DIRECT_FOLLOW_MAX_UNANSWERED_READS = 15
 
 // One `dag.node` per running-or-expanded node per tick, so a little slower than
