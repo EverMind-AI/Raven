@@ -519,7 +519,6 @@ async def _action_install(query: str, _page: int, factory: "AgentLoopFactory | N
 
 
 _ACTIONS = {
-    "list": _action_list,
     "inspect": _action_inspect,
     "search": _action_search,
     "browse": _action_browse,
