@@ -302,3 +302,76 @@ def test_a_recovered_compaction_refreshes_the_array_exactly_once(tmp_path: Path,
     ]
     loop._bind_session_log("s", log_id, recovered, object())
     assert "later_tool" not in names(), "the turn after recovery keeps the recaptured array"
+
+
+def test_a_recovered_compaction_in_a_new_scope_refreshes_the_array(tmp_path: Path, monkeypatch) -> None:
+    """Durable generations are scoped to the session revision. An undo starts
+    a new scope whose first compaction is generation 1 again, so a baseline
+    recorded at generation 1 in the old scope must not read as recovered."""
+    from raven.contracts.context import SessionRevision
+
+    loop = _loop(tmp_path)
+
+    class _Builder:
+        def prompt_generation(self, session_key: str, revision: Any, count: int) -> int:
+            return 1
+
+    monkeypatch.setattr(loop, "context_engine", SimpleNamespace(_builders=[_Builder()]))
+
+    class _NamedTool(Tool):
+        def __init__(self, tool_name: str) -> None:
+            self._tool_name = tool_name
+
+        @property
+        def name(self) -> str:
+            return self._tool_name
+
+        @property
+        def description(self) -> str:
+            return "registered mid-test"
+
+        @property
+        def parameters(self) -> dict[str, Any]:
+            return {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs: Any) -> str:
+            return "ran"
+
+    def names() -> set[str]:
+        with loop.tools.session_scope_for("s"):
+            return {d["function"]["name"] for d in loop.tools.get_definitions()}
+
+    log_id = "a" * 32
+    before_undo = SessionRevision(log_id, 0)
+    after_undo = SessionRevision(log_id, 1)
+    saved = [
+        {
+            "role": "user",
+            "content": "first",
+            "_prompt_baseline": {
+                "log_id": log_id,
+                "refresh": "uuid_old",
+                "generation": 1,
+                "scope": before_undo.scope,
+            },
+        },
+        {"role": "assistant", "content": "answer"},
+    ]
+    loop._bind_session_log("s", log_id, saved, before_undo)
+    assert "late_tool" not in names()
+
+    loop.tools.register(_NamedTool("late_tool"))
+    loop._bind_session_log("s", log_id, saved, after_undo)
+    assert "late_tool" in names(), "the new scope's generation 1 is a recovery the old scope never recorded"
+
+    loop.tools.register(_NamedTool("later_tool"))
+    recovered = saved + [
+        {"role": "assistant", "content": "answer"},
+        {
+            "role": "user",
+            "content": "after compaction",
+            "_prompt_baseline": {"log_id": log_id, "generation": 1, "scope": after_undo.scope},
+        },
+    ]
+    loop._bind_session_log("s", log_id, recovered, after_undo)
+    assert "later_tool" not in names(), "a baseline recorded in this scope is not refreshed again"

@@ -195,7 +195,7 @@ class OrganGlueMixin:
         prompt_refresh = latest_prompt_refresh(messages, log_id)
         if revision is not None:
             durable = self._durable_prompt_generation(session_key, revision, len(messages))
-            recorded = latest_prompt_generation(messages, log_id)
+            recorded = latest_prompt_generation(messages, log_id, getattr(revision, "scope", None))
             if durable is not None and durable > (recorded or 0):
                 self.tools.schedule_definitions_refresh(session_key)
         self.tools.bind_session_revision(
@@ -294,7 +294,8 @@ class OrganGlueMixin:
         )
         messages = assembled.messages
         if assembled.metadata.get(HISTORY_COMPACTED_META) and (
-            not messages or not record_prompt_baseline(messages[-1], log_id, compacted=True)
+            not messages
+            or not record_prompt_baseline(messages[-1], log_id, compacted=True, scope=getattr(revision, "scope", None))
         ):
             self.tools.schedule_definitions_refresh(session_key)
         # Stash the engine's injected_skill_ids so the after-turn

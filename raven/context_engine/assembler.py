@@ -303,6 +303,7 @@ class ContextAssembler(ContextEngine):
             snapshots=prompt_snapshots,
             compacted=bool(meta.get(HISTORY_COMPACTED_META)),
             generation=generation if isinstance(generation, int) and not isinstance(generation, bool) else None,
+            scope=ctx.session_revision.scope if ctx.session_revision is not None else None,
         )
         for part in slot:
             if part.source == "scent" and menu:

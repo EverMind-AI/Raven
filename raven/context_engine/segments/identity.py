@@ -25,12 +25,15 @@ if TYPE_CHECKING:
 _Roster = dict[str, tuple[str, str]]
 
 
-def _parse_saved_roster(agents: Any) -> tuple[_Roster | None, int | None]:
+def _parse_saved_roster(agents: Any, scope: str | None = None) -> tuple[_Roster | None, int | None]:
     """The filed roster and the durable compaction generation it was captured
-    against. The legacy shape is the bare roster dict, which carries none."""
+    against in this revision scope. The legacy shape is the bare roster dict,
+    which carries none; a snapshot filed in another scope (for example before
+    an undo) carries a generation this scope has not recorded."""
     generation = None
     if isinstance(agents, dict) and isinstance(agents.get("agents"), dict):
-        generation = agents.get("generation")
+        if scope is None or agents.get("scope") == scope:
+            generation = agents.get("generation")
         agents = agents["agents"]
     if isinstance(agents, dict) and all(
         isinstance(name, str)
@@ -50,8 +53,9 @@ def _saved_roster(
     ctx: AssemblyContext,
 ) -> tuple[_Roster | None, bool, int | None, int | None]:
     log_id = ctx.session_revision.log_id if ctx.session_revision is not None else None
+    scope = ctx.session_revision.scope if ctx.session_revision is not None else None
     agents, refresh, index = saved_prompt_snapshot_with_index(ctx.session_messages, log_id, AGENT_ROSTER_SOURCE)
-    roster, generation = _parse_saved_roster(agents)
+    roster, generation = _parse_saved_roster(agents, scope)
     return roster, refresh, generation, index
 
 
@@ -167,9 +171,13 @@ class IdentitySegmentBuilder:
         notice = None
         if live is not None and (baseline is None or refresh):
             baseline = live
-            snapshots[AGENT_ROSTER_SOURCE] = (
-                {"agents": baseline, "generation": durable} if durable is not None else baseline
-            )
+            if durable is not None:
+                snapshot: dict[str, Any] = {"agents": baseline, "generation": durable}
+                if ctx.session_revision is not None:
+                    snapshot["scope"] = ctx.session_revision.scope
+                snapshots[AGENT_ROSTER_SOURCE] = snapshot
+            else:
+                snapshots[AGENT_ROSTER_SOURCE] = baseline
         if dispatch and baseline is not None:
             if live is not None:
                 notice = _roster_notice(baseline, live)

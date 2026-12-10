@@ -12,7 +12,7 @@ AGENT_ROSTER_SOURCE = "agent_roster"
 
 def _records(
     messages: Sequence[dict[str, Any]], log_id: str | None
-) -> Iterator[tuple[int, str | None, Mapping[str, Any], int | None]]:
+) -> Iterator[tuple[int, str | None, Mapping[str, Any], int | None, str | None]]:
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if message.get("role") != "user":
@@ -22,29 +22,42 @@ def _records(
             refresh = record.get("refresh")
             snapshots = record.get("snapshots")
             generation = record.get("generation")
+            scope = record.get("scope")
             yield (
                 index,
                 refresh if isinstance(refresh, str) else None,
                 snapshots if isinstance(snapshots, dict) else {},
                 generation if isinstance(generation, int) and not isinstance(generation, bool) else None,
+                scope if isinstance(scope, str) else None,
             )
             continue
         legacy = message.get("_agent_roster")
         if isinstance(legacy, dict) and legacy.get("log_id") == log_id:
             refresh = f"legacy:{message.get('_row_id', index)}" if legacy.get("refresh") is True else None
             snapshots = {AGENT_ROSTER_SOURCE: legacy["agents"]} if "agents" in legacy else {}
-            yield index, refresh, snapshots, None
+            yield index, refresh, snapshots, None, None
 
 
 def latest_prompt_refresh(messages: Sequence[dict[str, Any]], log_id: str | None) -> str | None:
     """Identity of the last recorded compaction in this log."""
-    return next((refresh for _, refresh, _, _ in _records(messages, log_id) if refresh is not None), None)
+    return next((refresh for _, refresh, _, _, _ in _records(messages, log_id) if refresh is not None), None)
 
 
-def latest_prompt_generation(messages: Sequence[dict[str, Any]], log_id: str | None) -> int | None:
+def latest_prompt_generation(
+    messages: Sequence[dict[str, Any]], log_id: str | None, scope: str | None = None
+) -> int | None:
     """The durable compaction generation the last refresh record was filed
-    against, or ``None`` when no record carries one."""
-    return next((gen for _, _, _, gen in _records(messages, log_id) if gen is not None), None)
+    against, or ``None`` when no record carries one.
+
+    Generations are counted per session revision scope, so with a scope
+    only a record filed in that scope counts: an undo starts a new scope
+    whose first compaction reuses generation 1 without having recorded it.
+    """
+    for _, _, _, gen, record_scope in _records(messages, log_id):
+        if gen is None or (scope is not None and record_scope != scope):
+            continue
+        return gen
+    return None
 
 
 def saved_prompt_snapshot(messages: Sequence[dict[str, Any]], log_id: str | None, source: str) -> tuple[Any, bool]:
@@ -58,7 +71,7 @@ def saved_prompt_snapshot_with_index(
 ) -> tuple[Any, bool, int | None]:
     """The source's last snapshot, its recapture flag, and the row that filed it."""
     refresh_pending = False
-    for index, refresh, snapshots, _gen in _records(messages, log_id):
+    for index, refresh, snapshots, _gen, _scope in _records(messages, log_id):
         # A snapshot on the compaction turn itself describes the old prompt.
         refresh_pending = refresh_pending or refresh is not None
         if source in snapshots:
@@ -73,6 +86,7 @@ def record_prompt_baseline(
     snapshots: Mapping[str, Any] | None = None,
     compacted: bool = False,
     generation: int | None = None,
+    scope: str | None = None,
 ) -> bool:
     """File captures and mark compaction for the next assembly, keeping the current turn intact."""
     if message.get("role") != "user" or (not snapshots and not compacted):
@@ -88,4 +102,6 @@ def record_prompt_baseline(
         record["refresh"] = uuid4().hex
     if generation is not None:
         record["generation"] = generation
+    if scope is not None:
+        record["scope"] = scope
     return True

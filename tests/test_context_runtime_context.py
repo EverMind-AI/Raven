@@ -329,6 +329,51 @@ class TestAgentRosterNotices:
         assert "`Analyst` owns analysis." in refreshed[0]["content"]
         assert "`Scribe` owns decks." not in refreshed[0]["content"]
 
+    async def test_a_recovered_compaction_after_undo_still_refreshes_delegation(self, tmp_path: Path) -> None:
+        scribe = AgentMeta("Scribe", "", False, False, owns="owns decks.")
+        analyst = AgentMeta("Analyst", "", False, False, owns="owns analysis.")
+        roster = [scribe]
+        manager = SessionManager(tmp_path / "sessions")
+        session = manager.get_or_create("cli:x")
+        first = await _turn(_roster_engine(tmp_path, roster), session, "first")
+        _save(session, [first[-1], {"role": "assistant", "content": "first answer"}])
+        manager.save(session)
+
+        for i in range(80):
+            for role in ("user", "assistant"):
+                content = f"{i} " + "A separate discussion of the delivery schedule. " * 40
+                session.record({"role": role, "content": content})
+        manager.save(session)
+
+        # A first compaction in this scope, its row saved, and the recapture
+        # turn saved: the filed baseline now carries generation 1 for this
+        # scope.
+        compacted = await _turn(_roster_engine(tmp_path, roster), session, "compact the larger history")
+        _save(session, [compacted[-1], {"role": "assistant", "content": "after compaction"}])
+        recaptured = await _turn(_roster_engine(tmp_path, roster), session, "recapture turn")
+        _save(session, [recaptured[-1], {"role": "assistant", "content": "recaptured"}])
+        manager.save(session)
+
+        # Undoing a later turn bumps the log generation (a new revision
+        # scope) without removing the baseline rows above or changing the
+        # log id.
+        extra = await _turn(_roster_engine(tmp_path, roster), session, "unrelated later turn")
+        _save(session, [extra[-1], {"role": "assistant", "content": "unrelated answer"}])
+        manager.save(session)
+        session.undo_last_turn()
+        manager.save(session)
+
+        # The next compaction is generation 1 again, now in the new scope,
+        # and its outgoing row is never saved. Comparing bare generations
+        # would read 1 == 1 and leave the old roster in Delegation.
+        roster[:] = [analyst]
+        await _turn(_roster_engine(tmp_path, roster), session, "compact again - row never saved")
+
+        reopened = SessionManager(tmp_path / "sessions").get_or_create("cli:x")
+        refreshed = await _turn(_roster_engine(tmp_path, roster), reopened, "next after compaction")
+        assert "`Analyst` owns analysis." in refreshed[0]["content"]
+        assert "`Scribe` owns decks." not in refreshed[0]["content"]
+
 
 def _user_contents(messages: list[dict[str, Any]]) -> list[Any]:
     return [m.get("content") for m in messages if m.get("role") == "user"]
