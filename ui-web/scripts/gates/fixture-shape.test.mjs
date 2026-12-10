@@ -128,6 +128,25 @@ function optionals(schema, value, path, declared, sent) {
   }
 }
 
+/* `skills.manage` rows ride an `additionalProperties` map, so the generic walk
+   marks `rows` sent without descending to a row's own shape. `check()` also
+   never consults `additionalProperties`, which `SkillListRow` publishes as
+   false -- a row carrying a field the gateway does not send would otherwise
+   pass. Hold each row to the declared properties here. */
+function checkSkillRows(answer, out) {
+  const rowKeys = new Set(Object.keys(schemas.SkillListRow.properties ?? {}))
+  for (const [source, bucket] of Object.entries(answer.rows ?? {})) {
+    bucket.forEach((row, i) => {
+      const at = `skills.manage.rows.${source}[${i}]`
+      check(schemas.SkillListRow, row, at, out)
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return
+      for (const key of Object.keys(row)) {
+        if (!rowKeys.has(key)) out.push(`${at}.${key}: not declared by SkillListRow, which forbids extra properties`)
+      }
+    })
+  }
+}
+
 /* Every optional property the library never sends, as the tree stands, grouped
    by the method that would send it. Down or gone: a fixture that starts sending
    one takes its line off, and a line that cannot be measured any more (a
@@ -353,26 +372,37 @@ describe('the offline fixture library', () => {
        a field the contract requires still passes this gate. */
     const rowsAnswer = await transport.call('skills.manage', { action: 'list', include_rows: true })
     const rowFailures = []
-    /* `check()` reads the keywords this walk needs, so it never consults
-       `additionalProperties`; `SkillListRow` publishes it as false, and a row
-       carrying a field the gateway does not send would otherwise pass here. */
-    const rowKeys = new Set(Object.keys(schemas.SkillListRow.properties ?? {}))
-    for (const [source, bucket] of Object.entries(rowsAnswer.rows ?? {})) {
-      bucket.forEach((row, i) => {
-        const at = `skills.manage.rows.${source}[${i}]`
-        check(schemas.SkillListRow, row, at, rowFailures)
-        if (!row || typeof row !== 'object' || Array.isArray(row)) return
-        for (const key of Object.keys(row)) {
-          if (!rowKeys.has(key)) rowFailures.push(`${at}.${key}: not declared by SkillListRow, which forbids extra properties`)
-        }
-      })
-    }
+    checkSkillRows(rowsAnswer, rowFailures)
     expect(rowFailures).toEqual([])
     const unsent = [...declared].filter((at) => !sent.has(at)).sort()
     expect(unsent.filter((at) => !UNSENT.has(at)), 'send the field, or add it to UNSENT under its method')
       .toEqual([])
     expect([...UNSENT].filter((at) => !unsent.includes(at)), 'the library sends these now, or they are gone: take them off UNSENT')
       .toEqual([])
+  })
+
+  /* A guard is only as good as its refusal: if it stopped descending the rows
+     map, every clean fixture would still pass. Pin both failures it exists to
+     raise. */
+  it('rejects a skill list row that breaks the contract', () => {
+    const failures = []
+
+    checkSkillRows(
+      {
+        rows: {
+          workspace: [
+            { blocked: false, extra: true, name: 'extra-key', source: 'workspace' },
+            { name: 'missing-blocked', source: 'workspace' },
+          ],
+        },
+      },
+      failures,
+    )
+
+    expect(failures).toEqual(expect.arrayContaining([
+      expect.stringContaining('skills.manage.rows.workspace[0].extra: not declared'),
+      expect.stringContaining('skills.manage.rows.workspace[1].blocked: required'),
+    ]))
   })
 
   /* The two canvases the URL asks for, held to the same contract: they are
