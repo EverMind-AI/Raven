@@ -601,7 +601,7 @@ class AcpMethods:
             async with board.lock(session_id) if board is not None else contextlib.nullcontext():
                 # Found before the transcript goes, as the store finds it for its observers.
                 board_dir = manager.session_dir(session_id)
-                removed = manager.delete(session_id)
+                removed = await asyncio.to_thread(manager.delete, session_id)
                 transcript_kept = not removed and manager.exists(session_id)
                 remove_unheard(board, session_id, board_dir, transcript_kept=transcript_kept)
                 if transcript_kept:

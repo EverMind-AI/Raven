@@ -57,6 +57,14 @@ def _check_layout(connection: sqlite3.Connection) -> set[str]:
 
 
 def load(directory: Path, session_key: str, revision: SessionRevision, message_count: int) -> dict[str, Any] | None:
+    """Read the window at or under ``message_count`` for this session, if one is stored.
+
+    A file that is not a database, whose table is narrower than this version
+    writes, or that no open can reach again is cleared, and the next save
+    builds a new one. The file is shared by the conversations of one chat id,
+    so clearing it drops every other key's window in that chat; the window is
+    a cache, so the cost is a rebuild, never a turn.
+    """
     path = directory / HISTORY_WINDOW_FILENAME
     if not path.is_file():
         return None
@@ -88,6 +96,10 @@ def load(directory: Path, session_key: str, revision: SessionRevision, message_c
                 path.unlink()
         logger.warning("Could not load the history window for {}", session_key)
     except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError):
+        # The handler spans the whole block, decoding included, so a programming
+        # TypeError degrades to one warning and a cache miss instead of failing
+        # the caller. That is deliberate: the window is a cache, and a load must
+        # never cost the turn it only accelerates.
         logger.warning("Could not load the history window for {}", session_key)
     return None
 
@@ -95,6 +107,15 @@ def load(directory: Path, session_key: str, revision: SessionRevision, message_c
 def save(
     directory: Path, session_key: str, revision: SessionRevision, message_count: int, payload: dict[str, Any]
 ) -> None:
+    """Write this session's window, replacing an unusable file first.
+
+    A file that is not a database, whose table is narrower than this version
+    writes, or that no write can reach again is cleared and built again here,
+    because a builder that already holds its window never loads again to notice.
+    The file is shared by the conversations of one chat id, so clearing it drops
+    every other key's window in that chat too; the window is a cache, so that
+    costs a rebuild, never a turn.
+    """
     path = directory / HISTORY_WINDOW_FILENAME
     try:
         encoded = json.dumps(payload, separators=(",", ":"))

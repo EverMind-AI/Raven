@@ -7,10 +7,12 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 import raven.session.manager as manager_mod
 from raven.context_engine.history_trimmer import HistoryTrimmer
@@ -103,11 +105,47 @@ def test_an_unreadable_history_window_file_is_replaced_on_the_next_save(tmp_path
     assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
 
 
+@pytest.mark.parametrize("payload", [None, 7])
+def test_a_window_row_whose_payload_is_not_json_text_is_a_cache_miss(tmp_path: Path, payload: object):
+    """A NULL or non-text payload raises TypeError on decode: a miss, not a crash."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "x")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    directory = manager.session_dir(session.key)
+    cache = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    connection = sqlite3.connect(cache)
+    try:
+        connection.execute("DROP TABLE history_window")
+        connection.execute(
+            "CREATE TABLE history_window ("
+            "session_key TEXT PRIMARY KEY, version INTEGER, scope TEXT, message_count INTEGER, payload BLOB)"
+        )
+        connection.execute(
+            "INSERT INTO history_window VALUES (?, ?, ?, ?, ?)",
+            (session.key, history_window._VERSION, session.revision.scope, 1, payload),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    assert manager.load_history_window(session.key, session.revision, 1) is None
+    assert cache.exists(), "a payload this build cannot decode is a miss, not a file to clear"
+
+
 def _narrow_layout(path: Path) -> None:
     """Leave a readable file whose history_window table is missing columns."""
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("DROP TABLE history_window")
         connection.execute("CREATE TABLE history_window (session_key TEXT PRIMARY KEY, payload TEXT)")
+
+
+class _ReadOnlyError(sqlite3.OperationalError):
+    """A SQLite write that can never succeed until an operator acts on the file."""
+
+    sqlite_errorcode = getattr(sqlite3, "SQLITE_READONLY", 8)
 
 
 def test_a_history_window_with_an_incomplete_layout_is_cleared_on_load(tmp_path: Path):
@@ -1781,6 +1819,35 @@ def test_delete_clears_a_window_file_it_cannot_open_and_removes_the_session(tmp_
     assert not cache.exists()
 
 
+def test_a_permanently_unwritable_window_save_clears_the_file_and_writes_again(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A save that can never land on its file clears it and builds a new one."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del12")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+
+    real_check = history_window._check_layout
+    calls = 0
+
+    def refuse_once(connection):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise _ReadOnlyError("attempt to write a readonly database")
+        return real_check(connection)
+
+    monkeypatch.setattr(history_window, "_check_layout", refuse_once)
+
+    history_window.save(directory, session.key, session.revision, 1, {"turn": "rebuilt"})
+
+    assert calls == 2, "the failed write must be retried on a new file"
+    assert history_window.load(directory, session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
 def test_a_read_only_window_write_failure_is_cleared_rather_than_kept(tmp_path: Path, monkeypatch) -> None:
     """A read-only failure is classified apart from a lock, whatever the platform."""
     mgr = SessionManager(tmp_path)
@@ -1791,16 +1858,49 @@ def test_a_read_only_window_write_failure_is_cleared_rather_than_kept(tmp_path: 
     directory = mgr.session_dir(session.key)
     cache = directory / history_window.HISTORY_WINDOW_FILENAME
 
-    class ReadOnlyError(sqlite3.OperationalError):
-        sqlite_errorcode = getattr(sqlite3, "SQLITE_READONLY", 8)
-
     def refuse(*_args, **_kwargs):
-        raise ReadOnlyError("attempt to write a readonly database")
+        raise _ReadOnlyError("attempt to write a readonly database")
 
     monkeypatch.setattr(history_window, "_check_layout", refuse)
 
-    assert history_window.discard(directory, session.key) is True
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    try:
+        assert history_window.discard(directory, session.key) is True
+    finally:
+        logger.remove(sink)
+
     assert not cache.exists()
+    assert any("history window was unwritable" in message and "cleared the file" in message for message in messages)
+
+
+def test_a_discard_that_cannot_remove_the_unwritable_window_reports_the_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The report follows the attempt, so a clear that failed is not called done."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del13")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+    cache = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    def refuse(*_args, **_kwargs):
+        raise _ReadOnlyError("attempt to write a readonly database")
+
+    monkeypatch.setattr(history_window, "_check_layout", refuse)
+    monkeypatch.setattr(history_window, "_clear_unreadable", lambda _path: False)
+
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    try:
+        assert history_window.discard(directory, session.key) is False
+    finally:
+        logger.remove(sink)
+
+    assert cache.exists()
+    assert any("Could not remove the unwritable history window file" in message for message in messages)
 
 
 def test_a_session_repaired_on_load_still_saves_its_history_window(tmp_path: Path):

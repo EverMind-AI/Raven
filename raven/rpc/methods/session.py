@@ -1254,7 +1254,7 @@ async def session_delete(
             mgr = manager_for(agent_loop, config)
             # Resolve the board directory while the transcript still identifies it.
             board_dir = mgr.session_dir(session_key)
-            removed = mgr.delete(session_key)
+            removed = await asyncio.to_thread(mgr.delete, session_key)
             still_on_disk = not removed and mgr.exists(session_key)
             remove_unheard(board, session_key, board_dir, transcript_kept=still_on_disk)
             # An unsaved session can have a binding even when delete returns False.

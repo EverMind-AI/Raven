@@ -177,6 +177,12 @@ def _message_key(key: Any, message_count: int) -> MessageKey | None:
 
 
 def _messages(rows: Any) -> bool:
+    """Whether ``rows`` is a non-empty list of dicts that each carry a string role.
+
+    One predicate guards both the window's projection groups and the preceding
+    request's message list, so requiring a non-empty list also makes
+    ``request_from_payload`` refuse an empty one: neither can project anything.
+    """
     return (
         isinstance(rows, list)
         and bool(rows)
