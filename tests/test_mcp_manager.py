@@ -492,7 +492,7 @@ async def test_a_cancelled_connect_takes_back_what_it_registered():
     with patch(_PATCH, new=register_then_hang):
         task = _asyncio.create_task(mgr.connect("srv", _cfg()))
         await started.wait()
-        assert reg.has("mcp_srv_a")
+        assert not reg.has("mcp_srv_a")  # staged off-registry until the epoch-checked commit
         task.cancel()
         with pytest.raises(_asyncio.CancelledError):
             await task
