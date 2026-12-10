@@ -361,8 +361,12 @@ export async function tabsSync(): Promise<void> {
          and the agent can switch it without going through tabsAct: the note
          describes only the page it was refused on. Compared by the tab's own
          identity, because closing the active tab moves a neighbour into its
-         slot without moving the index. */
-      if (tabIdentity(tabs.find((tab) => tab.active)) !== tabIdentity(state.tabs.find((tab) => tab.active))) {
+         slot without moving the index. A first listing has no previous active
+         row to compare, so it is the strip learning its identity, not a page
+         change. */
+      const active = tabs.find((tab) => tab.active)
+      const wasActive = state.tabs.find((tab) => tab.active)
+      if (active && wasActive && tabIdentity(active) !== tabIdentity(wasActive)) {
         p.inputNote = ''
       }
       set(p)
@@ -506,7 +510,8 @@ export async function popout(): Promise<void> {
   void watch(false)
   try {
     const r = await chromium().mode({ headful: true })
-    set({ headful: !!r.headful })
+    /* The relaunch keeps the url but replaces the page under the note. */
+    set({ headful: !!r.headful, inputNote: '' })
   } catch {
     /* poll reports it */
   }
@@ -515,7 +520,8 @@ export async function popout(): Promise<void> {
 export async function popin(): Promise<void> {
   try {
     const r = await chromium().mode({ headful: false })
-    set({ headful: !!r.headful })
+    /* The stage comes back on the relaunched page, not the note's. */
+    set({ headful: !!r.headful, inputNote: '' })
   } catch {
     /* poll reports it */
   }
