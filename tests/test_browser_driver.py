@@ -1684,8 +1684,9 @@ async def test_a_spent_share_does_not_queue_behind_a_woken_waiter() -> None:
         lock._waiters = deque([woken])
         lock._locked = False
         started = time.monotonic()
-        with pytest.raises(BrowserBusyAfterActError):
+        with pytest.raises(BrowserBusyAfterActError) as caught:
             await asyncio.wait_for(b._landed_state(page, deadline=started - 1.0), timeout=0.5)
+        assert "queue share is spent" in str(caught.value)
         assert time.monotonic() - started < 0.5
     finally:
         lock._waiters = None
@@ -1708,8 +1709,9 @@ async def test_a_spent_share_reports_the_settle_as_after_the_act() -> None:
 
     await lock.acquire()
     try:
-        with pytest.raises(BrowserBusyAfterActError):
+        with pytest.raises(BrowserBusyAfterActError) as caught:
             await b._landed_state(page, deadline=time.monotonic() - 1.0)
+        assert "queue share is spent" in str(caught.value)
     finally:
         lock.release()
 

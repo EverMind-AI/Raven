@@ -203,9 +203,9 @@ class BrowserBusyTabCreatedError(BrowserBusyError):
     started. The tab may have been rebound or may be in use by another call;
     this error does not claim otherwise. The tool reports this as
     non-retryable. It does not claim the next navigation will select this tab;
-    it asks the caller to use ``browser_tabs`` with ``action="activate"`` to
-    claim the correct tab, then ``browser_navigate``. Repeating the tab call
-    would leave that tab behind and open another.
+    it asks the caller to list the tabs with ``browser_tabs`` and then use
+    ``action="activate"`` to claim the correct tab, then ``browser_navigate``.
+    Repeating the tab call would leave that tab behind and open another.
     """
 
 
@@ -247,7 +247,12 @@ async def _locked(lock: asyncio.Lock, *, tab: int | None = None, deadline: float
             time.monotonic() - started,
             f" (tab {tab})" if tab is not None else "",
         )
-        raise BrowserBusyError(f"the browser page is busy: waited {max(limit, 0.0):g}s for the page lock") from None
+        reason = (
+            "this call's queue share is spent and the page lock is not free"
+            if limit <= 0
+            else f"waited {max(limit, 0.0):g}s for the page lock"
+        )
+        raise BrowserBusyError(f"the browser page is busy: {reason}") from None
     waited = time.monotonic() - started
     try:
         yield

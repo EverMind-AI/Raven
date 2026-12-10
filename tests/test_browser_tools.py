@@ -395,6 +395,7 @@ async def test_a_busy_readback_after_an_act_does_not_claim_a_pre_action_wait(
     assert "url: https://a.test/" in out.model_text
     assert 'action="activate"' in out.model_text
     assert 'action="close"' in out.model_text
+    assert 'action="list" first' in out.model_text
     assert "see the tabs, then read the page again" not in out.model_text
 
 
@@ -440,6 +441,7 @@ async def test_a_new_tab_created_before_a_busy_navigation_is_not_retried(
     assert "navigation requested by this call has not started" in out.model_text
     assert "browser_tabs" in out.model_text
     assert 'action="activate"' in out.model_text
+    assert 'action="list" first' in out.model_text
     assert "browser_navigate" in out.model_text
     assert "Do not open another tab" in out.model_text
     assert "Do not retry the tab creation" not in out.model_text
@@ -526,6 +528,7 @@ async def test_a_new_tab_created_during_a_switch_reports_tab_selection(
     assert "navigation requested by this call has not started" in out.model_text
     assert "browser_tabs" in out.model_text
     assert 'action="activate"' in out.model_text
+    assert 'action="list" first' in out.model_text
     assert "browser_navigate" in out.model_text
     assert "just opened" not in out.model_text
     assert "your own tab" not in out.model_text
