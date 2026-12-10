@@ -6713,7 +6713,7 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
               transform var(--enter-slow) var(--ease-bounce),
               visibility 0s;
 }
-@media (prefers-reduced-motion: reduce) { .menu[data-open="true"] { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .menu { transition: none; } }
 .menu button { display: flex; width: 100%; text-align: left; padding: 6.5px 11px;
   border-radius: 8px; font-size: 13px; color: var(--text); gap: 8px; }
 .menu button:hover { background: color-mix(in oklab, var(--text) 7%, transparent); }
@@ -8531,10 +8531,12 @@ html[data-traj] #deskHost { display: none }
 html[data-traj] .desk-follow-toggle { display: none }
 
 /* ── dev motion tuning panel ─────────────────────────────────────────────
-   Loaded only by the dev entry (main.tsx guards the import with
-   `import.meta.env.PROD`), so nothing here reaches the shipped page. Its
-   names are prefixed and it takes no part in the product's own layer order:
-   it sits above everything, the splash included, because a slider has to stay
+   Drawn only by the dev entry: main.tsx imports the panel under
+   `!import.meta.env.PROD`, so the production bundle carries none of this
+   markup. The rules themselves live in page.css, which every build ships; an
+   element that never wears these names is what keeps them inert. The names
+   are prefixed and take no part in the product's own layer order: the panel
+   sits above everything, the splash included, because a slider has to stay
    reachable while the thing it moves is on screen. Its step is the ladder's
    top one plus one, so a later layer added to the ladder still lands under it. */
 .mtune-fab, .mtune {
