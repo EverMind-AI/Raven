@@ -2785,6 +2785,68 @@ async def test_a_stream_that_died_mid_answer_is_continued_and_stitched(workspace
     assert [row["content"] for row in wire] == [first.strip(), NETWORK_CUT_CONTINUATION]
 
 
+class _RejectsTheJoinedCutAnswer(_Holds):
+    """Sends the first joined cut answer back, as a deliverable review can, then accepts."""
+
+    def __init__(self) -> None:
+        self.bounced = False
+
+    @property
+    def name(self) -> str:
+        return "RejectsTheJoinedCutAnswer"
+
+    async def after_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        if self.bounced:
+            return HookDecision()
+        self.bounced = True
+        return HookDecision(
+            rollback=True,
+            rollback_inject=[{"role": "user", "content": "review the deliverables again"}],
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_cut_answer_takes_its_prefix_out_of_the_re_sample(workspace, monkeypatch):
+    """A hook that rejects a continued cut answer takes the rejected prefix with it.
+
+    The re-sample request, the stream and the stored turn all carry only the
+    answer the turn keeps: the cut scaffolding is dropped rather than read
+    back, and a prefix the silence gate never released is not handed to the
+    next stream.
+    """
+    prefix = "REJECTED-DRAFT "
+    calls = _served(
+        monkeypatch,
+        [_DyingStream(prefix), _finished_stream("still the rejected draft"), _finished_stream("clean answer")],
+    )
+    # The taught prompt makes this proactive turn read the loose silence rule,
+    # which holds the whole call -- the path a never-released prefix rides.
+    question = f"Prepare the report.\n\n{SILENCE_INSTRUCTION}"
+    agent = _litellm_agent(workspace, hooks=[_RejectsTheJoinedCutAnswer()])
+    sink = _Sink()
+
+    out = await agent._process_message(
+        _turn(question, origin=Origin.CRON), session_key="s1", origin=Origin.CRON, on_token_delta=sink.delta
+    )
+
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 3
+    assert calls[1]["messages"][-1]["content"] == NETWORK_CUT_CONTINUATION
+    resample = calls[2]["messages"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in resample)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+    assert "".join(sink.text) == "clean answer", "a prefix the gate never released is not handed to the re-sample"
+    stored = agent.sessions.get_or_create("s1").messages
+    assert [m["content"] for m in stored if m["role"] == "assistant"] == ["clean answer"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in stored)
+    wire = [row for m in stored for row in m.get("wire_after", [])]
+    assert not any(prefix.strip() in str(row.get("content") or "") for row in wire)
+    assert not any(row.get("content") == NETWORK_CUT_CONTINUATION for row in wire)
+
+
 @pytest.mark.asyncio
 async def test_a_continuation_that_comes_back_empty_delivers_what_streamed(workspace, monkeypatch):
     """The continuation answers with a finish and no words: the model is saying it had nothing to
