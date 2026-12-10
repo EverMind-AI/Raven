@@ -3,9 +3,10 @@
 Usage: python scripts/check_mirasim_frames.py [--against OLD_SERVER_CJS] [SERVER_CJS]
 
 The adapter in ``raven/acp/mirasim/`` drives Mira's host protocol. Recent
-releases list request contracts via ``mirasim ui-cli atom <name>``. This script
-also checks reply frames and fields against the minified bundle, whose identifiers
-change between builds while frame and field names stay literal. The bundle is read as text:
+releases list request contracts via ``mirasim ui-cli atoms``, the complete
+catalog of frames this host accepts. This script also checks reply frames and
+fields against the minified bundle, whose identifiers change between builds
+while frame and field names stay literal. The bundle is read as text:
 
 - each frame the adapter sends is a ``case '<name>':`` label of the host's dispatcher;
 - each frame it reads is a ``'type': '<name>'`` literal;

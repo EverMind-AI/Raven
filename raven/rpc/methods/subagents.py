@@ -653,9 +653,8 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
 
 def _refuse_mira_name_collision(existing: list[dict], preset: str, legacy_name: str | None) -> None:
     # A hand-written row may hold the legacy name without naming the preset.
-    # `_rows` matches a configured row by preset lineage or shipped name, so it
-    # still offers this one; without this check the add writes the same agent's
-    # second row beside the hand-written row.
+    # The roster withholds that preset by the same rule (`_legacy_taken_names`);
+    # this check keeps the add in step for a direct RPC caller.
     if legacy_name and any(row.get("name") == legacy_name and row.get("preset") in (None, preset) for row in existing):
         raise ConfigValidationError(
             f"preset {preset!r} is already configured as {legacy_name!r}",

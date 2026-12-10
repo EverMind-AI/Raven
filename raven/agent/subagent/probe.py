@@ -1614,8 +1614,8 @@ def _unconfigured_acp_preset_rows(
     ``configured`` is every live row as ``(name, preset)``. The preset travels
     beside the name because a hand-written row may hold a Mira preset's old
     shipped name without being that preset; ``mirasim_presets.holds_legacy_name``
-    is the rule the roster and this backfill read for it, so a preset is skipped
-    here only by a row that is that preset.
+    is the rule the roster and this backfill read for it, so under that rule a
+    preset is skipped here only by a row that is that preset.
 
     Three filters, each for its own reason. A configured name is the registry
     half's already -- resolved the way an add resolves a selector, so a row saved
