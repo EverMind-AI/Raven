@@ -992,7 +992,8 @@ def _file_unanswered(messages: list[dict], skip: int) -> None:
         for row in messages
         if row.get("role") == "tool"
         and isinstance(row.get("tool_call_id"), str)
-        and (row.get(_TOOL_METADATA_KEY) or {}).get("ask_user_outcome")
+        and isinstance(row.get(_TOOL_METADATA_KEY), dict)
+        and row[_TOOL_METADATA_KEY].get("ask_user_outcome")
     )
     filing = unanswered_filing(reported_by)
     if filing is None:

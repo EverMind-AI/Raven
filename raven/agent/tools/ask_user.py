@@ -352,11 +352,12 @@ class AskUserTool(Tool):
         sub-agent's own question reaches the user.
         Returns ``None`` when the round-trip is structurally unavailable (no
         broker, no conversation) -- the caller decides what that means -- and
-        otherwise the user's answer, which is ``""`` when the broker fails
-        safe (timeout, EOF, an undeliverable question, the pending wait
-        cancelled from outside). Cancelling the calling task itself raises
-        ``CancelledError`` here, as the broker does: the caller was stopped,
-        not left unanswered.
+        otherwise the user's answer. A timeout comes back as
+        :class:`TimedOutAnswer`, a ``str`` subclass whose value is the prompt's
+        fail-safe default (normally ``""``); EOF, an undeliverable question and
+        an outside cancellation return that default as a plain string.
+        Cancelling the calling task itself raises ``CancelledError`` here, as
+        the broker does: the caller was stopped, not left unanswered.
 
         Takes no ``question_lock``: the `Asker` route holds it already, across
         a whole form or round trip, and the lock is not re-entrant. A caller
@@ -553,7 +554,8 @@ class AskUserTool(Tool):
         # batch shows which answer belongs to which question. The UI renders each
         # line as its own row.
         picks: list[str] = []
-        outcome = None
+        answered = 0
+        missed: list[str] = []
         # Held for the whole batch, not per question, so a multi-question call
         # is never interleaved with an ACP-relayed sub-agent's own question on
         # the same conversation_id -- see the module docstring. The wait for it
@@ -588,6 +590,7 @@ class AskUserTool(Tool):
                 if answer and not timed_out:
                     told.append(f'User answered: "{item.question}" -> "{answer}".')
                     picks.append(f"{item.question} -> {answer}" if len(prepared) > 1 else str(answer))
+                    answered += 1
                 else:
                     # Naming the option the model recommended is what lets it carry on
                     # the way it intended; without it the only signal is "no answer".
@@ -595,12 +598,20 @@ class AskUserTool(Tool):
                     told.append(f'For "{item.question}": (user did not answer;{hint} proceed with best judgment).')
                     missing = "Timed out waiting for an answer." if timed_out else "No answer received."
                     picks.append(f"{item.question} -> {missing}" if len(prepared) > 1 else missing)
-                    if timed_out:
-                        outcome = "timed_out"
-                    elif outcome is None:
-                        outcome = "unanswered"
+                    missed.append("timed_out" if timed_out else "unanswered")
                     note_unanswered(item.question, tool_call_id=current_tool_call_id())
 
+        # A row-level summary must not claim "no answer" over a batch that did
+        # receive one; a mixed batch is partial, and the per-question lines
+        # above carry which questions were missed and why.
+        if answered and missed:
+            outcome = "partial"
+        elif missed and all(kind == "timed_out" for kind in missed):
+            outcome = "timed_out"
+        elif missed:
+            outcome = "unanswered"
+        else:
+            outcome = None
         self._outcome.set(outcome)
         return ToolResult(
             model_text=" ".join(told) + " Continue.",

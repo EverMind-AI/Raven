@@ -210,7 +210,12 @@ def note_unanswered(question: str, *, turn: PermissionTurn | None = None, tool_c
 
 
 def unanswered_lines(turn: PermissionTurn | None = None, *, reported_by: frozenset[str] = frozenset()) -> list[str]:
-    """The questions ``turn`` could not put to anyone, each once, in order."""
+    """The questions ``turn`` could not put to anyone, each once, in order.
+
+    ``reported_by`` holds the ``tool_call_id`` of each tool result whose
+    metadata already carries the question's outcome. Those questions are left
+    out: the result itself is the record a reader sees.
+    """
     seen: list[str] = []
     for item in (turn if turn is not None else current_turn()).unanswered:
         text = item.question.strip()
@@ -222,8 +227,10 @@ def unanswered_lines(turn: PermissionTurn | None = None, *, reported_by: frozens
 def unanswered_filing(reported_by: frozenset[str] = frozenset()) -> tuple[str, dict[str, str]] | None:
     """The assistant entry to file for this task's unanswered questions.
 
-    ``None`` when there are none. The text is what the next turn's model reads;
-    the notice is what a reopened session draws instead of that prose.
+    ``reported_by`` is forwarded to :func:`unanswered_lines`, so a question
+    already reported on a tool result is not repeated in the notice. ``None``
+    when there are none. The text is what the next turn's model reads; the
+    notice is what a reopened session draws instead of that prose.
     """
     lines = unanswered_lines(reported_by=reported_by)
     if not lines:

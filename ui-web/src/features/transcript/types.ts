@@ -62,7 +62,7 @@ export interface SubagentStatusLike {
   tool_call_id?: string | null
 }
 
-export type AskUserOutcome = 'unanswered' | 'timed_out'
+export type AskUserOutcome = 'unanswered' | 'timed_out' | 'partial'
 
 export interface CallData {
   v: number

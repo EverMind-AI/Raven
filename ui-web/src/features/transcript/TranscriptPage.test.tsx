@@ -1161,6 +1161,39 @@ describe('transcript island, history', () => {
     expect(returned?.textContent).toBe(legacy ? result.text : 'Timed out waiting for an answer.')
   })
 
+  it.each([false, true])('labels a mixed ask_user batch as partial (legacy: %s)', (legacy) => {
+    const answered = 'Which base branch?'
+    const missed = 'Squash?'
+    const text = `User answered: "${answered}" -> "main". For "${missed}": (user did not answer; proceed with best judgment). Continue.`
+    const preview = `${answered} -> main\n${missed} -> No answer received.`
+    const result: HistoryMessage = {
+      role: 'tool', name: 'ask_user', tool_call_id: 'ask1', text,
+      ...(!legacy ? { metadata: { ask_user_outcome: 'partial', ask_user_preview: preview } } : {}),
+    }
+    const messages: HistoryMessage[] = [
+      { role: 'user', text: 'Prepare an update.' },
+      {
+        role: 'assistant',
+        tool_calls: [{
+          id: 'ask1',
+          name: 'ask_user',
+          arguments: JSON.stringify({ questions: [{ question: answered }, { question: missed }] }),
+        }],
+      },
+      result,
+      { role: 'assistant', text: 'Pushing with a squash.' },
+    ]
+    if (legacy) messages.push({ role: 'assistant', notice: { kind: 'question_unanswered', detail: missed } })
+    act(() => mount.history(messages))
+    openTurns()
+    expect($('.wrow.tog .ar')?.textContent).toBe('en:gui.qa.partial')
+    expect($('.wrow.tog.bad')).toBeNull()
+    expect($('.tnote')).toBeNull()
+    openRows()
+    const [, returned] = $$('.dtl .bd pre')
+    expect(returned?.textContent).toBe(legacy ? text : preview)
+  })
+
   it.each([false, true])('keeps the original questions in a forwarded ask_user batch (JSON envelope: %s)', (encoded) => {
     const questions = ['Which base branch?', 'Where should it go?\nInclude the destination.']
     const args = { questions: JSON.stringify(questions.map((question) => ({ question }))) }

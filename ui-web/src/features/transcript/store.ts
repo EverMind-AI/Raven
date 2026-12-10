@@ -1251,7 +1251,7 @@ function paintWork(lane: Lane, seg: StepData, grewPast1: boolean): void {
 
 function readAskUserOutcome(metadata: Record<string, unknown> | null | undefined): AskUserOutcome | undefined {
   const outcome = metadata?.ask_user_outcome
-  return outcome === 'timed_out' || outcome === 'unanswered' ? outcome : undefined
+  return outcome === 'timed_out' || outcome === 'unanswered' || outcome === 'partial' ? outcome : undefined
 }
 
 function callDone(lane: Lane, seg: StepData, c: CallData,
@@ -2123,11 +2123,15 @@ export function history(lane: Lane, messages: HistoryMessage[], after: HistoryMe
       let outcome = isAskUser ? readAskUserOutcome(m.metadata) : undefined
       const legacyDetail = isAskUser && !outcome ? legacyNotices.get(m) : undefined
       if (legacyDetail) {
+        // An old result can mix an answer with a miss; the notice alone only
+        // names the missed question, so read the result for whether any
+        // question was answered.
+        const answeredSome = /(?:^|\. )User answered: "/.test(result)
         for (const match of result.matchAll(/(?:^|\. )For "(.*?)": \(user did not answer;/gs)) {
           const question = match[1]!
           if (!legacyDetail.includes('\n' + question + '\n')) continue
           legacyUnanswered.add(question)
-          outcome = 'unanswered'
+          outcome = answeredSome ? 'partial' : 'unanswered'
         }
       }
       const display = isAskUser && typeof m.metadata?.ask_user_preview === 'string' ? m.metadata.ask_user_preview : result

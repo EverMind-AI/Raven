@@ -94,6 +94,42 @@ async def test_batch_pairs_each_question_with_its_answer():
 
 
 @pytest.mark.asyncio
+async def test_a_mixed_batch_is_marked_partial():
+    tool, _ = _tool({"Base branch?": "main"})
+
+    result = await tool.execute(questions=[{"question": "Base branch?"}, {"question": "Squash?"}])
+
+    assert isinstance(result, ToolResult)
+    assert 'User answered: "Base branch?" -> "main".' in result.model_text
+    assert 'For "Squash?": (user did not answer; proceed with best judgment).' in result.model_text
+    assert result.display_text == "Base branch? -> main\nSquash? -> No answer received."
+    assert tool.take_metadata() == {"ask_user_outcome": "partial"}
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_timeout_and_answer_is_marked_partial():
+    from raven.contracts.asking import TimedOutAnswer
+
+    class Broker:
+        default_timeout_s = 600.0
+
+        async def await_question(self, cid: str, *, prompt: str, choices: list[str], **kwargs) -> str:
+            return TimedOutAnswer("") if prompt == "Squash?" else "main"
+
+    tool = AskUserTool(
+        broker=Broker(),  # type: ignore[arg-type]
+        conversation_id="tui:test",
+        timeout_s=600.0,
+    )
+
+    result = await tool.execute(questions=[{"question": "Base branch?"}, {"question": "Squash?"}])
+
+    assert isinstance(result, ToolResult)
+    assert result.display_text == "Base branch? -> main\nSquash? -> Timed out waiting for an answer."
+    assert tool.take_metadata() == {"ask_user_outcome": "partial"}
+
+
+@pytest.mark.asyncio
 async def test_unanswered_question_is_explicit_in_both_texts():
     tool, _ = _tool({})
 
