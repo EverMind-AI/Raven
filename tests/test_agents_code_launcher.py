@@ -2208,6 +2208,35 @@ def test_a_soft_deadline_with_no_committed_answer_reports_the_deadline(cli_run, 
     assert record["answer_committed"] is False
 
 
+def test_a_soft_deadline_without_a_child_result_reports_wall_clock(cli_run, tmp_path, capsys):
+    """A 124 exit with no readable child result is still the one-shot deadline.
+
+    The fallback record must carry the deadline ending, not the generic
+    agent-exit error: the child stopped itself at its budget, and only the
+    launcher's hard kill (no return code) is ``stopped_by: timeout``.
+    """
+    invoke, calls = cli_run
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    calls["rc"] = 124
+    path = tmp_path / "result.json"
+
+    assert invoke(_cli_args(workspace, timeout=900, result_json=path)) == 124
+
+    out = capsys.readouterr().out
+    log_file = Path(calls["rendered"]["agents"]["defaults"]["workspace"]) / "launcher.log"
+    expected = f"TIMEOUT: Raven-Code reached its deadline before it committed an answer. See {log_file}"
+    assert expected in out
+    record = json.loads(path.read_text())
+    assert (record["status"], record["stopped_by"], record["error_category"], record["exit_code"]) == (
+        "interrupted",
+        "wall_clock",
+        None,
+        124,
+    )
+    assert record["answer_committed"] is False
+
+
 def test_hard_deadline_keeps_usage_written_before_shutdown(cli_run, tmp_path):
     invoke, calls = cli_run
     workspace = tmp_path / "repo"

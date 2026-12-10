@@ -840,6 +840,10 @@ def _process_result(returncode: int | None, *, required: bool) -> _ProcessResult
         return _ProcessResult("interrupted", 128 - returncode, stopped_by="signal")
     if returncode == _EXIT_CANCELLED or (sys.platform == "win32" and returncode == _WINDOWS_STATUS_CONTROL_C_EXIT):
         return _ProcessResult("cancelled", _EXIT_CANCELLED, stopped_by="cancelled")
+    if returncode == _EXIT_TIMEOUT:
+        # A child that exits 124 without a readable result still stopped at its
+        # one-shot deadline; the launcher's kill uses ``returncode is None``.
+        return _ProcessResult("interrupted", _EXIT_TIMEOUT, stopped_by="wall_clock")
     if returncode:
         # Windows permits the same status for an ordinary exit and external termination.
         code = _EXIT_FAILED if sys.platform == "win32" else returncode
