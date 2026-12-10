@@ -361,12 +361,13 @@ they descend from, and the page and recall resolve them there by lineage.
 **Call.** `provider.chat_with_retry` under `_llm_purpose("task_board")` so tracing and usage
 accounting name it. The first attempt uses automatic tool choice so it can reuse the
 cached prefix. If the model returns neither a board call nor its JSON arguments, the next
-attempt requests `task_board` by name; if that attempt returns neither either, the following
-attempt is automatic again, and a call that was made but refused is retried automatically
-too. The provider can retry with `auto` if the upstream refuses that choice. The board
-keeps the same tools and accepts valid JSON arguments on any attempt. It runs at the main
-model's settings, none of them configured for the board: the
-model, fallbacks and effort the turn's last call ran at (`LoopOutcome.last_model` /
+attempt requests `task_board` by name; if that attempt returns neither a board call nor its
+JSON arguments either, the following attempt is automatic again, and a call that was made
+but refused is retried automatically too. The provider can retry with `auto` if the upstream
+refuses that choice, and an attempt the provider refuses in any other way is asked again
+automatically rather than ending the call. The board keeps the same tools and accepts valid
+JSON arguments on any attempt. It runs at the main model's settings, none of them configured
+for the board: the model, fallbacks and effort the turn's last call ran at (`LoopOutcome.last_model` /
 `last_effort`; passed as the turn passes it, None included, since a key left out is filled
 from the provider's copy frozen at construction). Taken from the turn rather
 than re-read from config, because a conversation can pin its own model and effort, the router
@@ -614,13 +615,15 @@ them before its own. Until then the page shows them under Unassigned (5.5). Ever
 attempt is logged with its faults, a salvage with a warning, and an update that never landed
 with a warning even when it left nothing new to park.
 
-6.2 **An answer in text.** With the tool choice left to the model, a reply may carry text, or
-another tool's call, instead of `task_board`. A reply whose whole text is the call written
-out -- a JSON object naming the action asked for, bare or in a fence -- is read as that call,
-and a refusal of it goes back as the result of the call it stood for: shown its own text
-again, a model tends to write the call out again. Any other text counts as a failed attempt
-under 3's limit: the reply is kept as text -- another tool's call is never run -- and the
-model is told to answer with the call.
+6.2 **An answer in text.** The first attempt leaves the tool choice to the model, so a reply
+may carry text, or another tool's call, instead of `task_board`. A reply whose whole text is
+the call written out -- a JSON object naming the action asked for, bare or in a fence -- is
+read as that call, and a refusal of it goes back as the result of the call it stood for:
+shown its own text again, a model tends to write the call out again. Any other text counts
+as a failed attempt under 3's limit: the reply is kept as text -- another tool's call is
+never run -- and the model is told to call `task_board` or return only its JSON arguments.
+The next attempt then requests the tool by name, and a further miss returns to automatic
+choice (3, Call).
 
 6.3 **History edits.** A step never points at a turn the log no longer holds. `session.undo`
 drops the steps whose `turn_at` belongs to a turn it removed, and groups left with no steps.
