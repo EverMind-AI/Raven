@@ -430,6 +430,12 @@ describe('the detail pane composer', () => {
     await app.type('use the old findings')
     await delay(100)
 
+    // The poll is reading before the landing; otherwise the silence below
+    // would also pass for a poll that never started.
+    const whileWorking = app.calls.filter(c => c.method === 'subagents.instance.history').length
+    await delay(900)
+    expect(app.calls.filter(c => c.method === 'subagents.instance.history').length).toBeGreaterThan(whileWorking)
+
     // The addressed turn lands while the draft is still open. The transcript
     // must settle instead of following a run that is gone.
     updateNode('write', 'old', 'alpha', 'completed')
