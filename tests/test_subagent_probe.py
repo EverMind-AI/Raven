@@ -1921,6 +1921,80 @@ def test_a_shim_preset_whose_agent_is_absent_is_not_offered_for_verification(
     assert asked == [({"MIRASIM_HOME": "/mirasim"}, "/login/bin")] * 3
 
 
+async def test_the_boot_hands_each_live_rows_preset_to_the_preset_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A live row's preset reaches the filter beside its name, which is how it decides.
+
+    ``_unconfigured_acp_preset_rows`` withholds a Mira preset only for a row that
+    is that preset, so a hand-written row under its old shipped name must not
+    skip the handshake of an agent the roster and the add both let through. The
+    tests above hand the pairs in themselves; this drives the extraction the boot
+    does, which a row type that stops carrying ``preset`` would break silently:
+    every row would read as hand-written and the preset would be matched by name
+    alone.
+    """
+    from raven.agent.subagent.probe import schedule_snapshot_verification
+
+    presets = [
+        {
+            "name": "Claude Code-Mira",
+            "preset": "mirasim_claude",
+            "kind": "acp",
+            "command": "/venv/bin/python -P -m raven.acp.mirasim --agent claude",
+        },
+    ]
+    verified: list[str] = []
+
+    async def fake_verify(cfg: object) -> object:
+        verified.append(cfg.name)
+        return type("S", (), {"status": "ready", "needs_auth": False})()
+
+    async def fake_installed(*, path: str | None) -> frozenset[str]:
+        return frozenset({"claude"})
+
+    def fake_presence(env: dict[str, str], *, path: str | None) -> tuple[str, str]:
+        return "running", "/mirasim/bin/mirasim"
+
+    monkeypatch.setattr(probe_mod, "third_party_subagent_presets", lambda: presets)
+    monkeypatch.setattr(probe_mod.shutil, "which", lambda exe, path=None: f"/bin/{exe}")
+    monkeypatch.setattr(probe_mod, "_login_path", lambda: "/login/bin")
+    monkeypatch.setattr(probe_mod.mirasim_presets, "presence", fake_presence)
+    monkeypatch.setattr(probe_mod.mirasim_presets, "installed_agents", fake_installed, raising=False)
+    monkeypatch.setattr(probe_mod, "acp_snapshot_for", lambda cfg: None)
+    monkeypatch.setattr("raven.acp_client.capabilities.verify_agent", fake_verify)
+    monkeypatch.setattr(
+        "raven.acp_client.capabilities.SnapshotStore",
+        lambda: type("S", (), {"record": staticmethod(lambda s: None)})(),
+    )
+
+    def live(preset: str | None) -> _FakeRow:
+        """Switched off, so the row counts as configured without being verified itself."""
+        config = type("C", (), {"name": "Claude Code-Mirasim", "preset": preset})()
+        return _FakeRow("Claude Code-Mirasim", enabled=False, config=config)
+
+    async def boot(rows: list[_FakeRow]) -> None:
+        monkeypatch.setattr(probe_mod, "_SCHEDULED", False)
+        task = schedule_snapshot_verification(_FakeManager(rows))
+        assert task is not None
+        await task
+
+    # A row under the old name that names another preset is a different agent:
+    # the add writes this preset beside it, so the boot must still verify it.
+    await boot([live("pi")])
+    assert verified == ["Claude Code-Mira"]
+
+    # Nothing holds it at all: verified too, so the case above cannot be passing
+    # by accident through a name-only match.
+    verified.clear()
+    await boot([])
+    assert verified == ["Claude Code-Mira"]
+
+    # The preset itself, under its old name: withheld by the same rule the add
+    # refuses the second row by.
+    verified.clear()
+    await boot([live("mirasim_claude")])
+    assert verified == []
+
+
 async def test_a_mirasim_row_is_read_by_whether_mirasim_is_here_not_by_an_executable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
