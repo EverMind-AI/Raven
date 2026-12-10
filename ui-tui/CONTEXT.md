@@ -142,10 +142,11 @@ that follows replaces the transcript. A run of reads that cannot answer is bound
 `DIRECT_FOLLOW_MAX_UNANSWERED_READS` consecutive failures the continuation makes one last
 settled read: one that still reports the turn running re-arms the follow, one that answers
 with no running turn settles the transcript and stops, and one that cannot answer keeps what
-is on screen and stops, so a record nothing can open never blanks the pane. The read that
-answers with no running turn is also the one that owns the landing, so a settled read that
-cannot answer right after it is not taken for the end: the follow stays armed, counted
-against the same bound, and the next read that answers with no running turn settles it. Tab
+is on screen and stops, so a record nothing can open never blanks the pane. The landing
+belongs to the settled read issued after a read that answers with no running turn -- the
+live read writes nothing itself -- so a settled read that cannot answer right after it is
+not taken for the end: the follow stays armed under the same limit (a separate count), and
+the settled read issued after the next read that answers replaces the transcript. Tab
 moves the keys between the composer and the pane, and Esc with a draft clears it before it
 goes back to the list. Any
 other run (a stateless spawn, a graph node) polls its own per-step transcript
