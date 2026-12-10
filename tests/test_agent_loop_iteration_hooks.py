@@ -23,7 +23,7 @@ from raven.agent.loop import TURN_BUDGETS_KEY, AgentLoop, turn_path
 from raven.agent.loop.bundles import HostWiring, ToolWiring, TurnPolicy
 from raven.agent.loop.turn_path import _stamp_turn_observers
 from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
-from raven.spine import ChatType, Origin, Source, TurnRequest
+from raven.spine import ChatType, Origin, Source, TurnOutcome, TurnRequest, Usage
 from raven.spine.turn import TurnReport
 
 
@@ -1028,8 +1028,18 @@ async def test_a_continuation_cut_in_the_wrap_up_window_reports_the_deadline(tmp
     assert "nearing its deadline" in str(provider.call_messages[-1])
     assert seen[-1].status == "interrupted"
     assert seen[-1].stopped_by == "wall_clock"
+    # ``from_outcome`` reads the spine's record; the loop's own carries the model as ``last_model``.
+    outcome = TurnOutcome(
+        usage=Usage(0, 0, 0),
+        explicit_reply=True,
+        status=seen[-1].status,
+        stopped_by=seen[-1].stopped_by,
+        failure=seen[-1].failure,
+        iterations=seen[-1].iterations,
+        model=seen[-1].last_model,
+    )
     record = AgentResult.from_outcome(
-        seen[-1], refused=False, model="fake/model", usage=None, elapsed_ms=0, deadline_enabled=True
+        outcome, refused=False, model="fake/model", usage=None, elapsed_ms=0, deadline_enabled=True
     )
     assert record.exit_code == 124
     assert record.stopped_by == "wall_clock"
