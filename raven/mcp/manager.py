@@ -43,14 +43,17 @@ The commit/abort checks therefore accept ``auth_required`` alongside
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import AsyncExitStack, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Callable
 
 from loguru import logger
 
-from raven.agent.tools.registry import ToolRegistry
-from raven.mcp.client import Connected, connect_mcp_server, resolve_transport
+from raven.agent.tools.registry import ToolRegistry, admit_tool
+from raven.mcp.client import Connected, MCPToolWrapper, _session_transport_dead, connect_mcp_server, resolve_transport
+from raven.mcp.naming import tool_name as _resolve_name
 from raven.mcp.oauth import OAUTH_FLOW_TIMEOUT
 from raven.mcp.report import ApplyReport
 from raven.sandbox import SandboxInitError
@@ -92,13 +95,131 @@ def _log_detached_connect(task: "asyncio.Task") -> None:
         logger.warning("MCP: a connect left running behind an authorization failed: {}", exc)
 
 
+_OWNER_TEARDOWN_TIMEOUT = 10.0
+
+
+def _budget_clock() -> float:
+    """aclose()'s budget clock; apart from the loop clock so tests can script it."""
+    return time.monotonic()
+
+
+class _Occupied:
+    """Membership view: live registry names plus names claimed in this batch."""
+
+    def __init__(self, live: ToolRegistry, claimed: set[str]) -> None:
+        self._live, self._claimed = live, claimed
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._claimed or name in self._live
+
+
+class _StagedTools:
+    """Off-registry landing zone for one attempt's tool wrappers.
+
+    ``connect_mcp_server`` registers into this instead of the live registry; the
+    manager publishes the wrappers only inside the epoch-checked commit, so a
+    superseded or cancelled attempt never leaves anything live. Name clashes are
+    judged against the live registry minus this server's own (stale) names, so
+    other servers' tools still force a suffix but a reconnect keeps its names.
+    """
+
+    def __init__(self, live: ToolRegistry, server: str) -> None:
+        self._live = live
+        self._server = server
+        self.tools: dict[str, tuple[Any, Any]] = {}
+
+    def __contains__(self, name: str) -> bool:
+        if name in self.tools:
+            return True
+        ref = self._live.origin_of(name)
+        return name in self._live and not (ref is not None and ref.server == self._server)
+
+    def register(self, tool: Any, *, origin: Any = None) -> None:
+        admit_tool(tool)
+        self.tools[tool.name] = (tool, origin)
+
+    def unregister(self, name: str) -> None:
+        self.tools.pop(name, None)
+
+    def names_from(self, server: str) -> list[str]:
+        return [n for n, (_, o) in self.tools.items() if o is not None and o.server == server]
+
+    def get(self, name: str) -> Any:
+        entry = self.tools.get(name)
+        return entry[0] if entry else None
+
+    def has(self, name: str) -> bool:
+        return name in self.tools
+
+    def names(self) -> list[str]:
+        return list(self.tools)
+
+
+class _OwnedStack:
+    """AsyncExitStack entered and closed on one dedicated owner task.
+
+    AnyIO task groups / cancel scopes inside MCP transports (e.g.
+    ``stdio_client`` and ``ClientSession``) must exit on the same asyncio task
+    that entered them; closing from another task raises ``RuntimeError`` and
+    can leave teardown incomplete. Running both ``connect_mcp_server`` and
+    ``stack.aclose()`` inside one owner task guarantees same-task teardown
+    regardless of which task later disconnects, reconnects, or calls
+    ``aclose()``.
+    """
+
+    def __init__(
+        self,
+        close_event: asyncio.Event,
+        task: asyncio.Task,
+        ready: asyncio.Future[Connected],
+        staged: "_StagedTools | None" = None,
+    ) -> None:
+        self._close_event = close_event
+        self._task = task
+        self.ready = ready
+        self.task = task
+        self.staged = staged
+
+    def signal_close(self) -> None:
+        """Ask the owner to stop, without waiting for it."""
+        if not self._close_event.is_set():
+            self._close_event.set()
+            if (not self.ready.done() or self.ready.cancelled()) and not self._task.cancelling():
+                self._task.cancel()
+
+    async def aclose(self) -> None:
+        self.signal_close()
+        try:
+            await asyncio.wait_for(asyncio.shield(self._task), timeout=_OWNER_TEARDOWN_TIMEOUT)
+        except asyncio.TimeoutError:
+            logger.warning("MCP owner task teardown exceeded {}s; cancelling", _OWNER_TEARDOWN_TIMEOUT)
+            self._task.cancel()
+            await asyncio.wait({self._task}, timeout=_OWNER_TEARDOWN_TIMEOUT)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+
+
+def _is_local_stdio_server(cfg: Any, executor: Any) -> bool:
+    """True when server uses local (non-sandboxed) stdio transport.
+
+    Auto-reconnect on transport death is restricted to local stdio child
+    processes: HTTP/SSE transports have distinct OAuth/auth_required failure
+    modes and sandboxed stdio processes are owned by the sandbox executor's
+    ``executor_lost`` lifecycle.
+    """
+    return resolve_transport(cfg) == "stdio" and (
+        executor is None or not (executor.is_sandboxed or executor.supports_process_spawning)
+    )
+
+
 @dataclass
 class MCPConnection:
     """Live record for one configured server."""
 
     name: str
     config: Any
-    stack: AsyncExitStack | None = None
+    stack: _OwnedStack | None = None
     state: MCPState = "disconnected"
     error: str | None = None
     epoch: object | None = None
@@ -119,12 +240,30 @@ class MCPConnection:
     """``ServerCapabilities`` from this server's handshake, or None until it
     connects. Which primitives it offers is stated once, at initialize, and
     cannot be asked again."""
+    local_stdio: bool = False
+    # Automatic reconnect preserves this epoch; explicit connect or reload replaces it.
+    recovery_epoch: object | None = None
+    executor_provider: Any = None
+    fingerprint: Any = field(default=None, init=False)
+
+    def __post_init__(self) -> None:
+        self.fingerprint = _cfg_fingerprint(self.config)
+
+    def set_config(self, cfg: Any) -> None:
+        self.config = cfg
+        self.fingerprint = _cfg_fingerprint(cfg)
 
 
 def _cfg_fingerprint(cfg: Any) -> Any:
     """Comparable view of a server config, for change detection."""
     dump = getattr(cfg, "model_dump", None)
     return dump() if callable(dump) else cfg
+
+
+def _same_config(conn: MCPConnection, cfg: Any) -> bool:
+    if conn.config is cfg:
+        return True
+    return conn.fingerprint == _cfg_fingerprint(cfg)
 
 
 def _drain_exception(task: "asyncio.Future") -> None:
@@ -195,7 +334,8 @@ class MCPConnectionManager:
         # pending when the loop closes has its exception printed by
         # ``asyncio.run`` itself, whoever did or did not retrieve it. `aclose`
         # is where they get reaped.
-        self._handshakes: set[asyncio.Task] = set()
+        self._handshakes: set[asyncio.Future[Connected]] = set()
+        self._owners: set[asyncio.Task] = set()
         self._lock = asyncio.Lock()
         # Names already warned about, so a config poll does not repeat itself.
         self._warned_names: set[str] = set()
@@ -205,6 +345,8 @@ class MCPConnectionManager:
         # handle on them or the handshakes, transports and stdio children outlive
         # the manager that owns them.
         self._attempt_tasks: set[asyncio.Task] = set()
+        self._reconnects: dict[str, asyncio.Task] = {}
+        self._closing = False
 
     # ── Introspection ──────────────────────────────────────────────
 
@@ -310,11 +452,7 @@ class MCPConnectionManager:
         """
         async with self._lock:
             conn = self._conns.get(name)
-            if (
-                conn is not None
-                and conn.state == "connected"
-                and _cfg_fingerprint(conn.config) == _cfg_fingerprint(cfg)
-            ):
+            if conn is not None and conn.state == "connected" and _same_config(conn, cfg):
                 return self._snapshot(conn)
             if conn is not None and conn.state == "connecting":
                 # A handshake is already running for this server. Starting a
@@ -322,7 +460,11 @@ class MCPConnectionManager:
                 # and each holds a subprocess for up to the handshake bound -- so
                 # a retry button pressed twice costs two servers, not one.
                 return self._snapshot(conn)
-            conn, epoch = await self._begin_connect_locked(name, cfg)
+            begun = await self._begin_connect_locked(name, cfg)
+            if begun is None:
+                conn = self._conns.get(name)
+                return self._snapshot(conn) if conn is not None else {"name": name, "state": "disconnected"}
+            conn, epoch = begun
         return await self._run_connect(conn, epoch, executor_provider, interactive=interactive)
 
     async def disconnect(self, name: str, *, drop: bool = False) -> None:
@@ -332,7 +474,9 @@ class MCPConnectionManager:
 
         """
         async with self._lock:
-            await self._disconnect_locked(name, drop=drop)
+            reconnect = await self._disconnect_locked(name, drop=drop)
+        if reconnect is not None:
+            await asyncio.wait({reconnect})
 
     async def executor_lost(self, reason: str) -> list[str]:
         """Every connected stdio server just lost its child process: the
@@ -345,23 +489,132 @@ class MCPConnectionManager:
         because connects take a provider, not an instance.
         """
         lost: list[str] = []
+        stacks: list[_OwnedStack] = []
         async with self._lock:
+            # Phase 1: every sibling record leaves ``connected`` before any await.
             for conn in list(self._conns.values()):
                 if conn.state != "connected" or resolve_transport(conn.config) != "stdio":
                     continue
                 conn.epoch = None
                 for t in self._registry.names_from(conn.name):
                     self._registry.unregister(t)
-                if conn.stack is not None:
-                    await self._close_stack(conn.stack)
-                    conn.stack = None
+                stack, conn.stack = conn.stack, None
                 conn.session = None
                 conn.capabilities = None
                 self._set_state(conn, "error", reason)
                 lost.append(conn.name)
+                if stack is not None:
+                    stack.signal_close()
+                    stacks.append(stack)
+        # Phase 2, outside the lock: await teardown of everything collected.
+        for stack in stacks:
+            await self._close_stack(stack)
         if lost:
             logger.warning("MCP: sandbox executor closed under connected stdio server(s): {}", ", ".join(lost))
         return lost
+
+    async def reconnect_after_transport_error(
+        self, name: str, failed_session: Any, reason: str, *, expected: tuple[MCPConnection, object | None, Any]
+    ) -> Any:
+        """Respawn a local stdio server whose transport died; return the new session or None.
+
+        Revalidation and ``_begin_connect_locked`` happen atomically under
+        ``self._lock`` so a removed, disabled, or replaced server can never be
+        revived or duplicated by a queued reconnect. Callers holding the same
+        dead ``failed_session`` coalesce on one reconnect task.
+        """
+        async with self._lock:
+            conn = self._conns.get(name)
+            expected_conn, recovery_epoch, fingerprint = expected
+            if (
+                self._closing
+                or conn is not expected_conn
+                or conn.epoch is None
+                or conn.recovery_epoch is not recovery_epoch
+                or _cfg_fingerprint(conn.config) != fingerprint
+                or not getattr(conn.config, "enabled", True)
+                or not conn.local_stdio
+            ):
+                return None
+
+            task = self._reconnects.get(name)
+            if conn.state == "connected":
+                if conn.session is not failed_session:
+                    return None if _session_transport_dead(conn.session) else conn.session
+
+                logger.warning(
+                    "MCP server '{}': transport closed ({}); reconnecting",
+                    name,
+                    reason[:_ERROR_MAX],
+                )
+                begun = await self._begin_connect_locked(name, conn.config, recovery_epoch=recovery_epoch)
+                if begun is None:
+                    return None
+                conn, epoch = begun
+                task = asyncio.create_task(self._reconnect(conn, epoch, conn.executor_provider))
+                self._reconnects[name] = task
+
+                def _cleanup_reconnect(done_task: asyncio.Task) -> None:
+                    _drain_exception(done_task)
+                    if self._reconnects.get(name) is done_task:
+                        del self._reconnects[name]
+
+                task.add_done_callback(_cleanup_reconnect)
+            elif conn.state != "connecting" or task is None or task.done() or task.cancelling():
+                return None
+
+        try:
+            session = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            return None
+        except Exception:  # noqa: BLE001 — _reconnect already parked the record in error
+            return None
+        async with self._lock:
+            if (
+                not self._closing
+                and conn.recovery_epoch is recovery_epoch
+                and conn.state == "connected"
+                and conn.session is session
+            ):
+                return session
+            return None
+
+    async def _reconnect(
+        self,
+        conn: MCPConnection,
+        epoch: object,
+        executor_provider: Any,
+    ) -> Any:
+        try:
+            await self._run_connect(conn, epoch, executor_provider, local_stdio_only=True)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("MCP server '{}': reconnect failed: {}", conn.name, e)
+            async with self._lock:
+                current = self._conns.get(conn.name)
+                if current is conn and current.epoch is epoch:
+                    self._set_state(current, "error", f"reconnect failed: {e}"[:_ERROR_MAX])
+            return None
+
+        if conn.epoch is epoch and conn.state == "connected":
+            return conn.session
+        return None
+
+    async def session_dead(self, name: str, session: Any, reason: str) -> None:
+        """The retry on a fresh session died too: park the record in ``error``."""
+        async with self._lock:
+            conn = self._conns.get(name)
+            if conn is None or conn.state != "connected" or conn.session is not session:
+                return
+            conn.epoch = None
+            for t in self._registry.names_from(name):
+                self._registry.unregister(t)
+            stack, conn.stack = conn.stack, None
+            conn.session = None
+            conn.capabilities = None
+            self._set_state(conn, "error", f"transport closed: {reason}"[:_ERROR_MAX])
+            await self._close_stack(stack)
 
     def config_changed(self, cfg_servers: dict) -> bool:
         """Whether :meth:`apply_config` would do anything -- without doing it.
@@ -399,7 +652,7 @@ class MCPConnectionManager:
                 # may still have changed.
                 if self._registry.names_from(name) or conn.state != "disconnected":
                     return True
-            elif _cfg_fingerprint(conn.config) != _cfg_fingerprint(desired[name]):
+            elif not _same_config(conn, desired[name]):
                 return True
             elif conn.state == "disconnected":
                 return True
@@ -454,20 +707,27 @@ class MCPConnectionManager:
         reloaded = 0
         tools_changed = False
         pending: list[tuple[MCPConnection, object]] = []
+        retired: set[asyncio.Task] = set()
 
         self._warn_unsanitary_names(cfg_servers)
         async with self._lock:
+            if self._closing:
+                return ApplyReport(reloaded=0, tools_changed=False)
             desired = {n: c for n, c in cfg_servers.items() if getattr(c, "enabled", True)}
 
             for name in [n for n in self._conns if n not in desired]:
-                conn = self._conns[name]
+                conn = self._conns.get(name)
+                if conn is None:  # a deadline-expired aclose() detached it
+                    continue
                 had_tools = bool(self._registry.names_from(name))
                 was_live = conn.state != "disconnected"
                 if name in cfg_servers:
                     # Merely disabled: keep the record visible, but track the
                     # new config so the snapshot reflects enabled=False.
-                    conn.config = cfg_servers[name]
-                await self._disconnect_locked(name, drop=name not in cfg_servers)
+                    conn.set_config(cfg_servers[name])
+                reconnect = await self._disconnect_locked(name, drop=name not in cfg_servers)
+                if reconnect is not None:
+                    retired.add(reconnect)
                 if was_live or had_tools:
                     reloaded += 1
                     tools_changed = tools_changed or had_tools
@@ -475,7 +735,7 @@ class MCPConnectionManager:
             for name, cfg in desired.items():
                 conn = self._conns.get(name)
                 if conn is not None:
-                    if _cfg_fingerprint(conn.config) == _cfg_fingerprint(cfg):
+                    if _same_config(conn, cfg):
                         if conn.state != "disconnected":
                             continue  # connected / connecting / parked in error
                     else:
@@ -485,8 +745,15 @@ class MCPConnectionManager:
                         # anything back, and a reconnect that fails or comes
                         # back empty otherwise reported the surface unchanged.
                         tools_changed = tools_changed or bool(self._registry.names_from(name))
-                        await self._disconnect_locked(name, drop=True)
-                pending.append(await self._begin_connect_locked(name, cfg))
+                        reconnect = await self._disconnect_locked(name, drop=True)
+                        if reconnect is not None:
+                            retired.add(reconnect)
+                if self._closing:  # shutdown began during a teardown await above
+                    break
+                begun = await self._begin_connect_locked(name, cfg)
+                if begun is None:
+                    break
+                pending.append(begun)
 
         # Every pending server gets its attempt before anything is re-raised.
         # _begin_connect_locked already marked them all `connecting`, and the
@@ -515,6 +782,8 @@ class MCPConnectionManager:
             *[self._attempt_or_detach(conn, epoch, shared_executor) for conn, epoch in pending],
             return_exceptions=True,
         )
+        if retired:
+            await asyncio.wait(retired)
         for res in results:
             # ``reloaded`` counts records touched, not connections that came up:
             # the detach branch above counts too, and a detach is not a connect.
@@ -531,8 +800,7 @@ class MCPConnectionManager:
 
         return ApplyReport(reloaded=reloaded, tools_changed=tools_changed)
 
-    @staticmethod
-    def _shared_executor_provider(executor_provider):
+    def _shared_executor_provider(self, executor_provider):
         """Memoise ``executor_provider`` across one sync's concurrent attempts."""
         if executor_provider is None:
             return None
@@ -542,6 +810,8 @@ class MCPConnectionManager:
         async def _shared():
             async with lock:
                 if not cache:
+                    if self._closing:  # queued behind another attempt while shutdown began
+                        return None
                     cache.append(await executor_provider())
                 return cache[0]
 
@@ -584,7 +854,7 @@ class MCPConnectionManager:
         task.add_done_callback(_log_detached_connect)
         return self._snapshot(conn)
 
-    async def reap_attempts(self) -> int:
+    async def reap_attempts(self, remaining: Callable[[], float] | None = None) -> int:
         """Cancel and await every live attempt. Returns how many were live.
 
         The one place attempts are reaped. Two kinds reach here and neither has
@@ -610,15 +880,21 @@ class MCPConnectionManager:
         reaped: set[asyncio.Task] = set()
         for _ in range(_REAP_ROUNDS):
             attempts = [t for t in self._attempt_tasks if not t.done()]
+            reconnects = [t for t in self._reconnects.values() if not t.done()]
             # Whatever no attempt task spoke for -- see the docstring.
-            live = attempts + [t for t in self._handshakes if not t.done()]
+            live = attempts + reconnects + [t for t in self._handshakes if not t.done()]
             if not live:
                 return len(reaped)
-            reaped.update(attempts)
-            for t in live:
-                t.cancel()
-            with suppress(BaseException):
-                await asyncio.wait(live, timeout=5)
+            reaped.update(attempts + reconnects)
+            for t in attempts + reconnects:
+                if not t.cancelling():
+                    t.cancel()
+            for ready in self._handshakes:
+                ready.cancel()
+            timeout = 5 if remaining is None else remaining()
+            if timeout <= 0:
+                break
+            await asyncio.wait(live, timeout=timeout)
         # Neither set is cleared anywhere: the done callback each task carries is
         # what removes it, and dropping a reference to one this call did not
         # cancel is how a handshake registered mid-await survived an `aclose`
@@ -626,7 +902,7 @@ class MCPConnectionManager:
         logger.warning(
             "MCP: still starting connects after {} reap rounds; shutting down with {} left",
             _REAP_ROUNDS,
-            len([t for t in (*self._attempt_tasks, *self._handshakes) if not t.done()]),
+            len([t for t in (*self._attempt_tasks, *self._reconnects.values(), *self._handshakes) if not t.done()]),
         )
         return len(reaped)
 
@@ -666,24 +942,78 @@ class MCPConnectionManager:
                     names.append(name)
             return names
 
+    async def _lock_within(self, timeout: float) -> bool:
+        """Acquire ``self._lock`` within ``timeout``; the caller must release on True."""
+        try:
+            await asyncio.wait_for(self._lock.acquire(), timeout=timeout)
+        except asyncio.TimeoutError:
+            return False
+        return True
+
     async def aclose(self) -> None:
-        """Detach everything and forget all records (loop shutdown)."""
-        # Before the detach rather than after it, and that is the whole of the
-        # difference: detaching is what wakes a parked handshake into failing, so
-        # reaping first means there is no failure to keep out of the loop's
-        # shutdown report rather than one that has to be swallowed after the
-        # fact. It also has to come first for its own reason -- a handshake still
-        # running holds a stack the detach is about to close.
-        await self.reap_attempts()
-        async with self._lock:
+        """Detach everything and forget all records (loop shutdown).
+
+        One deadline, taken before anything else, bounds every wait below --
+        lock acquisitions included -- and nothing waits once it has passed.
+        """
+        deadline = _budget_clock() + _OWNER_TEARDOWN_TIMEOUT
+
+        def left() -> float:
+            return max(0.0, deadline - _budget_clock())
+
+        self._closing = True
+        locked = await self._lock_within(left())
+        try:
+            reconnects = set(self._reconnects.values())
+            for conn in list(self._conns.values()):
+                if conn.stack is not None:
+                    conn.stack.signal_close()
+        finally:
+            if locked:
+                self._lock.release()
+        # Reaping first: detaching wakes a parked handshake into failing, and a
+        # handshake still running holds a stack the detach is about to close.
+        await self.reap_attempts(left)
+        if await self._lock_within(left()):
+            try:
+                for name in list(self._conns):
+                    await self._disconnect_locked(name, drop=True, wait_stack=False)
+            finally:
+                self._lock.release()
+        else:
+            # Deadline spent: still withdraw tools and records. The detach has
+            # no awaits of its own (wait_stack=False), so it needs no lock.
+            logger.warning("MCP: shutdown deadline passed waiting for the manager lock; detaching without it")
             for name in list(self._conns):
-                await self._disconnect_locked(name, drop=True)
+                await self._disconnect_locked(name, drop=True, wait_stack=False)
+        rem = left()
+        if reconnects and rem > 0:
+            await asyncio.wait(reconnects, timeout=rem)
+        owners = [t for t in self._owners if not t.done()]
+        if owners:
+            pending = set(owners)
+            rem = left()
+            if rem > 0:
+                _, pending = await asyncio.wait(owners, timeout=rem)
+            for t in pending:
+                t.cancel()
+            if pending:
+                logger.warning(
+                    "MCP: {} owner task(s) survived shutdown: {}",
+                    len(pending),
+                    ", ".join(t.get_name() for t in pending),
+                )
 
     # ── Connect machinery ──────────────────────────────────────────
 
-    async def _begin_connect_locked(self, name: str, cfg: Any) -> tuple[MCPConnection, object]:
+    async def _begin_connect_locked(
+        self, name: str, cfg: Any, *, recovery_epoch: object | None = None
+    ) -> tuple[MCPConnection, object] | None:
+        """Start a connect attempt; ``None`` when the manager is shutting down."""
         from raven.mcp.oauth import cancel_pending
 
+        if self._closing:  # no record, no `connecting` notification
+            return None
         existing = self._conns.get(name)
         if existing is not None and existing.state == "connected":
             # Withdrawn before the new attempt starts rather than after it
@@ -692,75 +1022,144 @@ class MCPConnectionManager:
             # in flight sees instead is the registry's miss, which names both
             # readings (see ``ToolRegistry.execute``).
             await self._disconnect_locked(name, drop=False)
-
+            if self._closing:  # shutdown began while the teardown yielded
+                return None
         # A superseded attempt's authorization link must go stale NOW, not when
         # its flow times out: the new epoch below already dooms its commit, and
         # a link that still redeems would show success for an attempt whose
         # result is dropped while the new attempt waits on a click of its own.
         cancel_pending(name)
 
-        conn = self._conns.get(name) or MCPConnection(name=name, config=cfg)
-        conn.config = cfg
+        conn = self._conns.get(name)
+        if conn is None:
+            conn = MCPConnection(name=name, config=cfg)
+        else:
+            conn.set_config(cfg)
         epoch = object()
         conn.epoch = epoch
+        conn.recovery_epoch = recovery_epoch if recovery_epoch is not None else epoch
         conn.auth_parked = asyncio.Event()
         self._conns[name] = conn
         self._set_state(conn, "connecting")
         return conn, epoch
 
+    def _connect_with_owned_stack(
+        self,
+        name: str,
+        cfg: Any,
+        executor: Any,
+        http_auth: Any,
+    ) -> _OwnedStack:
+        """Run ``connect_mcp_server`` inside one owner task that also closes its stack.
+
+        Keeping ``AsyncExitStack`` entry and exit inside the same asyncio task
+        prevents AnyIO cancel-scope cross-task ``RuntimeError`` during later
+        disconnect / reconnect / ``aclose()`` teardown.
+        """
+        loop = asyncio.get_running_loop()
+        ready: asyncio.Future[Connected] = loop.create_future()
+        ready.add_done_callback(_drain_exception)
+        close_event = asyncio.Event()
+
+        staged = _StagedTools(self._registry, name)
+
+        async def _owner() -> None:
+            try:
+                async with AsyncExitStack() as stack:
+                    connected = await connect_mcp_server(
+                        name,
+                        cfg,
+                        staged,
+                        stack,
+                        executor=executor,
+                        http_auth=http_auth,
+                    )
+                    ready.set_result(connected)
+                    await close_event.wait()
+            except BaseException as exc:
+                if ready.done():
+                    raise
+                ready.set_exception(exc)
+
+        owner_task = asyncio.create_task(_owner())
+        owner_task.add_done_callback(_drain_exception)
+        self._owners.add(owner_task)
+        owner_task.add_done_callback(self._owners.discard)
+        return _OwnedStack(close_event, owner_task, ready, staged)
+
     async def _run_connect(
-        self, conn: MCPConnection, epoch: object, executor_provider, *, interactive: bool = False
+        self,
+        conn: MCPConnection,
+        epoch: object,
+        executor_provider,
+        *,
+        interactive: bool = False,
+        local_stdio_only: bool = False,
     ) -> dict:
         """The unlocked half of a connect attempt: handshake, then commit.
 
         ``interactive`` travels to the OAuth seam and nowhere else: it decides
         whether this attempt may open a browser, not what it connects to.
         """
-        name, cfg = conn.name, conn.config
-        stack = AsyncExitStack()
-        await stack.__aenter__()
-        # Registrations happen inside the handshake, so a cancelled attempt gives
-        # us no list of what it added. A diff is how those names are still found
-        # and removed -- scoped to this server, never the whole registry:
-        # ``apply_config`` connects servers concurrently, and a sibling that
-        # registers inside this attempt's window is not ours to take back.
-        before_names = set(self._registry.names_from(name))
+        name, cfg, fingerprint = conn.name, conn.config, conn.fingerprint
+        stack: _OwnedStack | None = None
         try:
+            reconnect = self._reconnects.get(name)
+            if reconnect is not None and reconnect is not asyncio.current_task():
+                await asyncio.wait({reconnect})
+            if self._closing:
+                async with self._lock:  # shutdown began: leave no transient record
+                    if self._conns.get(name) is conn and conn.epoch is epoch and conn.state == "connecting":
+                        del self._conns[name]
+                return self._snapshot(conn)
             executor = await executor_provider() if executor_provider is not None else None
-            result = await self._handshake_watchdog(
-                name,
-                connect_mcp_server(
-                    name,
-                    cfg,
-                    self._registry,
-                    stack,
-                    executor=executor,
-                    http_auth=await self._auth_for(conn, interactive=interactive),
-                ),
-            )
-        except SandboxInitError as e:
+            if self._closing:
+                async with self._lock:
+                    if self._conns.get(name) is conn and conn.epoch is epoch and conn.state == "connecting":
+                        del self._conns[name]
+                return self._snapshot(conn)
+            local_stdio = _is_local_stdio_server(cfg, executor)
+            if local_stdio_only and not local_stdio:
+                raise RuntimeError("MCP auto-reconnect requires local stdio")
+            http_auth = None if local_stdio_only else await self._auth_for(conn, interactive=interactive)
             async with self._lock:
-                await self._abort_attempt_locked(conn, epoch, stack, [], "error", str(e)[:_ERROR_MAX])
+                if self._closing or self._conns.get(name) is not conn or conn.epoch is not epoch:
+                    return self._snapshot(conn)
+                if local_stdio_only and (
+                    not getattr(conn.config, "enabled", True) or _cfg_fingerprint(conn.config) != fingerprint
+                ):
+                    return self._snapshot(conn)
+                stack = self._connect_with_owned_stack(name, cfg, executor, http_auth)
+            result = await self._handshake_watchdog(name, stack.ready)
+            return await self._commit_connect(conn, epoch, stack, result, local_stdio, executor_provider)
+        except SandboxInitError as e:
+            try:
+                await self._close_stack(stack)
+            finally:
+                await self._abort_attempt_resilient(conn, epoch, "error", str(e)[:_ERROR_MAX])
             raise
         except BaseException as e:
+            if stack is not None and conn.stack is stack:
+                raise
             if not isinstance(e, (Exception, BaseExceptionGroup)):
                 # A cancelled turn or a shutdown, not the server's failure. Three
                 # things still have to happen, and skipping any of them was a
                 # worse bug than the leak this branch was added for:
                 #
-                # * the stack is ours and nothing else will reap it;
-                # * whatever the handshake registered before it was cancelled has
-                #   to come back out -- its session is inside that stack, so the
-                #   agent would otherwise hold a tool it cannot call, owned by no
-                #   connection and therefore unreachable by disconnect;
+                # * the stack is ours and nothing else will reap it -- and the
+                #   record reset below must run even when closing it re-raises
+                #   our own cancellation, hence the ``finally``;
+                # * the handshake's tool wrappers were staged off-registry, so
+                #   there is nothing live to take back;
                 # * the record must leave `connecting`. `apply_config` skips a
                 #   record that is not `disconnected`, so one left mid-connect is
                 #   never retried again for the life of the process.
-                added = [t for t in self._registry.names_from(name) if t not in before_names]
-                async with self._lock:
-                    await self._abort_attempt_locked(conn, epoch, stack, added, "disconnected", "")
+                try:
+                    await self._close_stack(stack)
+                finally:
+                    await self._abort_attempt_resilient(conn, epoch, "disconnected", "")
                 raise
-            state = "auth_required" if self._is_auth_error(e) else "error"
+            state = "auth_required" if not local_stdio_only and self._is_auth_error(e) else "error"
             # anyio wraps the real failure in ExceptionGroup shells whose str()
             # is just "unhandled errors in a TaskGroup" — unwrap to the leaf so
             # logs and the GUI status pill name the actual cause.
@@ -768,11 +1167,23 @@ class MCPConnectionManager:
             while isinstance(leaf, BaseExceptionGroup) and leaf.exceptions:
                 leaf = leaf.exceptions[0]
             detail = f"{type(leaf).__name__}: {leaf}" if str(leaf) else type(leaf).__name__
-            async with self._lock:
-                await self._abort_attempt_locked(conn, epoch, stack, [], state, detail[:_ERROR_MAX])
+            try:
+                await self._close_stack(stack)
+            finally:
+                await self._abort_attempt_resilient(conn, epoch, state, detail[:_ERROR_MAX])
             logger.error("MCP server '{}': failed to connect: {}", name, detail)
             return self._snapshot(conn)
 
+    async def _commit_connect(
+        self,
+        conn: MCPConnection,
+        epoch: object,
+        stack: _OwnedStack,
+        result: Connected,
+        local_stdio: bool,
+        executor_provider: Any,
+    ) -> dict:
+        name = conn.name
         async with self._lock:
             # `auth_required` is a live state here, not a terminal one: the
             # oauth.pending hook moves a background attempt there while its
@@ -780,22 +1191,47 @@ class MCPConnectionManager:
             # finishing. The epoch is what says whether the attempt still owns
             # the record.
             if (
-                self._conns.get(name) is not conn
+                self._closing
+                or self._conns.get(name) is not conn
                 or conn.epoch is not epoch
                 or conn.state not in ("connecting", "auth_required")
             ):
-                # A disconnect or reconfigure won the race — this attempt's
-                # registrations and transport are stale, drop them. Names the
-                # winner now owns are left alone: the registry keys by name, so
-                # unregistering ours would strip the identically-named tool the
-                # winner just registered and leave it reporting a tool count the
-                # registry cannot dispatch.
-                self._take_back(conn, epoch, result.names)
+                # A shutdown, disconnect, or reconfigure won the race. The
+                # wrappers were staged off-registry, so dropping them is all the
+                # rollback needed: nothing stale is live and the winner's names
+                # are intact.
                 await self._close_stack(stack)
                 return self._snapshot(conn)
             conn.stack = stack
             conn.session = result.session
             conn.capabilities = result.capabilities
+            conn.local_stdio = local_stdio
+            conn.executor_provider = executor_provider
+            staged = stack.staged.tools if stack.staged is not None else {}
+            claimed: set[str] = set()
+            # This server's previous tools are replaced by the batch: withdraw
+            # them first so every final name is checked against every live tool.
+            for old in self._registry.names_from(name):
+                self._registry.unregister(old)
+            for staged_name in result.names:
+                if staged_name not in staged:
+                    continue
+                tool, origin = staged[staged_name]
+                if staged_name in claimed or staged_name in self._registry:
+                    # Taken by this batch or by a live tool: re-resolve.
+                    tool._name = self._free_name(name, origin.tool, claimed)
+                    origin = tool.ref
+                claimed.add(tool.name)
+                self._registry.register(tool, origin=origin)
+            if local_stdio:
+                reconnect = partial(
+                    self.reconnect_after_transport_error,
+                    expected=(conn, conn.recovery_epoch, conn.fingerprint),
+                )
+                for tool_name in self._registry.names_from(name):
+                    wrapper = self._registry.get(tool_name)
+                    if isinstance(wrapper, MCPToolWrapper):
+                        wrapper.bind_recovery(reconnect, self.session_dead)
             # No local copy of ``registered``: the blacklist may have just
             # unregistered some of those names, and the registry is what knows.
             live = self._registry.names_from(name)
@@ -813,7 +1249,7 @@ class MCPConnectionManager:
             logger.info("MCP server '{}': connected, {} tools registered", name, len(live))
             return self._snapshot(conn)
 
-    async def _handshake_watchdog(self, name: str, coro) -> "Connected":
+    async def _handshake_watchdog(self, name: str, ready: asyncio.Future[Connected]) -> Connected:
         """Await the handshake, but never forever.
 
         The MCP SDK's streamable-http transport can wedge: an exception in
@@ -829,19 +1265,13 @@ class MCPConnectionManager:
         so extending its leash buys nothing and costs the caller the whole flow
         timeout before the same degrade happens anyway.
         """
-        task = asyncio.ensure_future(coro)
-        # Retrieving the exception keeps the "never retrieved" warning away; the
-        # set keeps the task reachable so `aclose` can reap one that is still
-        # parked, which is the half that silences `asyncio.run`'s own shutdown
-        # report. Neither alone is enough.
-        task.add_done_callback(_drain_exception)
-        self._handshakes.add(task)
-        task.add_done_callback(self._handshakes.discard)
+        self._handshakes.add(ready)
+        ready.add_done_callback(self._handshakes.discard)
         deadline = asyncio.get_running_loop().time() + _AUTH_PARK_MAX
         bound = self._handshake_timeout if self._handshake_timeout is not None else _HANDSHAKE_TIMEOUT
         while True:
             try:
-                return await asyncio.wait_for(asyncio.shield(task), timeout=bound)
+                return await asyncio.wait_for(asyncio.shield(ready), timeout=bound)
             except asyncio.TimeoutError:
                 from raven.mcp.oauth import auth_wait_servers
 
@@ -852,23 +1282,10 @@ class MCPConnectionManager:
                 # this server in `connecting` for the life of the process.
                 if name in auth_wait_servers(parkable_only=True) and asyncio.get_running_loop().time() < deadline:
                     continue
-                task.cancel()
-                try:
-                    await asyncio.wait_for(task, timeout=5)
-                except BaseException:  # noqa: BLE001 — reaping a cancelled, possibly wedged task
-                    pass
                 raise TimeoutError(f"MCP handshake made no progress for {_HANDSHAKE_TIMEOUT:.0f}s") from None
             except asyncio.CancelledError:
-                if not task.cancelled():
-                    # Our caller is cancelling us. The handshake is shielded (so a
-                    # timeout cannot kill an OAuth park), which means it would
-                    # otherwise keep running against a stack the caller is about
-                    # to close -- and register its tools into the live registry
-                    # afterwards. Take it with us.
-                    task.cancel()
-                    with suppress(BaseException):
-                        await asyncio.wait_for(asyncio.shield(task), timeout=5)
-                    raise  # propagate the cancellation
+                if ready.cancelled() or asyncio.current_task().cancelling():
+                    raise
                 # The SDK cancelled the handshake from within (a leaked anyio
                 # cancel scope around a failed HTTP auth flow). Letting the
                 # CancelledError propagate would kill the whole connect task
@@ -879,60 +1296,49 @@ class MCPConnectionManager:
                     "authorization flow (see the OAuth error above in the logs)"
                 ) from None
 
-    def _take_back(self, conn: MCPConnection, epoch: object, names: list[str]) -> None:
-        """Unregister what a dead attempt added, unless a newer one owns it now.
+    async def _abort_attempt_resilient(self, conn: MCPConnection, epoch: object, state: MCPState, error: str) -> None:
+        """Run the abort under the lock even if more cancellations land while waiting for it."""
+        cancelled = False
+        while True:
+            try:
+                async with self._lock:
+                    self._abort_attempt_locked(conn, epoch, state, error)
+                break
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
 
-        Ownership is the epoch, not a stored list of names. Two attempts on one
-        server register the *same* names -- the registry keys by name, so the
-        second registration replaces the first and no name-keyed record can say
-        which attempt a name belongs to. The record's epoch can: it names the
-        attempt the record currently wants.
+    def _free_name(self, server: str, tool: str, claimed: set[str]) -> str:
+        """A tool name no live tool and no earlier tool of this batch holds."""
+        taken = _Occupied(self._registry, claimed)
+        base = _resolve_name(server, tool, taken=taken)
+        name, n = base, 1
+        while name in taken:
+            n += 1
+            name = f"{base[: 64 - len(str(n)) - 1]}_{n}"
+        return name
 
-        Three states, not two, and collapsing the last two was a bug. A record
-        whose epoch is ``None`` wants *no* attempt -- ``_disconnect_locked``
-        clears it as its first act -- which is not the same as a newer attempt
-        having taken over, and reading it as one left a disabled server
-        advertising a tool whose stack had already been closed. The change probe
-        then read that orphan through ``names_from`` and answered "still work to
-        do" on every poll, forever.
-
-        | ``current.epoch``    | Means                     | These names       |
-        | -------------------- | ------------------------- | ----------------- |
-        | this ``epoch``       | the record still wants us | come back out     |
-        | ``None``             | the record wants nobody   | come back out     |
-        | another epoch        | a newer attempt owns them | are left alone    |
-        | record gone entirely | nobody will ever reap it  | come back out     |
-
-        Only the third may be left: stripping those would leave the winner
-        advertising tools the registry can no longer dispatch.
-        """
-        current = self._conns.get(conn.name)
-        if current is not None and current.epoch is not None and current.epoch is not epoch:
-            return
-        for t in names:
-            self._registry.unregister(t)
-
-    async def _abort_attempt_locked(
+    def _abort_attempt_locked(
         self,
         conn: MCPConnection,
         epoch: object,
-        stack: AsyncExitStack,
-        registered: list[str],
         state: MCPState,
         error: str,
     ) -> None:
-        self._take_back(conn, epoch, registered)
-        await self._close_stack(stack)
         if self._conns.get(conn.name) is conn and conn.epoch is epoch and conn.state in ("connecting", "auth_required"):
             self._set_state(conn, state, error or None)
 
-    async def _disconnect_locked(self, name: str, *, drop: bool) -> None:
+    async def _disconnect_locked(self, name: str, *, drop: bool, wait_stack: bool = True) -> asyncio.Task | None:
         """Detach one server's transport and withdraw its tools."""
         from raven.mcp.oauth import cancel_pending
 
+        reconnect = self._reconnects.get(name)
+        if reconnect is not None and not reconnect.done() and not reconnect.cancelling():
+            reconnect.cancel()
         conn = self._conns.get(name)
         if conn is None:
-            return
+            return reconnect
         conn.epoch = None  # invalidates any in-flight attempt
         # Detach, not a newer attempt: this is the last thing a short-lived host
         # does, and a waiter told it was superseded sends the reader after a
@@ -940,25 +1346,33 @@ class MCPConnectionManager:
         cancel_pending(name, reason=f"MCP server {name!r} was detached before authorization completed")
         for t in self._registry.names_from(name):
             self._registry.unregister(t)
-        if conn.stack is not None:
-            await self._close_stack(conn.stack)
-            conn.stack = None
+        # State leaves `connected` and the stack is detached BEFORE the teardown
+        # await: a cancelled caller must never strand a connected record with no
+        # tools and a closing transport. The shielded stack still finishes closing.
+        stack, conn.stack = conn.stack, None
         # Dropped with the stack that owns them: the session is dead the moment
         # the stack closes, and the capabilities describe a connection that no
         # longer exists.
         conn.session = None
         conn.capabilities = None
         if drop:
-            del self._conns[name]
+            self._conns.pop(name, None)
         else:
             self._set_state(conn, "disconnected")
+        if wait_stack:
+            await self._close_stack(stack)
+        elif stack is not None:
+            stack.signal_close()  # the caller reaps owners under one shared deadline
+        return reconnect
 
     @staticmethod
-    async def _close_stack(stack: AsyncExitStack) -> None:
+    async def _close_stack(stack: _OwnedStack | None) -> None:
+        if stack is None:
+            return
         try:
             await stack.aclose()
-        except (RuntimeError, BaseExceptionGroup):
-            pass  # MCP SDK cancel scope cleanup is noisy but harmless
+        except (Exception, BaseExceptionGroup) as exc:
+            logger.warning("MCP transport teardown failed: {}", exc)
 
     # ── OAuth seam ─────────────────────────────────────────────────
 
