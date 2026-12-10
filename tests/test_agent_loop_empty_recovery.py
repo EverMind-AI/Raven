@@ -2902,6 +2902,60 @@ async def test_a_rewritten_scaffold_row_leaves_no_rejected_prefix_behind(workspa
     assert not any(prefix.strip() in str(m.get("content") or "") for m in stored)
 
 
+class _InjectsAtTheContinuation:
+    """Hands one correction to the running turn when it continues a cut answer."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._gaps = 0
+
+    def __call__(self) -> list[TurnRequest]:
+        self._gaps += 1
+        return [_turn(self._text)] if self._gaps == 2 else []
+
+
+@pytest.mark.asyncio
+async def test_a_rolled_back_cut_keeps_a_mid_turn_correction(workspace, monkeypatch):
+    """The rollback drops the cut scaffolding, not a correction injected between the parts.
+
+    The correction is drained before the continuation call, so it sits inside the
+    range the rollback sweeps; it must survive in the re-sample request, the
+    answer that request produces, and the stored turn, while the rejected prefix
+    and the continuation prompt do not.
+    """
+    prefix = "REJECTED-DRAFT "
+    correction = "Also keep the header row."
+    calls = _served(
+        monkeypatch,
+        [_DyingStream(prefix), _finished_stream("still the rejected draft"), _finished_stream("clean answer")],
+    )
+    question = f"Prepare the report.\n\n{SILENCE_INSTRUCTION}"
+    agent = _litellm_agent(workspace, hooks=[_RejectsTheJoinedCutAnswer()])
+    sink = _Sink()
+
+    out = await agent._process_message(
+        _turn(question, origin=Origin.CRON),
+        session_key="s1",
+        origin=Origin.CRON,
+        on_token_delta=sink.delta,
+        drain=_InjectsAtTheContinuation(correction),
+    )
+
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 3
+    assert correction in str(calls[1]["messages"][-1]["content"]), "the correction joins the continuation call"
+    resample = calls[2]["messages"]
+    assert any(correction in str(m.get("content") or "") for m in resample), "the re-sample keeps the correction"
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in resample)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+    stored = agent.sessions.get_or_create("s1").messages
+    assert any(m.get("role") == "user" and m.get("content") == correction and m.get("mid_turn") is True for m in stored)
+    assert [m["content"] for m in stored if m["role"] == "assistant"] == ["clean answer"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in stored)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in stored)
+
+
 @pytest.mark.asyncio
 async def test_a_continuation_that_comes_back_empty_delivers_what_streamed(workspace, monkeypatch):
     """The continuation answers with a finish and no words: the model is saying it had nothing to

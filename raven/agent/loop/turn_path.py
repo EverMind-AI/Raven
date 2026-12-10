@@ -3571,8 +3571,16 @@ class TurnPathMixin:
                             if at is not None and at < iter_msg_base:
                                 # Stop at the iteration base: the rollback's injected
                                 # messages were just appended there and must be kept.
-                                log.drop(messages[at:iter_msg_base])
-                                del messages[at:iter_msg_base]
+                                # A mid-turn arrival is a real user message recorded
+                                # inside the range: only the recovery scaffolding
+                                # comes out, as persistence would drop it.
+                                stale = [m for m in messages[at:iter_msg_base] if m.get("_recovery_synthetic")]
+                                if stale:
+                                    log.drop_rows(stale)
+                                    gone = {id(m) for m in stale}
+                                    messages[at:iter_msg_base] = [
+                                        m for m in messages[at:iter_msg_base] if id(m) not in gone
+                                    ]
                             cut_scaffold_mark = None
                         continue
                     if draft is not None:

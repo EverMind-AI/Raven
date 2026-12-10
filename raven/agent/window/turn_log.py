@@ -220,6 +220,28 @@ class TurnLog:
             self._index.pop(gone[TURN_LOG_KEY], None)
         del self._entries[cut:]
 
+    def drop_rows(self, removed: Iterable[dict[str, Any]]) -> None:
+        """Forget exactly these messages, keeping what the turn recorded after them.
+
+        ``drop`` takes back everything from the first removed row on. A recovery
+        rollback can also take back scaffolding from before messages it keeps --
+        a mid-turn arrival recorded between a cut pair and the answer that
+        followed -- so this removes only the named rows.
+        """
+        removed = list(removed)
+        seqs = {m.get(TURN_LOG_KEY) for m in removed if m.get(TURN_LOG_KEY)}
+        if not seqs:
+            return
+        kept = [entry for entry in self._entries if entry.get(TURN_LOG_KEY) not in seqs]
+        if len(kept) == len(self._entries):
+            return
+        self._entries = kept
+        self._index = {entry[TURN_LOG_KEY]: index for index, entry in enumerate(kept)}
+        ids = {id(m) for m in removed}
+        at = next((index for index, m in enumerate(self._live) if id(m) in ids), None)
+        if at is not None:
+            self._mark = min(self._mark, at)
+
     def _sync(self, messages: list[dict[str, Any]]) -> None:
         # A list cut in place (a rollback) must not leave the mark past its end,
         # or what is appended into the gap would be read as already seen.
