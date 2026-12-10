@@ -21,6 +21,7 @@ from loguru import logger
 from raven.contracts.context import SessionRevision
 from raven.session.search import forget_cached_transcript
 from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
+from raven.session.transcript import parse_transcript_record, transcript_records
 from raven.session.turn_shape import TakeBack, TakeBackStep
 from raven.utils.atomic_io import atomic_replace, locked_append, write_transaction
 from raven.utils.paths import ensure_dir, safe_filename, safe_path_segment
@@ -110,42 +111,6 @@ def _message_text(content: Any, cap: int = 120) -> str:
     return text[:cap]
 
 
-def _parse_transcript_record(line: bytes, *, first: bool) -> Any:
-    """Parse one transcript record, taking a byte order mark only from the first.
-
-    A Windows editor that saves UTF-8 with a BOM puts it in front of the
-    metadata line; every later record is plain UTF-8, so a BOM in its middle
-    is content rather than framing.
-    """
-    return json.loads(line.decode("utf-8-sig" if first else "utf-8").strip())
-
-
-def _transcript_records(path: Path, lines: Iterator[bytes]) -> Iterator[Any]:
-    """Yield a transcript's records, dropping only the damage a crash can leave.
-
-    Iteration stops at a line without its terminating newline: that is the
-    tail of an append that never finished. Such a tail is dropped when it does
-    not parse, but a complete last record written without its newline is still
-    a record and is yielded. Damage before the tail is not expected: invalid
-    UTF-8 on a terminated line raises, while a terminated line that does not
-    parse as JSON is skipped (with a debug log unless it is blank).
-    """
-    for index, line in enumerate(lines):
-        terminated = line.endswith(b"\n")
-        try:
-            data = _parse_transcript_record(line, first=index == 0)
-        except UnicodeDecodeError:
-            if terminated:
-                raise
-        except json.JSONDecodeError:
-            if terminated and line.strip():
-                logger.debug("Skipping undecodable line in transcript {}", path)
-        else:
-            yield data
-        if not terminated:
-            break
-
-
 def _stored_key(path: Path) -> str | None:
     """The session key a transcript claims, or None when it claims none.
 
@@ -158,7 +123,7 @@ def _stored_key(path: Path) -> str | None:
     """
     try:
         with path.open("rb") as f:
-            data = _parse_transcript_record(f.readline(), first=True)
+            data = parse_transcript_record(f.readline(), first=True)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict) or data.get("_type") != "metadata":
@@ -295,7 +260,7 @@ def _discard_torn_tail(path: Path) -> None:
                 break
         f.seek(start)
         try:
-            _parse_transcript_record(f.read(), first=start == 0)
+            parse_transcript_record(f.read(), first=start == 0)
         except (UnicodeDecodeError, json.JSONDecodeError):
             f.truncate(start)
             logger.warning("Discarding {} unreadable bytes from the torn tail of {}", size - start, path)
@@ -851,7 +816,7 @@ def read_session_file(path: Path, key: str) -> Session | None:
             st = os.fstat(f.fileno())
             file_stamp = (st.st_size, st.st_mtime_ns, _tail_stamp(f, st.st_size))
             f.seek(0)
-            for data in _transcript_records(path, f):
+            for data in transcript_records(path, f):
                 # A turn's late stamps on rows already written: applied by the
                 # row's own identifier rather than its position, which the
                 # window can move under the turn that stamped it.
@@ -1273,7 +1238,7 @@ class SessionManager:
         take_back = TakeBack()
         try:
             with path.open("rb") as f:
-                for data in _transcript_records(path, f):
+                for data in transcript_records(path, f):
                     if isinstance(data, dict) and data.get("_type") == "metadata":
                         meta = data
                         continue
