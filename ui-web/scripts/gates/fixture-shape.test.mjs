@@ -353,8 +353,19 @@ describe('the offline fixture library', () => {
        a field the contract requires still passes this gate. */
     const rowsAnswer = await transport.call('skills.manage', { action: 'list', include_rows: true })
     const rowFailures = []
+    /* `check()` reads the keywords this walk needs, so it never consults
+       `additionalProperties`; `SkillListRow` publishes it as false, and a row
+       carrying a field the gateway does not send would otherwise pass here. */
+    const rowKeys = new Set(Object.keys(schemas.SkillListRow.properties ?? {}))
     for (const [source, bucket] of Object.entries(rowsAnswer.rows ?? {})) {
-      bucket.forEach((row, i) => check(schemas.SkillListRow, row, `skills.manage.rows.${source}[${i}]`, rowFailures))
+      bucket.forEach((row, i) => {
+        const at = `skills.manage.rows.${source}[${i}]`
+        check(schemas.SkillListRow, row, at, rowFailures)
+        if (!row || typeof row !== 'object' || Array.isArray(row)) return
+        for (const key of Object.keys(row)) {
+          if (!rowKeys.has(key)) rowFailures.push(`${at}.${key}: not declared by SkillListRow, which forbids extra properties`)
+        }
+      })
     }
     expect(rowFailures).toEqual([])
     const unsent = [...declared].filter((at) => !sent.has(at)).sort()
