@@ -15,6 +15,11 @@ the turn is on its last allowed iteration or its clock shows under 60 seconds.
 The extra prompt guidance is included when it fits beside repository
 instructions and workspace safety guidance.
 
+Known limitation: if a streamed reply is cut mid-answer, the text already
+sent to the reader cannot be recalled. A review that later rejects the joined
+answer replaces the stored and final reply, but a reader that had received
+the cut prefix may have seen it.
+
 ## Python diagnostics
 
 When the replacement tool face is enabled, Python writes and edits return
