@@ -466,6 +466,8 @@ def test_the_teardown_filter_drops_only_what_it_owns() -> None:
 
 def test_the_sweep_installs_the_teardown_filter_for_the_pending_task_complaint() -> None:
     """The filter is only reachable once the sweep gives up on a task."""
+    import functools
+
     from raven.utils import asyncio_runner
 
     async def deaf() -> None:
@@ -483,7 +485,10 @@ def test_the_sweep_installs_the_teardown_filter_for_the_pending_task_complaint()
         assert not task.done()
         assert loop.get_exception_handler() is None
         asyncio_runner._sweep(loop, timeout=0.05)
-        assert loop.get_exception_handler() is asyncio_runner._drop_destroyed_pending
+        handler = loop.get_exception_handler()
+        assert isinstance(handler, functools.partial)
+        assert handler.func is asyncio_runner._drop_destroyed_pending
+        assert handler.keywords == {"previous": None}
     finally:
         loop.close()
 
@@ -538,3 +543,114 @@ def test_bounded_runner_downgrades_benign_proactor_reset_and_delegates_other_err
     assert len(delegated) == 2
     assert delegated[0]["message"] == "Task exception was never retrieved"
     assert delegated[1]["message"] == "Exception in callback worker_cb()"
+
+
+def test_bounded_runner_chains_preinstalled_custom_exception_handler() -> None:
+    """A pre-installed loop exception handler receives non-suppressed errors."""
+    from loguru import logger
+
+    from raven.utils import asyncio_runner as bounded_asyncio
+
+    debug_records: list[str] = []
+    delegated: list[dict[str, object]] = []
+    default_called: list[dict[str, object]] = []
+    sink_id = logger.add(lambda m: debug_records.append(m.record["message"]), level="DEBUG")
+
+    orig_policy = asyncio.get_event_loop_policy()
+
+    class _CustomPolicy(type(orig_policy)):  # type: ignore[misc]
+        def new_event_loop(self) -> asyncio.AbstractEventLoop:
+            loop = super().new_event_loop()
+            loop.set_exception_handler(lambda _loop, ctx: delegated.append(ctx))
+            return loop
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        orig_default = loop.default_exception_handler
+        loop.default_exception_handler = default_called.append  # type: ignore[method-assign]
+        try:
+            loop.call_exception_handler(
+                {
+                    "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+                    "exception": _make_win10054_reset(),
+                }
+            )
+            loop.call_exception_handler(
+                {
+                    "message": "Exception in callback worker_cb()",
+                    "exception": RuntimeError("real error"),
+                }
+            )
+        finally:
+            loop.default_exception_handler = orig_default  # type: ignore[method-assign]
+
+    asyncio.set_event_loop_policy(_CustomPolicy())
+    try:
+        bounded_asyncio.run(main())
+    finally:
+        asyncio.set_event_loop_policy(orig_policy)
+        logger.remove(sink_id)
+
+    assert any("_ProactorBasePipeTransport._call_connection_lost" in msg for msg in debug_records)
+    assert default_called == []
+    assert len(delegated) == 1
+    assert delegated[0]["message"] == "Exception in callback worker_cb()"
+
+
+def test_sweep_timeout_teardown_filter_chains_prior_exception_handler() -> None:
+    """After _sweep times out, non-suppressed errors still reach the prior handler."""
+    import functools
+
+    from loguru import logger
+
+    from raven.utils import asyncio_runner
+
+    debug_records: list[str] = []
+    prior_seen: list[dict[str, object]] = []
+    default_called: list[dict[str, object]] = []
+    sink_id = logger.add(lambda m: debug_records.append(m.record["message"]), level="DEBUG")
+
+    async def deaf() -> None:
+        while True:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                continue
+
+    loop = asyncio.new_event_loop()
+    try:
+        orig_default = loop.default_exception_handler
+        loop.default_exception_handler = default_called.append  # type: ignore[method-assign]
+        loop.set_exception_handler(
+            functools.partial(
+                asyncio_runner._runtime_exception_handler,
+                previous=lambda _loop, ctx: prior_seen.append(ctx),
+            )
+        )
+        loop.create_task(deaf())
+        loop.run_until_complete(asyncio.sleep(0))
+
+        asyncio_runner._sweep(loop, timeout=0.05)
+
+        loop.call_exception_handler({"message": "Task was destroyed but it is pending!"})
+        loop.call_exception_handler(
+            {
+                "message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+                "exception": _make_win10054_reset(),
+            }
+        )
+        loop.call_exception_handler(
+            {
+                "message": "Exception in callback late_teardown_cb()",
+                "exception": RuntimeError("real teardown error"),
+            }
+        )
+        loop.default_exception_handler = orig_default  # type: ignore[method-assign]
+    finally:
+        loop.close()
+        logger.remove(sink_id)
+
+    assert any("_ProactorBasePipeTransport._call_connection_lost" in msg for msg in debug_records)
+    assert default_called == []
+    assert len(prior_seen) == 1
+    assert prior_seen[0]["message"] == "Exception in callback late_teardown_cb()"
