@@ -29,7 +29,10 @@ from raven.agent.loop._shared import (
     _SKIP_USER_INBOUND_ORIGINS,
     _STALLED_STATIC_FALLBACK,
     _STALLED_SYNTHESIS_PROMPT,
+    _TOOL_DIFF_KEY,
     _TOOL_DURATION_MS_KEY,
+    _TOOL_FILE_REMOVED_KEY,
+    _TOOL_FILE_WRITTEN_KEY,
     _TOOL_METADATA_KEY,
     _TOOL_PREVIEW_MAX_CHARS,
     _WALL_CLOCK_STATIC_FALLBACK,
@@ -803,6 +806,14 @@ _SAID_LOG_MAX_CHARS = 2000
 # dropped before persistence, so a reader asking what the turn ended on has to
 # drop them too, or it answers about a message nobody is going to keep.
 _TURN_TRANSIENT_KEYS = ("_recovery_synthetic", ATTACHED_IMAGE_KEY)
+
+# Marks the first synthetic row of a network-cut continuation pair, with the
+# value the pair was given. A key rather than the row's identity: the window
+# passes rewrite a message as a ``dict(m)`` copy, which keeps this mark, and a
+# rollback that could not find the start of the pair would leave the rejected
+# prefix in the re-sample. The value is per continuation chain, so an older
+# chain the model already acted on is not swept in with the current one.
+_CUT_SCAFFOLD_KEY = "_cut_scaffold"
 
 # Tells a wrap-up call that named no cap from one whose turn is explicitly
 # unbounded: both would otherwise arrive as ``None``, and the fallback text has
@@ -1869,6 +1880,14 @@ class TurnPathMixin:
         # The silence gate of the call a cut answer is being continued from: what it held is not
         # shown at the cut, because the reply the turn ends on may still be a marker.
         carried_gate: SilenceGate | None = None
+        # The mark on the first row of the current network-cut continuation chain.
+        # A rollback after a continuation drops that chain's scaffolding with the
+        # rejected prefix, or the re-sample reads the rejected draft back as
+        # context. The mark, not the row's identity, is what is found: a window
+        # pass that rewrote the row as a copy keeps it. One value per chain, so a
+        # chain the model already acted on keeps its own older mark and is not
+        # swept in with the current one.
+        cut_scaffold_mark: str | None = None
         # The first resend of an empty streamed reply asks without streaming (``unstreamed_next``),
         # once a turn (``unstreamed_spent``): a stream can come back empty where the same call made
         # plainly would not -- a stream wrapper that drops a chunk whose only payload is a refusal, a
@@ -2603,6 +2622,7 @@ class TurnPathMixin:
                 recovery.empty_streak.clear()
                 recovery.parts.clear()
                 carried_gate = None
+                cut_scaffold_mark = None
                 recovery.step_asks.clear()
                 if hook_ctx is not None:
                     hook_ctx.messages = messages
@@ -2944,14 +2964,14 @@ class TurnPathMixin:
                         # to `diff` on the stored entry. Without this the diff
                         # exists only on the live tool event, and a reloaded page
                         # can never number a change it no longer has.
-                        messages[-1]["_diff"] = tool_diff
+                        messages[-1][_TOOL_DIFF_KEY] = tool_diff
                     if tool_removed and messages:
                         # The same underscore-then-rename convention as the diff
                         # above, and line counts rather than bodies: a removed
                         # file's text is what the live event carries, while what
                         # a reloaded page needs is that the file went and how big
                         # the hole is.
-                        messages[-1]["_file_removed"] = [
+                        messages[-1][_TOOL_FILE_REMOVED_KEY] = [
                             {"path": removal.path, "del": len((removal.before or "").splitlines())}
                             for removal in tool_removed
                         ]
@@ -2959,7 +2979,7 @@ class TurnPathMixin:
                         # Same underscore-then-rename convention, and here the
                         # stored shape is the live one: what it carries is already
                         # a count and a size rather than a body.
-                        messages[-1]["_file_written"] = tool_written
+                        messages[-1][_TOOL_FILE_WRITTEN_KEY] = tool_written
                     if attach_blocks:
                         pending_images.extend(attach_blocks)
                         pending_sources.extend(sources)
@@ -3205,6 +3225,7 @@ class TurnPathMixin:
                         clean = None
                         recovery.parts.clear()
                         carried_gate = None
+                        cut_scaffold_mark = None
 
                 if not (clean or "").strip():
                     _stamp_context_used_on_kept(messages, response, measured_parts)
@@ -3413,6 +3434,9 @@ class TurnPathMixin:
                         carried_gate = silence_gate
                     messages = self.context.add_assistant_message(messages, clean)
                     messages[-1]["_recovery_synthetic"] = True
+                    if cut_scaffold_mark is None:
+                        cut_scaffold_mark = uuid4().hex
+                        messages[-1][_CUT_SCAFFOLD_KEY] = cut_scaffold_mark
                     messages.append({"role": "user", "content": NETWORK_CUT_CONTINUATION, "_recovery_synthetic": True})
                     prev_had_tool_calls = False
                     merge_episode = True
@@ -3546,6 +3570,34 @@ class TurnPathMixin:
                     if _hook_rollback(decision):
                         if draft is not None:
                             draft.discard()
+                        # The hook rejected the joined answer: drop the recovery state
+                        # and the cut scaffolding, or the re-sample would join the
+                        # rejected draft back in. Bytes already sent to the stream
+                        # cannot be recalled.
+                        recovery.parts.clear()
+                        carried_gate = None
+                        if cut_scaffold_mark is not None:
+                            # By the row's mark, not its identity: a pass that
+                            # rewrote the row as a dict copy keeps the mark, and
+                            # the rejected prefix has to go with it either way.
+                            at = next(
+                                (i for i, m in enumerate(messages) if m.get(_CUT_SCAFFOLD_KEY) == cut_scaffold_mark),
+                                None,
+                            )
+                            if at is not None and at < iter_msg_base:
+                                # Stop at the iteration base: the rollback's injected
+                                # messages were just appended there and must be kept.
+                                # A mid-turn arrival is a real user message recorded
+                                # inside the range: only the recovery scaffolding
+                                # comes out, as persistence would drop it.
+                                stale = [m for m in messages[at:iter_msg_base] if m.get("_recovery_synthetic")]
+                                if stale:
+                                    log.drop_rows(stale)
+                                    gone = {id(m) for m in stale}
+                                    messages[at:iter_msg_base] = [
+                                        m for m in messages[at:iter_msg_base] if id(m) not in gone
+                                    ]
+                            cut_scaffold_mark = None
                         continue
                     if draft is not None:
                         # A reply a hook replaced reaches the reader as replaced: a streamed
@@ -5401,17 +5453,17 @@ class TurnPathMixin:
                 # Same rename again: a stored reader asks whether the message tool
                 # answered the turn, and only the live turn could tell.
                 entry["replied_via_tool"] = True
-            if tool_diff := entry.pop("_diff", None):
+            if tool_diff := entry.pop(_TOOL_DIFF_KEY, None):
                 # Renamed for storage: the private spelling kept it out of the
                 # live provider payload, the plain one is what session.resume
                 # maps onto the wire so a reloaded page can renumber the change.
                 entry["diff"] = tool_diff
-            if tool_removed := entry.pop("_file_removed", None):
+            if tool_removed := entry.pop(_TOOL_FILE_REMOVED_KEY, None):
                 # Renamed for storage for the same reason as the diff above: the
                 # plain name is what session.resume puts on the wire, so a
                 # reloaded page draws the deletion the live view drew.
                 entry["file_removed"] = tool_removed
-            if tool_written := entry.pop("_file_written", None):
+            if tool_written := entry.pop(_TOOL_FILE_WRITTEN_KEY, None):
                 # Renamed for storage for the reason the removals above are: what
                 # a command wrote has no other record, so without this a reloaded
                 # page shows a turn whose commands changed nothing.

@@ -751,8 +751,7 @@ def test_the_cli_lane_is_installed_ravens_agent_turn(cli_run, grounded, tmp_path
 
 
 def test_the_cli_render_enables_the_flow_beside_the_conversation_state(cli_run, tmp_path):
-    """The CLI hosting renders the same flow slice as the ACP hosting, and
-    pins the workspace to the conversation's own state partition."""
+    """The CLI hosting renders the flow and pins the conversation's workspace."""
     invoke, calls = cli_run
     workspace = tmp_path / "repo"
     workspace.mkdir()
@@ -767,6 +766,7 @@ def test_the_cli_render_enables_the_flow_beside_the_conversation_state(cli_run, 
             "exec": {"maxTimeout": 600, "timeout": 120, "pathAppend": "", "sandboxBackend": "none"},
         },
         "projectFiles": ["AGENTS.md", "CLAUDE.md", "CONTEXT.md"],
+        "verifyDeliverables": True,
     }
     assert calls["rendered"]["plugins"]["dirs"] == [str(RUN_PY.parent / "plugins")]
     assert calls["rendered"]["agents"]["defaults"]["workspace"] == str(state_dir)
@@ -1455,6 +1455,23 @@ def test_the_one_shot_render_opens_the_ask_tier_because_nobody_can_answer(ground
 
     rendered = grounded.render_config(RUN_PY.parent / "config.json", tmp_path / "cli", unattended=True)
     assert load_config(rendered).permissions.mode == "full"
+
+
+@pytest.mark.parametrize("setting", ["verifyDeliverables", "verify_deliverables"])
+def test_one_shot_verifies_deliverables_unless_explicitly_disabled(grounded, tmp_path, setting):
+    source = RUN_PY.parent / "config.json"
+    render = grounded.render_config(source, tmp_path / "one-shot", unattended=True)
+    assert json.loads(render.read_text())["plugins"]["config"]["code-flow"]["verifyDeliverables"] is True
+    render = grounded.render_config(source, tmp_path / "acp")
+    assert "verifyDeliverables" not in json.loads(render.read_text())["plugins"]["config"]["code-flow"]
+
+    custom = json.loads(source.read_text())
+    custom["plugins"]["config"]["code-flow"][setting] = False
+    custom_path = tmp_path / "custom.json"
+    custom_path.write_text(json.dumps(custom))
+    render = grounded.render_config(custom_path, tmp_path / "custom", unattended=True)
+    config = json.loads(render.read_text())["plugins"]["config"]["code-flow"]
+    assert {k: config[k] for k in ("verifyDeliverables", "verify_deliverables") if k in config} == {setting: False}
 
 
 def test_an_explicit_permissions_block_wins_over_the_hosting_default(grounded, tmp_path):

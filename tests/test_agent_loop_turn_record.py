@@ -296,6 +296,37 @@ def test_a_rolled_back_message_leaves_the_record():
     assert [m["content"] for m in log.messages()] == ["q", "kept", "the re-sample"]
 
 
+def test_a_row_recorded_after_a_middle_removal_gets_no_removed_rows_stamp():
+    """``drop_rows`` takes rows out of the middle, so the next stamp must not reuse one.
+
+    A stamp read off the entry count would be handed to a later row once an
+    earlier row is gone, and two live rows would answer one key in ``_index``.
+    The rollback after a continued cut leaves exactly this shape: the cut pair
+    goes, a mid-turn correction recorded behind it stays, and everything the
+    re-sample appends is recorded after that.
+    """
+    base = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a cut answer"},
+        {"role": "user", "content": "the continuation prompt"},
+        {"role": "user", "content": "a mid-turn correction", "_mid_turn_user": True},
+    ]
+    log = TurnLog(base, 1)
+
+    log.drop_rows(base[1:3])
+    del base[1:3]
+    base.append({"role": "assistant", "content": "the re-sample"})
+    base.append({"role": "assistant", "content": "a second answer"})
+
+    assert [m["content"] for m in log.added()] == [
+        "a mid-turn correction",
+        "the re-sample",
+        "a second answer",
+    ]
+    stamps = [row[TURN_LOG_KEY] for row in base if TURN_LOG_KEY in row]
+    assert len(stamps) == len(set(stamps)), "a removed row's stamp is not handed to a later one"
+
+
 def test_added_leaves_out_the_history_the_turn_opened_with():
     base = [
         {"role": "user", "content": "earlier"},

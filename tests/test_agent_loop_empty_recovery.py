@@ -2785,6 +2785,242 @@ async def test_a_stream_that_died_mid_answer_is_continued_and_stitched(workspace
     assert [row["content"] for row in wire] == [first.strip(), NETWORK_CUT_CONTINUATION]
 
 
+class _RejectsTheJoinedCutAnswer(_Holds):
+    """Sends the first joined cut answer back, as a deliverable review can, then accepts."""
+
+    def __init__(self) -> None:
+        self.bounced = False
+
+    @property
+    def name(self) -> str:
+        return "RejectsTheJoinedCutAnswer"
+
+    async def after_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        if self.bounced:
+            return HookDecision()
+        self.bounced = True
+        return HookDecision(
+            rollback=True,
+            rollback_inject=[{"role": "user", "content": "review the deliverables again"}],
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_cut_answer_takes_its_prefix_out_of_the_re_sample(workspace, monkeypatch):
+    """A hook that rejects a continued cut answer takes the rejected prefix with it.
+
+    The re-sample request, the stream and the stored turn all carry only the
+    answer the turn keeps: the cut scaffolding is dropped rather than read
+    back, and a prefix the silence gate never released is not handed to the
+    next stream.
+    """
+    prefix = "REJECTED-DRAFT "
+    calls = _served(
+        monkeypatch,
+        [_DyingStream(prefix), _finished_stream("still the rejected draft"), _finished_stream("clean answer")],
+    )
+    # The taught prompt makes this proactive turn read the loose silence rule,
+    # which holds the whole call -- the path a never-released prefix rides.
+    question = f"Prepare the report.\n\n{SILENCE_INSTRUCTION}"
+    agent = _litellm_agent(workspace, hooks=[_RejectsTheJoinedCutAnswer()])
+    sink = _Sink()
+
+    out = await agent._process_message(
+        _turn(question, origin=Origin.CRON), session_key="s1", origin=Origin.CRON, on_token_delta=sink.delta
+    )
+
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 3
+    assert calls[1]["messages"][-1]["content"] == NETWORK_CUT_CONTINUATION
+    resample = calls[2]["messages"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in resample)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+    assert "".join(sink.text) == "clean answer", "a prefix the gate never released is not handed to the re-sample"
+    stored = agent.sessions.get_or_create("s1").messages
+    assert [m["content"] for m in stored if m["role"] == "assistant"] == ["clean answer"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in stored)
+    wire = [row for m in stored for row in m.get("wire_after", [])]
+    assert not any(prefix.strip() in str(row.get("content") or "") for row in wire)
+    assert not any(row.get("content") == NETWORK_CUT_CONTINUATION for row in wire)
+
+
+class _RewritesTheScaffoldRow(_RejectsTheJoinedCutAnswer):
+    """Replaces the cut scaffolding with a copy, as a window pass rewrites a row."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.copied = False
+
+    @property
+    def name(self) -> str:
+        return "RewritesTheScaffoldRow"
+
+    async def before_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        for index, message in enumerate(ctx.messages):
+            if message.get("_recovery_synthetic") and message.get("role") == "assistant":
+                ctx.messages[index] = dict(message)
+                self.copied = True
+        return HookDecision()
+
+
+@pytest.mark.asyncio
+async def test_a_rewritten_scaffold_row_leaves_no_rejected_prefix_behind(workspace, monkeypatch):
+    """A rollback still finds the scaffolding after a pass rewrote its row as a copy.
+
+    The row is located by its own mark rather than by object identity, so the
+    rejected prefix and the continuation prompt leave the re-sample request even
+    when the window replaced the row with a ``dict(m)`` copy.
+    """
+    prefix = "REJECTED-DRAFT "
+    calls = _served(
+        monkeypatch,
+        [_DyingStream(prefix), _finished_stream("still the rejected draft"), _finished_stream("clean answer")],
+    )
+    question = f"Prepare the report.\n\n{SILENCE_INSTRUCTION}"
+    hook = _RewritesTheScaffoldRow()
+    agent = _litellm_agent(workspace, hooks=[hook])
+    sink = _Sink()
+
+    out = await agent._process_message(
+        _turn(question, origin=Origin.CRON), session_key="s1", origin=Origin.CRON, on_token_delta=sink.delta
+    )
+
+    assert hook.copied, "the scaffolding row was rewritten as a copy, which is what this covers"
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 3
+    resample = calls[2]["messages"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in resample)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+    stored = agent.sessions.get_or_create("s1").messages
+    assert [m["content"] for m in stored if m["role"] == "assistant"] == ["clean answer"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in stored)
+
+
+class _InjectsAtTheContinuation:
+    """Hands one correction to the running turn when it continues a cut answer."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._gaps = 0
+
+    def __call__(self) -> list[TurnRequest]:
+        self._gaps += 1
+        return [_turn(self._text)] if self._gaps == 2 else []
+
+
+@pytest.mark.asyncio
+async def test_a_rolled_back_cut_keeps_a_mid_turn_correction(workspace, monkeypatch):
+    """The rollback drops the cut scaffolding, not a correction injected between the parts.
+
+    The correction is drained before the continuation call, so it sits inside the
+    range the rollback sweeps; it must survive in the re-sample request, the
+    answer that request produces, and the stored turn, while the rejected prefix
+    and the continuation prompt do not.
+    """
+    prefix = "REJECTED-DRAFT "
+    correction = "Also keep the header row."
+    calls = _served(
+        monkeypatch,
+        [_DyingStream(prefix), _finished_stream("still the rejected draft"), _finished_stream("clean answer")],
+    )
+    question = f"Prepare the report.\n\n{SILENCE_INSTRUCTION}"
+    agent = _litellm_agent(workspace, hooks=[_RejectsTheJoinedCutAnswer()])
+    sink = _Sink()
+
+    out = await agent._process_message(
+        _turn(question, origin=Origin.CRON),
+        session_key="s1",
+        origin=Origin.CRON,
+        on_token_delta=sink.delta,
+        drain=_InjectsAtTheContinuation(correction),
+    )
+
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 3
+    assert correction in str(calls[1]["messages"][-1]["content"]), "the correction joins the continuation call"
+    resample = calls[2]["messages"]
+    assert any(correction in str(m.get("content") or "") for m in resample), "the re-sample keeps the correction"
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in resample)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+    stored = agent.sessions.get_or_create("s1").messages
+    assert any(m.get("role") == "user" and m.get("content") == correction and m.get("mid_turn") is True for m in stored)
+    assert [m["content"] for m in stored if m["role"] == "assistant"] == ["clean answer"]
+    assert not any(prefix.strip() in str(m.get("content") or "") for m in stored)
+    assert not any(m.get("content") == NETWORK_CUT_CONTINUATION for m in stored)
+
+
+class _RejectsTheSecondCutChain(_Holds):
+    """Sends back the second cut chain's joined answer, after the model acted on the first."""
+
+    def __init__(self) -> None:
+        self.rejected = False
+
+    @property
+    def name(self) -> str:
+        return "RejectsTheSecondCutChain"
+
+    async def after_iteration(self, ctx):
+        from raven.agent.hook import HookDecision
+
+        content = str(getattr(ctx.response, "content", "") or "")
+        if self.rejected or "SECOND-DRAFT" not in content or getattr(ctx.response, "tool_calls", None):
+            return HookDecision()
+        self.rejected = True
+        return HookDecision(
+            rollback=True,
+            rollback_inject=[{"role": "user", "content": "review the deliverables again"}],
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_rollback_keeps_a_cut_chain_the_model_already_acted_on(workspace, monkeypatch):
+    """Only the chain a rollback rejects comes out, not an earlier chain the model acted on.
+
+    The first cut pair is continued into a tool call, which clears the active mark. A
+    later cut pair gets its own mark, and its joined answer is rejected: the rollback
+    finds that chain by the mark, so the first chain's synthetic rows are still in the
+    re-sample request.
+    """
+    calls = _served(
+        monkeypatch,
+        [
+            _DyingStream("OLD-DRAFT "),
+            _tool_stream(),
+            _DyingStream("SECOND-DRAFT "),
+            _finished_stream("still the rejected draft"),
+            _finished_stream("clean answer"),
+        ],
+    )
+    hook = _RejectsTheSecondCutChain()
+    agent = _litellm_agent(workspace, hooks=[hook])
+    sink = _Sink()
+
+    out = await agent._process_message(_turn(), session_key="s1", on_token_delta=sink.delta)
+
+    assert hook.rejected, "the second chain's joined answer was sent back, which is what this covers"
+    assert out is not None and out[0] == "clean answer"
+    assert len(calls) == 5
+    resample = calls[4]["messages"]
+    kept = [
+        (m.get("role"), m.get("content"))
+        for m in resample
+        if m.get("content") in ("OLD-DRAFT", NETWORK_CUT_CONTINUATION)
+    ]
+    assert kept == [
+        ("assistant", "OLD-DRAFT"),
+        ("user", NETWORK_CUT_CONTINUATION),
+    ], "the acted-on chain's rows survive the rollback"
+    assert not any("SECOND-DRAFT" in str(m.get("content") or "") for m in resample)
+    assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
+
+
 @pytest.mark.asyncio
 async def test_a_continuation_that_comes_back_empty_delivers_what_streamed(workspace, monkeypatch):
     """The continuation answers with a finish and no words: the model is saying it had nothing to
