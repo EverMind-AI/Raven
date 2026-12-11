@@ -4599,8 +4599,9 @@ details[open] summary { margin-bottom: 8px; }
   padding: 0 20px; position: relative; z-index: 2;
 }
 /* The strip stays for breathing room, but its title is gone: the hero right
-   below already says it bigger. */
-.page > header { height: 30px; }
+   below already says it bigger. It is shorter than the title row's 33px, so
+   that row starts near the top of the page. */
+.page > header { height: 20px; }
 .page > header h2 { display: none; }
 .back { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px;
   padding: 5px 9px 5px 6px; border-radius: 7px; }
@@ -4613,10 +4614,12 @@ details[open] summary { margin-bottom: 8px; }
 /* The title row every module page starts with (components/PageBar.tsx): the
    page's name, what it offers beside it, and the actions at the far end. The
    height is the task board's, which its Board / List segments set, so a page
-   with shorter controls still keeps its name where the board has it. The
-   frame around it is the board's too (scripts/gates/module-page-frame-css). */
+   with shorter controls still keeps its name where the board has it. A taller
+   control does not move the name either: the title is pinned to the row's top
+   with the 3px that centres it in those 33, and the control overhangs below.
+   The frame around it is the board's too (scripts/gates/module-page-frame-css). */
 .page-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 33px; flex: none; }
-.page-bar-title { margin: 0; font-size: 18px; font-weight: 600; color: var(--text); }
+.page-bar-title { align-self: flex-start; margin: 3px 0 0; font-size: 18px; font-weight: 600; color: var(--text); }
 .page-bar-end { display: flex; align-items: center; gap: 12px; margin-left: auto; }
 
 /* extension page: tabs + tool rows */
