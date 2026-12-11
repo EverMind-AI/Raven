@@ -568,7 +568,9 @@ class AcpMethods:
         so existence is judged by ``peek`` before the delete and the deletion
         verdict is "was here, is not now". An unknown id is refused rather than
         silently acknowledged: a client told its delete succeeded may go looking
-        for the conversation it was told is gone.
+        for the conversation it was told is gone. For the same reason a store
+        that kept the transcript because its cache row could not be erased is
+        answered with an error, not with an empty success.
 
         A running turn is cancelled *before* the store is touched. The cancel
         path drains the turn, and the loop persists a broken-turn marker while
@@ -599,9 +601,15 @@ class AcpMethods:
             async with board.lock(session_id) if board is not None else contextlib.nullcontext():
                 # Found before the transcript goes, as the store finds it for its observers.
                 board_dir = manager.session_dir(session_id)
-                removed = manager.delete(session_id)
+                removed = await asyncio.to_thread(manager.delete, session_id)
                 transcript_kept = not removed and manager.exists(session_id)
                 remove_unheard(board, session_id, board_dir, transcript_kept=transcript_kept)
+                if transcript_kept:
+                    raise AcpMethodError(
+                        protocol.INTERNAL_ERROR,
+                        "the session could not be deleted",
+                        {"sessionId": session_id},
+                    )
         self._titles.pop(session_id, None)
         logger.info("acp: deleted session {}", session_id)
         return {}

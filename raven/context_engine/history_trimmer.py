@@ -23,6 +23,7 @@ the strategy builder's own concern, not this module's.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Callable
 
 from raven.agent.window.images import ATTACHED_IMAGE_KEY, IMAGE_SOURCES_KEY, attached_notice_in
@@ -304,6 +305,7 @@ class HistoryTrimmer:
         *,
         can_see_images: bool = True,
         tool_images_ok: bool = True,
+        projected: dict[int, list[dict[str, Any]]] | None = None,
     ) -> tuple[list[dict[str, Any]], list[int]]:
         """``history_from_ids``, with the index in ``ids`` each row came from.
 
@@ -315,6 +317,11 @@ class HistoryTrimmer:
         history: list[dict[str, Any]] = []
         row_sources: list[int] = []
         for position, mid in enumerate(ids):
+            if projected is not None and mid in projected:
+                rows = projected[mid]
+                history.extend(rows)
+                row_sources.extend([position] * len(rows))
+                continue
             clean = {k: v for k, v in messages[mid].items() if k in _ALLOWED_KEYS}
             if clean.get("role"):
                 if "content" in clean:
@@ -512,6 +519,7 @@ class HistoryTrimmer:
         protected_ids: set[int],
         reserved_output: int,
         build_messages: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+        projected: dict[int, list[dict[str, Any]]] | None = None,
     ) -> tuple[list[dict[str, Any]], TrimOutcome]:
         """Close ``ids``, build, and drop until under budget.
 
@@ -523,12 +531,14 @@ class HistoryTrimmer:
         """
         canon = self.canonical_ids(session_messages, ids)
         can_see_images, tool_images_ok = replay_gates(self.provider, self.model)
-        history, row_sources = self.history_from_ids_with_sources(
+        project = partial(
+            self.history_from_ids_with_sources,
             session_messages,
-            canon,
             can_see_images=can_see_images,
             tool_images_ok=tool_images_ok,
+            projected=projected,
         )
+        history, row_sources = project(canon)
         messages = build_messages(history)
 
         estimated, source = estimate_prompt_tokens_chain(
@@ -552,12 +562,7 @@ class HistoryTrimmer:
             for mid in sorted(set(remaining) - set(reclosed)):
                 warnings.append(f"dropped message {mid}: nothing before the first remaining user message is kept")
             trimmed_ids = reclosed
-            history, row_sources = self.history_from_ids_with_sources(
-                session_messages,
-                trimmed_ids,
-                can_see_images=can_see_images,
-                tool_images_ok=tool_images_ok,
-            )
+            history, row_sources = project(trimmed_ids)
             messages = build_messages(history)
             estimated, source = estimate_prompt_tokens_chain(
                 self.provider,
@@ -574,12 +579,7 @@ class HistoryTrimmer:
             trimmed_ids = [mid for mid in trimmed_ids if mid not in offenders]
             for mid in sorted(offenders):
                 warnings.append(f"dropped message {mid}: its tool call or result is not in the selection")
-            history, row_sources = self.history_from_ids_with_sources(
-                session_messages,
-                trimmed_ids,
-                can_see_images=can_see_images,
-                tool_images_ok=tool_images_ok,
-            )
+            history, row_sources = project(trimmed_ids)
             messages = build_messages(history)
             estimated, source = estimate_prompt_tokens_chain(
                 self.provider,

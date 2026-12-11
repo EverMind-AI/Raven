@@ -4,15 +4,19 @@ import gc
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 import raven.session.manager as manager_mod
 from raven.context_engine.history_trimmer import HistoryTrimmer
+from raven.session import history_window
 from raven.session.manager import (
     SYNTHETIC_INTERRUPTED_KEY,
     Session,
@@ -23,6 +27,9 @@ from raven.session.manager import (
     repair_dangling_tool_calls,
 )
 from raven.session.title import TITLE_STORAGE_MAX
+
+_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
+"""Root writes through a read-only mode bit, so the permission tests are not its."""
 
 
 def test_new_chat_id_shape():
@@ -51,6 +58,156 @@ def test_save_writes_nested_channel_path(tmp_path: Path):
     session.add_message("user", "hi")
     mgr.save(session)
     assert (tmp_path / "sessions" / "tui" / "20260610_143052_a1b2c3.jsonl").exists()
+
+
+@pytest.mark.parametrize("rewrite", ["clear", "undo"])
+def test_history_window_follows_the_durable_session_revision(tmp_path: Path, rewrite: str):
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    original = session.revision
+    manager.save_history_window(session, {"turn": "original"}, revision=original, message_count=1)
+    assert manager.load_history_window(session.key, original, 1) == {"turn": "original"}
+
+    other = SessionManager(tmp_path)
+    current = other.get_or_create(session.key)
+    if rewrite == "clear":
+        current.clear()
+    else:
+        assert current.undo_last_turn() == 1
+    current.add_message("user", "new log")
+    other.save(current)
+    other.save_history_window(current, {"turn": "new"}, revision=current.revision, message_count=1)
+
+    manager.save_history_window(session, {"turn": "late stale write"}, revision=original, message_count=1)
+    assert manager.load_history_window(session.key, original, 1) is None
+    assert manager.load_history_window(session.key, current.revision, 1) == {"turn": "new"}
+    assert other.delete(session.key)
+    assert other.load_history_window(session.key, current.revision, 1) is None
+
+
+def test_a_rewrite_save_discards_the_window_without_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The save-path discard runs on the event loop, so it must not wait on a lock.
+
+    The rewrite save passes ``timeout=0`` and the window store forwards it to
+    SQLite. Recording the value at the connection is what fails if either half
+    falls back to the 0.5 s default and stalls a turn over a cache lock.
+    """
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:rewrite_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+
+    timeouts: list[object] = []
+    connect = sqlite3.connect
+
+    def record(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(history_window.sqlite3, "connect", record)
+
+    session.clear()
+    session.add_message("user", "rewritten")
+    manager.save(session)
+
+    assert timeouts == [0], "the rewrite save must not wait on the cache lock"
+
+
+def test_an_unreadable_history_window_file_is_replaced_on_the_next_save(tmp_path: Path):
+    """A file SQLite cannot open must not disable the window for good."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "original"}
+
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    path.write_bytes(b"not a sqlite database")
+
+    assert manager.load_history_window(session.key, session.revision, 1) is None
+    assert not path.exists()
+    manager.save_history_window(session, {"turn": "rebuilt"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
+@pytest.mark.parametrize("payload", [None, 7])
+def test_a_window_row_whose_payload_is_not_json_text_is_a_cache_miss(tmp_path: Path, payload: object):
+    """A NULL or non-text payload raises TypeError on decode: a miss, not a crash."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "x")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    directory = manager.session_dir(session.key)
+    cache = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    connection = sqlite3.connect(cache)
+    try:
+        connection.execute("DROP TABLE history_window")
+        connection.execute(
+            "CREATE TABLE history_window ("
+            "session_key TEXT PRIMARY KEY, version INTEGER, scope TEXT, message_count INTEGER, payload BLOB)"
+        )
+        connection.execute(
+            "INSERT INTO history_window VALUES (?, ?, ?, ?, ?)",
+            (session.key, history_window._VERSION, session.revision.scope, 1, payload),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    assert manager.load_history_window(session.key, session.revision, 1) is None
+    assert cache.exists(), "a payload this build cannot decode is a miss, not a file to clear"
+
+
+def _narrow_layout(path: Path) -> None:
+    """Leave a readable file whose history_window table is missing columns."""
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("DROP TABLE history_window")
+        connection.execute("CREATE TABLE history_window (session_key TEXT PRIMARY KEY, payload TEXT)")
+
+
+class _ReadOnlyError(sqlite3.OperationalError):
+    """A SQLite write that can never succeed until an operator acts on the file."""
+
+    sqlite_errorcode = getattr(sqlite3, "SQLITE_READONLY", 8)
+
+
+def test_a_history_window_with_an_incomplete_layout_is_cleared_on_load(tmp_path: Path):
+    """A readable but narrower table cannot be read: recover as for an unreadable file."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    _narrow_layout(path)
+
+    assert manager.load_history_window(session.key, session.revision, 1) is None
+    assert not path.exists()
+    manager.save_history_window(session, {"turn": "rebuilt"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
+def test_an_incomplete_layout_is_rebuilt_by_saves_that_never_load(tmp_path: Path):
+    """A warm builder never loads again, so the write path must clear the narrow table."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    _narrow_layout(path)
+
+    manager.save_history_window(session, {"turn": "first"}, revision=session.revision, message_count=1)
+    manager.save_history_window(session, {"turn": "second"}, revision=session.revision, message_count=1)
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "second"}
 
 
 def _last_metadata(path: Path) -> dict:
@@ -1552,6 +1709,255 @@ def test_delete_does_not_touch_other_sessions(tmp_path: Path):
     mgr.delete("tui:del03")
     assert (tmp_path / "sessions" / "tui" / "keep01.jsonl").exists()
     assert not (tmp_path / "sessions" / "tui" / "del03.jsonl").exists()
+
+
+def test_delete_reports_failure_when_the_cached_window_cannot_be_erased(tmp_path: Path):
+    """A transcript removed over a cache row that survived is not a successful delete.
+
+    A transient SQLite writer lock makes the row erasure fail; the call must say
+    so and keep the session, so a retry can clear both. The file holds other keys
+    too, and the failed attempt must leave them alone.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del05")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+    history_window.save(directory, "tui:bystander", session.revision, 1, {"turn": "other"})
+    path = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    holder = sqlite3.connect(path)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        assert mgr.delete(session.key) is False
+    finally:
+        holder.rollback()
+        holder.close()
+
+    assert mgr.session_path(session.key).exists(), "a row it could not erase must leave the session whole"
+    assert mgr.load_history_window(session.key, session.revision, 1) == {"turn": "x"}
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert mgr.load_history_window(session.key, session.revision, 1) is None
+    assert history_window.load(directory, "tui:bystander", session.revision, 1) == {"turn": "other"}
+
+
+def test_delete_clears_a_corrupt_window_file_and_removes_the_session(tmp_path: Path):
+    """A cache file SQLite cannot read must not make deletion fail forever.
+
+    The row is unreachable, so erasing it can never succeed, and keeping the
+    session for a retry would keep it forever. The file is cleared the way load
+    and save clear the same file, and the delete then removes the transcript.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del06")
+    session.add_message("user", "x")
+    mgr.save(session)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(b"not a sqlite database")
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+def test_delete_clears_a_window_file_without_its_table_and_removes_the_session(tmp_path: Path):
+    """A cache file whose first write never built the table holds no row to erase.
+
+    An interrupted first save leaves a readable SQLite file with no
+    ``history_window`` table. Reporting the missing table as a transient lock
+    would make deletion fail on it forever, so it takes the unreadable-file
+    recovery and the transcript goes with it.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del08")
+    session.add_message("user", "x")
+    mgr.save(session)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(cache).close()
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+def test_delete_clears_an_incomplete_window_layout_and_removes_the_session(tmp_path: Path):
+    """A narrower table no reader can use must not block the delete either."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del07")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+    _narrow_layout(cache)
+
+    assert mgr.delete(session.key) is True
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+@pytest.mark.skipif(_ROOT or os.name == "nt", reason="only a POSIX non-root can make a file unwritable")
+def test_delete_clears_a_read_only_window_file_and_removes_the_session(tmp_path: Path):
+    """A cache no write can ever land in must not keep its session alive.
+
+    Read-only is not a lock: the mode bit does not change on its own, so waiting
+    for a retry waits forever, and the transcript itself can still be unlinked.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del09")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    cache.chmod(0o444)
+    try:
+        assert mgr.delete(session.key) is True
+    finally:
+        if cache.exists():
+            cache.chmod(0o644)
+
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+@pytest.mark.skipif(_ROOT or os.name == "nt", reason="only a POSIX non-root can make a file unopenable")
+def test_delete_clears_a_window_file_it_cannot_open_and_removes_the_session(tmp_path: Path):
+    """A cache file the process cannot open denies every retry as well, so
+    keeping the session for one would keep it forever; clearing it is safe
+    because the window is rebuilt by the next save."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del11")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    cache = mgr.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    cache.chmod(0o000)
+    try:
+        assert mgr.delete(session.key) is True
+    finally:
+        if cache.exists():
+            cache.chmod(0o644)
+
+    assert not mgr.session_path(session.key).exists()
+    assert not cache.exists()
+
+
+def test_a_permanently_unwritable_window_save_clears_the_file_and_writes_again(tmp_path: Path, monkeypatch) -> None:
+    """A save that can never land on its file clears it and builds a new one."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del12")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+
+    real_check = history_window._check_layout
+    calls = 0
+
+    def refuse_once(connection):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise _ReadOnlyError("attempt to write a readonly database")
+        return real_check(connection)
+
+    monkeypatch.setattr(history_window, "_check_layout", refuse_once)
+
+    history_window.save(directory, session.key, session.revision, 1, {"turn": "rebuilt"})
+
+    assert calls == 2, "the failed write must be retried on a new file"
+    assert history_window.load(directory, session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
+def test_a_read_only_window_write_failure_is_cleared_rather_than_kept(tmp_path: Path, monkeypatch) -> None:
+    """A read-only failure is classified apart from a lock, whatever the platform."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del10")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+    cache = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    def refuse(*_args, **_kwargs):
+        raise _ReadOnlyError("attempt to write a readonly database")
+
+    monkeypatch.setattr(history_window, "_check_layout", refuse)
+
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    try:
+        assert history_window.discard(directory, session.key) is True
+    finally:
+        logger.remove(sink)
+
+    assert not cache.exists()
+    assert any("history window was unwritable" in message and "cleared the file" in message for message in messages)
+
+
+def test_a_discard_that_cannot_remove_the_unwritable_window_reports_the_failure(tmp_path: Path, monkeypatch) -> None:
+    """The report follows the attempt, so a clear that failed is not called done."""
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del13")
+    session.add_message("user", "x")
+    mgr.save(session)
+    mgr.save_history_window(session, {"turn": "x"}, revision=session.revision, message_count=1)
+    directory = mgr.session_dir(session.key)
+    cache = directory / history_window.HISTORY_WINDOW_FILENAME
+
+    def refuse(*_args, **_kwargs):
+        raise _ReadOnlyError("attempt to write a readonly database")
+
+    monkeypatch.setattr(history_window, "_check_layout", refuse)
+    monkeypatch.setattr(history_window, "_clear_unreadable", lambda _path: False)
+
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    try:
+        assert history_window.discard(directory, session.key) is False
+    finally:
+        logger.remove(sink)
+
+    assert cache.exists()
+    assert any("Could not remove the unwritable history window file" in message for message in messages)
+
+
+def test_a_session_repaired_on_load_still_saves_its_history_window(tmp_path: Path):
+    """A repair row never reaches the file, so the two counts legitimately differ.
+
+    Requiring them equal kept the window from ever being written again for any
+    session a restart had repaired.
+    """
+    mgr = SessionManager(tmp_path)
+    session = mgr.get_or_create("tui:del11")
+    session.add_message("user", "ask")
+    session.add_message(
+        "assistant",
+        "",
+        tool_calls=[{"id": "c1", "type": "function", "function": {"name": "x", "arguments": "{}"}}],
+    )
+    mgr.save(session)
+    mgr.invalidate(session.key)
+
+    repaired = mgr.get_or_create(session.key)
+    assert repaired._persisted_count == 3
+    assert repaired._persisted_file_count == 2, "the synthetic result is not on disk"
+    assert repaired.messages[-1]["role"] == "tool"
+
+    mgr.save_history_window(
+        repaired,
+        {"turn": "x"},
+        revision=repaired.revision,
+        message_count=len(repaired.messages),
+    )
+
+    assert mgr.load_history_window(session.key, repaired.revision, len(repaired.messages)) == {"turn": "x"}
 
 
 class _DeleteProbe:

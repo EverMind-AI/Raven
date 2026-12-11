@@ -19,6 +19,7 @@ from typing import Any
 from loguru import logger
 
 from raven.contracts.context import SessionRevision
+from raven.session import history_window
 from raven.session.search import forget_cached_transcript
 from raven.session.title import TITLE_STORAGE_MAX, collapse_to_line
 from raven.session.transcript import parse_transcript_record, transcript_records
@@ -1033,7 +1034,7 @@ class SessionManager:
         """This session's metadata directory, beside its transcript.
 
         ``sessions/<group>/<chat_id>/`` holds what belongs to the conversation
-        but not in its message log -- the sub-agent call history today. Named
+        but not in its message log, including the model's history window. Named
         the same as the transcript minus the suffix, so the pair sits together
         and neither the ``*.jsonl`` globs nor this directory sees the other.
 
@@ -1050,6 +1051,49 @@ class SessionManager:
         """
         chat_id = safe_path_segment(key.partition(":")[2]) or "_"
         return self.session_path(key).parent / chat_id
+
+    def load_history_window(self, key: str, revision: SessionRevision, message_count: int) -> dict[str, Any] | None:
+        return history_window.load(self.session_dir(key), key, revision, message_count)
+
+    def save_history_window(
+        self,
+        session: Session,
+        payload: dict[str, Any],
+        *,
+        revision: SessionRevision,
+        message_count: int,
+    ) -> None:
+        """Publish a window only for durable ordinals in the log this writer filed.
+
+        In-memory repairs of interrupted tool calls can shift ordinals on a
+        later load, so a view with derived rows must be projected from the log.
+        Those repair rows never reach the file, so the file's own row count --
+        what a rewrite last wrote, plus what an append added -- is compared
+        with the copy's record rather than with ``message_count``. The
+        transcript lock is taken in blocking mode, so this waits for the
+        current writer rather than timing out.
+        """
+        path = self.session_path(session.key)
+        try:
+            with write_transaction(path):
+                if (
+                    session._file_stamp is not None
+                    and _stamp(path) == session._file_stamp
+                    and session.revision == revision
+                    and len(session.messages) == message_count
+                    and session._persisted_revision == (revision.log_id, revision.generation)
+                    and session._persisted_count == message_count
+                    # Defensive: every capture follows a save that clears this
+                    # flag, and a rewrite moves the log generation so the capture
+                    # declines. Kept so a future caller that captures before
+                    # saving cannot publish rows the file has not rewritten.
+                    and not session._refile_rows
+                    and not _cut_since_persisted(session)
+                    and len(_filed_rows(session.messages)) == session._persisted_file_count
+                ):
+                    history_window.save(self.session_dir(session.key), session.key, revision, message_count, payload)
+        except OSError:
+            logger.warning("Could not lock the transcript to save the history window for {}", session.key)
 
     @staticmethod
     def key_from_path(path: Path) -> str:
@@ -1534,6 +1578,8 @@ class SessionManager:
                 # open on the file can meet its result in this copy's tail.
                 session.messages = repair_dangling_tool_calls(messages, mark_synthetic=True)
                 session._persisted_file_count = len(messages)
+                # The save runs on the event loop; never wait on a cache lock here.
+                history_window.discard(self.session_dir(session.key), session.key, timeout=0)
             else:
                 new_messages = _filed_rows(session.messages[session._persisted_count :])
                 lines = [metadata_line]
@@ -1680,11 +1726,14 @@ class SessionManager:
         """Remove the session file and invalidate the cache and held-map entries.
 
         Returns True only if a file was actually removed; False if no file
-        existed or the removal failed. Deleting an unknown key is a safe no-op.
+        existed, the removal failed, or the cached history window row could not
+        be erased. Deleting an unknown key is a safe no-op.
         Attached observers hear every delete request after the store has acted,
         with the removal outcome, and the directory the session lived in when the
         observer declares ``session_dir``; an observer that raises is logged and
         skipped (paper: contracts/session_events.py), so none can change this verdict.
+        The transcript lock is taken in blocking mode, so a delete waits for the
+        current writer rather than timing out.
         """
         path = self.session_path(key)
         # Resolved while the transcript is still there to find: a session another process
@@ -1692,15 +1741,28 @@ class SessionManager:
         # asked once it was gone would be told this process's own group instead.
         directory = self.session_dir(key)
         removed = False
-        if path.exists():
-            try:
+        try:
+            if path.exists() or (directory / history_window.HISTORY_WINDOW_FILENAME).is_file():
                 with write_transaction(path):
-                    path.unlink()
-                removed = True
-            except FileNotFoundError:
-                pass
-            except OSError:
-                logger.warning("session.delete: failed to remove file for {}", key)
+                    # The cache row goes first: a transcript deleted over a row the
+                    # cache refused to erase is a deletion reported as done while the
+                    # conversation stays readable. Erasing nothing when the cache
+                    # refuses leaves the session whole for a retry; the file is a
+                    # cache, so a transcript kept after its row went is rebuilt by
+                    # its next save.
+                    if history_window.discard(directory, key):
+                        if path.exists():
+                            path.unlink()
+                            removed = True
+                    else:
+                        logger.warning(
+                            "session.delete: the history window row for {} could not be erased; the session is kept",
+                            key,
+                        )
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("session.delete: failed to remove file for {}", key)
         self.invalidate(key)
         # A removed file is never hit (its stat fails), but a later session
         # written at the same path must start from a miss rather than from a

@@ -58,7 +58,7 @@ from raven.providers.prompt_cache import STABLE_PREFIX_KEY
 from raven.utils.wire import RECALLED_ITEMS_KEY, TURN_SCRATCH_PARTS_KEY
 
 if TYPE_CHECKING:
-    from raven.contracts.context import OverflowOutcome, TurnContext
+    from raven.contracts.context import OverflowOutcome, SessionRevision, TurnContext
     from raven.contracts.llm_provider import LLMProvider
 
 
@@ -375,6 +375,15 @@ class ContextAssembler(ContextEngine):
                 # Bookkeeping for a later summary; a failure here must not undo
                 # a call that was already answered.
                 logger.opt(exception=True).error("{} failed to note a request", builder.name)
+
+    def capture_history_window(
+        self, session_key: str, revision: SessionRevision, session: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        for builder in self._phase_b:
+            capture = getattr(builder, "capture_history_window", None)
+            if callable(capture):
+                return capture(session_key, revision, session)
+        return None
 
     async def on_context_overflow(
         self,

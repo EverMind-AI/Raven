@@ -70,6 +70,7 @@ if TYPE_CHECKING:
         SkillForgeConfig,
         SkillForgeRouterConfig,
     )
+    from raven.contracts.context import SessionRevision
     from raven.contracts.memory import MemoryBackend
     from raven.memory_engine import SkillForgeRouter
     from raven.skill_hub import SkillHubClient
@@ -95,6 +96,7 @@ def build_context_engine(
     skill_hub_client: "SkillHubClient | None" = None,
     blocklist_reader: "Callable[[], frozenset[str]] | None" = None,
     task_board: bool = False,
+    load_history_window: Callable[[str, SessionRevision, int], dict | None] | None = None,
 ) -> ContextEngine:
     """Build the one :class:`ContextAssembler` from a flat SegmentBuilder list.
 
@@ -150,6 +152,7 @@ def build_context_engine(
         context_window_tokens=context_window_tokens,
         get_tool_definitions=get_tool_definitions,
         now_fn=now_fn,
+        load_history_window=load_history_window,
     )
     builders = [
         IdentitySegmentBuilder(

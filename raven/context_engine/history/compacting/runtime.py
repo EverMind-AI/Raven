@@ -60,6 +60,9 @@ hosts it has to answer both with ``True``.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclass_replace
 from datetime import datetime
@@ -75,6 +78,7 @@ from raven.context_engine.history.compacting.pruner import PruneOutcome, ToolRes
 from raven.context_engine.history.compacting.retention import Ranges, RetentionPlanner, Selection
 from raven.context_engine.history.compacting.store import CHECKPOINT_DIR, CheckpointStore, CompactingState
 from raven.context_engine.history.compacting.trigger import CompactionPlan, CompactionTrigger, TriggerPolicy
+from raven.context_engine.history.compacting.window import HistoryWindow, request_from_payload, request_payload
 from raven.context_engine.history.compacting.writer import (
     SYSTEM_KEY,
     USER_KEY,
@@ -110,10 +114,7 @@ SEGMENT_PATH = "compacting"
 _MAX_TRACKED_SESSIONS = 64
 """Sessions whose in-process memo is kept, most recent first.
 
-Bounded because the memo holds the last request verbatim, which keeps that
-session's messages alive for as long as the entry does. Evicting one costs one
-cache reuse on the next summary and nothing else: everything that decides the
-history is on disk.
+Bounded because each memo holds model-facing messages and token prices.
 """
 
 
@@ -121,10 +122,8 @@ history is on disk.
 class _Memo:
     """What this process remembers about a session between turns.
 
-    A cache, never the authority: the history is decided from the state on
-    disk. What lives only here costs at most one prefix reuse and one pricing
-    pass to lose -- the last request as it was sent, the key list that names
-    its messages, and each message's token estimate.
+    The window and last matching request can be restored after the process
+    exits. Token prices and the current assembly's alignment live only here.
     """
 
     scope: str = ""
@@ -140,6 +139,9 @@ class _Memo:
     tell a request that carried it unchanged from one that did not."""
 
     record: RequestRecord | None = None
+    window: HistoryWindow | None = None
+    request_guard: str = ""
+    record_guard: str = ""
     warned: bool = False
     prices: dict[int, tuple[dict[str, Any], int]] = field(default_factory=dict)
     """Each ordinal's estimated tokens, with the message they were taken from."""
@@ -165,6 +167,8 @@ class CompactingHistoryBuilder:
         context_window_tokens: int,
         get_tool_definitions: Callable[[], list[dict[str, Any]]],
         now_fn: Callable[[], datetime] | None = None,
+        *,
+        load_history_window: Callable[[str, SessionRevision, int], dict[str, Any] | None] | None = None,
     ) -> None:
         self.workspace = workspace
         self.config = config
@@ -179,6 +183,7 @@ class CompactingHistoryBuilder:
         self.writer = CheckpointWriter(self.cfg.summary, now_fn=now_fn)
         self._now_fn = now_fn
         self.store = CheckpointStore(workspace / CHECKPOINT_DIR)
+        self._load_history_window = load_history_window
         self._sessions: dict[str, _Memo] = {}
 
     # ------------------------------------------------------------------
@@ -268,6 +273,43 @@ class CompactingHistoryBuilder:
             model=model or "",
             tools=None if tools is None else tuple(dict(tool) for tool in tools),
         )
+        memo.record_guard = memo.request_guard
+
+    def capture_history_window(
+        self, session_key: str, revision: SessionRevision, session: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Extend the assembled window with the just-committed turn's rows."""
+        memo = self._sessions.get(session_key)
+        if memo is None or memo.scope != revision.scope or memo.window is None:
+            return None
+        if len(session) < memo.window.message_count:
+            return None
+        window = memo.window.append(session)
+        memo.window = window
+        return {
+            "history": window.to_payload(),
+            "request": request_payload(memo.record) if memo.record is not None else None,
+            "request_guard": memo.record_guard,
+        }
+
+    async def _restore_window(
+        self, ctx: AssemblyContext, memo: _Memo, revision: SessionRevision, *, lagging: bool
+    ) -> None:
+        if lagging:
+            memo.window = memo.record = None
+            return
+        if memo.record_guard != memo.request_guard:
+            memo.record = None
+        if self._load_history_window is None or memo.window is not None:
+            return
+        count = len(ctx.session_messages)
+        payload = await asyncio.to_thread(self._load_history_window, ctx.session_key, revision, count)
+        if payload is None:
+            return
+        memo.window = HistoryWindow.from_payload(payload.get("history"), message_count=count)
+        if memo.record is None and payload.get("request_guard") == memo.request_guard:
+            memo.record = request_from_payload(payload.get("request"), message_count=count)
+            memo.record_guard = memo.request_guard
 
     def prompt_generation(self, session_key: str, revision: "SessionRevision", message_count: int) -> int | None:
         """The compaction generation this revision's store stands behind.
@@ -302,19 +344,31 @@ class CompactingHistoryBuilder:
         if ctx.prefix is None:
             raise RuntimeError("CompactingHistoryBuilder requires ctx.prefix (phase B)")
         session = list(ctx.session_messages or [])
+        revision = ctx.session_revision
         if not session:
+            if revision is not None:
+                memo = self._memo(ctx.session_key, revision.scope)
+                binding = resolve(None, self._fallback)
+                gates = replay_gates(binding.provider, binding.model)
+                memo.window = HistoryWindow(0, gates, self.cfg.prune.call_args_max_chars, {})
+                memo.keys, memo.view = (SYSTEM_KEY, USER_KEY), ()
+                memo.record = None
+                memo.request_guard = _request_guard(binding, ctx.prefix, gates)
             return Segment(
                 text="",
                 history=[],
                 meta={"path": SEGMENT_PATH, "compaction_action": "pass", HISTORY_COMPACTED_META: False},
             )
-        revision = ctx.session_revision
         if revision is None:
             return self._unscoped(ctx, ctx.prefix, session)
 
         memo = self._memo(ctx.session_key, revision.scope)
         state = self.store.load(ctx.session_key, revision, message_count=len(session))
         binding = resolve(None, self._fallback)
+        gates = replay_gates(binding.provider, binding.model)
+        memo.request_guard = _request_guard(binding, ctx.prefix, gates)
+        await self._restore_window(ctx, memo, revision, lagging=state.lagging)
+        saved = memo.window
         window = self.context_window_tokens
         headroom_tokens = self._reply_headroom(binding, window)
 
@@ -332,7 +386,7 @@ class CompactingHistoryBuilder:
 
         retired = state.retired
         checkpoint = state.checkpoint
-        checkpoint_message = self._render(checkpoint)
+        checkpoint_message = self._render(checkpoint, saved)
         standing = estimate_message_tokens(checkpoint_message) if checkpoint_message is not None else 0
         generation = state.generation
 
@@ -407,6 +461,9 @@ class CompactingHistoryBuilder:
             ids=list(selection.kept),
             protected_ids=set(ranges.hole_ids),
             reserved_output=headroom_tokens,
+            projected=saved.projected(gates, self.cfg.prune.call_args_max_chars, rewritten)
+            if saved is not None
+            else None,
             # Position inside this callback is arbitrary: the trimmer builds
             # the list only to price it, and a token estimate does not depend
             # on where in the history a message sits. The list that ships is
@@ -454,6 +511,17 @@ class CompactingHistoryBuilder:
         memo.checkpoint_message = checkpoint_message
         memo.keys = self._keys(outcome, checkpoint, checkpoint_at)
         memo.view = tuple(comparable(message) for message in plain) if memo.keys else ()
+        if outcome.rows_aligned and not state.lagging:
+            memo.window = HistoryWindow.from_trim(
+                outcome,
+                message_count=len(session),
+                gates=gates,
+                call_args_limit=self.cfg.prune.call_args_max_chars,
+                rewritten=rewritten,
+                checkpoint_id=checkpoint.checkpoint_id if checkpoint is not None else None,
+                checkpoint_message=checkpoint_message,
+                inline_refs=self.cfg.summary.refs_inline,
+            )
         history = self._marked(outcome, checkpoint_message, checkpoint_at, pinned)
         if memo.keys and not removed and self.config.cache.compaction_breakpoint:
             # Gated on the keys: without them no request of this turn is kept,
@@ -593,9 +661,18 @@ class CompactingHistoryBuilder:
             self._sessions.pop(next(iter(self._sessions)))
         return memo
 
-    def _render(self, checkpoint: CompactionCheckpoint | None) -> dict[str, Any] | None:
+    def _render(
+        self, checkpoint: CompactionCheckpoint | None, saved: HistoryWindow | None = None
+    ) -> dict[str, Any] | None:
         if checkpoint is None:
             return None
+        if (
+            saved is not None
+            and saved.checkpoint_id == checkpoint.checkpoint_id
+            and saved.inline_refs == self.cfg.summary.refs_inline
+            and saved.checkpoint_message is not None
+        ):
+            return saved.checkpoint_message
         return checkpoint.message(inline_refs=self.cfg.summary.refs_inline)
 
     @staticmethod
@@ -1226,6 +1303,19 @@ def _aligned_request(
     if len(head) != 2 + consumed or head[-1].get("role") != "user":
         return None
     return head, tuple((*out_keys, keys[-1]))
+
+
+def _request_guard(binding: ModelBinding, prefix: AssembledPrefix, gates: tuple[bool, bool]) -> str:
+    provider = binding.provider
+    scope = (
+        type(provider).__module__,
+        type(provider).__qualname__,
+        _wire_model(provider, binding.model),
+        gates,
+        prefix.system_prefix,
+        prefix.tool_defs,
+    )
+    return hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
 
 
 def _folded_keys(keys: Sequence[MessageKey], messages: Sequence[dict[str, Any]]) -> tuple[MessageKey, ...]:

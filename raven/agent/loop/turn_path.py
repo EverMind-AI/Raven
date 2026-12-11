@@ -4806,6 +4806,22 @@ class TurnPathMixin:
         live["filed_ids"].update(self._save_turn(session, turn_msgs, filed_upto))
         turn_entries = session.messages[_turn_start() :]
         self.sessions.save(session)
+        capture_window = getattr(self.context_engine, "capture_history_window", None)
+        if callable(capture_window):
+            try:
+                revision = session.revision
+                message_count = len(session.messages)
+                window = capture_window(key, revision, session.messages)
+                if window is not None:
+                    await asyncio.to_thread(
+                        self.sessions.save_history_window,
+                        session,
+                        window,
+                        revision=revision,
+                        message_count=message_count,
+                    )
+            except Exception:
+                logger.opt(exception=True).warning("Could not capture the history window for {}", key)
         # Filing detail only, and popped after the closing save so the answer
         # is written under the identifier it was filed by: the rest of the
         # turn reads rows without the key the file uses.

@@ -1789,6 +1789,17 @@ re-summarises it.
 _Avoid_: confusing it with the in-turn head summary (`agent/window`), which is
 written mid-turn for the working transcript and is never filed.
 
+**History Window** (`context_engine/history/compacting/window.py`):
+The current model-facing history, including the standing History Checkpoint
+and the messages retained around it. After a turn's session log is saved,
+Raven updates `history_window.sqlite` in the session's metadata directory
+with the projected rows, their source ordinals, and the last aligned request
+prefix. A later turn loads these rows for the same Session Revision and
+projects any new or changed rows against the current budget. The original
+JSONL messages still serve transcript readers and Source Refs. A request
+prefix saved with compatible system instructions and tools can also be used
+for the next summarising call, including after a restart.
+
 **Runtime Context** (`context_engine/runtime_context.py`, `segments/render.py:build_runtime_context`):
 The block each turn's user message opens with: the current time, the chat id, and
 any tool, agent roster, or session notices. The channel tag and the surface usually hold for the whole

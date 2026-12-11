@@ -1232,8 +1232,9 @@ async def session_delete(
     Returns {deleted: session_id} only when a file was actually removed;
     {deleted: null} otherwise (unknown id, missing param, or removal failure)
     so the UI can tell a typo from a real removal. ``still_on_disk`` splits that
-    null: true only for a removal the filesystem refused, which is the one case
-    a client must keep listing.
+    null: true only when a file remains on disk because the removal was refused
+    -- by the filesystem, or by a cached history-window row that could not be
+    erased -- which is the one case a client must keep listing.
     """
     session_key = params.get("session_id", "")
     if imported.is_imported_key(session_key):
@@ -1253,7 +1254,7 @@ async def session_delete(
             mgr = manager_for(agent_loop, config)
             # Resolve the board directory while the transcript still identifies it.
             board_dir = mgr.session_dir(session_key)
-            removed = mgr.delete(session_key)
+            removed = await asyncio.to_thread(mgr.delete, session_key)
             still_on_disk = not removed and mgr.exists(session_key)
             remove_unheard(board, session_key, board_dir, transcript_kept=still_on_disk)
             # An unsaved session can have a binding even when delete returns False.
