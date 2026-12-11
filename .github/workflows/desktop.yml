@@ -27,12 +27,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The app is a single top-level source file, so typechecking it is also
-      # checking that the window, the shell bridge and the WebKit delegates
-      # still compile together. It needs no simulator, signing identity or GUI.
+      # The app is a single source file with an explicit `@main` entry, so
+      # typechecking it is also checking that the window, the shell bridge and
+      # the WebKit delegates still compile together. `-parse-as-library` is what
+      # `@main` needs, and it is also how the Rune host compiles this file as a
+      # dylib. It needs no simulator, signing identity or GUI.
       - name: Typecheck the window
         run: >-
-          /usr/bin/swiftc -typecheck
+          /usr/bin/swiftc -typecheck -parse-as-library
           -target "$(uname -m)-apple-macosx12.0"
           -framework Cocoa -framework WebKit desktop/macos/RavenDesktop.swift
 
@@ -47,7 +49,7 @@ jobs:
       # bug this step exists to keep out.
       - name: Check the navigation policy
         run: |
-          /usr/bin/swiftc -O -framework Cocoa -framework WebKit \
+          /usr/bin/swiftc -parse-as-library -O -framework Cocoa -framework WebKit \
             -target "$(uname -m)-apple-macosx12.0" \
             -o "$RUNNER_TEMP/raven-desktop" desktop/macos/RavenDesktop.swift
           /usr/bin/vtool -show-build "$RUNNER_TEMP/raven-desktop" |
