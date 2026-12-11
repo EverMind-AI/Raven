@@ -359,6 +359,11 @@ def section_route(
         )
         for endpoint in endpoints
     ]
+    # A section that offers no endpoint at all -- an empty list, or a shape
+    # whose entries cannot be enumerated -- has no route to judge, so the
+    # answer is "not settled" rather than the first of nothing.
+    if not routes:
+        return False, None
     first = routes[0]
     if any(route != first for route in routes[1:]):
         return False, None
