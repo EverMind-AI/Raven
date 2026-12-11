@@ -49,6 +49,7 @@ def two_candidates(tmp_path: Path, monkeypatch):
     source = tmp_path / "repo" / "ui-web"
     monkeypatch.setattr(serve_commands, "_PACKAGED_UI_DIST", packaged)
     monkeypatch.setattr(serve_commands, "_UI_DIR", source)
+    monkeypatch.delenv("RAVEN_UI_DIST", raising=False)
     return packaged, source / "dist"
 
 
@@ -78,6 +79,27 @@ def test_the_packaged_copy_wins_over_a_stale_source_tree(two_candidates) -> None
     _build(packaged, "packaged")
 
     assert serve_commands.resolve_ui_dist() == packaged
+
+
+def test_an_explicit_ui_directory_wins_over_both_copies(two_candidates, tmp_path, monkeypatch) -> None:
+    """RAVEN_UI_DIST names the front end to serve, for the Rune wasm bundle."""
+    packaged, source = two_candidates
+    _build(source, "source")
+    _build(packaged, "packaged")
+    rune = tmp_path / "rune"
+    _build(rune, "rune")
+    monkeypatch.setenv("RAVEN_UI_DIST", str(rune))
+
+    assert serve_commands.resolve_ui_dist() == rune
+
+
+def test_an_explicit_ui_directory_without_a_page_resolves_to_none(two_candidates, tmp_path, monkeypatch) -> None:
+    packaged, source = two_candidates
+    _build(source, "source")
+    _build(packaged, "packaged")
+    monkeypatch.setenv("RAVEN_UI_DIST", str(tmp_path / "missing"))
+
+    assert serve_commands.resolve_ui_dist() is None
 
 
 def test_a_directory_without_an_index_does_not_count(two_candidates) -> None:

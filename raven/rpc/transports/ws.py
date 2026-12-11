@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import mimetypes
 import re
 import secrets
 import time
@@ -30,6 +31,10 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from loguru import logger
 
 from raven.security.hosts import is_loopback_ip
+
+# Python's table does not name `application/wasm` on every platform, and a
+# browser refuses to compile a module served as octet-stream.
+mimetypes.add_type("application/wasm", ".wasm")
 
 DEFAULT_PORT = 18792
 _PORT_PROBE_SPAN = 20
@@ -945,6 +950,9 @@ def build_app(
         assets = static_dir / "assets"
         if assets.is_dir():
             app.router.add_static("/assets", assets)
+        rune_bundle = (static_dir / "app_bg.wasm").exists()
+        if rune_bundle:
+            app.router.add_static("/", static_dir)
 
         async def revalidate(_request: web.Request, response: web.StreamResponse) -> None:
             """Make the browser ask before reusing a dist file it already has.
@@ -972,7 +980,7 @@ def build_app(
             detaches that terminal, and the page is the one place both launch
             paths can show it.
             """
-            if _request.path == "/" or _request.path.startswith("/assets/"):
+            if rune_bundle or _request.path == "/" or _request.path.startswith("/assets/"):
                 response.headers.setdefault("Cache-Control", "no-cache")
             if _request.path == "/" and page_behind is not None and page_behind():
                 response.headers["X-Raven-Page-Behind"] = "sources"

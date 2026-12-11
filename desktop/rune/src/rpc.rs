@@ -1,0 +1,318 @@
+//! JSON-RPC client shared by the native and browser gateway transports.
+
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::app::{Action, Update};
+use crate::protocol::{
+    ApprovalList, ApprovalResult, Cancelled, Push, Sent, Session, SessionList, SessionOpen,
+    Subscription,
+};
+
+#[derive(Debug)]
+pub enum Failure {
+    Connection(&'static str),
+    Protocol(&'static str),
+    Rejected { method: &'static str, code: i64 },
+}
+
+impl Failure {
+    pub fn message(&self) -> String {
+        match self {
+            Self::Connection(message) | Self::Protocol(message) => (*message).into(),
+            Self::Rejected {
+                method: "turn.send",
+                code: -32003,
+            } => "A turn is already running in this session.".into(),
+            Self::Rejected {
+                method: "turn.send",
+                code: -32008,
+            } => "The gateway needs a configured model. Set one up in Raven and try again.".into(),
+            Self::Rejected { method, code } => format!("The gateway refused {method} ({code})."),
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Failure>;
+
+#[allow(async_fn_in_trait)]
+pub trait Wire {
+    async fn send_text(&mut self, text: String) -> Result<()>;
+    async fn recv_text(&mut self) -> Result<String>;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn with_timeout<F: std::future::Future>(future: F) -> Result<F::Output> {
+    tokio::time::timeout(std::time::Duration::from_secs(20), future)
+        .await
+        .map_err(|_| Failure::Connection("The gateway did not answer in time."))
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn with_timeout<F: std::future::Future>(future: F) -> Result<F::Output> {
+    use futures_util::future::{Either, select};
+    let timer = gloo_timers::future::TimeoutFuture::new(20_000);
+    match select(std::pin::pin!(future), std::pin::pin!(timer)).await {
+        Either::Left((output, _)) => Ok(output),
+        Either::Right(_) => Err(Failure::Connection("The gateway did not answer in time.")),
+    }
+}
+
+pub struct Rpc<W> {
+    wire: W,
+    request_id: u64,
+    pub buffered: Vec<Push>,
+}
+
+impl<W: Wire> Rpc<W> {
+    pub fn new(wire: W) -> Self {
+        Self {
+            wire,
+            request_id: 0,
+            buffered: Vec::new(),
+        }
+    }
+
+    pub async fn hello(&mut self, surface: &'static str) -> Result<()> {
+        self.call::<Value>(
+            "system.hello",
+            json!({
+                "client_version": env!("CARGO_PKG_VERSION"),
+                "surface": surface,
+                "client_capabilities": ["task-board-delta-v1"]
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn receive(&mut self) -> Result<Value> {
+        let text = self.wire.recv_text().await?;
+        serde_json::from_str(&text)
+            .map_err(|_| Failure::Protocol("The gateway sent an invalid RPC frame."))
+    }
+
+    pub async fn call<T: DeserializeOwned>(
+        &mut self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<T> {
+        self.request_id += 1;
+        let id = self.request_id;
+        let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        with_timeout(async {
+            self.wire.send_text(frame.to_string()).await?;
+            loop {
+                let mut reply = self.receive().await?;
+                if reply["id"].as_u64() == Some(id) {
+                    if let Some(code) = reply["error"]["code"].as_i64() {
+                        return Err(Failure::Rejected { method, code });
+                    }
+                    return serde_json::from_value(reply["result"].take()).map_err(|_| {
+                        Failure::Protocol("The gateway returned an invalid RPC result.")
+                    });
+                }
+                if let Ok(push) = serde_json::from_value(reply) {
+                    self.buffered.push(push);
+                }
+            }
+        })
+        .await?
+    }
+}
+
+pub struct Client<'a, W, F> {
+    pub rpc: Rpc<W>,
+    pub current: &'a mut Option<Session>,
+    pub subscription: Option<String>,
+    pub notify: &'a F,
+    pub ready: bool,
+}
+
+impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
+    async fn refresh(&mut self) -> Result<()> {
+        let list: SessionList = self.rpc.call("session.list", json!({"limit": 100})).await?;
+        (self.notify)(Update::Sessions(list.sessions));
+        Ok(())
+    }
+
+    async fn open(
+        &mut self,
+        mut session: Session,
+        mut view: SessionOpen,
+        restoring: bool,
+    ) -> Result<()> {
+        if view.session_id != session.id && !restoring {
+            (self.notify)(Update::Failed(
+                "This session is no longer available. Refresh the session list.".into(),
+            ));
+            return Ok(());
+        }
+        let sub: Subscription = self
+            .rpc
+            .call("turn.subscribe", json!({"session_key": session.id}))
+            .await?;
+        if view.info.running && !sub.running {
+            // The turn finished before this subscription existed, so its final reply is on disk.
+            view = self.resume(&session.id).await?;
+        }
+        if let Some(old) = self.subscription.replace(sub.subscription_id) {
+            self.rpc
+                .call::<Value>("turn.unsubscribe", json!({"subscription_id": old}))
+                .await?;
+        }
+        session.running = sub.running;
+        if let Some(title) = view.info.title {
+            session.title = title;
+        }
+        *self.current = Some(session.clone());
+        (self.notify)(Update::Opened {
+            session: session.clone(),
+            messages: view.messages,
+        });
+        match self
+            .rpc
+            .call::<ApprovalList>("approval.pending", json!({"session_id": session.id}))
+            .await
+        {
+            Ok(pending) => {
+                for approval in pending.requests {
+                    self.push(Push::Approval(approval));
+                }
+            }
+            Err(Failure::Rejected { code: -32601, .. }) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    async fn resume(&mut self, id: &str) -> Result<SessionOpen> {
+        self.rpc
+            .call("session.resume", json!({"session_id": id}))
+            .await
+    }
+
+    fn push(&self, push: Push) {
+        let Some(active) = self.current.as_ref() else {
+            return;
+        };
+        match push {
+            Push::Event {
+                subscription_id,
+                event,
+            } if Some(&subscription_id) == self.subscription.as_ref() => {
+                (self.notify)(Update::Event(event));
+            }
+            Push::Approval(approval) if approval.conversation_id.as_ref() == Some(&active.id) => {
+                (self.notify)(Update::Approval(approval));
+            }
+            Push::ApprovalClosed { approval_id } => {
+                (self.notify)(Update::ApprovalClosed(approval_id))
+            }
+            _ => {}
+        }
+    }
+
+    fn flush(&mut self) {
+        for push in std::mem::take(&mut self.rpc.buffered) {
+            self.push(push);
+        }
+    }
+
+    async fn act(&mut self, action: Action) -> Result<()> {
+        let active = self.current.as_ref().map(|entry| entry.id.as_str());
+        match action {
+            Action::Reconnect => {}
+            Action::Refresh => self.refresh().await?,
+            Action::Open(session) => {
+                let view = self.resume(&session.id).await?;
+                self.open(session, view, false).await?;
+            }
+            Action::New => {
+                let view: SessionOpen = self.rpc.call("session.create", json!({})).await?;
+                let session = Session::new(view.session_id.clone(), "");
+                self.open(session, view, false).await?;
+            }
+            Action::Send { session, text } if active == Some(session.as_str()) => {
+                let sent: Sent = self
+                    .rpc
+                    .call(
+                        "turn.send",
+                        json!({"session_key": session, "content": text}),
+                    )
+                    .await?;
+                if sent.accepted {
+                    (self.notify)(Update::Sent {
+                        text,
+                        turn: sent.turn_id,
+                    });
+                } else {
+                    (self.notify)(Update::Failed(
+                        "The gateway did not accept the message.".into(),
+                    ));
+                }
+            }
+            Action::Stop { session, turn } if active == Some(session.as_str()) => {
+                let reply: Cancelled = self
+                    .rpc
+                    .call(
+                        "turn.cancel",
+                        json!({"session_key": session, "turn_id": turn}),
+                    )
+                    .await?;
+                if !reply.cancelled {
+                    (self.notify)(Update::Failed(
+                        "That turn is no longer available to stop.".into(),
+                    ));
+                }
+            }
+            Action::Respond {
+                session,
+                approval,
+                decision,
+            } if active == Some(session.as_str()) => {
+                let result: ApprovalResult = self.rpc.call("approval.respond", json!({
+                    "session_id": session, "approval_id": approval, "choice": decision.wire()
+                })).await?;
+                (self.notify)(Update::ApprovalClosed(approval));
+                if !result.ok {
+                    (self.notify)(Update::Failed("This approval is no longer pending.".into()));
+                }
+            }
+            _ => (self.notify)(Update::Failed(
+                "The action belongs to a different session.".into(),
+            )),
+        }
+        Ok(())
+    }
+
+    pub async fn drive(&mut self, actions: &mut mpsc::UnboundedReceiver<Action>) -> Result<()> {
+        self.refresh().await?;
+        if let Some(session) = self.current.clone() {
+            let view = self.resume(&session.id).await?;
+            self.open(session, view, true).await?;
+        }
+        self.flush();
+        self.ready = true;
+        (self.notify)(Update::Connected);
+        loop {
+            tokio::select! {
+                action = actions.recv() => {
+                    let Some(action) = action else { return Ok(()) };
+                    match self.act(action).await {
+                        Ok(()) => {}
+                        Err(error @ Failure::Rejected { .. }) => (self.notify)(Update::Failed(error.message())),
+                        Err(error) => return Err(error),
+                    }
+                    self.flush();
+                }
+                frame = self.rpc.receive() => {
+                    if let Ok(push) = serde_json::from_value(frame?) {
+                        self.push(push);
+                    }
+                }
+            }
+        }
+    }
+}

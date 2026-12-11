@@ -88,9 +88,9 @@ open /tmp/raven-rune.png
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 sh web.sh --dev --out target/web
-python3 -m http.server 8000 -d target/web
+RAVEN_UI_DIST=$PWD/target/web raven web --print-url
 ```
 
-打开 `http://localhost:8000`，应看到同一套会话界面的示例数据。浏览器端连接本机 Gateway 的传输层仍在迁移中。
+打开输出的登录链接，认证页会跳到 Rune 界面，左下角显示 **Local gateway connected**。当前仍需 `RAVEN_UI_DIST` 显式指定页面目录；把 bundle 打进 wheel 是下一步。
 
 记录提交号、macOS 版本、机器架构、`codesign` 结果和界面停留的步骤，便于定位实机差异。
