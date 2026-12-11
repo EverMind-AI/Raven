@@ -1578,7 +1578,8 @@ class SessionManager:
                 # open on the file can meet its result in this copy's tail.
                 session.messages = repair_dangling_tool_calls(messages, mark_synthetic=True)
                 session._persisted_file_count = len(messages)
-                history_window.discard(self.session_dir(session.key), session.key)
+                # The save runs on the event loop; never wait on a cache lock here.
+                history_window.discard(self.session_dir(session.key), session.key, timeout=0)
             else:
                 new_messages = _filed_rows(session.messages[session._persisted_count :])
                 lines = [metadata_line]

@@ -198,9 +198,12 @@ def _permanently_unwritable(error: sqlite3.Error) -> bool:
     return isinstance(code, int) and (code & 0xFF) in _UNWRITABLE_CODES
 
 
-def discard(directory: Path, session_key: str) -> bool:
+def discard(directory: Path, session_key: str, *, timeout: float = _TIMEOUT) -> bool:
     """Delete this session's row, leaving other sessions' rows in the file.
 
+    ``timeout`` bounds how long SQLite waits for a writer. A caller on the event
+    loop passes zero so a cache lock cannot stall a turn; the row is safe under
+    the old revision scope and the next save replaces it.
     Returns False when the row cannot be removed by a lock or an I/O error, so
     the caller can report the residue instead of claiming it is gone. The file
     is shared by the conversations of one chat id, so a readable file with rows
@@ -219,7 +222,7 @@ def discard(directory: Path, session_key: str) -> bool:
         return True
     clear = False
     try:
-        with closing(sqlite3.connect(path, timeout=_TIMEOUT)) as connection, connection:
+        with closing(sqlite3.connect(path, timeout=timeout)) as connection, connection:
             connection.execute("PRAGMA secure_delete = ON")
             if not _check_layout(connection):
                 # No table means no row for any key -- what an interrupted first
