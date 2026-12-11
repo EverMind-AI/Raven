@@ -4,7 +4,7 @@ The helpers serialize cross-process writers with an advisory lock on a
 sidecar lock kept in a hidden ``.lock/`` subdir of the target's own parent
 (auto-released on process death, so no stale-lock cleanup is needed). The
 lock is cross-platform (``portalocker``: POSIX ``fcntl`` + Windows
-``LockFileEx``), so concurrent writers are serialized on Windows too.
+``msvcrt.locking``), so concurrent writers are serialized on Windows too.
 """
 
 import itertools

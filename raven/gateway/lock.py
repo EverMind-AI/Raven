@@ -1,7 +1,7 @@
 """Per-instance single-run guard for the gateway.
 
 A cross-platform advisory lock (portalocker: POSIX ``fcntl`` + Windows
-``LockFileEx``) is held for the whole process lifetime, so the OS releases it
+``msvcrt.locking``) is held for the whole process lifetime, so the OS releases it
 automatically on death (incl. SIGKILL) — no stale-lock cleanup is ever needed.
 The lock is anchored at ``<instance data dir>/gateway.lock`` so that a
 ``--config`` instance guards independently of the default one.
