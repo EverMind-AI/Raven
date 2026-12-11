@@ -45,7 +45,7 @@ class RelayProvider(LiteLLMShape):
     def wire_model_id(self, model: str) -> str:
         return self._local.wire_model_id(model) if self._local is not None else super().wire_model_id(model)
 
-    def wire_route(self, model: str) -> "tuple[str, Any | None]":
+    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
         return self._local.wire_route(model) if self._local is not None else super().wire_route(model)
 
     def can_serve(self, model: str) -> bool:
