@@ -48,11 +48,12 @@ UNANSWERED_KIND = "question_unanswered"
 class Unanswered:
     """One question nobody was available to answer.
 
-    ``question`` is the text a reader should see. A sub-agent's question already
-    names who asked it; the host's own question is the question alone.
+    ``tool_call_id`` links a native question to the result that can report it.
+    A relayed question has no result on this turn and names who asked it.
     """
 
     question: str
+    tool_call_id: str = ""
 
 
 @dataclass
@@ -194,7 +195,7 @@ def note_refusal(tool_name: str, action: str, reason: str, source: str = "") -> 
     current_turn().refusals.append(Refusal(tool_name=tool_name, action=action, reason=reason, source=source))
 
 
-def note_unanswered(question: str, *, turn: PermissionTurn | None = None) -> None:
+def note_unanswered(question: str, *, turn: PermissionTurn | None = None, tool_call_id: str = "") -> None:
     """Record a question this turn could not put to anyone.
 
     ``turn`` is the object captured where the asker was captured. The task that
@@ -205,26 +206,33 @@ def note_unanswered(question: str, *, turn: PermissionTurn | None = None) -> Non
     text = question.strip()
     if not text:
         return
-    (turn if turn is not None else current_turn()).unanswered.append(Unanswered(text))
+    (turn if turn is not None else current_turn()).unanswered.append(Unanswered(text, tool_call_id))
 
 
-def unanswered_lines(turn: PermissionTurn | None = None) -> list[str]:
-    """The questions ``turn`` could not put to anyone, each once, in order."""
+def unanswered_lines(turn: PermissionTurn | None = None, *, reported_by: frozenset[str] = frozenset()) -> list[str]:
+    """The questions ``turn`` could not put to anyone, each once, in order.
+
+    ``reported_by`` holds the ``tool_call_id`` of each tool result whose
+    metadata already carries the question's outcome. Those questions are left
+    out: the result itself is the record a reader sees.
+    """
     seen: list[str] = []
     for item in (turn if turn is not None else current_turn()).unanswered:
         text = item.question.strip()
-        if text and text not in seen:
+        if text and text not in seen and item.tool_call_id not in reported_by:
             seen.append(text)
     return seen
 
 
-def unanswered_filing() -> tuple[str, dict[str, str]] | None:
+def unanswered_filing(reported_by: frozenset[str] = frozenset()) -> tuple[str, dict[str, str]] | None:
     """The assistant entry to file for this task's unanswered questions.
 
-    ``None`` when there are none. The text is what the next turn's model reads;
-    the notice is what a reopened session draws instead of that prose.
+    ``reported_by`` is forwarded to :func:`unanswered_lines`, so a question
+    already reported on a tool result is not repeated in the notice. ``None``
+    when there are none. The text is what the next turn's model reads; the
+    notice is what a reopened session draws instead of that prose.
     """
-    lines = unanswered_lines()
+    lines = unanswered_lines(reported_by=reported_by)
     if not lines:
         return None
     detail = "\n".join(lines)

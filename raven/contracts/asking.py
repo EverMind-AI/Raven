@@ -78,8 +78,9 @@ class QuestionResponder(Protocol):
     this, nothing here imports a machine.
 
     ``await_question`` returns the question's fail-safe default when nobody
-    answers. Cancelling the calling task itself raises ``CancelledError``
-    instead: a stopped turn has no loop left to hand a string to.
+    answers, as a :class:`TimedOutAnswer` when the wait itself ran out of time.
+    Cancelling the calling task itself raises ``CancelledError`` instead: a
+    stopped turn has no loop left to hand a string to.
     """
 
     async def await_question(
@@ -97,6 +98,16 @@ class QuestionResponder(Protocol):
         total: int = 1,
         batch: list[dict[str, Any]] | None = None,
     ) -> str: ...
+
+
+class TimedOutAnswer(str):
+    """The prompt's default, returned because the wait ran out of time.
+
+    A ``str`` subclass on purpose: every caller that fails safe keeps reading a
+    string, while the layer that has to tell a real timeout from another empty
+    outcome tests for this type instead of reconstructing the reason from a
+    clock read -- a comparison the platform's timer resolution can lose.
+    """
 
 
 @runtime_checkable
@@ -174,5 +185,6 @@ __all__ = [
     "CredentialRequest",
     "QuestionResponder",
     "SupportsDirectAsk",
+    "TimedOutAnswer",
 ]
 __tier__ = "contract"

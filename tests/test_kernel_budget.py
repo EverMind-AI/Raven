@@ -331,6 +331,19 @@ papers grew.
 
 Measured at 3,856.
 
+
+3,870 -> 3,890 (2026-12-11), for ``TimedOutAnswer`` on the asking paper. A
+question's answer and every other empty outcome used to reach the caller as the
+same plain ``str``, so the layer that renders a tool result had to infer a
+timeout from a later clock read -- which the platform's timer resolution can
+lose. The new answer type is a ``str`` subclass, so every caller that fails
+safe still reads a string, and only the type names the exit that ran out of
+time. Twelve lines, all of them this addition: the class and its docstring, its
+``__all__`` entry, and the ``QuestionResponder`` prose that says which exit
+returns it. The base measured 3,868 without it.
+
+Measured at 3,880.
+
 """
 
 from __future__ import annotations
@@ -341,7 +354,7 @@ import sys
 from pathlib import Path
 
 LINE_CEILING = 2_000
-CONTRACTS_LINE_CEILING = 3_870
+CONTRACTS_LINE_CEILING = 3_890
 THIRD_PARTY_ALLOWED = frozenset({"loguru"})
 DEBT_MARKER = re.compile(r"\b(TODO|FIXME|HACK)\b")
 

@@ -621,6 +621,55 @@ async def _run_with_tool_events(workspace: Path, script: list[LLMResponse], *ext
 
 
 @pytest.mark.asyncio
+async def test_an_ask_user_timeout_is_filed_on_its_tool_result(workspace):
+    """A question the result already reports needs no notice of its own.
+
+    The turn is bound here because the notice is filed from this task's turn:
+    unbound, the question lands on a discarded unattended turn and the last
+    assertion holds whatever the result carries.
+    """
+    from raven.agent.tools.ask_user import AskUserTool
+    from raven.permissions.turn import start_permission_turn
+    from raven.rpc.question_broker import QuestionBroker
+
+    async def send_frame(_frame):
+        pass
+
+    turn = start_permission_turn(None, conversation_id="tui:chat1", turn_id="t")
+
+    question = "Which base branch?"
+    completes = await _run_with_tool_events(
+        workspace,
+        [
+            _tool_call("ask1", "ask_user", {"questions": [{"question": question}]}),
+            LLMResponse(content="Still waiting for a decision.", finish_reason="stop"),
+        ],
+        AskUserTool(broker=QuestionBroker(send_frame, timeout_s=0.02)),
+    )
+
+    timeout_text = "Timed out waiting for an answer."
+    assert len(completes) == 1
+    assert completes[0]["ok"] is True
+    assert completes[0]["result_preview"] == timeout_text
+    assert completes[0]["metadata"] == {"ask_user_outcome": "timed_out", "ask_user_preview": timeout_text}
+    msgs = _persisted_messages(workspace)
+    result = next(m for m in msgs if m.get("tool_call_id") == "ask1")
+    assert result["metadata"] == completes[0]["metadata"]
+    assert "user did not answer" in result["content"]
+    assert [item.tool_call_id for item in turn.unanswered] == ["ask1"]
+    assert not any(m.get("notice") for m in msgs)
+
+
+def test_unanswered_lines_filters_by_reported_tool_call_id():
+    from raven.permissions.turn import PermissionTurn, Unanswered, unanswered_lines
+
+    turn = PermissionTurn(unanswered=[Unanswered("q", "ask1")])
+    assert unanswered_lines(turn, reported_by=frozenset()) == ["q"]
+    assert unanswered_lines(turn, reported_by=frozenset({"ask1"})) == []
+    assert unanswered_lines(turn, reported_by=frozenset({"other"})) == ["q"]
+
+
+@pytest.mark.asyncio
 async def test_a_removed_file_reaches_the_tool_event_and_the_stored_entry(workspace):
     """A deletion has no other carrier. The command's arguments are a string,
     and the file it names is gone by the time anyone looks, so what the live

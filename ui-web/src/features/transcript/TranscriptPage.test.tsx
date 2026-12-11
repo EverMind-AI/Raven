@@ -1128,6 +1128,107 @@ describe('transcript island, history', () => {
     expect($$('.tnote')).toHaveLength(1)
   })
 
+  it.each([false, true])('renders an unanswered ask_user on its own result row (legacy: %s)', (legacy) => {
+    const question = 'Which base branch?'
+    const result: HistoryMessage = {
+      role: 'tool', name: 'ask_user', tool_call_id: 'ask1',
+      text: `For "${question}": (user did not answer; proceed with best judgment). Continue.`,
+      ...(!legacy ? {
+        metadata: { ask_user_outcome: 'timed_out', ask_user_preview: 'Timed out waiting for an answer.' },
+      } : {}),
+    }
+    const messages: HistoryMessage[] = [
+      { role: 'user', text: 'Prepare an update.' },
+      {
+        role: 'assistant',
+        tool_calls: [{ id: 'ask1', name: 'ask_user', arguments: JSON.stringify({ questions: [{ question }] }) }],
+      },
+      result,
+      { role: 'assistant', text: 'Still waiting for a decision.' },
+    ]
+    if (legacy) messages.push({ role: 'assistant', notice: { kind: 'question_unanswered', detail: question } })
+    act(() => mount.history(messages))
+    openTurns()
+    expect($('.wrow.tog .ar')?.textContent).toBe(legacy ? 'en:gui.qa.unanswered' : 'en:gui.qa.timed_out')
+    expect($('.wrow.tog.bad')).toBeNull()
+    expect($('.tnote')).toBeNull()
+    expect($('.answer .prose')?.textContent).toBe('Still waiting for a decision.')
+    expect($('.dtl')).toBeNull()
+    openRows()
+    expect($('.dtl .dhd .nm')?.textContent).toBe('en:gui.qa.q')
+    const [asked, returned] = $$('.dtl .bd pre')
+    expect(asked?.textContent).toBe(question)
+    expect(returned?.textContent).toBe(legacy ? result.text : 'Timed out waiting for an answer.')
+  })
+
+  it.each([false, true])('labels a mixed ask_user batch as partial (legacy: %s)', (legacy) => {
+    const answered = 'Which base branch?'
+    const missed = 'Squash?'
+    const text = `User answered: "${answered}" -> "main". For "${missed}": (user did not answer; proceed with best judgment). Continue.`
+    const preview = `${answered} -> main\n${missed} -> No answer received.`
+    const result: HistoryMessage = {
+      role: 'tool', name: 'ask_user', tool_call_id: 'ask1', text,
+      ...(!legacy ? { metadata: { ask_user_outcome: 'partial', ask_user_preview: preview } } : {}),
+    }
+    const messages: HistoryMessage[] = [
+      { role: 'user', text: 'Prepare an update.' },
+      {
+        role: 'assistant',
+        tool_calls: [{
+          id: 'ask1',
+          name: 'ask_user',
+          arguments: JSON.stringify({ questions: [{ question: answered }, { question: missed }] }),
+        }],
+      },
+      result,
+      { role: 'assistant', text: 'Pushing with a squash.' },
+    ]
+    if (legacy) messages.push({ role: 'assistant', notice: { kind: 'question_unanswered', detail: missed } })
+    act(() => mount.history(messages))
+    openTurns()
+    expect($('.wrow.tog .ar')?.textContent).toBe('en:gui.qa.partial')
+    expect($('.wrow.tog.bad')).toBeNull()
+    expect($('.tnote')).toBeNull()
+    openRows()
+    const [, returned] = $$('.dtl .bd pre')
+    expect(returned?.textContent).toBe(legacy ? text : preview)
+  })
+
+  it.each([false, true])('keeps the original questions in a forwarded ask_user batch (JSON envelope: %s)', (encoded) => {
+    const questions = ['Which base branch?', 'Where should it go?\nInclude the destination.']
+    const args = { questions: JSON.stringify(questions.map((question) => ({ question }))) }
+    act(() => {
+      mount.ask('Prepare an update.')
+      mount.step().tool('tool_call', {
+        name: 'ask_user',
+        arguments: encoded ? JSON.stringify(args) : args,
+      }).done(true, 'Timed out waiting for an answer.', 600000, null, false, { ask_user_outcome: 'timed_out' })
+    })
+    openRows()
+    expect($('.dtl .bd pre')?.textContent).toBe(questions.join('\n\n'))
+  })
+
+  it('keeps a relayed question that has no ask_user result on this turn', () => {
+    act(() => mount.history([
+      { role: 'user', text: 'Prepare an update.' },
+      {
+        role: 'assistant',
+        tool_calls: [{ id: 'ask1', name: 'ask_user', arguments: '{}' }],
+      },
+      {
+        role: 'tool', name: 'ask_user', tool_call_id: 'ask1',
+        text: 'For "Which base?": (user did not answer; proceed with best judgment). Continue.',
+      },
+      { role: 'assistant', text: 'Still waiting for a decision.' },
+      {
+        role: 'assistant',
+        notice: { kind: 'question_unanswered', detail: 'Which base?\nReviewer(r1): Which release?' },
+      },
+    ]))
+    expect($('.tnote')?.textContent).toContain('Reviewer(r1): Which release?')
+    expect($('.tnote')?.textContent).not.toContain('Which base?')
+  })
+
   /* "The output above is kept" over a bare question is a promise about
      nothing, and the reader reads it as the output having been lost. */
   it('promises nothing was kept when a stop came before any output', () => {

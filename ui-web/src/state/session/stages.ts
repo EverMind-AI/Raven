@@ -285,7 +285,7 @@ export const STAGES: readonly Stage[] = [
     // only as the backstop for an old server that does not send the field.
     const ok = hasToolOk(p.ok) ? p.ok : okOf(o.name || '', preview)
     const took = Date.now() - o.t0
-    o.h.done(ok, preview, took, null, p.truncated)
+    o.h.done(ok, preview, took, null, p.truncated, p.metadata)
     /* p.diff is the real change on disk -- the only place a whole-file write's
        previous content survives; p.file_change says whether there was a file
        there at all, p.file_removed which files this call made vanish, and

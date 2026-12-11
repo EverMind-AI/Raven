@@ -13,6 +13,7 @@ import asyncio
 
 import pytest
 
+from raven.contracts.asking import TimedOutAnswer
 from raven.rpc.methods.question import question_respond, register_question_methods
 from raven.rpc.question_broker import QuestionBroker, QuestionUndeliverableError, RoutingQuestionBroker
 
@@ -124,6 +125,7 @@ async def test_timeout_failsafe_to_default() -> None:
 
     result = await broker.await_question(CID, prompt="?", default="fallback", timeout_s=0.05)
     assert result == "fallback"
+    assert isinstance(result, TimedOutAnswer)
     await _wait_for_frame(frames)  # it did emit the request first
     assert broker.pending_req(CID) is None
 
@@ -514,6 +516,7 @@ async def test_undeliverable_question_fails_fast_to_default() -> None:
     answer = await broker.await_question(CID, prompt="?", default="fallback")
 
     assert answer == "fallback"
+    assert not isinstance(answer, TimedOutAnswer), "an undeliverable question did not time out"
     assert asyncio.get_running_loop().time() - started < 1.0
     assert broker.pending_req(CID) is None
 

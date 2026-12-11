@@ -976,8 +976,8 @@ def _step_down_synthesis_effort(
     return rung
 
 
-def _file_unanswered(messages: list[dict]) -> None:
-    """Append one notice for questions this turn could not put to anyone.
+def _file_unanswered(messages: list[dict], skip: int) -> None:
+    """Append one notice for unanswered questions with no filed tool result.
 
     A function rather than a method: ``_save_turn`` is borrowed by stubs that
     are not the loop, and a method those stubs do not have would fail the save
@@ -985,10 +985,20 @@ def _file_unanswered(messages: list[dict]) -> None:
     """
     from raven.permissions.turn import UNANSWERED_KIND, unanswered_filing
 
-    filing = unanswered_filing()
+    turn_rows = messages[skip:]
+    # Incremental writes can put this turn's tool result before skip.
+    reported_by = frozenset(
+        row["tool_call_id"]
+        for row in messages
+        if row.get("role") == "tool"
+        and isinstance(row.get("tool_call_id"), str)
+        and isinstance(row.get(_TOOL_METADATA_KEY), dict)
+        and row[_TOOL_METADATA_KEY].get("ask_user_outcome")
+    )
+    filing = unanswered_filing(reported_by)
     if filing is None:
         return
-    for message in messages:
+    for message in turn_rows:
         notice = message.get(_NOTICE_KEY) or message.get("notice")
         if isinstance(notice, dict) and notice.get("kind") == UNANSWERED_KIND:
             return
@@ -2833,6 +2843,8 @@ class TurnPathMixin:
                         preview.replace("\n", " ")[:200],
                     )
                     tool_metadata = self.tools.take_metadata(tool_call.name, tool_call.arguments)
+                    if produced_name == "ask_user" and tool_metadata:
+                        tool_metadata = {**tool_metadata, "ask_user_preview": preview}
                     if agent_output:
                         # Overwritten, not merged: the key is derived from the
                         # result's own provenance and the spec it ran under, and
@@ -5277,7 +5289,7 @@ class TurnPathMixin:
         # session list and the ACP replay take back whole files none: a notice
         # after its marker would outlive the take-back as an orphan.
         if final and not _taken_back_whole(messages, skip):
-            _file_unanswered(messages)
+            _file_unanswered(messages, skip)
         # Read off the list rather than written into it: the rows before ``skip``
         # include the history this turn opened with, which the live window
         # shares with the provider call.

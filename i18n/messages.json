@@ -4365,6 +4365,10 @@
       "en": "Answered",
       "zh": "已回答"
     },
+    "gui.qa.partial": {
+      "en": "Some questions unanswered",
+      "zh": "部分问题未收到答复"
+    },
     "gui.qa.q": {
       "en": "Question",
       "zh": "问题"
@@ -4372,6 +4376,14 @@
     "gui.qa.skipped": {
       "en": "Skipped",
       "zh": "已跳过提问"
+    },
+    "gui.qa.timed_out": {
+      "en": "Timed out waiting for an answer",
+      "zh": "等待答复超时"
+    },
+    "gui.qa.unanswered": {
+      "en": "No answer received",
+      "zh": "未收到答复"
     },
     "gui.queue_note": {
       "en": "Running - these go out one after another when this turn ends",
