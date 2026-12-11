@@ -214,6 +214,153 @@ def test_reasoning_container_helper_branches_cover_fallback_paths():
     assert _parse_container_markers("  > not fence", require_fence=False) == [("qindent", "  "), ("quote", "> ")]
 
 
+def test_reasoning_container_helper_branches_more_coverage():
+    from raven.providers.reasoning import (
+        _fenced_spans,
+        _has_matching_closer,
+        _line_has_quote_prefix,
+        _parse_container_markers,
+        _strip_quote_prefix,
+        split_orphan_think,
+        think_blocks,
+    )
+
+    # literal prefix fallback: stripped match with extra space/tab after stripped (line 120)
+    assert _line_has_quote_prefix(">  hi", "> ") is True
+    assert _line_has_quote_prefix(">\thi", "> ") is True
+    # literal prefix alt ">text" for "> " prefix (lines 121-122)
+    assert _line_has_quote_prefix(">hi", "> ") is True
+
+    # quote-kind marker where line has indented quote marker (delta scan) -> 136-138
+    assert _line_has_quote_prefix("    > hi", "> ") is True
+    assert _strip_quote_prefix("    > hi", "> ") == "hi"
+
+    # qindent delta-scan paths and blank fallback (148,150-154)
+    qprefix = "  > "  # [qindent "  ", quote "> "]
+    # quote marker found after delta scan (tab before marker, not spaces) -> 150-152 / 225-226
+    assert _line_has_quote_prefix("\t> hi", qprefix) is True
+    assert _strip_quote_prefix("\t> hi", qprefix) == "hi"
+    # qindent: no quote marker found within window, line is blank -> 153-154
+    assert _line_has_quote_prefix("   ", qprefix) is True
+    assert _strip_quote_prefix("   ", qprefix) == "   "
+    # qindent: line with no quote marker and non-blank content is rejected
+    assert _line_has_quote_prefix("x", qprefix) is False
+
+    # indent kind (non-qindent) short-line and non-space segment (156-162) via 4-space indent prefix
+    indent_prefix = "    > "  # [indent "    ", quote "> "]
+    assert _parse_container_markers(indent_prefix) == [("indent", "    "), ("quote", "> ")]
+    # line too short for indent width -> 157-158
+    assert _line_has_quote_prefix("  > hi", indent_prefix) is False
+    assert _strip_quote_prefix("  > hi", indent_prefix) == "  > hi"
+    # non-space segment at indent position -> 160-161
+    assert _line_has_quote_prefix("xx  > hi", indent_prefix) is False
+    assert _strip_quote_prefix("xx  > hi", indent_prefix) == "xx  > hi"
+
+    # list continuation by indentation width / short line / mismatch (173,183-198,212-214,223,225-226,228-234,245)
+    list_prefix = "- "
+    assert _line_has_quote_prefix("  continued", list_prefix) is True
+    assert _strip_quote_prefix("  continued", list_prefix) == "continued"
+    assert _line_has_quote_prefix("  ", list_prefix) is True
+    assert _strip_quote_prefix("  ", list_prefix) == ""
+    assert _line_has_quote_prefix("x", list_prefix) is False
+    assert _strip_quote_prefix("x", list_prefix) == "x"
+    # segment non-empty mismatch (173 / 245)
+    assert _line_has_quote_prefix("x y", "- ") is False
+    assert _strip_quote_prefix("x y", "- ") == "x y"
+
+    # nested quote after list: quote marker delta scan inside structured prefix (212-214)
+    assert _line_has_quote_prefix("- > hi", "- > ") is True
+    assert _line_has_quote_prefix("-  > hi", "- > ") is True
+    assert _strip_quote_prefix("-  > hi", "- > ") == "hi"
+
+    # _strip_quote_prefix literal fallback branches (183-198)
+    assert _strip_quote_prefix(">  hi", "> ") == " hi"
+    assert _strip_quote_prefix(">hi", "> ") == "hi"
+    assert _strip_quote_prefix("nope", "> ") == "nope"
+    assert _strip_quote_prefix(">", "> ") == ""
+
+    # _strip_quote_prefix structured: quote delta scan (212-214)
+    assert _strip_quote_prefix(" > hi", "> ") == "hi"
+    # structured qindent strip: delta scan (225-226) and blank/no-marker (228-234)
+    assert _strip_quote_prefix(" > hi", "  > ") == "hi"
+    assert _strip_quote_prefix("   ", "  > ") == "   "
+
+    # structured list indent width fallback in strip (241-246 path via 242/245)
+    assert _strip_quote_prefix(" ", "- ") == ""
+    assert _strip_quote_prefix("x", "- ") == "x"
+
+    # _has_matching_closer: malformed non-prefix line continues, then finds closer (333 continue)
+    lines = ["> ```\n", "no prefix but has closer later\n", "> ```\n"]
+    assert _has_matching_closer(lines, 1, fence_len=3, fence_char="`", prefix="> ") == 2
+    # _has_matching_closer: blank line ends container (331-332 / 336)
+    lines2 = ["> ```\n", "\n", "> ```\n"]
+    assert _has_matching_closer(lines2, 1, fence_len=3, fence_char="`", prefix="> ") == -1
+    # no closer at all -> 340
+    lines3 = ["> ```\n", "> still open\n"]
+    assert _has_matching_closer(lines3, 1, fence_len=3, fence_char="`", prefix="> ") == -1
+
+    # malformed middle line in a prefixed fence: the malformed line is skipped if a matching
+    # prefixed closer exists later in the same container.
+    text = "> ```py\nno prefix\n> ```python\n> ```\n"
+    spans = _fenced_spans(text)
+    assert spans == [(0, len(text))]
+
+    # 420: split_orphan_think continue when a fenced/close-like tag appears before the orphan closer
+    reasoning, content = split_orphan_think("<think>real open</think>after")
+    assert reasoning is None
+    assert content == "<think>real open</think>after"
+    # closer inside fenced span in prefix should be ignored by scan (continue path 420)
+    reasoning, content = split_orphan_think("```\n</think>\n```\nreal </think> answer")
+    assert reasoning == "```\n</think>\n```\nreal"
+    assert content == " answer"
+
+    # think_blocks branches: opener with no closer (373-380) and dotted-i name normalization (360-367)
+    spans, has_open = think_blocks("before <think>open only")
+    assert spans == []
+    assert has_open is True
+    spans, has_open = think_blocks("<thİnk>İnner</thİnk> after")
+    assert has_open is False
+    assert len(spans) == 1
+
+    # fenced spans: backtick fence with backtick in info is not an opener (275->277 guard false path)
+    # The opener is rejected; the later ``` line is then treated as an (unclosed) fence opener.
+    spans = _fenced_spans("```js `code`\n<body>\n```\n")
+    assert spans == [(20, 24)]
+
+    # only-indent marker lines are not container prefixes (89)
+    assert _parse_container_markers("   ", require_fence=False) == []
+    assert _parse_container_markers("    ", require_fence=False) == []
+
+    # literal (non-structured) prefix fallback branches (110-122, 183-198)
+    assert _line_has_quote_prefix("Q: hi", "Q: ") is True
+    assert _line_has_quote_prefix("Q:", "Q: ") is True
+    assert _line_has_quote_prefix("Q:  hi", "Q: ") is True
+    assert _line_has_quote_prefix(">  hi", "> ") is True
+    assert _line_has_quote_prefix("x>hi", "x> ") is True
+    assert _line_has_quote_prefix("nope", "Q: ") is False
+    assert _strip_quote_prefix("Q: hi", "Q: ") == "hi"
+    assert _strip_quote_prefix("Q:", "Q: ") == ""
+    assert _strip_quote_prefix("Q:  hi", "Q: ") == " hi"
+    assert _strip_quote_prefix(">  hi", "> ") == " hi"
+    assert _strip_quote_prefix(">\thi", "> ") == "hi"
+    assert _strip_quote_prefix("x>hi", "x> ") == "hi"
+    assert _strip_quote_prefix("nope", "Q: ") == "nope"
+
+    # non-qindent indent marker: success/short/non-space (158,162,223,230,234)
+    p3 = "    > "
+    assert _parse_container_markers(p3) == [("indent", "    "), ("quote", "> ")]
+    assert _line_has_quote_prefix("    > hi", p3) is True
+    assert _line_has_quote_prefix("   ", p3) is True
+    assert _line_has_quote_prefix("xx  > hi", p3) is False
+    assert _strip_quote_prefix("    > hi", p3) == "hi"
+    assert _strip_quote_prefix("  > hi", p3) == "  > hi"
+    assert _strip_quote_prefix("  ", p3) == ""
+    assert _strip_quote_prefix("xx  > hi", p3) == "xx  > hi"
+
+    # no-opener fenced span / branch coverage (310->313 false path): closer-like line with info is not a closer
+    assert _fenced_spans("```py\ntext\n```notacloser\n```\n") == [(0, len("```py\ntext\n```notacloser\n```\n"))]
+
+
 def test_reasoning_fence_helpers_cover_quote_prefix_variants():
     from raven.providers.reasoning import (
         _fence_marker,

@@ -554,6 +554,92 @@ def test_compact_container_fence_scanner_covers_continuation_and_fallback_branch
     assert _strip_container_prefix("    > x", nested_prefix) == "x"
 
 
+def test_text_tool_call_container_helper_branches_more_coverage():
+    from raven.providers.text_tool_calls import (
+        _container_prefix,
+        _fenced_spans,
+        _line_has_container_prefix,
+        _line_has_quote_prefix,
+        _parse_container_markers,
+        _quote_prefix,
+        _span_containing,
+        _strip_container_prefix,
+        _strip_quote_prefix,
+        _thinking_spans,
+    )
+
+    # literal prefix fallback (no parseable markers) for line_has/strip_container_prefix (185,256)
+    assert _line_has_container_prefix("Q: hi", "Q: ") is True
+    assert _strip_container_prefix("Q: hi", "Q: ") == "hi"
+
+    # quote marker delta scan in structured container prefix (201-203, 270-272)
+    qp = "> "
+    assert _line_has_container_prefix("    > hi", qp) is True
+    assert _strip_container_prefix("    > hi", qp) == "hi"
+    # quote marker not found within delta window and no fallback
+    assert _line_has_container_prefix("xxxxx", qp) is False
+
+    # qindent branch: quote marker after delta (221-223, 283-286) and blank fallback (230,233,293,296)
+    qindent = "  > "  # [qindent "  ", quote "> "]
+    assert _line_has_container_prefix("\t> hi", qindent) is True
+    assert _strip_container_prefix("\t> hi", qindent) == "hi"
+    assert _line_has_container_prefix(" > hi", qindent) is True
+    assert _strip_container_prefix(" > hi", qindent) == "hi"
+    assert _line_has_container_prefix("   ", qindent) is True
+    assert _strip_container_prefix("   ", qindent) == ""
+    assert _line_has_container_prefix("x", qindent) is False
+    assert _strip_container_prefix("x", qindent) == "x"
+    # qindent branch where no quote marker found but line is blank (230/293 path)
+    assert _line_has_container_prefix("  ", qindent) is True
+    assert _strip_container_prefix("  ", qindent) == ""
+
+    # list continuation short/segment mismatch (already partly covered) and literal fallback strip (308)
+    assert _strip_container_prefix("x", "- ") == "x"
+
+    # _parse_container_markers returns [] for indent-only marker -> container_prefix "" (160 path via 159-160)
+    assert _parse_container_markers("   ", require_fence=False) == []
+    assert _parse_container_markers("    ", require_fence=False) == []
+    assert _container_prefix("    ```") == ""
+    # require_fence path: marker parsed but rest is not a fence (157-158 false -> 160? no, 160 is indent-only)
+    assert _parse_container_markers("  > not fence", require_fence=True) == []
+
+    # _span_containing miss (483)
+    assert _span_containing([(0, 5)], 10) is None
+    assert _span_containing([(0, 5)], 2) == (0, 5)
+
+    # quote_prefix wrapper (375) and literal quote helpers via _line_has_quote_prefix fallback (405)
+    assert _quote_prefix("> ```") == "> "
+    assert _line_has_quote_prefix("Q: hi", "Q: ") is True
+    assert _strip_quote_prefix("Q: hi", "Q: ") == "hi"
+
+    # malformed line inside container: closer still found later, so span extends to real closer
+    text = "> ```py\nno prefix\n> ```python\n> ```\n"
+    spans = _fenced_spans(text)
+    assert spans == [(0, len(text))]
+
+    # missing-prefix line with no later closer: span closes at boundary (457-459 exercised by safe reprocess)
+    broken = "> ```xml\nno-prefix content\n\noutside\n"
+    assert _fenced_spans(broken) == [(0, len("> ```xml\n"))]
+
+    # _fenced_spans: malformed line where closer exists but jumped-to line is not a valid closer (457-459)
+    # Use a prefix where _has_matching_closer finds a line but recheck fails? Not possible by construction.
+    # Instead cover 405 (has_matching_closer continue on non-mark line) and 483 via direct calls above.
+
+    # literal quote prefix fallback in _line_has_quote_prefix (405)
+    assert _line_has_quote_prefix("Q: hi", "Q: ") is True
+    assert _strip_quote_prefix("Q: hi", "Q: ") == "hi"
+
+    # _container_prefix when no markers (160)
+    assert _container_prefix("no fence here") == ""
+
+    # _thinking_spans: fence opens on line with no think tag, then closes (598-599 path)
+    spans = _thinking_spans("```txt\n<use_mcp_tool>literal</use_mcp_tool>\n```\n")
+    assert spans == []
+    # fence_here is set and think_hit is also set on same line (596-599): fence wins
+    spans = _thinking_spans("```txt <think>\ninside fence\n```\n")
+    assert spans == []
+
+
 def test_quote_prefix_helper_paths_cover_empty_and_tolerant_matches():
     from raven.providers.text_tool_calls import (
         _fence_marker,
