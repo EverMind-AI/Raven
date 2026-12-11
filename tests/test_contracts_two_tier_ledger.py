@@ -291,7 +291,7 @@ def test_import_guard_bites_machinery_and_spares_type_checking(tmp_path):
 # The contract tier is versioned: its shape moves only with a version bump
 # ---------------------------------------------------------------------------
 
-PINNED_CONTRACT_SURFACE = ("48", "3cc718c435bf542ac66c8f3ae250ba3d432c129cbe459524a922a19d63993213")
+PINNED_CONTRACT_SURFACE = ("49", "63890c5361388b8d625059083b991d21028ae51ea30c9545c6a078a1a8e1bd8e")
 
 
 def _render(node) -> str:
