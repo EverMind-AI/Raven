@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use rune::{Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text, text_input};
 use rune_kit::{Kit, Markdown};
 
-use crate::app::{Action, Connection, Role, State};
+use crate::app::{Action, Connection, Role, SettingsTab, State};
 use crate::protocol::{Approval, Decision, ProviderModels, SearchHit, Session};
 
 const BASE: &str = "#1a1713";
@@ -647,7 +647,10 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     if state.settings_open {
-        return settings(state);
+        return match state.settings_tab {
+            SettingsTab::Model => settings(state),
+            SettingsTab::Providers => providers_page(state),
+        };
     }
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
     let mut header = row()
@@ -744,13 +747,24 @@ fn settings(state: &State) -> El {
             .center_y()
             .justify_between()
             .child(label("Settings", 24.0, 650.0, TEXT))
-            .child(button(
-                "settings-close",
-                "Close",
-                false,
-                true,
-                State::close_settings,
-            )),
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(button(
+                        "settings-providers",
+                        "Providers",
+                        false,
+                        true,
+                        State::show_providers,
+                    ))
+                    .child(button(
+                        "settings-close",
+                        "Close",
+                        false,
+                        true,
+                        State::close_settings,
+                    )),
+            ),
     );
     if let Some(error) = &state.error {
         panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
@@ -828,4 +842,231 @@ fn settings(state: &State) -> El {
         list = list.child(card);
     }
     panel.child(list)
+}
+
+fn provider_row(state: &State, provider: &ProviderModels) -> El {
+    let selected = state.provider.as_deref() == Some(provider.slug.as_str());
+    let slug = provider.slug.clone();
+    let mut item = row()
+        .key(format!("provider-{}", provider.slug))
+        .role("button")
+        .label(provider.name.as_str())
+        .focusable(true)
+        .h(38.0)
+        .center_y()
+        .gap(8.0)
+        .px(9.0)
+        .w_full()
+        .radius(7.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(color(if provider.authenticated {
+                    GREEN
+                } else if provider.has_key {
+                    GOLD
+                } else {
+                    RULE
+                })),
+        )
+        .child(
+            label(
+                provider.name.as_str(),
+                13.0,
+                if selected { 600.0 } else { 450.0 },
+                if selected { TEXT } else { MUTED },
+            )
+            .grow(1.0)
+            .truncate(),
+        )
+        .child(label(
+            if provider.authenticated {
+                "connected"
+            } else if provider.has_key {
+                "key saved"
+            } else {
+                "no key"
+            },
+            11.0,
+            450.0,
+            MUTED,
+        ));
+    item = item.on_press(move |s: &mut State| s.select_provider(&slug));
+    item
+}
+
+fn provider_detail(state: &State, provider: &ProviderModels) -> El {
+    let mut key = text_input(&state.provider_key, TextStyle::new(13.0, 450.0))
+        .key("provider-key")
+        .label("API key")
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("API key (empty keeps the stored one)", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.provider_key);
+    let mut base = text_input(&state.provider_base, TextStyle::new(13.0, 450.0))
+        .key("provider-base")
+        .label("API base")
+        .w_full()
+        .h(34.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("API base (optional)", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.provider_base);
+    if state.provider_busy {
+        key = key.disabled(true);
+        base = base.disabled(true);
+    }
+    let mut panel = col()
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(10.0)
+        .child(label(provider.name.as_str(), 18.0, 620.0, TEXT))
+        .child(label(provider.slug.as_str(), 12.0, 450.0, MUTED))
+        .child(label(
+            if provider.authenticated {
+                "Connected"
+            } else if provider.has_key {
+                "Key saved, not verified"
+            } else {
+                "No key stored"
+            },
+            12.5,
+            500.0,
+            if provider.authenticated {
+                GREEN
+            } else if provider.has_key {
+                GOLD
+            } else {
+                MUTED
+            },
+        ))
+        .child(key)
+        .child(base)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(button(
+                    "provider-save",
+                    "Save key",
+                    true,
+                    !state.provider_busy,
+                    State::save_key,
+                ))
+                .child(button(
+                    "provider-check",
+                    "Check",
+                    false,
+                    !state.provider_busy,
+                    State::check_key,
+                ))
+                .child(button(
+                    "provider-disconnect",
+                    "Disconnect",
+                    false,
+                    !state.provider_busy && provider.has_key,
+                    State::disconnect_provider,
+                )),
+        );
+    if let Some(status) = &state.provider_status {
+        panel = panel.child(label(status, 12.5, 500.0, MUTED).wrap_anywhere());
+    }
+    panel
+}
+
+fn providers_page(state: &State) -> El {
+    let mut panel = col()
+        .key("settings-providers-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Settings", 24.0, 650.0, TEXT))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(button(
+                        "settings-models",
+                        "Models",
+                        false,
+                        true,
+                        State::show_models,
+                    ))
+                    .child(button(
+                        "settings-close",
+                        "Close",
+                        false,
+                        true,
+                        State::close_settings,
+                    )),
+            ),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let Some(options) = &state.models else {
+        return panel
+            .child(label("Providers", 15.0, 600.0, MUTED))
+            .child(label(
+                if state.model_busy {
+                    "Loading providers..."
+                } else {
+                    "No provider catalogue available."
+                },
+                14.0,
+                500.0,
+                MUTED,
+            ));
+    };
+    panel = panel.child(label("Providers", 15.0, 600.0, MUTED));
+    let mut providers: Vec<&ProviderModels> = options.providers.iter().collect();
+    providers.sort_by_key(|provider| (!provider.authenticated, provider.name.to_lowercase()));
+    let list = col()
+        .key("provider-list")
+        .w(260.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(3.0)
+        .children(
+            providers
+                .into_iter()
+                .map(|provider| provider_row(state, provider)),
+        );
+    let detail = match state.provider.as_deref().and_then(|slug| {
+        options
+            .providers
+            .iter()
+            .find(|provider| provider.slug == slug)
+    }) {
+        Some(provider) => provider_detail(state, provider),
+        None => col()
+            .grow(1.0)
+            .center()
+            .child(label("Select a provider", 14.0, 500.0, MUTED)),
+    };
+    panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(list)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(detail),
+    )
 }

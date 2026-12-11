@@ -73,7 +73,13 @@ pub struct ProviderModels {
     #[serde(default)]
     pub authenticated: bool,
     #[serde(default)]
+    pub has_key: bool,
+    #[serde(default)]
     pub is_current: bool,
+    #[serde(default)]
+    pub api_base: Option<String>,
+    #[serde(default)]
+    pub default_api_base: Option<String>,
     #[serde(default)]
     pub models: Vec<String>,
     #[serde(default)]
@@ -92,6 +98,28 @@ pub struct ModelOptions {
 pub struct ConfigSet {
     #[serde(default)]
     pub applied: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ModelSaveKey {
+    pub provider: ProviderModels,
+}
+
+#[derive(Deserialize)]
+pub struct ModelCheckKey {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub refused: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ModelDisconnect {
+    #[serde(default)]
+    pub disconnected: bool,
 }
 
 #[derive(Default, Deserialize)]
