@@ -445,6 +445,40 @@ def test_quote_prefix_edge_cases_keep_recovery_safe():
     recovered = recover_text_tool_calls(_reply(">```xml\n>" + _BLOCK.replace("\n", "\n>") + "\n>```\n"), _OFFERED)
     assert recovered is None
 
+    # The same fence seen through think-tag scanning keeps the real call
+    # recoverable (the unclosed thought remains conservative).
+    thought = ">\n> ```xml\n> " + _BLOCK.replace("\n", "\n> ") + "\n> ```\n<think>unfinished"
+    assert recover_text_tool_calls(_reply(thought + _BLOCK), _OFFERED) is None
+
+
+def test_quote_prefix_helper_paths_cover_empty_and_tolerant_matches():
+    from raven.providers.text_tool_calls import (
+        _fence_marker,
+        _fenced_spans,
+        _line_has_quote_prefix,
+        _quote_prefix,
+        _span_containing,
+        _strip_quote_prefix,
+    )
+
+    assert _quote_prefix("plain") == ""
+    assert _line_has_quote_prefix("plain", "") is True
+    assert _line_has_quote_prefix(">", "> ") is True
+    assert _line_has_quote_prefix(">\ttext", "> ") is True
+    assert _line_has_quote_prefix(">text", "> ") is True
+    assert _line_has_quote_prefix("x", "> ") is False
+
+    assert _strip_quote_prefix("plain", "") == "plain"
+    assert _strip_quote_prefix(">", "> ") == ""
+    assert _strip_quote_prefix(">\ttext", "> ") == "text"
+    assert _strip_quote_prefix(">text", "> ") == "text"
+    assert _strip_quote_prefix("x", "> ") == "x"
+
+    assert _fence_marker("> not fence", quote_prefix="> ") is None
+    assert _span_containing([(1, 2)], 5) is None
+    spans = _fenced_spans(">\n> ```\n> hi\nnot quoted\n> ```\n")
+    assert spans and spans[0][0] == 2
+
 
 def test_provider_normalization_keeps_fenced_think_example_before_recovery():
     from raven.providers.streaming import _split_unparsed_thought

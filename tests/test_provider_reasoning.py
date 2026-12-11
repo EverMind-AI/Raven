@@ -96,3 +96,48 @@ def test_prose_mentioning_a_close_tag_still_splits_only_on_the_tag():
     text = "the model writes think and thinking a lot\nno tags here"
 
     assert split_orphan_think(text) == (None, text)
+
+
+def test_fenced_think_tags_are_ignored_by_split_and_blocks():
+    from raven.providers.reasoning import think_blocks
+
+    text = ">\n> ```xml\n> </think>\n> ```\nfinal answer"
+    assert split_orphan_think(text) == (None, text)
+    spans, has_open = think_blocks(text)
+    assert spans == []
+    assert has_open is False
+
+    malformed = "> ```xml\n</think>\n\nafter container"
+    reasoning, content = split_orphan_think(malformed)
+    assert reasoning == "> ```xml"
+    assert content == "\nafter container"
+
+
+def test_reasoning_fence_helpers_cover_quote_prefix_variants():
+    from raven.providers.reasoning import (
+        _fence_marker,
+        _fenced_spans,
+        _line_has_quote_prefix,
+        _quote_prefix,
+        _strip_quote_prefix,
+    )
+
+    assert _quote_prefix("no quote") == ""
+    assert _line_has_quote_prefix("plain", "") is True
+    assert _line_has_quote_prefix(">", "> ") is True
+    assert _line_has_quote_prefix(">\ttext", "> ") is True
+    assert _line_has_quote_prefix(">text", "> ") is True
+    assert _line_has_quote_prefix("x", "> ") is False
+
+    assert _strip_quote_prefix("plain", "") == "plain"
+    assert _strip_quote_prefix(">", "> ") == ""
+    assert _strip_quote_prefix(">\ttext", "> ") == "text"
+    assert _strip_quote_prefix(">text", "> ") == "text"
+    assert _strip_quote_prefix("x", "> ") == "x"
+
+    assert _fence_marker("> not a fence", quote_prefix="> ") is None
+    assert _fence_marker("outside", quote_prefix="> ") is None
+
+    text = ">\n> ```xml\n> </think>\nnot quoted\n> ```\n"
+    spans = _fenced_spans(text)
+    assert spans and text[spans[0][0] : spans[0][1]].startswith("> ```xml")
