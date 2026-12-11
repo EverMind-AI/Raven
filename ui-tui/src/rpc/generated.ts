@@ -6363,6 +6363,10 @@ export interface SettingsGetResult {
      */
     reason?: 'ok' | 'fallback_no_key' | 'no_surface' | 'not_ready';
   };
+  /**
+   * The fixed context window the next turn will use, read the way the runtime reads it: the first of `agents.defaults.contextWindowTokens` then `agents.defaults.context_window_tokens` that holds a positive integer, or null when neither does -- a JSON float, a bool, a zero or a negative value is refused and reads as no pin. Absent on gateways older than this field, hence the default.
+   */
+  context_window_tokens?: number | null;
 }
 /**
  * This interface was referenced by `RavenRpcRoot`'s JSON-Schema

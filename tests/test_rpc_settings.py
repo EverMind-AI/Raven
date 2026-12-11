@@ -1433,6 +1433,37 @@ async def test_settings_get_reports_the_hub_switch_as_the_runtime_reads_it(cfg, 
     assert skill_hub_enabled(LiveConfig(cfg)) is on
 
 
+@pytest.mark.parametrize(
+    ("payload", "pin"),
+    [
+        ({}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": 300000}}}, 300000),
+        ({"agents": {"defaults": {"context_window_tokens": 300000}}}, 300000),
+        ({"agents": {"defaults": {"contextWindowTokens": 300000.0}}}, None),
+        ({"agents": {"defaults": {"context_window_tokens": 300000.0}}}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": 0}}}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": -1}}}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": True}}}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": "300000"}}}, None),
+        ({"agents": {"defaults": {"contextWindowTokens": 300000.0, "context_window_tokens": 262144}}}, 262144),
+    ],
+)
+async def test_settings_get_reports_the_fixed_window_as_the_runtime_reads_it(cfg, payload, pin):
+    """The page draws the fixed window from this answer instead of from the raw
+    file: the runtime takes only a positive int, and the browser's JSON parser
+    reads 300000.0 and 300000 as the same number, so a page-side copy of the
+    rule cannot reproduce it -- a float would show as fixed while the turn runs
+    auto."""
+    from raven.config.live import LiveConfig, context_window_tokens
+
+    cfg.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = await rpc_console.settings_get({})
+
+    assert result["context_window_tokens"] == pin
+    assert context_window_tokens(LiveConfig(cfg)) == pin
+
+
 def _deck_lane(tmp_path, monkeypatch, provider: str = "host"):
     """The shipped deck folder, and the agents root the secret reader walks."""
     from raven.agent.subagent import vendored_agents as va

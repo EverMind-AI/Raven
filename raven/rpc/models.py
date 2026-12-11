@@ -5038,6 +5038,16 @@ class SettingsGetResult(_Strict):
             "use and whether a key resolves, environment and product-folder credentials included."
         ),
     )
+    context_window_tokens: int | None = Field(
+        default=None,
+        description=(
+            "The fixed context window the next turn will use, read the way the runtime reads it: the "
+            "first of `agents.defaults.contextWindowTokens` then `agents.defaults.context_window_tokens` "
+            "that holds a positive integer, or null when neither does -- a JSON float, a bool, a zero or a "
+            "negative value is refused and reads as no pin. Absent on gateways older than this field, "
+            "hence the default."
+        ),
+    )
 
 
 class SettingsSetParams(_Strict):

@@ -687,7 +687,7 @@ async def settings_get(params: dict, *, agent_loop_factory=None) -> dict:
     del agent_loop_factory  # the answer no longer depends on the serving loop
     from importlib.metadata import version as pkg_version
 
-    from raven.config.live import project_skills_on, skill_hub_on
+    from raven.config.live import LiveConfig, context_window_tokens, project_skills_on, skill_hub_on
     from raven.config.loader import get_config_path, read_raw_or_raise
 
     path = get_config_path()
@@ -704,6 +704,11 @@ async def settings_get(params: dict, *, agent_loop_factory=None) -> dict:
     # either in the page drifts from it.
     hub_on = skill_hub_on(raw)
     proj_on = project_skills_on(raw)
+    # The pin is taken from the same live read the turn uses, not from
+    # `load_config`: pydantic turns a JSON float into an int, and the runtime
+    # refuses that float, so the typed value is the one answer the page must not
+    # be shown.
+    window = context_window_tokens(LiveConfig(path))
     from raven.agent.subagent.vendored_agents import picture_search_report, product_secret
     from raven.agent.tools.web import SEARCH_PROVIDERS
     from raven.config.loader import load_config
@@ -743,6 +748,7 @@ async def settings_get(params: dict, *, agent_loop_factory=None) -> dict:
             "fallback": reason in ("fallback_no_key", "no_surface"),
             "reason": reason,
         },
+        "context_window_tokens": window,
     }
 
 
