@@ -64,6 +64,26 @@ async def test_deliverable_checks_expire_after_a_new_file_change(edit_after_veri
 
 
 @pytest.mark.asyncio
+async def test_a_removed_file_alone_makes_the_deliverable_review_due():
+    """A deletion with no diff or write is the third change signal, and counts.
+
+    ``tool_result_changed_files`` has to read ``_file_removed`` on its own, or a
+    batch that only deleted stale output finishes without the review the other
+    two signals earn.
+    """
+    todos = TodoStore()
+    hook = CodeFlowHook(ledger=SessionLedger(), todos=todos, verify_deliverables=True)
+    ctx = AgentHookContext(session_key="cli:deliverable", iteration=1)
+    await hook.before_user_inbound(ctx)
+
+    _tool_step(ctx, "exec", _file_removed=[{"path": "stale.csv", "del": 2}])
+    assert not (await hook.after_iteration(ctx)).rollback
+    ctx.response = LLMResponse(content="The stale report is gone.")
+    assert (await hook.after_iteration(ctx)).rollback
+    assert not (await hook.after_iteration(ctx)).rollback
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("remaining", "cap", "expected"), [(None, None, True), (59, None, False), (65, 2, False)])
 async def test_open_checklist_gets_one_review_when_budget_allows(monkeypatch, remaining, cap, expected):
     from raven.agent import turn_clock
