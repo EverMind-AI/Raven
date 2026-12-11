@@ -319,6 +319,99 @@ class _TextCaller:
         return "fake/model"
 
 
+def test_nested_container_fences_keep_example_calls_literal():
+    cases = [
+        (
+            "nested list continuation",
+            "- outer\n  - inner\n\n    ```xml\n    " + _BLOCK.replace("\n", "\n    ") + "\n    ```\n",
+        ),
+        (
+            "blockquote inside list",
+            "- item\n\n  > ```xml\n  > " + _BLOCK.replace("\n", "\n  > ") + "\n  > ```\n",
+        ),
+        (
+            "ordered list four-space continuation",
+            "10. item\n\n    ```xml\n    " + _BLOCK.replace("\n", "\n    ") + "\n    ```\n",
+        ),
+        (
+            "ordered list with blockquote fence",
+            "10. item\n\n    > ```xml\n    > " + _BLOCK.replace("\n", "\n    > ") + "\n    > ```\n",
+        ),
+    ]
+
+    for _name, example in cases:
+        assert recover_text_tool_calls(_reply(example), _OFFERED) is None
+
+        recovered = recover_text_tool_calls(_reply(example + _BLOCK), _OFFERED)
+        assert recovered is not None
+        assert [call.name for call in recovered.tool_calls] == ["web_search"]
+        assert recovered.content == example.strip()
+
+
+def test_a_quote_fence_closes_when_the_blockquote_container_ends():
+    example = (
+        "> ```xml\n"
+        "> <use_mcp_tool>\n"
+        "> <tool_name>web_search</tool_name>\n"
+        '> <arguments>{"query": "example"}</arguments>\n'
+        "> </use_mcp_tool>\n"
+        "\n"
+    )
+
+    recovered = recover_text_tool_calls(_reply(example + _BLOCK), _OFFERED)
+
+    assert recovered is not None
+    assert [call.name for call in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == example.strip()
+
+
+def test_an_incomplete_call_before_a_fenced_example_does_not_consume_the_fence():
+    incomplete = (
+        "<use_mcp_tool>\n"
+        "<server_name>search_and_scrape_webpage</server_name>\n"
+        "<tool_name>web_search</tool_name>\n"
+        "<arguments>\n"
+        '{"query": "outer", "count": 10}\n'
+        "</arguments>\n"
+        "\n"
+        "Here is an example:\n"
+    )
+    example = f"```xml\n{_BLOCK}\n```\n"
+
+    recovered = recover_text_tool_calls(_reply(incomplete + example), _OFFERED)
+
+    assert recovered is not None
+    assert [call.name for call in recovered.tool_calls] == ["web_search"]
+    assert recovered.tool_calls[0].arguments["query"] == "outer"
+    assert recovered.content is not None
+    assert recovered.content.startswith("```xml")
+    assert '"query": "personal agent new system July 2026"' in recovered.content
+    assert recovered.content.rstrip().endswith("```")
+
+
+def test_provider_normalization_keeps_fenced_think_example_before_recovery():
+    from raven.providers.streaming import _split_unparsed_thought
+
+    class _Provider:
+        def emits_unparsed_reasoning(self):
+            return True
+
+    example = "Example:\n```xml\n</think>\n```\n"
+    content, reasoning = _split_unparsed_thought(_Provider(), example + _BLOCK, None)
+
+    assert reasoning is None
+    assert content == example + _BLOCK
+
+    recovered = recover_text_tool_calls(
+        LLMResponse(content=content, finish_reason="stop", reasoning_content=reasoning),
+        _OFFERED,
+    )
+
+    assert recovered is not None
+    assert [call.name for call in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == example.strip()
+
+
 async def test_the_loop_runs_the_call_a_reply_wrote_as_text(tmp_path):
     provider = _TextCaller()
     agent = AgentLoop(provider=provider, workspace=tmp_path, model="fake/model")

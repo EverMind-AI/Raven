@@ -58,12 +58,12 @@ _BLOCK_RE = re.compile(
 _TOOL_RE = re.compile(r"<tool_name>\s*(?P<name>.*?)\s*</tool_name>", re.DOTALL)
 _ARGS_RE = re.compile(r"<arguments>(?P<args>.*?)</arguments>", re.DOTALL)
 _WRAPPER_RE = re.compile(r"</?toolbox>")
-_FENCE_PREFIX = r"(?:[ ]{0,3}(?:>[ ]{0,3})+(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?[ ]{0,3}|[ ]{0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+[ ]{0,3}|[ ]{0,3})"
-_FENCE_LINE = rf"^{_FENCE_PREFIX}(?P<fence>`{{3,}}|~{{3,}})(?=(?P<info>[^\r\n]*))"
-_FENCE_RE = re.compile(_FENCE_LINE, re.MULTILINE)
 _NS = r"(?:[a-z][\w.-]{0,15}:)?"
-_CONTEXT_RE = re.compile(
-    rf"{_FENCE_LINE}|<(?P<close>/)?{_NS}(?P<thought>think|thinking|reasoning)>", re.IGNORECASE | re.MULTILINE
+_FENCE_MARKER_RE = re.compile(r"(?P<fence>`{3,}|~{3,})(?=(?P<info>[^\r\n]*))")
+_THINK_TAG_RE = re.compile(rf"<(?P<close>/)?{_NS}(?P<thought>think|thinking|reasoning)>", re.IGNORECASE)
+_QUOTE_PREFIX_RE = re.compile(r"[ ]*(?:>[ \t]?)+")
+_LIST_FENCE_RE = re.compile(
+    r"(?P<prefix>[ ]{0,9}(?:[-+*]|\d{1,9}[.)])[ \t]+)(?P<fence>`{3,}|~{3,})(?=(?P<info>[^\r\n]*))"
 )
 _ALNUM = string.ascii_letters + string.digits
 
@@ -113,30 +113,181 @@ def _call(body: str, offered: set[str], *, terminated: bool) -> ToolCallRequest 
     )
 
 
+def _quote_prefix(line: str) -> str:
+    """The blockquote-marker prefix of *line*, or ``""`` when it has none.
+
+    The prefix is kept as the literal string from the opening line so nested
+    list continuation indent before ``>`` is preserved exactly.
+    """
+    match = _QUOTE_PREFIX_RE.match(line)
+    return match.group(0) if match else ""
+
+
+def _line_has_quote_prefix(line: str, prefix: str) -> bool:
+    """Whether *line* continues the blockquote container opened by *prefix*."""
+    if not prefix:
+        return True
+    if line.startswith(prefix):
+        return True
+    # A quote marker may omit its trailing space at end of line.
+    stripped = prefix.rstrip(" \t")
+    if line == stripped:
+        return True
+    if (
+        stripped != prefix
+        and line.startswith(stripped)
+        and (len(line) == len(stripped) or line[len(stripped)] in " \t")
+    ):
+        return True
+    # Tolerate one dropped optional space after a quote marker.
+    alt = prefix.replace("> ", ">", 1) if prefix.endswith(" ") else prefix
+    if alt != prefix and line.startswith(alt):
+        return True
+    return False
+
+
+def _strip_quote_prefix(line: str, prefix: str) -> str:
+    """*line* without its required quote prefix; the original line when absent."""
+    if not prefix:
+        return line
+    if line.startswith(prefix):
+        return line[len(prefix) :]
+    stripped = prefix.rstrip(" \t")
+    if line == stripped:
+        return ""
+    if (
+        stripped != prefix
+        and line.startswith(stripped)
+        and (len(line) == len(stripped) or line[len(stripped)] in " \t")
+    ):
+        return (
+            line[len(stripped) :].lstrip(" \t")
+            if line[len(stripped) : len(stripped) + 1] == "\t"
+            else line[len(stripped) + (1 if len(line) > len(stripped) and line[len(stripped)] == " " else 0) :]
+        )
+    alt = prefix.replace("> ", ">", 1) if prefix.endswith(" ") else prefix
+    if alt != prefix and line.startswith(alt):
+        return line[len(alt) :]
+    return line
+
+
+def _fence_marker(line: str, *, quote_prefix: str = "") -> tuple[str, int, str] | None:
+    """The fence marker on *line*, or None when the line is not a fence marker.
+
+    A fence is three or more backticks or tildes. When the fence sits inside a
+    blockquote the quote prefix is stripped before the marker is recognized, and
+    a missing quote prefix means the container has ended so the line is not a
+    fence.
+    """
+    if quote_prefix and not _line_has_quote_prefix(line, quote_prefix):
+        return None
+    content = _strip_quote_prefix(line, quote_prefix) if quote_prefix else line
+    indent = len(content) - len(content.lstrip(" "))
+    match = _FENCE_MARKER_RE.match(content.lstrip(" "))
+    if match is not None:
+        marker = match.group("fence")
+        info = match.group("info") or ""
+        return marker, indent, info
+    if not quote_prefix:
+        list_match = _LIST_FENCE_RE.match(line)
+        if list_match is not None:
+            marker = list_match.group("fence")
+            info = list_match.group("info") or ""
+            return marker, len(list_match.group("prefix")), info
+    return None
+
+
+def _is_structural_closer(line: str) -> bool:
+    """Whether *line* is a fence closer without considering container prefix.
+
+    Used only as a compatibility check for malformed quoted fences whose
+    content lines dropped the quote prefix but whose closing fence kept it.
+    """
+    stripped = line.lstrip(" ")
+    if len(stripped) - len(stripped.lstrip(" ")) > 0:
+        # no-op; lstrip already removed
+        pass
+    match = _FENCE_MARKER_RE.match(stripped)
+    if match is None:
+        return False
+    return not (match.group("info") or "").strip(" \t")
+
+
+def _has_matching_closer(lines: list[str], start: int, *, fence_len: int, fence_char: str, prefix: str) -> bool:
+    """Whether a matching fence closer exists after *start*.
+
+    For quote-prefixed fences this tolerates malformed content lines that
+    dropped the prefix, but only when a later line still closes the fence.
+    """
+    for line in lines[start:]:
+        if prefix and not _line_has_quote_prefix(line, prefix):
+            # Accept a malformed closer that kept the quote prefix.
+            mark = _fence_marker(line, quote_prefix=prefix)
+            if mark is not None:
+                marker, _, info = mark
+                if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
+                    return True
+            # Or accept a bare structural closer (legacy malformed form).
+            if _is_structural_closer(line):
+                return True
+            continue
+        mark = _fence_marker(line, quote_prefix=prefix)
+        if mark is None:
+            continue
+        marker, _, info = mark
+        if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
+            return True
+    return False
+
+
 def _fenced_spans(text: str) -> list[tuple[int, int]]:
     """The spans of *text* a fenced code block covers.
 
-    A fence opens at the start of a line with three or more backticks or
-    tildes and closes at a matching line. Backtick fence info cannot contain
-    another backtick, and a closing fence may be followed only by whitespace.
-    A fence that is never closed runs to the end of the text, the way markdown
-    reads it, and a marker of another character inside a fence is part of what
-    the fence holds.
+    A fence opens at the start of a line with a backtick or tilde run and closes
+    at a matching line. When the fence lives inside a Markdown container, its
+    quote prefix is tracked so a line that leaves the container closes the fence
+    instead of letting it swallow the text that follows the container.
     """
     spans: list[tuple[int, int]] = []
-    opened: tuple[int, int, str] | None = None
-    for mark in _FENCE_RE.finditer(text):
-        marker = mark.group("fence")
-        character = marker[0]
-        length = len(marker)
-        info = mark.group("info") or ""
+    opened: tuple[int, int, str, str] | None = None
+    offset = 0
+    lines = text.splitlines(keepends=True)
+    index = 0
+    while index < len(lines):
+        line = lines[index]
         if opened is None:
-            if character == "`" and "`" in info:
+            prefix = _quote_prefix(line)
+            mark = _fence_marker(line, quote_prefix=prefix)
+            if mark is not None:
+                marker, _, info = mark
+                if not (marker[0] == "`" and "`" in info):
+                    opened = (offset, len(marker), marker[0], prefix)
+            offset += len(line)
+            index += 1
+            continue
+
+        start, fence_len, fence_char, prefix = opened
+        if prefix and not _line_has_quote_prefix(line, prefix):
+            if _has_matching_closer(lines, index + 1, fence_len=fence_len, fence_char=fence_char, prefix=prefix):
+                # A malformed line is missing its quote prefix but a matching
+                # closer still exists in this container; keep scanning.
+                offset += len(line)
+                index += 1
                 continue
-            opened = (mark.start(), length, character)
-        elif character == opened[2] and length >= opened[1] and not info.strip(" \t"):
-            spans.append((opened[0], mark.end()))
+            spans.append((start, offset))
             opened = None
+            # Reprocess this line as a potential new opener.
+            continue
+
+        mark = _fence_marker(line, quote_prefix=prefix)
+        if mark is not None:
+            marker, _, info = mark
+            if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
+                spans.append((start, offset + len(line)))
+                opened = None
+        offset += len(line)
+        index += 1
+
     if opened is not None:
         spans.append((opened[0], len(text)))
     return spans
@@ -150,26 +301,35 @@ def _span_containing(spans: list[tuple[int, int]], position: int) -> tuple[int, 
     return None
 
 
+def _unfenced_ranges(text: str) -> list[tuple[int, int]]:
+    """The ranges of *text* that no fenced code block covers."""
+    fenced = _fenced_spans(text)
+    ranges: list[tuple[int, int]] = []
+    at = 0
+    for start, end in fenced:
+        if at < start:
+            ranges.append((at, start))
+        at = max(at, end)
+    if at < len(text):
+        ranges.append((at, len(text)))
+    return ranges
+
+
 def _blocks_outside_fences(text: str) -> list[re.Match[str]]:
     """The call blocks in *text* that no fenced code block covers.
 
-    A block whose text a fence covers is an example of the form, so the scan
-    resumes after the fence: a block the example swallowed is a block of the
-    text that follows it.
+    Matches are bounded to the unfenced range where they begin so an
+    unterminated block cannot consume a later fenced example.
     """
-    fenced = _fenced_spans(text)
     blocks: list[re.Match[str]] = []
-    at = 0
-    while at < len(text):
-        hit = next(_BLOCK_RE.finditer(text, at), None)
-        if hit is None:
-            break
-        fence = _span_containing(fenced, hit.start())
-        if fence is None:
+    for start, end in _unfenced_ranges(text):
+        at = start
+        while at < end:
+            hit = next(_BLOCK_RE.finditer(text, at, end), None)
+            if hit is None:
+                break
             blocks.append(hit)
             at = hit.end()
-        else:
-            at = fence[1]
     return blocks
 
 
@@ -192,41 +352,86 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
     open one. The context that opens first therefore wins until it closes.
     """
     spans: list[tuple[int, int]] = []
-    opened: tuple[str, int, str, int] | None = None
+    opened: tuple[str, int, str, int, str] | None = None  # kind,start,char_or_name,len_or_depth,quote_prefix
     seen_open = False
     orphan_seen = False
-    for hit in _CONTEXT_RE.finditer(content):
-        fence = hit.group("fence")
-        if fence is not None:
-            info = hit.group("info") or ""
-            if opened is None:
-                if fence[0] != "`" or "`" not in info:
-                    opened = ("fence", hit.start(), fence[0], len(fence))
-            elif opened[0] == "fence" and fence[0] == opened[2] and len(fence) >= opened[3] and not info.strip(" \t"):
-                opened = None
-            continue
+    offset = 0
+    for line in content.splitlines(keepends=True):
+        line_start = offset
+        line_end = offset + len(line)
 
-        close = hit.group("close") is not None
-        name = hit.group("thought").casefold()
-        if opened is not None and opened[0] == "think":
-            depth = opened[3] + (-1 if close else 1)
-            if depth == 0:
-                spans.append((opened[1], hit.end()))
+        if opened is not None and opened[0] == "fence":
+            prefix = opened[4]
+            fence_char = opened[2]
+            fence_len = opened[3]
+            if prefix and not _line_has_quote_prefix(line, prefix):
+                # Quote container ended: the fence closes before this line.
                 opened = None
+                # Reprocess this line below.
             else:
-                opened = ("think", opened[1], opened[2], depth)
-            continue
-        if opened is not None:
-            continue
-        if close:
-            # The first close with no opener before it is the shape a server
-            # leaves when it swallows the opener into its prompt template.
-            if not seen_open and not orphan_seen:
-                spans.append((0, hit.end()))
-                orphan_seen = True
-            continue
-        seen_open = True
-        opened = ("think", hit.start(), name, 1)
+                mark = _fence_marker(line, quote_prefix=prefix)
+                if mark is not None:
+                    marker, _, info = mark
+                    if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
+                        opened = None
+                offset = line_end
+                continue
+
+        pos = 0
+        while pos < len(line):
+            if opened is not None and opened[0] == "think":
+                think_hit = _THINK_TAG_RE.search(line, pos)
+                if think_hit is None:
+                    break
+                close = think_hit.group("close") is not None
+                tag_end = line_start + think_hit.end()
+                depth = opened[3] + (-1 if close else 1)
+                if depth == 0:
+                    spans.append((opened[1], tag_end))
+                    opened = None
+                    pos = think_hit.end()
+                    continue
+                opened = ("think", opened[1], opened[2], depth, "")
+                pos = think_hit.end()
+                continue
+
+            # No open context: a fence opener at this line may win over a think tag.
+            fence_here: tuple[int, str, str] | None = None
+            if pos == 0:
+                prefix = _quote_prefix(line)
+                mark = _fence_marker(line, quote_prefix=prefix)
+                if mark is not None:
+                    marker, _, info = mark
+                    if not (marker[0] == "`" and "`" in info):
+                        fence_here = (len(marker), marker[0], prefix)
+
+            think_hit = _THINK_TAG_RE.search(line, pos)
+            if fence_here is not None and think_hit is None:
+                opened = ("fence", line_start, fence_here[1], fence_here[0], fence_here[2])
+                break
+            if fence_here is not None and think_hit is not None:
+                # The fence marker is the line itself; the think tag is inside that line.
+                # A fence line is a fence context, not a think context.
+                opened = ("fence", line_start, fence_here[1], fence_here[0], fence_here[2])
+                break
+            if think_hit is None:
+                break
+
+            close = think_hit.group("close") is not None
+            name = think_hit.group("thought").lower().replace("i̇", "i")
+            tag_end = line_start + think_hit.end()
+            if close:
+                if not seen_open and not orphan_seen:
+                    spans.append((0, tag_end))
+                    orphan_seen = True
+                pos = think_hit.end()
+                continue
+            seen_open = True
+            opened = ("think", line_start + think_hit.start(), name, 1, "")
+            pos = think_hit.end()
+
+        offset = line_end
+
     if opened is not None and opened[0] == "think":
         spans.append((opened[1], len(content)))
     return spans
