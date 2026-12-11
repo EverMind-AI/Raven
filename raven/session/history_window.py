@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 from contextlib import closing, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -83,8 +84,7 @@ def load(directory: Path, session_key: str, revision: SessionRevision, message_c
             payload = json.loads(row[0])
             return payload if isinstance(payload, dict) else None
     except _IncompleteLayoutError:
-        with suppress(OSError):
-            path.unlink()
+        _remove_cache_file(path)
         logger.warning("Could not read the history window layout for {}", session_key)
     except sqlite3.DatabaseError as error:
         if type(error) is sqlite3.DatabaseError or _permanently_unwritable(error):
@@ -92,8 +92,7 @@ def load(directory: Path, session_key: str, revision: SessionRevision, message_c
             # every load and every save would fail on it. Clearing it lets the
             # next save start a new one; the window is a cache, never the only
             # copy of anything.
-            with suppress(OSError):
-                path.unlink()
+            _remove_cache_file(path)
         logger.warning("Could not load the history window for {}", session_key)
     except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError):
         # The handler spans the whole block, decoding included, so a programming
@@ -129,8 +128,7 @@ def save(
             # this save and every later one would fail on it. Clearing it starts
             # a new one here, because a builder that already holds its window
             # never loads again to notice.
-            with suppress(OSError):
-                path.unlink()
+            _remove_cache_file(path)
             _write(path, session_key, revision, message_count, encoded)
     except (OSError, sqlite3.Error, TypeError, ValueError, RecursionError, _IncompleteLayoutError):
         logger.warning("Could not save the history window for {}", session_key)
@@ -150,8 +148,7 @@ def _write(path: Path, session_key: str, revision: SessionRevision, message_coun
         # A readable file whose table is narrower than this version writes: every
         # upsert would fail on it, and a builder that already holds its window
         # never loads again to notice, so clear it and build the table here.
-        with suppress(OSError):
-            path.unlink()
+        _remove_cache_file(path)
         _create_private_file(path)
         _write_rows(path, session_key, revision, message_count, encoded)
 
@@ -174,13 +171,35 @@ def _write_rows(path: Path, session_key: str, revision: SessionRevision, message
         )
 
 
-def _clear_unreadable(path: Path) -> bool:
-    """Remove a cache file no reader can use; True only if it is gone."""
+def _remove_cache_file(path: Path) -> bool:
+    """Remove a disposable cache file, clearing a Windows read-only attribute first.
+
+    Windows refuses to unlink a file whose read-only attribute is set
+    (WinError 5); an ACL grant does not change that, because the attribute is
+    checked separately from the file's permissions. That is exactly the
+    permanent state the recovery paths must clear, so drop the attribute and
+    try once more. A file another handle still holds open fails again, as it
+    should: that is a lock, not a permanently unwritable cache.
+    """
     try:
         path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        pass
+    if os.name != "nt":
+        return False
+    with suppress(OSError):
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    try:
+        path.unlink(missing_ok=True)
+        return True
     except OSError:
         return False
-    return True
+
+
+def _clear_unreadable(path: Path) -> bool:
+    """Remove a cache file no reader can use; True only if it is gone."""
+    return _remove_cache_file(path)
 
 
 def _permanently_unwritable(error: sqlite3.Error) -> bool:

@@ -134,6 +134,26 @@ def test_an_unreadable_history_window_file_is_replaced_on_the_next_save(tmp_path
     assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
 
 
+@pytest.mark.skipif(_ROOT, reason="root can write a read-only file on POSIX")
+def test_a_read_only_history_window_file_is_replaced_on_the_next_save(tmp_path: Path):
+    """A cache the next write cannot open must be cleared, not disable the window."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    path.chmod(0o444)
+    try:
+        manager.save_history_window(session, {"turn": "rebuilt"}, revision=session.revision, message_count=1)
+    finally:
+        if path.exists():
+            path.chmod(0o644)
+
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
 @pytest.mark.parametrize("payload", [None, 7])
 def test_a_window_row_whose_payload_is_not_json_text_is_a_cache_miss(tmp_path: Path, payload: object):
     """A NULL or non-text payload raises TypeError on decode: a miss, not a crash."""
@@ -1800,7 +1820,7 @@ def test_delete_clears_an_incomplete_window_layout_and_removes_the_session(tmp_p
     assert not cache.exists()
 
 
-@pytest.mark.skipif(_ROOT or os.name == "nt", reason="only a POSIX non-root can make a file unwritable")
+@pytest.mark.skipif(_ROOT, reason="root can unlink a read-only file on POSIX")
 def test_delete_clears_a_read_only_window_file_and_removes_the_session(tmp_path: Path):
     """A cache no write can ever land in must not keep its session alive.
 
