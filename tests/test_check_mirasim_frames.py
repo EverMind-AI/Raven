@@ -1,4 +1,4 @@
-"""The Mirasim frame check: a host bundle read for the literals the adapter depends on."""
+"""The Mira frame check: a host bundle read for the literals the adapter depends on."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ ADAPTER = Path(__file__).resolve().parents[1] / "raven" / "acp" / "mirasim"
 
 
 def bundle(*, drop: str = "", split: bool = False) -> str:
-    """A stand-in bundle that names everything the adapter uses, minified the way Mirasim's is."""
+    """A stand-in bundle that names everything the adapter uses, minified the way Mira's is."""
     cases = "".join(f"case'{name}':break;" for name in check.SENT if name != drop)
     types = "".join(f"send({{'type':'{name}'}});" for name in check.RECEIVED if name != drop)
     fields = "".join(f"x['{name}'];" for name in check.FIELDS if name != drop)

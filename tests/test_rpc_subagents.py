@@ -208,6 +208,78 @@ async def test_a_preset_is_withheld_when_a_configured_row_holds_its_former_name(
     assert sheet["kiro"]["connected_here"] is True
 
 
+async def test_a_preset_is_withheld_when_a_configured_row_holds_its_legacy_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row named for the pre-rename preset hides the preset it was renamed to.
+
+    The add refuses ``Claude Code-Mira`` while that row holds
+    ``Claude Code-Mirasim`` without naming the preset, so the roster must not
+    offer a preset whose Connect would be refused.
+    """
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "subagents": {
+                    "agents": [
+                        {
+                            "name": "Claude Code-Mirasim",
+                            "kind": "acp",
+                            "command": "custom-agent --acp",
+                            "enabled": True,
+                        },
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: path)
+    monkeypatch.setattr("raven.rpc.methods.subagents.get_config_path", lambda: path)
+
+    result = await subagents_list({"probe": False})
+    names = {row["name"] for row in result["rows"]}
+    assert "Claude Code-Mirasim" in names
+    assert "Claude Code-Mira" not in names, "the preset must not be offered beside the row holding its old name"
+
+
+async def test_a_legacy_name_with_another_preset_does_not_withhold_the_mira_preset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row under the old name that records another preset is a different agent.
+
+    ``_holds_preset`` reads the legacy name with the row's own ``preset``, so the
+    roster must still offer the Mira preset the add lets through.
+    """
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "subagents": {
+                    "agents": [
+                        {
+                            "name": "Claude Code-Mirasim",
+                            "preset": "pi",
+                            "kind": "acp",
+                            "command": "custom-agent --acp",
+                            "enabled": True,
+                        },
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: path)
+    monkeypatch.setattr("raven.rpc.methods.subagents.get_config_path", lambda: path)
+
+    result = await subagents_list({"probe": False})
+    names = {row["name"] for row in result["rows"]}
+    assert "Claude Code-Mirasim" in names
+    assert "Claude Code-Mira" in names, "a row that records another preset must not withhold this one"
+
+
 async def test_presets_lists_what_a_machine_can_start_whether_or_not_an_entry_holds_it_and_where_each_runs(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -849,6 +921,106 @@ async def test_add_defaults_name_and_description_to_the_preset(
     await subagents_add({"preset": "opencode"})
     entry = next(e for e in _stored(config_path) if e["name"] == "OpenCode")
     assert entry["description"]  # the preset's shipped text, not blank
+
+
+@pytest.mark.parametrize("preset", ["mirasim_claude", "Claude Code-Mira", "Claude Code-Mirasim"])
+async def test_add_accepts_every_mira_preset_name(config_path: Path, preset: str) -> None:
+    assert await subagents_add({"preset": preset, "force": True}) == {"added": True, "name": "Claude Code-Mira"}
+    entry = next(e for e in _stored(config_path) if e["name"] == "Claude Code-Mira")
+    assert entry["preset"] == "mirasim_claude"
+
+
+async def test_add_preserves_the_existing_mirasim_entry(config_path: Path) -> None:
+    name = "Claude Code-Mirasim"
+    await subagents_add({"preset": "mirasim_claude", "name": name, "force": True})
+    before = _stored(config_path)
+    with pytest.raises(ConfigValidationError, match="already configured as 'Claude Code-Mirasim'"):
+        await subagents_add({"preset": "mirasim_claude", "force": True})
+    assert _stored(config_path) == before
+
+
+async def test_add_refuses_a_legacy_name_held_without_preset_provenance(config_path: Path) -> None:
+    """A hand-written row under the preset's old name still holds that name.
+
+    The roster withholds the preset by that rule, and the boot's backfill skips
+    it; an add that compared only ``preset`` wrote the preset beside the row.
+    """
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    legacy_name = "Claude Code-Mirasim"
+    row = third_party_subagent_preset("mirasim_claude")
+    row["name"] = legacy_name
+    row.pop("preset", None)
+    doc = json.loads(config_path.read_text())
+    doc["subagents"]["agents"].append(row)
+    config_path.write_text(json.dumps(doc), encoding="utf-8")
+    before = _stored(config_path)
+
+    with pytest.raises(ConfigValidationError, match="already configured as 'Claude Code-Mirasim'"):
+        await subagents_add({"preset": "mirasim_claude", "force": True})
+
+    assert _stored(config_path) == before
+
+
+async def test_add_lets_a_legacy_name_with_another_preset_through(config_path: Path) -> None:
+    """A row under a Mira preset's old name that names another preset is another agent.
+
+    The roster still offers the preset for that row, so the add must not read the
+    shared name as a legacy-name collision.
+    """
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    legacy_name = "Claude Code-Mirasim"
+    row = third_party_subagent_preset("pi")
+    row["name"] = legacy_name
+    doc = json.loads(config_path.read_text())
+    doc["subagents"]["agents"].append(row)
+    config_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    assert await subagents_add({"preset": "mirasim_claude", "force": True}) == {
+        "added": True,
+        "name": "Claude Code-Mira",
+    }
+    stored = {entry["name"]: entry for entry in _stored(config_path)}
+    assert stored[legacy_name]["preset"] == "pi"
+    assert stored["Claude Code-Mira"]["preset"] == "mirasim_claude"
+
+
+async def test_mira_add_rechecks_the_legacy_name_after_the_ping(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    preset = "mirasim_claude"
+    legacy_name = "Claude Code-Mirasim"
+
+    async def ping(cfg):
+        await subagents_add({"preset": preset, "name": legacy_name, "force": True})
+        return await _pings_ok(cfg)
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", ping)
+    with pytest.raises(ConfigValidationError, match="already configured as 'Claude Code-Mirasim'"):
+        await subagents_add({"preset": preset})
+    assert [row["name"] for row in _stored(config_path) if row.get("preset") == preset] == [legacy_name]
+
+
+async def test_mira_force_add_rechecks_the_legacy_name_after_model_validation(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forced add still re-reads after model validation, so a concurrent legacy add survives."""
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    preset = "mirasim_claude"
+    name = third_party_subagent_preset(preset)["name"]
+    legacy_name = "Claude Code-Mirasim"
+
+    async def handshake(cfg):
+        await subagents_add({"preset": preset, "name": legacy_name, "force": True})
+        return _menu(name, "platform:opus")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.acp_snapshot_for", lambda cfg: None)
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", handshake)
+    with pytest.raises(ConfigValidationError, match="already configured as 'Claude Code-Mirasim'"):
+        await subagents_add({"preset": preset, "model": "platform:opus", "force": True})
+    assert [row["name"] for row in _stored(config_path) if row.get("preset") == preset] == [legacy_name]
 
 
 async def test_add_preserves_empty_mcps_and_false_secret_policy(
@@ -5191,6 +5363,48 @@ async def test_add_on_a_machine_refuses_a_row_that_names_the_preset_only_in_its_
     assert _stored(config_path) == before
 
 
+async def test_machine_add_rechecks_the_one_preset_per_machine_rule_after_the_ping(
+    config_path: Path, registry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A concurrent add on the same machine is refused by the rule it broke."""
+
+    async def ping(cfg):
+        await subagents_add({"preset": "claude_code", "machine": "ravenx2", "name": "lab", "force": True})
+        return await _pings_ok(cfg)
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", ping)
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", _no_record)
+
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": "claude_code", "machine": "ravenx2"})
+
+    said = str(caught.value)
+    assert "'claude_code'" in said and "'ravenx2'" in said and "'lab'" in said and "(connected)" in said
+    assert caught.value.data == {"field": "machine", "machine": "ravenx2", "existing": "lab"}
+    assert [e["name"] for e in _stored(config_path) if e.get("machine") == "ravenx2"] == ["lab"]
+
+
+async def test_local_add_rechecks_the_one_preset_per_computer_rule_after_the_ping(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A concurrent local add of the same preset is refused by the rule it broke."""
+
+    async def ping(cfg):
+        await subagents_add({"preset": "kiro", "name": "lab", "force": True})
+        return await _pings_ok(cfg)
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", ping)
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", _no_record)
+
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": "kiro"})
+
+    said = str(caught.value)
+    assert "'kiro'" in said and "'lab'" in said and "on this computer" in said and "(connected)" in said
+    assert caught.value.data == {"field": "name", "existing": "lab"}
+    assert [e["name"] for e in _stored(config_path) if e.get("preset") == "kiro"] == ["lab"]
+
+
 async def test_add_on_a_machine_names_the_switched_off_entry_of_the_preset_there(
     config_path: Path, registry: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5279,7 +5493,7 @@ def test_a_mirasim_preset_is_refused_a_machine_in_one_sentence() -> None:
     with pytest.raises(ConfigValidationError) as caught:
         _refuse_unless_it_can_run_there(third_party_subagent_preset("mirasim_claude"), "ravenx2")
 
-    assert "Mirasim" in str(caught.value) and "runs on no other machine" in str(caught.value)
+    assert "Mira" in str(caught.value) and "runs on no other machine" in str(caught.value)
     assert caught.value.data == {"field": "machine", "machine": "ravenx2"}
 
 

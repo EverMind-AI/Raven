@@ -196,7 +196,7 @@ Raven-Code 启动器搭配较旧的 Raven 核心时仍可提供 ACP 服务和运
 | `minimax_code` | `mcode acp` | 原生 ACP server；需要 Node.js 22.19-22.x 或 24-26.x。用 `npm install -g @minimax-ai/code --allow-scripts=@minimax-ai/code,better-sqlite3` 安装 CLI（npm 12 不批准安装脚本时会装出不完整的包；npm 11 及更早的版本照常执行安装脚本，其中不认识这个参数的版本会打印一条警告，但安装照样完成），再用 `mcode login` 登录——账号不在 cn 区（CLI 默认的账号站）时，加上 `--region global`（或 `--region cn`）。如果桌面端已经登录，把 `MINIMAX_DATA_DIR` 指向它数据目录的绝对路径（即 `~/.minimax` 展开后的目录，例如 `/Users/<you>/.minimax` 或 `C:\Users\<you>\.minimax`），可以写在这个 agent 在 `~/.raven/config.json` 里的 `env`，也可以写进 Raven 启动 agent 时读的环境变量（POSIX 上按“重新检测”会重新读一遍登录 shell 的环境；Windows 上子进程继承的是 Raven 自己的环境，需要重启 Raven）。 |
 | `dsh` | `dsh --profile acp` | 已安装 DSH（`npm install -g @deepseek-ai/dsh`，需 Node.js 24.9 及以上）并完成登录；它声明 `session/resume`、不声明 `loadSession`，Raven 用 `session/resume` 续接它的会话 |
 | `mirothinker` | OpenAI-compatible HTTP | 端点、模型、key；预设关闭有状态重放 |
-| `mirasim_<agent>` | Raven 自带的 ACP 适配器，经 Mirasim host 的协议调用 | 本机装了 Mirasim 且正在运行，该 Agent 已在 Mirasim 中安装。Raven 找到 Mirasim 就会列出这些行：有能连上的 host（Mirasim host 写出了令牌的端口，例如桌面应用或 `mirasim serve` 的端口，或 Mirasim 经 ssh 在本机跑的服务器的套接字，二者都要真的应答），否则看 Mirasim 写在自己目录下的启动器（`~/.mirasim/bin/mirasim`，它不会把这个目录放进 PATH）、登录 shell PATH 上的 `mirasim`，或某个 Mirasim 经 ssh 装到本机的服务器（`~/.mirasim-remote`）；装了但没在运行时，这一行会提示打开 Mirasim 应用或启动 `mirasim serve`，或让另一台电脑上的 Mirasim 应用重新连到本机。以 `sessionMcp: false` 阻止每会话 MCP 下发 |
+| `mirasim_<agent>` | Raven 自带的 ACP 适配器，经 Mira host 的 WebSocket 协议调用 | Mira host 可连接，且该 Agent 已在 Mira 中安装。预设通过 `sessionMcp: false` 关闭会话级 MCP 下发。 |
 
 Antigravity、GitHub Copilot、Qwen Code、CodeBuddy、Qoder、Grok Build、Kimi Code、
 Kiro 和 Pi 也有预设。Antigravity 使用已安装 CLI 的 `agy acp`；需先用
@@ -207,36 +207,38 @@ Kiro 和 Pi 也有预设。Antigravity 使用已安装 CLI 的 `agy acp`；需�
 `raven/agent/subagent/acp_registry_presets.py` 和
 `raven/agent/subagent/mirasim_presets.py`，优先使用已安装版本的预设，不要自行猜 flags。
 
-`mirasim_*` 预设接入 Mirasim 运行的 Agent，每个 Agent 一行：
-Claude Code、Codex、Kimi Code、Antigravity、Qwen Code、Grok Build、DSH、Pi 和 ZCode CLI，
-名称形如 `Claude Code-Mirasim`。这样一行代表在 Mirasim 所设账号与模型路由上运行的该
-Agent，因此可以与同一 Agent 自己的预设并存。适配器随 Raven 发布（`raven/acp/mirasim/`），
-无需下载；命令中的 `{PYTHON}` 在写入配置时替换为 Raven 自己的解释器；若该解释器之后不复存在
-（例如安装位置发生变化），下次读取配置时该行会改指当前运行 Raven 的解释器。可选模型取自
-Mirasim 为该 Agent 提供的列表，分为三组：Agent 自己名下的模型、`Mirasim`（平台额度）
-和 `Own key`（你在 Mirasim 中添加的 key）。Mirasim 平台也能运行 Claude Code、Codex、
-Kimi Code 和 ZCode CLI 的自有模型，因此这四个 Agent 的这些模型在前两组各列一次：
-选 Agent 名下的走你自己的账号，选 `Mirasim` 下的走平台额度。每一轮都会带上所选模型对应的
-路由，因此已有会话改选另一组后，从下一轮起即切到那条路由。未选模型的会话使用 Mirasim
-为该 Agent 设定的默认模型和默认路由。
+### Mira { #mira }
 
-适配器是本机已在运行的 Mirasim host 的又一个客户端——桌面端的 host、`mirasim serve`
-运行的 host，或 Mirasim 经 SSH 接入的机器上的 host——自身不启动任何服务，Raven 发起的轮次在 Mirasim 应用中实时可见。
+`mirasim_*` 预设使用你在 Mira（原 Mirasim）中配置的账号和模型路由，运行 Claude Code、
+Codex、Kimi Code、Antigravity、Qwen Code、Grok Build、DSH、Pi 和 ZCode CLI。
+新接入的默认名称形如 `Claude Code-Mira`，已接入的条目保留配置中的名称。
+适配器随 Raven 发布（`raven/acp/mirasim/`），由 Raven 自己的 Python 解释器启动。
+打开桌面应用、运行 `mirasim serve`，或从安装远程 host 的 Mira 应用重新通过 SSH 连接。可从
+https://mira.pro/download 下载 Mira。
+
+Raven 将每个 Agent 的模型菜单按额度来源分组。Agent 名下使用你自己的账号，`Mira` 使用平台额度，
+`Own key` 使用你在 Mira 中添加的密钥。Claude Code、Codex、Kimi Code 和 ZCode CLI 的同一模型
+可以同时出现在 Agent 名下和 `Mira` 分组中。选择 `Mira` 分组中的模型后，下一轮使用平台额度，
+包括 Mira 默认使用自有账号的情况。使用平台额度需要在 host 上登录 Mira。
+未显式选择模型时，会话沿用 Mira 为该 Agent 配置的默认值。
+
+适配器是本机已在运行的 Mira host 的又一个客户端——桌面端的 host、`mirasim serve`
+运行的 host，或 Mira 经 SSH 接入的机器上的 host——自身不启动任何服务，Raven 发起的轮次在 Mira 应用中实时可见。
 每轮以流式返回：思考、正文、工具调用、计划和交付的文件随发生随送达 Raven，结束时报告
 所用上下文。取消会停止该轮。对 Claude Code、Codex、DSH、Pi 和 ZCode CLI，运行中追加的
 文字会并入当前轮。图片以内联方式送达 Claude Code；其他 Agent 收到以本地文件链接给出的
 图片时得到该文件的路径，内联图片则会被拒绝。会话可以列出（指定目录下该 Agent 的会话，
-包括在 Mirasim 中开启的）、续接、连同全部历史载入、关闭和删除；删除时 Mirasim 中的会话
-一并删除，Agent 自己保存的转录文件不会删除。Raven 持有的会话里由 Mirasim 自行发起的轮次
-（例如后台任务的报告）也会转给 Raven，这类轮次中的提问留给 Mirasim 应用处理。
+包括在 Mira 中开启的）、续接、连同全部历史载入、关闭和删除；删除时 Mira 中的会话
+一并删除，Agent 自己保存的转录文件不会删除。Raven 持有的会话里由 Mira 自行发起的轮次
+（例如后台任务的报告）也会转给 Raven，这类轮次中的提问留给 Mira 应用处理。
 
-适配器按以下顺序查找 host：Mirasim 经 SSH 接入的机器上的 host socket
-（`~/.mirasim-remote/run/server.sock`，仅限 Linux 和 macOS），然后是 Mirasim 状态目录
+适配器按以下顺序查找 host：Mira 经 SSH 接入的机器上的 host socket
+（`~/.mirasim-remote/run/server.sock`，仅限 Linux 和 macOS），然后是 Mira 状态目录
 （`MIRASIM_HOME`，否则为 `~/.mirasim`）下每个以 `run/local-<port>.token` 写出了 token
 的本机回环端口：先试桌面端的 `4970`，再试 `mirasim serve` 默认监听的 `4939`，其余按端口号
-从小到大，第一个应答的就是 host；写出了 token 文件的端口只有在它的 `/api/health`
-自称 Mirasim host 时才算应答，该文件里的 token 只会发给自证了身份的 host，不会发给之后
-占用该端口的其他程序。health 答不出来的 host 仍可用 `RAVEN_MIRASIM_HOST` 指名接入。
+从小到大，第一个应答的就是 host。对于通过 token 文件发现的端口，Raven 会先确认
+`/api/health` 返回 `"name": "mirasim"`，再发送 token。health 答不出来的 host 仍可用
+`RAVEN_MIRASIM_HOST` 指名接入。
 host 按实际绑定的端口写这个文件，所以因原端口被占而换了
 端口的 host 照样能找到，被强行结束的 host 留下的文件会被跳过，host 重启后换了端口，适配器
 重连时也会到新端口找它。若 host 监听在其他位置，用
@@ -244,10 +246,10 @@ host 按实际绑定的端口写这个文件，所以因原端口被占而换了
 端口接入），本机回环端口写作 `<port>`、`127.0.0.1:<port>`、`localhost:<port>` 或
 `[::1]:<port>`。在 Linux 和 macOS 上，适配器使用的是登录 shell 的环境加上该行自己的
 `env`，而不是 Raven 进程的环境，所以请把这个变量写进 shell 配置文件，或写进要使用它的
-Mirasim 行的 `env`；只在启动 Raven 的 shell 里 export 是传不到适配器的。在 Windows 上，
+Mira 行的 `env`；只在启动 Raven 的 shell 里 export 是传不到适配器的。在 Windows 上，
 适配器继承 Raven 自己的环境，在启动 Raven 的地方设置即可。
 
-Raven 发起的轮次停下来等待的事项会在等待期间转交 Raven：工具审批以权限请求发出；提问——Mirasim
+Raven 发起的轮次停下来等待的事项会在等待期间转交 Raven：工具审批以权限请求发出；提问——Mira
 开启 `askTool` 设置时 Claude Code 的 `AskUserQuestion`，或 MCP 服务器的表单——以
 elicitation 发出，由你或 Raven 的提问自动作答回答。不支持表单的客户端会跳过该提问，
 并在回复中写明所问内容。

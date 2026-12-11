@@ -381,7 +381,7 @@ function ModelPill({
     if (row.model_source === 'raven' && !hostProviders().length) await loadDefaultProviders()
     setOpen(true)
     /* An acp agent's menu is measured when its handshake last ran, and its own
-       catalog can move without its launch config moving -- Mirasim adding the
+       catalog can move without its launch config moving -- Mira adding the
        reader's provider profiles is the one that was reported. Opening the menu
        is the reader looking at it, so read it again; the cached list stays on
        screen and fills in when the answer lands. */

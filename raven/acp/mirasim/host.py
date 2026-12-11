@@ -1,6 +1,6 @@
-"""The adapter's one connection to the Mirasim host already running on this machine.
+"""The adapter's one connection to the Mira host already running on this machine.
 
-Mirasim's desktop and phone apps are clients of a *host*: one long-running
+Mira's desktop and phone apps are clients of a *host*: one long-running
 server that runs the agents, keeps the sessions and speaks JSON frames over a
 WebSocket at ``/ws``. This adapter is one more client of it -- it never starts a
 host of its own, because two hosts over one ``~/.mirasim`` contend for the same
@@ -9,10 +9,10 @@ sessions and the same machine identity. Where the host listens, in the order
 
 - ``RAVEN_MIRASIM_HOST``: ``unix:<path>`` for a socket, ``<port>`` or
   ``127.0.0.1:<port>`` for a loopback port, when the host is somewhere else;
-- ``~/.mirasim-remote/run/server.sock``: the host Mirasim runs on a machine it
+- ``~/.mirasim-remote/run/server.sock``: the host Mira runs on a machine it
   reaches over SSH (POSIX only). The same user is trusted there, no token;
 - every loopback port a host wrote its access token for, as
-  ``run/local-<port>.token`` under Mirasim's state directory (``MIRASIM_HOME``,
+  ``run/local-<port>.token`` under Mira's state directory (``MIRASIM_HOME``,
   else ``~/.mirasim``) -- the files ``mirasim ui-cli --port`` reads. The
   installed desktop app's port, 4970, comes first, then 4939, where
   ``mirasim serve`` listens unless told otherwise, then the rest in ascending
@@ -36,9 +36,9 @@ its status, and the token is taken out of whatever else is said. ``/api/health``
 is the one path a host serves without a token, so it is asked without one: the
 port a killed host left its file for may be another program's by now, and a
 place whose health names another service is passed over before the upgrade. A
-place found from a token file has to name a Mirasim host there at all, because
+place found from a token file has to name a Mira host there at all, because
 the upgrade is the request that carries that file's token; a place named in
-``RAVEN_MIRASIM_HOST``, or Mirasim's SSH socket (no token), is still tried when
+``RAVEN_MIRASIM_HOST``, or Mira's SSH socket (no token), is still tried when
 its health cannot say.
 
 One connection serves every session of the adapter. A frame comes back to its
@@ -90,7 +90,7 @@ MAX_FRAME_BYTES = 64 * 1024 * 1024
 RECONNECT_PAUSES_S = (0.2, 0.5, 1.0, 2.0, 5.0)
 
 NO_HOST = (
-    "No Mirasim host is running on this machine: start the Mirasim app or `mirasim serve` (or let the app "
+    "No Mira host is running on this machine: start the Mira app or `mirasim serve` (or let the app "
     f"reach this machine), or name where the host listens in {HOST_ENV}."
 )
 
@@ -103,13 +103,13 @@ class _UnreachableError(HostUnavailableError):
     """One place did not answer; ``reason`` says why, in words that carry nothing of its token."""
 
     def __init__(self, address: HostAddress, reason: str) -> None:
-        super().__init__(f"cannot reach the Mirasim host at {address.describe()}: {reason}")
+        super().__init__(f"cannot reach the Mira host at {address.describe()}: {reason}")
         self.address = address
         self.reason = reason
 
 
 class _NotMirasimError(Exception):
-    """What answers at a place is not a Mirasim host: its ``/api/health`` names another program, or, at a
+    """What answers at a place is not a Mira host: its ``/api/health`` names another program, or, at a
     place found by scanning, does not name one at all."""
 
 
@@ -137,13 +137,13 @@ class HostAddress:
 
 
 def mirasim_home(env: Mapping[str, str] | None = None) -> Path:
-    """Mirasim's state directory: ``MIRASIM_HOME``, else ``~/.mirasim``."""
+    """Mira's state directory: ``MIRASIM_HOME``, else ``~/.mirasim``."""
     named = (env if env is not None else os.environ).get("MIRASIM_HOME", "").strip()
     return Path(named).expanduser() if named else Path.home() / ".mirasim"
 
 
 def remote_socket() -> Path:
-    """Where the host Mirasim runs on a machine it reaches over SSH listens; fixed under the home."""
+    """Where the host Mira runs on a machine it reaches over SSH listens; fixed under the home."""
     return Path.home() / ".mirasim-remote" / "run" / "server.sock"
 
 
@@ -193,7 +193,7 @@ def token_ports(env: Mapping[str, str] | None = None) -> list[int]:
 def locate_hosts(env: Mapping[str, str] | None = None) -> list[HostAddress]:
     """The places the running host may listen, in the order they are tried (see the module docstring).
 
-    A host named in ``RAVEN_MIRASIM_HOST`` is the only place, and so is the socket of the host Mirasim
+    A host named in ``RAVEN_MIRASIM_HOST`` is the only place, and so is the socket of the host Mira
     runs here over SSH while that socket is on disk; otherwise each port :func:`token_ports` names, with
     its token. Whether a place answers is for :meth:`HostConnection.connect` to find out.
     """
@@ -269,7 +269,7 @@ class HostConnection:
             if self.connected:
                 return
             if self._closed:
-                raise HostUnavailableError("the connection to the Mirasim host was closed")
+                raise HostUnavailableError("the connection to the Mira host was closed")
             try:
                 located = self._locate()
             except ValueError as exc:
@@ -296,7 +296,7 @@ class HostConnection:
             await self._send(
                 {"type": "setStreamCadence", "coalesceMs": STREAM_CADENCE_MS, "statusMs": STREAM_CADENCE_MS}
             )
-            logger.info("Mirasim adapter: connected to the Mirasim host {} at {}", version or "?", address.describe())
+            logger.info("Mira adapter: connected to the Mira host {} at {}", version or "?", address.describe())
         if self._on_connect is not None:
             await self._on_connect()
 
@@ -307,7 +307,7 @@ class HostConnection:
         if address.socket and not UNIX_SOCKETS:
             raise _UnreachableError(
                 address,
-                f"asyncio opens no unix socket on this platform, so name the Mirasim app's port in {HOST_ENV} instead",
+                f"asyncio opens no unix socket on this platform, so name the Mira app's port in {HOST_ENV} instead",
             )
         connector: aiohttp.BaseConnector = (
             aiohttp.UnixConnector(path=address.socket) if address.socket else aiohttp.TCPConnector()
@@ -385,12 +385,12 @@ class HostConnection:
     async def _send(self, frame: dict[str, Any]) -> None:
         ws = self._ws
         if ws is None or ws.closed:
-            raise HostUnavailableError("the connection to the Mirasim host is closed")
+            raise HostUnavailableError("the connection to the Mira host is closed")
         try:
             async with self._send_lock:
                 await ws.send_str(json.dumps(frame, ensure_ascii=False))
         except (aiohttp.ClientError, ConnectionError, RuntimeError) as exc:
-            raise HostUnavailableError(f"the Mirasim host could not be sent a frame: {exc}") from exc
+            raise HostUnavailableError(f"the Mira host could not be sent a frame: {exc}") from exc
 
     async def _read(self, ws: aiohttp.ClientWebSocketResponse, session: aiohttp.ClientSession) -> None:
         try:
@@ -418,12 +418,12 @@ class HostConnection:
         try:
             self._on_frame(frame)
         except Exception:  # noqa: BLE001 - a frame that breaks its handler must not end the connection
-            logger.opt(exception=True).warning("Mirasim adapter: handling a {!r} frame failed", frame.get("type"))
+            logger.opt(exception=True).warning("Mira adapter: handling a {!r} frame failed", frame.get("type"))
 
     def _lost(self, session: aiohttp.ClientSession) -> None:
         self._ws = None
         self.lost_at = time.monotonic()
-        lost = HostUnavailableError("the connection to the Mirasim host dropped")
+        lost = HostUnavailableError("the connection to the Mira host dropped")
         for _, queue in list(self._listeners):
             queue.put_nowait(lost)
         closing = asyncio.ensure_future(session.close())
@@ -431,7 +431,7 @@ class HostConnection:
         closing.add_done_callback(self._closing.discard)
         if self._closed:
             return
-        logger.warning("Mirasim adapter: the connection to the Mirasim host dropped")
+        logger.warning("Mira adapter: the connection to the Mira host dropped")
         if self._on_lost is not None:
             self._on_lost()
         if self._reconnect is None or self._reconnect.done():
@@ -445,7 +445,7 @@ class HostConnection:
             try:
                 await self.connect()
             except HostUnavailableError as exc:
-                logger.debug("Mirasim adapter: the Mirasim host is still unreachable: {}", exc)
+                logger.debug("Mira adapter: the Mira host is still unreachable: {}", exc)
 
 
 def upgrade_url(address: HostAddress) -> str:
@@ -478,10 +478,10 @@ def _reason(exc: BaseException, address: HostAddress) -> str:
         return "nothing listens there"
     if isinstance(exc, aiohttp.ClientResponseError):
         if exc.status in (401, 403):
-            where = f"Mirasim's run/local-{address.port}.token" if address.port else "its token file"
+            where = f"Mira's run/local-{address.port}.token" if address.port else "its token file"
             return (
                 f"it turned this connection away: the token Raven read from {where} is not the one it takes. "
-                "Start Mirasim again, which writes that file afresh, then try again"
+                "Start Mira again, which writes that file afresh, then try again"
             )
         said = f"its upgrade answered HTTP {exc.status}: {exc.message}"
     else:
@@ -493,7 +493,7 @@ async def _health(session: aiohttp.ClientSession, address: HostAddress) -> str |
     """The host's version from ``/api/health``, or ``None`` when an explicitly selected host did not say.
 
     Asked without the token, which the path does not take (see the module docstring). A place found by
-    scanning must name a Mirasim host here, because the upgrade is the request that carries its token:
+    scanning must name a Mira host here, because the upgrade is the request that carries its token:
     another program on that port, and a host that cannot say, both raise :exc:`_NotMirasimError`. A place
     named outright is trusted as before, and only a name for another program raises.
     """
@@ -510,9 +510,9 @@ async def _health(session: aiohttp.ClientSession, address: HostAddress) -> str |
     name = body.get("name") if isinstance(body, dict) else None
     if isinstance(name, str):
         if name != "mirasim":
-            raise _NotMirasimError(f"it is not a Mirasim host: its /api/health names {name[:80]!r}")
+            raise _NotMirasimError(f"it is not a Mira host: its /api/health names {name[:80]!r}")
     elif address.discovered:
-        raise _NotMirasimError("it did not identify itself as a Mirasim host")
+        raise _NotMirasimError("it did not identify itself as a Mira host")
     version = body.get("version") if isinstance(body, dict) else None
     return version.strip() if isinstance(version, str) and version.strip() else None
 
@@ -521,8 +521,8 @@ def _none_answered(refusals: Sequence[_UnreachableError]) -> str:
     """Why no place answered: each place and its reason, in the order they were tried."""
     places = "; ".join(f"{refusal.address.describe()} ({refusal.reason})" for refusal in refusals)
     return (
-        f"cannot reach a Mirasim host at any of the {len(refusals)} places it may listen: {places}; start the "
-        f"Mirasim app or `mirasim serve` (or let the app reach this machine), or name where the host listens in "
+        f"cannot reach a Mira host at any of the {len(refusals)} places it may listen: {places}; start the "
+        f"Mira app or `mirasim serve` (or let the app reach this machine), or name where the host listens in "
         f"{HOST_ENV}"
     )
 

@@ -327,6 +327,11 @@ All notable changes to Raven are documented here.
 
 ### Changed
 
+- The product formerly shown as Mirasim is now shown as Mira in the Agent Hub,
+  model picker, and adapter messages. New presets use names such as
+  `Claude Code-Mira`. Existing agent entries retain their configured names,
+  preset keys, and descriptions.
+
 - A turn's recalled memory and skill menu are kept in the session and replayed
   exactly as they were sent, so the provider's cached prefix now matches
   through the previous turn's message instead of ending where it began. A
@@ -605,9 +610,27 @@ All notable changes to Raven are documented here.
   as a cap on the content, and the turn nav no longer moves with the drag; a
   field that was never dragged still fits its content.
 
-- The Mirasim adapter finds a host on whatever port its
+- The Mira adapter sends the platform route when you select a platform-only
+  model, including when the Mira host defaults to your own account.
+
+- The Mira adapter returns a turn to Mira's default route when the model it
+  would name has no route in the menu: the selected model left the menu, the
+  menu does not list its default model, or a restored session whose menu could
+  not be read. A route-prefixed choice the menu no longer lists is sent as the
+  model id behind the prefix. A default the catalog itself marks as a platform
+  model keeps that route. This covers a dropped `own:` choice and a refreshed
+  menu with no relay model at all.
+
+- The Mira adapter finds a host on whatever port its
   `run/local-<port>.token` names, instead of only 4939 and 4970, so a service
   whose default port was taken is reachable again.
+
+- Adding a sub-agent re-reads the roster after the model check, even when
+  `force` skips the readiness check, so another sub-agent write that landed
+  meanwhile is not overwritten. The fresh list also gets the
+  one-preset-per-machine and legacy-name checks again: a concurrent duplicate
+  is refused with the rule it broke, and a hand-written row holding a preset's
+  old name without a `preset` field now counts as that name already taken.
 
 ## v0.2.7 - 2026-11-03
 

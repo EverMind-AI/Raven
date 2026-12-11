@@ -628,7 +628,7 @@ def _stale_node(cfg: Any) -> NodeTooOld | None:
 
 
 def _mirasim_env(cfg: Any) -> dict[str, str]:
-    """The environment a Mirasim row's adapter would find its host in: the login shell's, the row's own over it.
+    """The environment a Mira row's adapter would find its host in: the login shell's, the row's own over it.
 
     The spawn path's order (``{**login_shell_env(), **cfg.env}``), so the host the
     probe looks for is the one the adapter would reach.
@@ -748,9 +748,9 @@ def _probe_acp(cfg: Any, *, source: Source, path: str | None) -> ProbeResult:
             )
         return replace(done("missing", _missing_exe_detail(cfg, exe), exe), absent=exe)
     if getattr(cfg, "preset", None) in MIRASIM_SHIM_PRESETS:
-        # The adapter runs no executable of Mirasim's; it reaches the host. So the
+        # The adapter runs no executable of Mira's; it reaches the host. So the
         # row is read by whether a host is there to reach, then by whether
-        # Mirasim is installed at all -- told apart, because the reader's next
+        # Mira is installed at all -- told apart, because the reader's next
         # move differs: start a host -- open the app, start `mirasim serve`, or
         # let the app on another computer reach this one again -- or install it.
         # The not-running sentence names each way a host comes to be here, as
@@ -760,8 +760,8 @@ def _probe_acp(cfg: Any, *, source: Source, path: str | None) -> ProbeResult:
             return replace(
                 done(
                     "missing",
-                    f"Mirasim is not installed on this computer; install {MIRASIM_INSTALL_HINT} and open it, "
-                    "or let the Mirasim app on another computer reach this one over ssh",
+                    f"Mira is not installed on this computer; install {MIRASIM_INSTALL_HINT} and open it, "
+                    "or let the Mira app on another computer reach this one over ssh",
                     MIRASIM_EXECUTABLE,
                 ),
                 absent=MIRASIM_EXECUTABLE,
@@ -769,8 +769,8 @@ def _probe_acp(cfg: Any, *, source: Source, path: str | None) -> ProbeResult:
         if state == "installed":
             return done(
                 "attention",
-                f"Mirasim is installed ({where}) but no host of it is running: open the Mirasim app or start "
-                "`mirasim serve`, or let the Mirasim app on another computer reach this one again, then check again",
+                f"Mira is installed ({where}) but no host of it is running: open the Mira app or start "
+                "`mirasim serve`, or let the Mira app on another computer reach this one again, then check again",
                 where,
             )
     requirement = shim_requirement_for(cfg)
@@ -1537,7 +1537,7 @@ def _test_record(snapshot: Any, previous: Any) -> Any:
 
     A usable result keeps the previous menu too when it could not read its own
     (``model_menu_measured`` false): an agent that answered while its catalog
-    read failed -- a Mirasim host that did not answer it -- has measured nothing about its models.
+    read failed -- a Mira host that did not answer it -- has measured nothing about its models.
     """
     if previous is not None and snapshot.usable and not snapshot.model_menu_measured:
         if previous.model_menu_measured:
@@ -1604,9 +1604,20 @@ class _PresetRow:
 
 
 def _unconfigured_acp_preset_rows(
-    configured: set[str], *, configured_here: set[str] | None = None, path: str | None
+    configured: set[tuple[str, str | None]] | set[str],
+    *,
+    configured_here: set[str] | None = None,
+    path: str | None,
 ) -> list[Any]:
     """Shipped acp presets this machine could actually answer for.
+
+    ``configured`` is every live row as ``(name, preset)``. The preset travels
+    beside the name because a hand-written row may hold a Mira preset's old
+    shipped name without being that preset; ``mirasim_presets.holds_legacy_name``
+    is the rule the roster and this backfill read for it, so under that rule a
+    preset is skipped here only by a row that is that preset. The ``set[str]``
+    form is still accepted for a caller that holds only names; a name is then
+    the whole answer, with no provenance to read.
 
     Three filters, each for its own reason. A configured name is the registry
     half's already -- resolved the way an add resolves a selector, so a row saved
@@ -1614,24 +1625,25 @@ def _unconfigured_acp_preset_rows(
     handshaken a second time. A non-acp preset has no handshake to record -- an openai
     row's credential is settled by the free ``/models`` probe and a cli row is
     never handshaken at all. And a command that does not resolve -- or a shim
-    whose agent does not (``SHIM_REQUIRED_EXECUTABLES``), or a Mirasim row with
+    whose agent does not (``SHIM_REQUIRED_EXECUTABLES``), or a Mira row with
     no host to reach (``mirasim_presets.presence``), which ``_probe_acp`` reads
     as missing or as waiting on the app just the same -- is one whose verdict
     the free probe already reached for nothing: launching it to learn the same
     thing is the cost this filter exists to refuse. The shim half matters most
     where the command is Raven's own interpreter, which resolves on every machine.
 
-    ``configured`` carries every stored row's name, and a preset whose shipped
-    name one of them already occupies is withheld: two rows of one name are
-    unusable on any computer, the same rule the roster applies to every row.
+    ``configured`` carries every stored row's name and recorded preset, and a
+    preset whose shipped name one of them already occupies is withheld: two rows
+    of one name are unusable on any computer, the same rule the roster applies
+    to every row.
     ``configured_here`` covers only the rows that run on this computer (``machine``
     empty) and is the set the preset keys are resolved from: each such row's name,
     and the key its own ``preset`` field records, because a local row saved under
     a name of its own still occupies its preset in the roster. A row on a
     registered machine holds the preset there, so it is absent from this set --
     its former display name must not talk this computer out of the handshake the
-    roster still offers. Absent, ``configured`` answers both, for a caller that
-    holds one set.
+    roster still offers. Absent, both halves of each pair answer, for a caller
+    that holds one set.
 
     ``path`` is the login shell's, captured once by the caller -- the same PATH
     ``_probe_acp`` resolves against. Reading this process's instead would answer
@@ -1640,12 +1652,18 @@ def _unconfigured_acp_preset_rows(
     """
     from raven.config.schema import SubagentsConfig
 
-    key_source = configured if configured_here is None else configured_here
+    pairs = {(item, None) if isinstance(item, str) else item for item in configured}
+    held_names = {name for name, _ in pairs}
+    key_source = held_names if configured_here is None else configured_here
     configured_keys = {preset_key_for(name) for name in key_source}
+    if configured_here is None:
+        # This branch answers both halves itself; without the recorded presets a
+        # row saved under a name of its own would be handshaken again.
+        configured_keys |= {preset for _, preset in pairs if preset}
     wanted = [
         preset
         for preset in third_party_subagent_presets()
-        if preset.get("kind") == "acp" and preset.get("name") not in configured
+        if preset.get("kind") == "acp" and preset.get("name") not in held_names
     ]
     wanted = [preset for preset in wanted if preset.get("preset") not in configured_keys]
     here = []
@@ -1662,7 +1680,9 @@ def _unconfigured_acp_preset_rows(
         if requirement is not None and shutil.which(requirement[0], path=path or None) is None:
             continue
         if key in MIRASIM_SHIM_PRESETS:
-            # Asked once for all of Mirasim's rows: what their handshake needs is a
+            if any(mirasim_presets.holds_legacy_name(name, held, key) for name, held in pairs):
+                continue
+            # Asked once for all of Mira's rows: what their handshake needs is a
             # host to reach, and `_probe_acp` reads a row without one as not here.
             if mirasim is None:
                 mirasim = mirasim_presets.presence(login_shell_env(), path=path or None)
@@ -1729,7 +1749,9 @@ def schedule_snapshot_verification(manager: Any) -> asyncio.Task | None:
         _verify_missing_snapshots(
             manager,
             rows,
-            configured={getattr(row, "name", "") for row in live},
+            configured={
+                (getattr(row, "name", ""), getattr(getattr(row, "config", None), "preset", None)) for row in live
+            },
             configured_here=configured_here,
         )
     )
@@ -1742,7 +1764,7 @@ async def _verify_missing_snapshots(
     manager: Any,
     rows: list[Any],
     *,
-    configured: set[str] | None = None,
+    configured: set[tuple[str, str | None]] | set[str] | None = None,
     configured_here: set[str] | None = None,
 ) -> None:
     """One verification per row whose snapshot is missing, stale or a failure, sequentially, never raising.
@@ -1768,7 +1790,7 @@ async def _verify_missing_snapshots(
             *rows,
             *_unconfigured_acp_preset_rows(configured, configured_here=configured_here, path=path),
         ]
-    # Asked once, and only once a Mirasim preset is about to be handshaken: the
+    # Asked once, and only once a Mira preset is about to be handshaken: the
     # question launches the adapter, which waits for the host's agent list to settle.
     mirasim_has: frozenset[str] | None = None
     mirasim_asked = False
@@ -1818,7 +1840,7 @@ async def _verify_missing_snapshots(
                     mirasim_has = await mirasim_presets.installed_agents(path=path)
                 own_host = any(key in (getattr(cfg, "env", None) or {}) for key in mirasim_presets.HOST_ENV_KEYS)
                 if mirasim_has is not None and agent[0] not in mirasim_has and not own_host:
-                    logger.debug("acp agent {!r}: Mirasim lists no {} on its host; not handshaken", name, agent[0])
+                    logger.debug("acp agent {!r}: Mira lists no {} on its host; not handshaken", name, agent[0])
                     continue
             result = await verify_agent(cfg, **_launch_kw(cfg))
             _note_menu_re_measured(result, name)

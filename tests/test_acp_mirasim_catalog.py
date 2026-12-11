@@ -1,4 +1,4 @@
-"""One Mirasim agent's menus, as the ACP shapes Raven reads off any agent."""
+"""One Mira agent's menus, as the ACP shapes Raven reads off any agent."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def test_an_agent_the_platform_runs_offers_each_of_its_own_models_on_both_routes
     assert [entry["value"] for entry in groups[OWN_KEY_GROUP[0]]] == ["profile:abc"]
     assert groups["agent"][0]["name"] == groups[PLATFORM_GROUP[0]][0]["name"] == "Sonnet"
     # With nothing chosen the session reports the model alone, which leaves the
-    # route to Mirasim: that is the value Raven sends back to undo a choice.
+    # route to Mira: that is the value Raven sends back to undo a choice.
     assert option["currentValue"] == "sonnet"
     assert catalog.model_option("platform:sonnet")["currentValue"] == "platform:sonnet"
 
@@ -86,7 +86,7 @@ def test_a_choice_names_the_model_mirasim_runs_and_the_route_it_runs_on() -> Non
         "own:sonnet": ("sonnet", OWN_ROUTE),
         "platform:sonnet": ("sonnet", PLATFORM_ROUTE),
         "sonnet": ("sonnet", DEFAULT_ROUTE),
-        "glm-5.3-flash": ("glm-5.3-flash", DEFAULT_ROUTE),
+        "glm-5.3-flash": ("glm-5.3-flash", PLATFORM_ROUTE),
         "profile:abc": ("profile:abc", DEFAULT_ROUTE),
         "opus-9": ("opus-9", DEFAULT_ROUTE),
     }
@@ -97,11 +97,114 @@ def test_a_choice_names_the_model_mirasim_runs_and_the_route_it_runs_on() -> Non
     assert not catalog.offers_model("own:profile:abc")
 
 
-def test_an_agent_the_platform_does_not_run_is_left_on_mirasims_routes() -> None:
+def test_an_agent_without_dual_route_models_can_choose_a_platform_only_model() -> None:
     catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), catalog_doc())
-    assert catalog.route_for("sonnet") is None and catalog.route_for(None) is None
+    assert catalog.route_for("sonnet") == DEFAULT_ROUTE and catalog.route_for(None) == DEFAULT_ROUTE
+    assert catalog.route_for("glm-5.3-flash") == PLATFORM_ROUTE
     assert catalog.mirasim_model("sonnet") == "sonnet"
     assert not catalog.offers_model("platform:sonnet") and not catalog.offers_model("own:sonnet")
+
+
+def test_only_a_model_the_menu_offers_is_what_a_session_can_be_set_to() -> None:
+    """``route_for`` answers where a value runs, and ``offers_model`` says the menu offers it.
+
+    A route-prefixed copy the menu never listed still answers ``platform`` for
+    the model behind it -- the route a session that holds the copy continues on.
+    A session cannot be *set* to that copy, though: a model is chosen from the
+    menu, and the platform-only model the menu does offer is the bare id.
+    """
+    catalog = read_catalog("claude", agent_entry(ROWS, "claude"), catalog_doc())
+    assert catalog.route_for("platform:glm-5.3-flash") == PLATFORM_ROUTE
+    assert not catalog.offers_model("platform:glm-5.3-flash")
+    assert catalog.offers_model("glm-5.3-flash")
+
+
+def test_an_unlisted_default_without_a_route_clears_a_previous_platform_route() -> None:
+    """A restored session on a default the menu omits must not keep the route it left."""
+    doc = catalog_doc(
+        defaultModel="qwen-next",
+        models=[{"id": "qwen-max", "label": "Qwen Max"}, {"id": "glm-5.3-flash", "label": "GLM-5.3 Flash"}],
+        routeByModel={"glm-5.3-flash": "relay"},
+    )
+    catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), doc)
+    assert not catalog.offers_model("qwen-next")
+    assert catalog.route_for("qwen-next") == DEFAULT_ROUTE
+
+
+def test_a_choice_the_menu_dropped_clears_a_previous_platform_route() -> None:
+    """A model that left the menu is no default, and its turn must still not keep the cloud route."""
+    doc = catalog_doc(
+        defaultModel="qwen-max",
+        models=[{"id": "qwen-max", "label": "Qwen Max"}, {"id": "glm-5.4-flash", "label": "GLM-5.4 Flash"}],
+        routeByModel={"glm-5.4-flash": "relay"},
+    )
+    catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), doc)
+    assert not catalog.offers_model("glm-5.3-flash")
+    assert catalog.route_for("glm-5.3-flash") == DEFAULT_ROUTE
+
+
+def test_a_route_prefixed_choice_the_menu_dropped_sends_the_model_behind_it() -> None:
+    """A prefixed value is Raven's spelling, not a model id: the id behind it goes on the wire."""
+    doc = catalog_doc(
+        defaultModel="opus",
+        models=[{"id": "opus", "label": "Opus"}],
+        routeByModel={"opus": "relay"},
+        effortByModel={},
+    )
+    catalog = read_catalog("claude", agent_entry(ROWS, "claude"), doc)
+    assert not catalog.offers_model("platform:sonnet") and not catalog.offers_model("own:sonnet")
+    assert catalog.mirasim_model("platform:sonnet") == "sonnet"
+    assert catalog.mirasim_model("own:sonnet") == "sonnet"
+    assert catalog.route_for("platform:sonnet") == DEFAULT_ROUTE
+    # A value with a colon that is not a route prefix is an id of its own.
+    assert catalog.mirasim_model("profile:abc") == "profile:abc"
+    assert catalog.mirasim_model(None) is None
+
+
+def test_a_dropped_route_prefix_keeps_the_route_of_the_model_behind_it() -> None:
+    """The menu may turn the model behind a dropped prefix into a platform-only row.
+
+    The session still holds ``platform:sonnet`` or ``own:sonnet`` from a menu
+    that offered copies; this one offers the bare id as ``relay`` instead. The
+    bare id goes on the wire, and the turn must name ``cloud``: ``null`` would
+    leave the session on a route that row does not run on.
+    """
+    doc = catalog_doc(
+        defaultModel="opus",
+        models=[{"id": "opus", "label": "Opus"}, {"id": "sonnet", "label": "Sonnet"}],
+        routeByModel={"sonnet": "relay"},
+        effortByModel={},
+    )
+    catalog = read_catalog("claude", agent_entry(ROWS, "claude"), doc)
+    assert not catalog.offers_model("platform:sonnet") and not catalog.offers_model("own:sonnet")
+    assert catalog.route_for("platform:sonnet") == PLATFORM_ROUTE
+    assert catalog.route_for("own:sonnet") == PLATFORM_ROUTE
+    assert catalog.mirasim_model("platform:sonnet") == "sonnet"
+    # A model the menu does not run on the platform is still Mira's default.
+    assert catalog.route_for("platform:qwen-max") == DEFAULT_ROUTE
+
+
+def test_a_platform_only_default_model_outside_the_menu_keeps_its_route() -> None:
+    """The host may name a default its menu does not list; its route is still the model's."""
+    doc = catalog_doc(
+        defaultModel="glm-5.3-flash",
+        models=[{"id": "qwen-max", "label": "Qwen Max"}],
+        routeByModel={"glm-5.3-flash": "relay"},
+    )
+    catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), doc)
+    assert not catalog.offers_model("glm-5.3-flash")
+    assert catalog.route_for("glm-5.3-flash") == PLATFORM_ROUTE
+
+
+def test_an_unlisted_default_on_an_agent_with_no_platform_route_still_sends_the_null() -> None:
+    """A menu with no relay row suppresses nothing: the null is Mira's default and clears a kept cloud route."""
+    doc = catalog_doc(
+        defaultModel="qwen-next",
+        models=[{"id": "qwen-max", "label": "Qwen Max"}],
+        routeByModel={},
+    )
+    catalog = read_catalog("qwen", agent_entry(ROWS, "qwen"), doc)
+    assert catalog.route_for("qwen-next") == DEFAULT_ROUTE
 
 
 def test_both_routes_of_a_model_take_its_rungs() -> None:
@@ -115,11 +218,11 @@ def test_the_agents_the_platform_runs_are_four_of_the_presets() -> None:
 
 
 def test_the_platform_heading_reads_as_the_family_does() -> None:
-    """The page calls this family "Mirasim" and each member "<agent>-Mirasim", so its menu does too."""
+    """The page calls this family "Mira" and each member "<agent>-Mira", so its menu does too."""
     option = read_catalog("claude", agent_entry(ROWS, "claude"), catalog_doc()).model_option(None)
     assert {group["group"]: group["name"] for group in option["options"]} == {
         "agent": "Claude Code",
-        PLATFORM_GROUP[0]: "Mirasim",
+        PLATFORM_GROUP[0]: "Mira",
         OWN_KEY_GROUP[0]: "Own key",
     }
 
