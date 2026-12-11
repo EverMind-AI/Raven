@@ -130,18 +130,46 @@ async def test_a_page_whose_own_name_is_a_link_is_not_written(tmp_path, monkeypa
 
 @pytest.mark.asyncio
 async def test_the_turns_own_twin_is_known_by_any_spelling_of_it(tmp_path):
-    """On NTFS or default APFS ``report.html`` and ``Report.html`` are one file; a hard
-    link stands in for that here, a second name for the same file."""
+    """On NTFS or default APFS ``report.html`` and ``Report.html`` are one file. Where
+    the filesystem folds the spellings the twin is already there by itself; elsewhere a
+    hard link stands in for it, a second name for the same file."""
     report = tmp_path / "Report.md"
     report.write_text(_REPORT, encoding="utf-8")
     drafted = tmp_path / "report.html"
     drafted.write_text("<p>the turn's own draft</p>", encoding="utf-8")
-    os.link(drafted, tmp_path / "Report.html")
+    case_folded = (tmp_path / "Report.html").exists()
+    if not case_folded:
+        os.link(drafted, tmp_path / "Report.html")
     writer = ReportPage(_cfg().report_page)
     with workdir.bind(tmp_path):
         path, record = await writer.write(_REPORT, beside=str(report), own=[str(drafted)], day="2026-11-19")
     assert path == str(tmp_path / "Report.html") and record["replaced_own_draft"] is True
-    assert sorted(p.name for p in tmp_path.glob("*.html")) == ["Report.html", "report.html"]
+    names = sorted(p.name for p in tmp_path.glob("*.html"))
+    assert names == (["report.html"] if case_folded else ["Report.html", "report.html"])
+
+
+@pytest.mark.asyncio
+async def test_a_case_variant_stranger_is_not_mistaken_for_the_turns_own_draft(tmp_path):
+    report = tmp_path / "Report.md"
+    report.write_text(_REPORT, encoding="utf-8")
+    drafted = tmp_path / "report.html"
+    drafted.write_text("<p>the turn's own draft</p>", encoding="utf-8")
+    stranger = tmp_path / "Report.html"
+    if stranger.exists():
+        pytest.skip("case-folding filesystem aliases the two spellings")
+
+    stranger_bytes = b"an unrelated page; preserve these exact bytes\x00\xff"
+    stranger.write_bytes(stranger_bytes)
+    assert not os.path.samefile(drafted, stranger)
+
+    writer = ReportPage(_cfg().report_page)
+    with workdir.bind(tmp_path):
+        path, record = await writer.write(_REPORT, beside=str(report), own=[str(drafted)], day="2026-11-19")
+
+    assert path is not None and path != str(stranger)
+    assert re.fullmatch(r"research-report-[0-9a-f]{8}\.html", pathlib.Path(path).name)
+    assert stranger.read_bytes() == stranger_bytes
+    assert record["written"] is True
 
 
 @pytest.mark.asyncio
