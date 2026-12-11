@@ -44,11 +44,18 @@ target and the `wasm-bindgen` CLI version in `Cargo.lock`, then build:
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 sh web.sh --dev --out target/web
-python3 -m http.server 8000 -d target/web   # open http://localhost:8000
 ```
 
-The browser build currently renders the sample conversation; the live
-Gateway transport for `wasm32` is the next migration step.
+The bundle talks to the Gateway that serves it, using the sign-in cookie the
+`/auth` page mints. Point `raven web` at the build:
+
+```sh
+RAVEN_UI_DIST=$PWD/target/web raven web --print-url
+```
+
+Open the printed link; the sign-in page redirects to the Rune UI and the
+footer reads `Local gateway connected`. Packaging the bundle into the wheel
+is the next migration step.
 
 ## Headless checks
 

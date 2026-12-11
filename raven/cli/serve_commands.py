@@ -99,13 +99,23 @@ def port_strict() -> bool:
 
 
 def resolve_ui_dist() -> Optional[Path]:
-    """Locate the built ui page: wheel-packaged copy first, then source tree.
+    """Locate the built ui page: explicit override, wheel copy, then source tree.
+
+    ``RAVEN_UI_DIST`` names a built page directly. It exists for the Rune
+    migration: the wasm bundle is a different layout from the React build, and
+    a source checkout has to be able to point the Gateway at it without
+    repackaging the wheel. An override that does not hold a page resolves to
+    None rather than falling through to another front end.
 
     A source-tree page older than what it is built from is reported here on
     every resolve, because every path that serves or opens the page resolves
     it once -- `raven serve`, the gateway's page mount and `raven web` alike --
     and the terminal is where the rebuild happens.
     """
+    override = os.environ.get("RAVEN_UI_DIST", "").strip()
+    if override:
+        candidate = Path(override).expanduser()
+        return candidate if (candidate / "index.html").exists() else None
     for candidate in (_PACKAGED_UI_DIST, _UI_DIR / "dist"):
         if (candidate / "index.html").exists():
             if page_behind_sources(candidate):

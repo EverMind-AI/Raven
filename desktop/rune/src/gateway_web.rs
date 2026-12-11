@@ -1,0 +1,94 @@
+//! Browser gateway transport: a same-origin WebSocket against the page's Gateway.
+
+use futures_util::{SinkExt, StreamExt};
+use gloo_net::websocket::Message;
+use gloo_net::websocket::futures::WebSocket;
+use tokio::sync::mpsc;
+
+use crate::app::{Action, Update};
+use crate::rpc::{Client, Failure, Result, Rpc, Wire};
+
+const RECONNECT_DELAY_MS: u32 = 500;
+
+struct WebWire(WebSocket);
+
+impl Wire for WebWire {
+    async fn send_text(&mut self, text: String) -> Result<()> {
+        self.0
+            .send(Message::Text(text))
+            .await
+            .map_err(|_| Failure::Connection("The gateway connection was lost."))
+    }
+
+    async fn recv_text(&mut self) -> Result<String> {
+        loop {
+            match self.0.next().await {
+                Some(Ok(Message::Text(text))) => return Ok(text),
+                Some(Ok(Message::Bytes(_))) => {}
+                Some(Err(_)) | None => {
+                    return Err(Failure::Connection("The gateway disconnected."));
+                }
+            }
+        }
+    }
+}
+
+async fn connect() -> Result<Rpc<WebWire>> {
+    let window =
+        web_sys::window().ok_or(Failure::Connection("The browser window is unavailable."))?;
+    let location = window.location();
+    let protocol = location
+        .protocol()
+        .map_err(|_| Failure::Connection("The page address is unavailable."))?;
+    let host = location
+        .host()
+        .map_err(|_| Failure::Connection("The page address is unavailable."))?;
+    let scheme = if protocol == "https:" { "wss" } else { "ws" };
+    let socket = WebSocket::open(&format!("{scheme}://{host}/rpc"))
+        .map_err(|_| Failure::Connection("Could not open the gateway connection."))?;
+    let mut rpc = Rpc::new(WebWire(socket));
+    rpc.hello("page").await?;
+    Ok(rpc)
+}
+
+async fn sleep() {
+    gloo_timers::future::TimeoutFuture::new(RECONNECT_DELAY_MS).await;
+}
+
+pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(Update)) {
+    let mut current = None;
+    loop {
+        notify(Update::Connecting);
+        let disconnected = match connect().await {
+            Ok(rpc) => {
+                let mut client = Client {
+                    rpc,
+                    current: &mut current,
+                    subscription: None,
+                    notify: &notify,
+                    ready: false,
+                };
+                match client.drive(&mut actions).await {
+                    Ok(()) => return,
+                    Err(Failure::Connection(_)) if client.ready => {
+                        notify(Update::Connecting);
+                        sleep().await;
+                        // A mutation without an acknowledgement may already have reached the gateway.
+                        while actions.try_recv().is_ok() {}
+                        continue;
+                    }
+                    Err(error) => error,
+                }
+            }
+            Err(error) => error,
+        };
+        notify(Update::Offline(disconnected.message()));
+        loop {
+            match actions.recv().await {
+                Some(Action::Reconnect) => break,
+                Some(_) => {}
+                None => return,
+            }
+        }
+    }
+}

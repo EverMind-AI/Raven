@@ -5,12 +5,15 @@
 pub mod app;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gateway;
+#[cfg(target_arch = "wasm32")]
+pub mod gateway_web;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod macos;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 pub mod protocol;
+pub mod rpc;
 pub mod view;
 
 use rune::AppSpec;
@@ -30,14 +33,23 @@ pub fn spec() -> AppSpec<State> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn demo_state() -> State {
-    let mut state = State::default();
-    state.demo();
-    state
-}
-
-#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
-    rune::run(app_spec(demo_state));
+    let app = rune::App::new(app_spec(State::default)).app_id("ai.evermind.raven.rune");
+    let handle = app.handle();
+    app.on_ready(move |_| {
+        let worker = handle.clone();
+        handle.update(move |state, _tx| {
+            if state.commands.is_some() {
+                return;
+            }
+            let (send, actions) = tokio::sync::mpsc::unbounded_channel();
+            wasm_bindgen_futures::spawn_local(async move {
+                let update = move |event| worker.update(move |state, tx| state.apply(event, tx));
+                gateway_web::run(actions, update).await;
+            });
+            state.commands = Some(send);
+        });
+    })
+    .run();
 }
