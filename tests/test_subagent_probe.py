@@ -1913,10 +1913,18 @@ def test_a_shim_preset_whose_agent_is_absent_is_not_offered_for_verification(
     assert [row.name for row in rows] == ["Claude Code-Mira", "Pi"]
     rows = probe_mod._unconfigured_acp_preset_rows({("Claude Code-Mirasim", None)}, path="/login/bin")
     assert [row.name for row in rows] == ["Pi"]
-    # A row under the old name that names another preset is a different agent:
-    # the add writes this preset beside it, so the boot must still verify it.
+    # A row under the old name that records another preset is that preset, not
+    # Mira: the old name holds Mira only for a row that names Mira or nothing,
+    # and the recorded preset holds Pi, so neither is handshaken twice.
     rows = probe_mod._unconfigured_acp_preset_rows({("Claude Code-Mirasim", "pi")}, path="/login/bin")
-    assert [row.name for row in rows] == ["Claude Code-Mira", "Pi"]
+    names = [row.name for row in rows]
+    assert names == ["Claude Code-Mira"]
+    assert "Pi" not in names
+    # A row saved under a name of its own still holds the preset it records, and
+    # the boot offers only the presets it does not already answer. Without the
+    # recorded preset, the name alone would leave Mira on the list.
+    rows = probe_mod._unconfigured_acp_preset_rows({("My Mira", "mirasim_claude")}, path="/login/bin")
+    assert [row.name for row in rows] == ["Pi"]
     # Asked in the login shell's environment, against its PATH, once per boot however many Mira rows.
     assert asked == [({"MIRASIM_HOME": "/mirasim"}, "/login/bin")] * 3
 

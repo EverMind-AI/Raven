@@ -5384,6 +5384,27 @@ async def test_machine_add_rechecks_the_one_preset_per_machine_rule_after_the_pi
     assert [e["name"] for e in _stored(config_path) if e.get("machine") == "ravenx2"] == ["lab"]
 
 
+async def test_local_add_rechecks_the_one_preset_per_computer_rule_after_the_ping(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A concurrent local add of the same preset is refused by the rule it broke."""
+
+    async def ping(cfg):
+        await subagents_add({"preset": "kiro", "name": "lab", "force": True})
+        return await _pings_ok(cfg)
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", ping)
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", _no_record)
+
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": "kiro"})
+
+    said = str(caught.value)
+    assert "'kiro'" in said and "'lab'" in said and "on this computer" in said and "(connected)" in said
+    assert caught.value.data == {"field": "name", "existing": "lab"}
+    assert [e["name"] for e in _stored(config_path) if e.get("preset") == "kiro"] == ["lab"]
+
+
 async def test_add_on_a_machine_names_the_switched_off_entry_of_the_preset_there(
     config_path: Path, registry: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
