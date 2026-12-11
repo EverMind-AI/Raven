@@ -1615,7 +1615,9 @@ def _unconfigured_acp_preset_rows(
     beside the name because a hand-written row may hold a Mira preset's old
     shipped name without being that preset; ``mirasim_presets.holds_legacy_name``
     is the rule the roster and this backfill read for it, so under that rule a
-    preset is skipped here only by a row that is that preset.
+    preset is skipped here only by a row that is that preset. The ``set[str]``
+    form is still accepted for a caller that holds only names; a name is then
+    the whole answer, with no provenance to read.
 
     Three filters, each for its own reason. A configured name is the registry
     half's already -- resolved the way an add resolves a selector, so a row saved
@@ -1640,8 +1642,8 @@ def _unconfigured_acp_preset_rows(
     a name of its own still occupies its preset in the roster. A row on a
     registered machine holds the preset there, so it is absent from this set --
     its former display name must not talk this computer out of the handshake the
-    roster still offers. Absent, ``configured`` answers both, for a caller that
-    holds one set.
+    roster still offers. Absent, both halves of each pair answer, for a caller
+    that holds one set.
 
     ``path`` is the login shell's, captured once by the caller -- the same PATH
     ``_probe_acp`` resolves against. Reading this process's instead would answer
@@ -1654,6 +1656,10 @@ def _unconfigured_acp_preset_rows(
     held_names = {name for name, _ in pairs}
     key_source = held_names if configured_here is None else configured_here
     configured_keys = {preset_key_for(name) for name in key_source}
+    if configured_here is None:
+        # This branch answers both halves itself; without the recorded presets a
+        # row saved under a name of its own would be handshaken again.
+        configured_keys |= {preset for _, preset in pairs if preset}
     wanted = [
         preset
         for preset in third_party_subagent_presets()

@@ -244,6 +244,42 @@ async def test_a_preset_is_withheld_when_a_configured_row_holds_its_legacy_name(
     assert "Claude Code-Mira" not in names, "the preset must not be offered beside the row holding its old name"
 
 
+async def test_a_legacy_name_with_another_preset_does_not_withhold_the_mira_preset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row under the old name that records another preset is a different agent.
+
+    ``_holds_preset`` reads the legacy name with the row's own ``preset``, so the
+    roster must still offer the Mira preset the add lets through.
+    """
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "subagents": {
+                    "agents": [
+                        {
+                            "name": "Claude Code-Mirasim",
+                            "preset": "pi",
+                            "kind": "acp",
+                            "command": "custom-agent --acp",
+                            "enabled": True,
+                        },
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: path)
+    monkeypatch.setattr("raven.rpc.methods.subagents.get_config_path", lambda: path)
+
+    result = await subagents_list({"probe": False})
+    names = {row["name"] for row in result["rows"]}
+    assert "Claude Code-Mirasim" in names
+    assert "Claude Code-Mira" in names, "a row that records another preset must not withhold this one"
+
+
 async def test_presets_lists_what_a_machine_can_start_whether_or_not_an_entry_holds_it_and_where_each_runs(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -924,6 +960,30 @@ async def test_add_refuses_a_legacy_name_held_without_preset_provenance(config_p
         await subagents_add({"preset": "mirasim_claude", "force": True})
 
     assert _stored(config_path) == before
+
+
+async def test_add_lets_a_legacy_name_with_another_preset_through(config_path: Path) -> None:
+    """A row under a Mira preset's old name that names another preset is another agent.
+
+    The roster still offers the preset for that row, so the add must not read the
+    shared name as a legacy-name collision.
+    """
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    legacy_name = "Claude Code-Mirasim"
+    row = third_party_subagent_preset("pi")
+    row["name"] = legacy_name
+    doc = json.loads(config_path.read_text())
+    doc["subagents"]["agents"].append(row)
+    config_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    assert await subagents_add({"preset": "mirasim_claude", "force": True}) == {
+        "added": True,
+        "name": "Claude Code-Mira",
+    }
+    stored = {entry["name"]: entry for entry in _stored(config_path)}
+    assert stored[legacy_name]["preset"] == "pi"
+    assert stored["Claude Code-Mira"]["preset"] == "mirasim_claude"
 
 
 async def test_mira_add_rechecks_the_legacy_name_after_the_ping(

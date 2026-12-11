@@ -276,11 +276,12 @@ async def _rows(*, probe: bool = True) -> list[dict]:
     taken_names = {getattr(c, "name", "") for c in configured} | _legacy_taken_names(configured)
     # A row holds a preset through `_holds_preset` -- its `preset` field, or its
     # name resolved the way an add resolves a selector (the shipped display name,
-    # a former one such as ``Kiro CLI``, or the key itself) -- so the offer
-    # cannot promise a Connect the add would refuse. A row that runs on a
-    # registered machine holds the preset there, not here, which is why the local
-    # add's guard skips it too; its NAME still counts above, because two rows of
-    # one name are unusable on any machine.
+    # a former one such as ``Kiro CLI``, or the key itself; a Mira preset's
+    # pre-rename name counts only for a row that records that preset or none) --
+    # so the offer cannot promise a Connect the add would refuse. A row that runs
+    # on a registered machine holds the preset there, not here, which is why the
+    # local add's guard skips it too; its NAME still counts above, because two
+    # rows of one name are unusable on any machine.
     local_rows = [c for c in configured if not str(getattr(c, "machine", "") or "").strip()]
     taken_presets = _held_preset_keys(local_rows)
     presets = [
@@ -614,10 +615,12 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     # would run against the *stored* row of that name, because the schema keeps
     # the first of two, so it would prove a row this call is not writing.
     existing = _read_agents()
+    legacy_name = MIRASIM_LEGACY_NAMES.get(preset_name) if not name else None
+    # The legacy-name refusal runs first: it names the row that holds the old
+    # name, where the target-wide rule below would only say the preset is taken.
+    _refuse_mira_name_collision(existing, preset_name, legacy_name)
     if not name:
         _refuse_a_second_entry_there(existing, preset_name, machine or "")
-    legacy_name = MIRASIM_LEGACY_NAMES.get(preset_name) if not name else None
-    _refuse_mira_name_collision(existing, preset_name, legacy_name)
     try:
         reject_unsupported_openai_fields([entry])
         reject_unsupported_acp_fields([entry])
@@ -639,9 +642,9 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     # Both duplicate checks run against this list, so a concurrent add that
     # broke either rule is refused with that rule's own reason.
     existing = _read_agents()
+    _refuse_mira_name_collision(existing, preset_name, legacy_name)
     if machine and not name:
         _refuse_a_second_entry_there(existing, preset_name, machine)
-    _refuse_mira_name_collision(existing, preset_name, legacy_name)
     entries = [*existing, entry]
     try:
         set_agents(entries, config_path=get_config_path())
@@ -682,10 +685,13 @@ def _refuse_a_second_entry_there(existing: list[dict], preset_name: str, machine
     roster and the machines sheet read: a row's `preset` field names the preset,
     or its name resolves to one the way an add resolves a selector -- the display
     name the preset ships under, a former one (``Kiro CLI``), or the key itself,
-    each read case- and space-insensitively. Only the rows on the target are
-    judged: a local add reads the rows that run here, and a machine add the rows
-    on that machine, so one target's entry never refuses the other's. The sheet
-    and the add therefore agree on which target holds the preset.
+    each read case- and space-insensitively. A Mira preset's pre-rename name
+    counts only for a row that records that preset or none, so a row under the
+    old name naming another preset is a different agent and does not hold this
+    one. Only the rows on the target are judged: a local add reads the rows that
+    run here, and a machine add the rows on that machine, so one target's entry
+    never refuses the other's. The sheet and the add therefore agree on which
+    target holds the preset.
     """
     for row in existing:
         if str(row.get("machine") or "").strip() != machine:
