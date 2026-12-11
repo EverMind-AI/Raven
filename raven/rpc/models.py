@@ -2616,6 +2616,9 @@ class ModelOptionsResult(_Strict):
     model: str
     provider: str
     providers: list[ModelOptionProvider]
+    oauth_completed_attempts: dict[str, str] = Field(
+        default_factory=dict, description="Latest successful device sign-in attempt by provider slug."
+    )
 
 
 class ModelSetProtocolParams(_Strict):
@@ -2818,6 +2821,9 @@ class ModelOauthLoginResult(_Strict):
     verification_uri: str
     user_code: str
     expires_in: int = Field(..., description="Seconds the code stays valid; the gateway polls until then.")
+    attempt_id: str | None = Field(
+        default=None, description="Appears in oauth_completed_attempts once sign-in succeeds."
+    )
 
 
 class ModelSetFieldsResult(_Strict):

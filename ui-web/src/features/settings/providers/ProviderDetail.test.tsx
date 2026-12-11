@@ -674,6 +674,41 @@ describe('provider detail', () => {
     expect(screen.getByText('gui.settings.providers.oauth_expired')).toBeTruthy()
     vi.useRealTimers()
   })
+
+  it('keeps the Codex re-authorization code visible while the previous credential is present', async () => {
+    vi.useFakeTimers()
+    try {
+      const data = snap()
+      const codex = {
+        id: 'openai_codex', name: 'OpenAI Codex', models: [], configured: [], on: true,
+        kind: 'oauth', acceptsKey: false,
+      }
+      let oauthCompletedAttempt = 'previous'
+      const load = async () => ({ ...data, providers: [...data.providers, { ...codex, oauthCompletedAttempt }] })
+      const { calls } = install(await load(), {
+        load,
+        oauthLogin: async (slug) => {
+          calls.push(['oauthLogin', slug])
+          return { verification_uri: 'https://v.example/device', user_code: 'ABCD', expires_in: 900, attempt_id: 'current' }
+        },
+      })
+      await open('openai_codex')
+      await act(async () => { fireEvent.click(screen.getByText('gui.settings.providers.reauth')) })
+      expect(calls).toEqual([['oauthLogin', 'openai_codex']])
+      const code = 'gui.settings.providers.oauth_code {"code":"ABCD"}'
+      expect(screen.getByText(code)).toBeTruthy()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2 * store.OAUTH_POLL_MS) })
+      expect(screen.getByText(code)).toBeTruthy()
+      expect(screen.getByRole('link', { name: 'https://v.example/device' })).toBeTruthy()
+
+      oauthCompletedAttempt = 'current'
+      await act(async () => { await vi.advanceTimersByTimeAsync(store.OAUTH_POLL_MS) })
+      expect(screen.queryByText(code)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('provider detail, the address of a direct vendor', () => {

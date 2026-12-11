@@ -23,9 +23,11 @@ def _isolated_starters(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(oauth_login, "_STARTERS", dict(oauth_login._STARTERS))
     monkeypatch.setattr(oauth_login, "_PENDING", {})
     monkeypatch.setattr(oauth_login, "_HANDOFFS", {})
+    monkeypatch.setattr(oauth_login, "_COMPLETED", {})
 
 
-async def test_start_returns_the_pair_and_keeps_polling_until_the_starter_ends() -> None:
+@pytest.mark.parametrize("succeeds", [True, False])
+async def test_start_returns_the_pair_and_keeps_polling_until_the_starter_ends(succeeds: bool) -> None:
     finished = threading.Event()
     released = threading.Event()
 
@@ -33,15 +35,21 @@ async def test_start_returns_the_pair_and_keeps_polling_until_the_starter_ends()
         resolve("https://vendor.test/device", "ABCD-1234", 600)
         released.wait(5)
         finished.set()
+        if not succeeds:
+            raise PermissionError("device approval rejected")
 
     oauth_login._STARTERS["fake_vendor"] = fake
     reply = await oauth_login.start("fake_vendor")
-    assert reply == {"verification_uri": "https://vendor.test/device", "user_code": "ABCD-1234", "expires_in": 600}
+    assert reply["verification_uri"] == "https://vendor.test/device"
+    assert reply["user_code"] == "ABCD-1234"
+    assert reply["expires_in"] == 600
+    assert oauth_login.completed_attempts() == {}
     assert "fake_vendor" in oauth_login.pending()
     released.set()
     await asyncio.wait_for(oauth_login._PENDING["fake_vendor"], 5)
     assert finished.is_set()
     assert oauth_login.pending() == {}
+    assert oauth_login.completed_attempts() == ({"fake_vendor": reply["attempt_id"]} if succeeds else {})
 
 
 async def test_a_second_start_answers_with_the_code_the_first_is_polling_for() -> None:
@@ -66,6 +74,7 @@ async def test_a_second_start_answers_with_the_code_the_first_is_polling_for() -
     await asyncio.wait_for(task, 5)
 
     assert (again["verification_uri"], again["user_code"]) == (first["verification_uri"], first["user_code"])
+    assert again["attempt_id"] == first["attempt_id"]
     assert 0 < again["expires_in"] <= first["expires_in"]
     assert runs == 1
 
@@ -89,12 +98,15 @@ async def test_a_code_that_has_expired_is_not_handed_out_again() -> None:
     live = oauth_login.pending()["fake_vendor"]
 
     assert (first["user_code"], again["user_code"]) == ("OLD-1", "NEW-2")
+    assert first["attempt_id"] != again["attempt_id"]
     gates["OLD-1"].set()
     await asyncio.wait_for(stale, 5)
     await asyncio.sleep(0)
     assert oauth_login.pending().get("fake_vendor") is live
+    assert oauth_login.completed_attempts() == {}
     gates["NEW-2"].set()
     await asyncio.wait_for(live, 5)
+    assert oauth_login.completed_attempts() == {"fake_vendor": again["attempt_id"]}
 
 
 async def test_a_credential_that_cannot_be_restricted_is_logged_not_raised(
@@ -374,6 +386,7 @@ async def test_a_page_sign_in_runs_the_real_driver_and_leaves_the_token_owner_on
         "verification_uri": CHATGPT_DEVICE_VERIFY_URL,
         "user_code": "CODE-1",
         "expires_in": oauth_login.DEFAULT_TTL_S,
+        "attempt_id": oauth_login.completed_attempts()["openai_codex"],
     }
     assert oauth_login.pending() == {}, "the driver never finished its flow"
     stored = json.loads(auth.read_text(encoding="utf-8"))
