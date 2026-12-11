@@ -1819,9 +1819,7 @@ def test_delete_clears_a_window_file_it_cannot_open_and_removes_the_session(tmp_
     assert not cache.exists()
 
 
-def test_a_permanently_unwritable_window_save_clears_the_file_and_writes_again(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_a_permanently_unwritable_window_save_clears_the_file_and_writes_again(tmp_path: Path, monkeypatch) -> None:
     """A save that can never land on its file clears it and builds a new one."""
     mgr = SessionManager(tmp_path)
     session = mgr.get_or_create("tui:del12")
@@ -1874,9 +1872,7 @@ def test_a_read_only_window_write_failure_is_cleared_rather_than_kept(tmp_path: 
     assert any("history window was unwritable" in message and "cleared the file" in message for message in messages)
 
 
-def test_a_discard_that_cannot_remove_the_unwritable_window_reports_the_failure(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_a_discard_that_cannot_remove_the_unwritable_window_reports_the_failure(tmp_path: Path, monkeypatch) -> None:
     """The report follows the attempt, so a clear that failed is not called done."""
     mgr = SessionManager(tmp_path)
     session = mgr.get_or_create("tui:del13")
