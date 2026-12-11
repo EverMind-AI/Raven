@@ -1,9 +1,12 @@
-# Raven Rune prototype
+# Raven Rune client
 
-A Rune window for macOS that hosts Raven's existing Web UI in WKWebView. It
-shares the desktop launch and WebKit controller with `Raven.app`, so the
-session rail, settings, skills and tools, and workspace use the views served
-by the local Gateway.
+A native Rune UI for Raven, shared by the desktop window and the browser
+build. The session rail, transcript, composer, approvals and stop control
+are drawn by Rune; the Gateway protocol is unchanged.
+
+The WebKit host that loads the React page is still available behind
+`RAVEN_RUNE_WEB_HOST=1` while the remaining surfaces (settings, skills and
+tools, workspace) move to Rune.
 
 See the [macOS build and verification guide (Chinese)](README.zh-CN.md) for
 checkout, packaging, and smoke-test steps.
@@ -25,18 +28,34 @@ sh build.sh
 open 'build/Raven Rune.app'
 ```
 
-The bundle includes the WebKit host library and launch script. The build
-runs the shared navigation self-test against the packaged executable. The
-installed Raven CLI supplies the Gateway and its Web UI assets.
+The installed Raven CLI supplies the Gateway. To open the previous WebKit
+host instead of the native client:
 
-## Native session prototype
+```sh
+RAVEN_RUNE_WEB_HOST=1 cargo run --locked
+```
+
+## Build for the browser
+
+The same view compiles to `wasm32` through Rune's web host. Install the wasm
+target and the `wasm-bindgen` CLI version in `Cargo.lock`, then build:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+sh web.sh --dev --out target/web
+python3 -m http.server 8000 -d target/web   # open http://localhost:8000
+```
+
+The browser build currently renders the sample conversation; the live
+Gateway transport for `wasm32` is the next migration step.
+
+## Headless checks
 
 ```sh
 cargo test --locked
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
-RAVEN_RUNE_NATIVE_SESSION=1 cargo run --locked
 ```
 
 The demo uses sample data and can be rendered without a Gateway or a display
-server. The native Rune session client is available for live sessions, text
-messages and tool approvals.
+server.

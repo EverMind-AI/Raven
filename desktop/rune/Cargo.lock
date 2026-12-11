@@ -2645,6 +2645,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
+ "wasm-bindgen",
 ]
 
 [[package]]

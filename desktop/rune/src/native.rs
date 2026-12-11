@@ -1,0 +1,59 @@
+//! Native window entry for the Raven Rune client.
+
+use rune::App;
+use tokio::sync::mpsc;
+
+use crate::app::{Connection, Update};
+use crate::gateway;
+
+pub fn run() {
+    #[cfg(target_os = "macos")]
+    {
+        let mut args = std::env::args()
+            .skip(1)
+            .filter(|arg| !arg.starts_with("-psn_"));
+        match args.next().as_deref() {
+            Some("--web-host-self-test") => std::process::exit(crate::macos::selftest()),
+            _ if std::env::var("RAVEN_RUNE_WEB_HOST").as_deref() == Ok("1") => {
+                crate::macos::run();
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    let app = App::new(crate::spec()).app_id("ai.evermind.raven.rune");
+    let handle = app.handle();
+    app.on_ready(move |_| {
+        let worker = handle.clone();
+        handle.update(move |state, tx| {
+            if state.connection == Connection::Demo || state.commands.is_some() {
+                return;
+            }
+            let (send, actions) = mpsc::unbounded_channel();
+            let task = std::thread::Builder::new()
+                .name("raven-gateway".into())
+                .spawn(move || {
+                    let update = |event| worker.update(move |state, tx| state.apply(event, tx));
+                    match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(runtime) => runtime.block_on(gateway::run(actions, update)),
+                        Err(_) => update(Update::Offline(
+                            "Could not initialize the gateway worker.".into(),
+                        )),
+                    }
+                });
+            if task.is_ok() {
+                state.commands = Some(send);
+            } else {
+                state.apply(
+                    Update::Offline("Could not start the gateway worker.".into()),
+                    tx,
+                );
+            }
+        });
+    })
+    .run();
+}

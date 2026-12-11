@@ -5,8 +5,46 @@ use std::collections::BTreeMap;
 use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::gateway::{Action, Update};
-use crate::protocol::{Approval, Decision, Session, TurnEvent};
+use crate::protocol::{Approval, Decision, Session, StoredMessage, TurnEvent};
+
+pub enum Action {
+    Reconnect,
+    Refresh,
+    Open(Session),
+    New,
+    Send {
+        session: String,
+        text: String,
+    },
+    Stop {
+        session: String,
+        turn: String,
+    },
+    Respond {
+        session: String,
+        approval: String,
+        decision: Decision,
+    },
+}
+
+pub enum Update {
+    Connecting,
+    Connected,
+    Offline(String),
+    Sessions(Vec<Session>),
+    Opened {
+        session: Session,
+        messages: Vec<StoredMessage>,
+    },
+    Sent {
+        text: String,
+        turn: String,
+    },
+    Event(TurnEvent),
+    Approval(Approval),
+    ApprovalClosed(String),
+    Failed(String),
+}
 
 #[derive(PartialEq)]
 pub enum Connection {
