@@ -563,8 +563,7 @@ describe('model roles', () => {
     expect(sets(calls)).toEqual([{ key: 'agents.defaults.contextWindowTokens', value: 200000 }])
     cleanup()
     store._resetForTests()
-    const pinned = snap()
-    ;(pinned.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
+    const pinned = snap({ contextWindowTokens: 300000 })
     const second = install(pinned)
     await mount('model')
     await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
@@ -601,9 +600,7 @@ describe('model roles', () => {
   })
 
   it('a pinned window is the value the closed disclosure shows, and the mode sits beside it when open', async () => {
-    const pinned = snap()
-    ;(pinned.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
-    install(pinned)
+    install(snap({ contextWindowTokens: 300000 }))
     await mount('model')
     const disc = screen.getByText('gui.settings.roles.params').closest('button') as HTMLButtonElement
     expect([...disc.querySelectorAll('.settings-sv')].map((n) => n.textContent)).toContain('gui.settings.roles.sum_ctx300,000 tok')
@@ -656,8 +653,7 @@ describe('model roles', () => {
   })
 
   it('an existing fixed window is kept when its mode is clicked again', async () => {
-    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
-    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o', contextWindowTokens: 300000 })
     const { calls } = install(data)
     await mount('model')
     await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
@@ -698,8 +694,7 @@ describe('model roles', () => {
   })
 
   it('a failed fixed-window edit can be submitted again and succeed', async () => {
-    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
-    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o', contextWindowTokens: 300000 })
     const attempts: Array<{ key: string; value: unknown }> = []
     install(data, {
       set: async (key, value) => {
@@ -774,8 +769,7 @@ describe('model roles', () => {
     })
     expect(attempts).toHaveLength(1)
     expect(attempts[0]).toEqual({ key: 'agents.defaults.contextWindowTokens', value: 50000 })
-    const next = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
-    ;(next.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 50000
+    const next = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o', contextWindowTokens: 50000 })
     await act(async () => { release(next) })
     await settle()
     expect(attempts).toHaveLength(1)
@@ -818,8 +812,7 @@ describe('model roles', () => {
   })
 
   it('blocks the mode switch while a number save is in flight', async () => {
-    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
-    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o', contextWindowTokens: 300000 })
     const attempts: Array<{ key: string; value: unknown }> = []
     let release: (value: typeof data) => void = () => {}
     const pending = new Promise<typeof data>((resolve) => { release = resolve })
@@ -843,8 +836,7 @@ describe('model roles', () => {
     expect(auto.disabled).toBe(true)
     await act(async () => { fireEvent.click(auto) })
     expect(attempts).toHaveLength(1)
-    const next = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
-    ;(next.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 400000
+    const next = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o', contextWindowTokens: 400000 })
     await act(async () => { release(next) })
     await settle()
     expect(attempts).toHaveLength(1)
@@ -852,8 +844,7 @@ describe('model roles', () => {
   })
 
   it('blocks a number and the reverse switch while the mode save is in flight', async () => {
-    const data = withKnownWindow(snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' }))
-    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
+    const data = withKnownWindow(snap({ curProvider: 'openrouter', model: 'openai/gpt-4o', contextWindowTokens: 300000 }))
     const attempts: Array<{ key: string; value: unknown }> = []
     let release: (value: typeof data) => void = () => {}
     const pending = new Promise<typeof data>((resolve) => { release = resolve })
@@ -912,19 +903,16 @@ describe('model roles', () => {
     await act(async () => { fireEvent.click(auto) })
     await act(async () => { fireEvent.click(pin) })
     expect(attempts).toHaveLength(1)
-    const next = withKnownWindow(snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' }))
-    ;(next.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 128000
+    const next = withKnownWindow(snap({ curProvider: 'openrouter', model: 'openai/gpt-4o', contextWindowTokens: 128000 }))
     await act(async () => { release(next) })
     await settle()
     expect(attempts).toHaveLength(1)
     expect((screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement).value).toBe('128000')
   })
 
-  it('clears a snake-case fixed window through the mode switch', async () => {
-    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
-    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.context_window_tokens = 300000
-    const next = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
-    ;(next.raw.agents as { defaults: Record<string, unknown> }).defaults.context_window_tokens = null
+  it('clears the fixed window the server answered through the mode switch', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o', contextWindowTokens: 300000 })
+    const next = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o', contextWindowTokens: null })
     const attempts: Array<{ key: string; value: unknown }> = []
     install(data, {
       set: async (key, value) => {
@@ -946,8 +934,11 @@ describe('model roles', () => {
     expect(autoAfter.getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('reads the snake spelling when the camel one is null', async () => {
-    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+  /* The server answers the pin from the runtime's read, which takes the snake
+     spelling when the camel one is null; the page draws that answer rather
+     than parsing the file itself. */
+  it('shows the window the server answered, not one parsed out of the raw file', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o', contextWindowTokens: 300000 })
     const defaults = (data.raw.agents as { defaults: Record<string, unknown> }).defaults
     defaults.contextWindowTokens = null
     defaults.context_window_tokens = 300000
@@ -956,6 +947,21 @@ describe('model roles', () => {
     await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
     expect((screen.getByLabelText('gui.settings.roles.ctx_fixed') as HTMLInputElement).value).toBe('300000')
     expect(screen.getByRole('button', { name: 'gui.settings.roles.ctx_pin' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  /* The runtime accepts only a positive int, so a JSON float in the file is no
+     pin and the server answers null. Parsed in the page, 300000.0 and 300000
+     are the same JavaScript number, which is how the drawer used to claim a
+     fixed window the turn never ran with. */
+  it('draws Auto when the server answers no pin even though the file holds a number', async () => {
+    const data = snap({ curProvider: 'openrouter', model: 'openai/gpt-4o' })
+    ;(data.raw.agents as { defaults: Record<string, unknown> }).defaults.contextWindowTokens = 300000
+    install(data)
+    await mount('model')
+    await act(async () => { fireEvent.click(screen.getByText('gui.settings.roles.params')) })
+    expect(screen.queryByLabelText('gui.settings.roles.ctx_fixed')).toBeNull()
+    expect(screen.getByRole('button', { name: 'gui.settings.roles.ctx_auto' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText('gui.settings.roles.ctx_unknown')).toBeTruthy()
   })
 })
 

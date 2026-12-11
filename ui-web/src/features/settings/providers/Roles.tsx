@@ -257,24 +257,15 @@ function iterCap(raw: Record<string, unknown>): IterCap {
   return { unlimited: false, value: ITER_DEFAULT }
 }
 
-/* The runtime's read order for the fixed window: the camel spelling first,
-   then the snake one; only a positive integer counts, so a null or an invalid
-   value falls through to the other spelling. */
-function pinnedWindow(raw: Record<string, unknown>): number | null {
-  for (const key of ['agents.defaults.contextWindowTokens', 'agents.defaults.context_window_tokens']) {
-    const v = dig(raw, key)
-    if (typeof v === 'number' && Number.isInteger(v) && v > 0) return v
-  }
-  return null
-}
-
 /* The three values the parameters drawer edits. Read out here rather than
-   inside it, because the closed trigger says what they are. */
-function chatParams(raw: Record<string, unknown>): { effort: string; iters: IterCap; pin: number | null } {
+   inside it, because the closed trigger says what they are. The window is the
+   server's answer: the runtime accepts only a positive int, and JSON.parse
+   cannot tell the float it refuses from the int it takes. */
+function chatParams(snap: SettingsSnapshot): { effort: string; iters: IterCap; pin: number | null } {
   return {
-    effort: (dig(raw, 'agents.defaults.reasoningEffort') as string) || '',
-    iters: iterCap(raw),
-    pin: pinnedWindow(raw),
+    effort: (dig(snap.raw, 'agents.defaults.reasoningEffort') as string) || '',
+    iters: iterCap(snap.raw),
+    pin: snap.contextWindowTokens,
   }
 }
 
@@ -285,7 +276,7 @@ function chatParams(raw: Record<string, unknown>): { effort: string; iters: Iter
 function ParamsDisc(): JSX.Element {
   const s = store.get()
   const open = s.chatCfg
-  const { effort, iters, pin } = chatParams(s.snap.raw)
+  const { effort, iters, pin } = chatParams(s.snap)
   const sum: Array<[string, string]> = [
     [t('gui.settings.roles.sum_effort'), effortWord(effort)],
     [t('gui.settings.roles.sum_iters'), iters.unlimited
@@ -314,8 +305,7 @@ const CTX_KEY = 'agents.defaults.contextWindowTokens'
    window. Refusals are the page's: outside 1-200, below 1024 tokens. */
 function ChatParams(): JSX.Element {
   const s = store.get()
-  const raw = s.snap.raw
-  const { effort, iters, pin } = chatParams(raw)
+  const { effort, iters, pin } = chatParams(s.snap)
   const win = modelWindow(s.snap)
   const writeKey = `set:${CTX_KEY}`
   const writeBusy = store.isBusy(writeKey)

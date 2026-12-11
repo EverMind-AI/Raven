@@ -10,6 +10,7 @@ import type { SettingsSnapshot, SettingsSource } from './types'
 const snapOf = (model: string): SettingsSnapshot => ({
   raw: {}, configPath: '', skillHub: { on: false },
   pictureSearch: { vendor: '', ready: false, fallback: false },
+  contextWindowTokens: null,
   everos: null, providers: [], curProvider: '', model, tools: [], skills: [], mcp: [],
 })
 

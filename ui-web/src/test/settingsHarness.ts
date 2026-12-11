@@ -107,6 +107,7 @@ export function snap(over: Partial<SettingsSnapshot> = {}): SettingsSnapshot {
     configPath: '/home/me/.raven/config.json',
     skillHub: { on: false },
     pictureSearch: { vendor: '', ready: false, fallback: false },
+    contextWindowTokens: null,
     everos: {
       available: true,
       owned: true,
