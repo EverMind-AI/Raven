@@ -24,7 +24,7 @@ CACHE="$HERE/.modulecache"
 mkdir -p "$CACHE" "$(dirname "$APP")" "$HERE/build"
 
 echo "[1/4] compile native window"
-/usr/bin/swiftc -O -framework Cocoa -framework WebKit \
+/usr/bin/swiftc -parse-as-library -O -framework Cocoa -framework WebKit \
     -target "$TARGET" -module-cache-path "$CACHE" \
     -o "$HERE/build/RavenDesktop" "$HERE/RavenDesktop.swift"
 
