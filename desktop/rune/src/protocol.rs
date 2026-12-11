@@ -1,0 +1,176 @@
+//! Wire types for the Raven Gateway methods used by this client.
+
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Clone, Deserialize)]
+pub struct Session {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub preview: String,
+    #[serde(default)]
+    pub running: bool,
+}
+
+impl Session {
+    pub fn new(id: String, title: &str) -> Self {
+        Self {
+            id,
+            title: title.into(),
+            preview: String::new(),
+            running: false,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        if !self.title.trim().is_empty() {
+            &self.title
+        } else if !self.preview.trim().is_empty() {
+            &self.preview
+        } else {
+            "New session"
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SessionList {
+    pub sessions: Vec<Session>,
+}
+
+#[derive(Default, Deserialize)]
+pub struct SessionInfo {
+    #[serde(default)]
+    pub running: bool,
+    pub title: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SessionOpen {
+    pub session_id: String,
+    #[serde(default)]
+    pub info: SessionInfo,
+    #[serde(default)]
+    pub messages: Vec<StoredMessage>,
+}
+
+#[derive(Deserialize)]
+pub struct StoredMessage {
+    pub role: String,
+    pub text: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Subscription {
+    pub subscription_id: String,
+    #[serde(default)]
+    pub running: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Sent {
+    pub turn_id: String,
+    pub accepted: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Cancelled {
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Approval {
+    pub approval_id: String,
+    pub conversation_id: Option<String>,
+    pub command: String,
+    pub description: String,
+    #[serde(default)]
+    pub kind: String,
+    pub origin: Option<ApprovalOrigin>,
+    #[serde(default)]
+    pub evidence: Value,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ApprovalOrigin {
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+pub struct ApprovalList {
+    pub requests: Vec<Approval>,
+}
+
+#[derive(Deserialize)]
+pub struct ApprovalResult {
+    pub ok: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Decision {
+    Allow,
+    Deny,
+}
+
+impl Decision {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "method", content = "params")]
+pub enum Push {
+    #[serde(rename = "event")]
+    Event {
+        subscription_id: String,
+        event: TurnEvent,
+    },
+    #[serde(rename = "approval.request")]
+    Approval(Approval),
+    #[serde(rename = "approval.closed")]
+    ApprovalClosed { approval_id: String },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum TurnEvent {
+    #[serde(rename = "message.start")]
+    User {
+        turn_id: String,
+        #[serde(default)]
+        content: String,
+        target: Option<Value>,
+    },
+    #[serde(rename = "turn.started")]
+    Started { turn_id: String },
+    #[serde(rename = "token.delta")]
+    Token { text: String, target: Option<Value> },
+    #[serde(rename = "tool.start")]
+    Tool { tool_call_id: String, name: String },
+    #[serde(rename = "tool.complete")]
+    ToolDone { tool_call_id: String },
+    #[serde(rename = "message.complete")]
+    Complete {
+        turn_id: String,
+        target: Option<Value>,
+    },
+    #[serde(rename = "error")]
+    Error {
+        code: Option<i64>,
+        turn_id: Option<String>,
+        message: String,
+        target: Option<Value>,
+    },
+    #[serde(rename = "session.titled")]
+    Named { session_id: String, title: String },
+    #[serde(other)]
+    Other,
+}
