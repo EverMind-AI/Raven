@@ -78,7 +78,7 @@ class LoopWatch:
 _THINK_NAME = r"(?:think|thinking|reasoning)"
 _NAMESPACE = r"(?:[a-z][\w.-]{0,15}:)?"
 _OPENER_RE = re.compile(rf"<{_NAMESPACE}(?P<name>{_THINK_NAME})>", re.IGNORECASE)
-_HELD_BACK_RE = re.compile(r"</?[a-zA-Z][\w.:-]*")
+_HELD_BACK_RE = re.compile(r"</?(?:[a-zA-Z][\w.:-]*)?")
 _HOLD_LIMIT = 40
 
 
@@ -114,9 +114,10 @@ class _InlineThink:
             if self._inside is None:
                 hit = _OPENER_RE.search(text, at)
                 if hit is None:
+                    # A stray closer stays spoken; reclassifying earlier deltas would require buffering them.
                     break
                 if hit.start() > at:
-                    runs.append((True, text[at : hit.start()]))
+                    runs.append((False, text[at : hit.start()]))
                 name = hit.group("name").lower().replace("i̇", "i")
                 self._inside = name
                 at = hit.end()
@@ -128,7 +129,7 @@ class _InlineThink:
                 hit = closer.search(text, at)
                 if hit is None:
                     break
-                runs.append((False, text[at : hit.end()]))
+                runs.append((True, text[at : hit.end()]))
                 self._inside = None
                 at = hit.end()
         tail = text[at:]
@@ -171,6 +172,7 @@ async def stop_looping_thought(stream: AsyncGenerator[ChatDelta, None]) -> Async
             if delta.content:
                 for in_thought, text in reader.feed(delta.content):
                     if not in_thought:
+                        # Once spoken content starts the answer, later think tags do not reopen the watch.
                         answering = True
                     elif watch.stop(text, answering=answering):
                         yield ChatDelta(content=None, finish_reason=REASONING_LOOP)
