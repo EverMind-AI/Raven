@@ -1,4 +1,8 @@
-"""The post-turn call that keeps the Task Board: attempts, refusals, parking, ordering, bounds."""
+"""The post-turn call that keeps the Task Board: attempts, refusals, parking, ordering, bounds.
+
+The scripted caller stands in for the provider: these tests cover the retry modes and
+the refusal text, not a live provider's rejection of malformed arguments.
+"""
 
 from __future__ import annotations
 

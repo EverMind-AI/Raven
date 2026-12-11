@@ -1,4 +1,9 @@
-"""A host turn keeps its Task Board in one extra call, after the reply has gone out."""
+"""A host turn keeps its Task Board in one extra call, after the reply has gone out.
+
+Repair coverage here is behavioural, not provider-semantic: every reply is scripted,
+so a test proves how the turn reacts to a rejected schema or a provider error, not that
+a live provider rejects the malformed arguments the same way.
+"""
 
 from __future__ import annotations
 
