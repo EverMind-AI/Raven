@@ -96,7 +96,8 @@ from research_flow.support.answer_text import visible_answer
 from research_flow.support.evidence_round import EvidenceRound
 from research_flow.support.fetch_gate_core import FetchGate
 from research_flow.support.harness_text import harness_ask_kind
-from research_flow.support.ledger import close_product_ledger, ledger_path, open_product_ledger
+from research_flow.support.ledger import close_product_ledger, ledger_append, ledger_path, open_product_ledger
+from research_flow.support.mcp_ledger import harvest_mcp_rows
 from research_flow.support.process_appendix import build_appendix, read_ledger
 from research_flow.support.report_file import (
     file_digest,
@@ -474,7 +475,18 @@ class TurnFrame(Gate):
             logger.info("conversation-gate: answering from context ({}) - {}", mode.source, mode.why)
         return HookDecision()
 
+    def _harvest_mcp(self, ctx: GateCtx) -> None:
+        if not ledger_path():
+            return
+        messages = ctx.messages or []
+        if not messages:
+            return
+        done = ctx.metadata.setdefault("_mcp_ledger_done", set())
+        for row in harvest_mcp_rows(messages[ctx.turn_base or 0 :], done):
+            ledger_append(row)
+
     async def after_iteration(self, ctx: GateCtx) -> HookDecision:
+        self._harvest_mcp(ctx)
         if self._report_file:
             held = ctx.metadata.get(_HELD_FILES_KEY) or {}
             paths = written_markdown(ctx.messages or [], since=ctx.turn_base or 0, held=held)
@@ -489,12 +501,14 @@ class TurnFrame(Gate):
     # -- turn exit --------------------------------------------------------
 
     async def after_send(self, ctx: GateCtx) -> HookDecision:
+        self._harvest_mcp(ctx)
         record = self._store.load(ctx.session_key)
         # The plugin's own handoff keys come off before the counters are read:
         # they are phase-to-phase freight, not a gate's measurement.
         turn_mode = ctx.metadata.pop(_TURN_MODE_KEY, None)
         ctx.metadata.pop(_USER_TEXT_KEY, None)
         report_paths = ctx.metadata.pop(_REPORT_FILES_KEY, None)
+        ctx.metadata.pop("_mcp_ledger_done", None)
         held = ctx.metadata.pop(_HELD_FILES_KEY, None) or {}
         own_pages = ctx.metadata.pop(_REPORT_PAGES_KEY, None) or []
         # The gates' own counters first, the turn-level ones over them - the
