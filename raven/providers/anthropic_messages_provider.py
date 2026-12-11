@@ -900,6 +900,12 @@ class AnthropicMessagesProvider(LLMProvider):
         # Output ceilings learned from a model's own 400, so the next request
         # to it starts there instead of earning the same refusal again.
         self._ceilings: dict[str, int] = {}
+        # The gateway rule the LiteLLM shape applies, on the same inputs: a
+        # native Messages client under an explicit gateway section still goes
+        # out through that gateway, and its window is the gateway's row.
+        from raven.providers.registry import find_gateway
+
+        self._gateway = find_gateway(provider_name, api_key, api_base)
 
     @property
     def provider_name(self) -> str:
@@ -912,6 +918,16 @@ class AnthropicMessagesProvider(LLMProvider):
         from raven.providers.wire import wire_model
 
         return wire_model(model, client_provider=self._provider_name)
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None]":
+        """See ``LLMProvider.wire_route``: this client sends under its own id.
+
+        ``wire_model_id`` drops the section's prefix because this transport
+        posts that id in its body. The gateway that carries the request is a
+        separate fact; ``rates`` prefixes the metadata lookup from it instead
+        of reading the vendor table for the stored name.
+        """
+        return self.wire_model_id(model), self._gateway
 
     def can_serve(self, model: str) -> bool:
         from raven.providers.registry import find_by_model, find_by_name

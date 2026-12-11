@@ -474,10 +474,11 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
                 builder=self.context,
                 provider=provider,
                 model=self._default_binding.model,
-                # The resolved window, not the constructor argument: unset (the
-                # common case) it is None there and the real size comes from the
-                # ladder in ``providers.rates``.
-                context_window_tokens=self.context_window_tokens,
+                # The configured window or the placeholder: construction must
+                # not freeze a catalogue row, which can be a stale local cache
+                # entry even when LiteLLM is warm. The first prompt-assembling
+                # turn resolves the real value and copies it into the engine.
+                context_window_tokens=self._default_binding.construction_window,
                 get_tool_definitions=self.tools.get_definitions,
                 # Read through a lambda, not bound here: ``self.subagents`` is built
                 # further down this constructor, and the agent table it exposes is
@@ -521,6 +522,7 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             provider=lambda: self.provider,
             model=lambda: self.model,
             context_window_tokens=lambda: self.context_window_tokens,
+            context_model=lambda: self.context_window_model,
             system_prompt=lambda _skills: self.context.build_system_prompt(),
             compaction=lambda: self._compaction,
             headroom=lambda: self.context_config.headroom,
@@ -734,7 +736,7 @@ class AgentLoop(TurnPathMixin, WiringMixin, McpGlueMixin, OrganGlueMixin):
             provider=provider,
             model=self._default_binding.model,
             sessions=self.sessions,
-            context_window_tokens=self.context_window_tokens,
+            context_window_tokens=self._default_binding.construction_window,
             build_messages=self.context.build_messages,
             get_tool_definitions=self.tools.get_definitions,
             now_fn=now_fn,

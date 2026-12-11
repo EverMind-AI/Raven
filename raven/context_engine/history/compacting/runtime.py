@@ -334,8 +334,17 @@ class CompactingHistoryBuilder:
     # ------------------------------------------------------------------
 
     def _reply_headroom(self, binding: Any, window: int) -> int:
+        """The reply room this turn holds back, in the sending model's terms.
+
+        ``binding`` is the turn's own pair; when the turn holds a window for a
+        model other than the binding's (an auto-routed turn), that model is the
+        one the prompt is cut for, so its wire key is the one the learned room
+        must be read under. Outside a turn the binding's own model answers, as
+        before.
+        """
+        model = getattr(binding, "held_window_model", None) or binding.model
         return reply_headroom(
-            _wire_model(binding.provider, binding.model),
+            _wire_model(binding.provider, model),
             window=window,
             minimum=self.config.headroom.min_tokens,
         )

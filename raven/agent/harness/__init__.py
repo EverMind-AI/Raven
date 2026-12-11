@@ -44,8 +44,15 @@ def default_harness_modules(
     system_prompt: Callable[[list[Any] | None], str],
     compaction: Callable[[], Any],
     headroom: Callable[[], Any] | None = None,
+    context_model: Callable[[], str | None] | None = None,
 ) -> HarnessModules:
-    """Assemble the default four around this generation's own organs."""
+    """Assemble the default four around this generation's own organs.
+
+    ``context_model`` names the model the turn's window was resolved for when
+    it differs from the binding's (see ``DefaultMemory._effective_model``); it
+    sizes the reply reserve, while ``model`` stays the binding's own answer for
+    every auxiliary call.
+    """
     memory = DefaultMemory(
         engine,
         provider=provider,
@@ -55,6 +62,7 @@ def default_harness_modules(
         system_prompt=system_prompt,
         compaction=compaction,
         headroom=headroom,
+        context_model=context_model,
     )
     return HarnessModules(
         memory=bind_memory(memory),

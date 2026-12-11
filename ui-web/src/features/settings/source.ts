@@ -51,6 +51,10 @@ let projectSkillsOn = true
    settings.get rather than inferred from the raw config: the vendor's env var
    and the deck lane's own .env are effective credentials the file cannot show. */
 let pictureSearch: ResultOf<'settings.get'>['picture_search'] = { vendor: '', ready: false, fallback: false }
+/* The fixed window as the runtime reads it, answered by settings.get rather
+   than parsed out of the raw config: the browser's JSON parser cannot tell a
+   float, which the runtime refuses, from the int it accepts. */
+let contextWindowTokens: number | null = null
 let everosLive: ResultOf<'settings.everos'> | null = null
 let everosCloudLive: ResultOf<'settings.everosCloud'> | null = null
 let cloudProbe: Promise<ResultOf<'settings.everosCloud'> | null> = Promise.resolve(null)
@@ -155,6 +159,8 @@ export async function loadSettings(): Promise<void> {
   /* A gateway that predates the field sends none, and an absent answer must
      not read as "deck generation cannot run". */
   pictureSearch = r.picture_search ? { ...r.picture_search } : { vendor: '', ready: true, fallback: false }
+  const pin = r.context_window_tokens
+  contextWindowTokens = typeof pin === 'number' && pin > 0 ? pin : null
   drawBanner()
   const agents = RAW.agents as { defaults?: { model?: string; provider?: string } } | undefined
   const defaults = (agents && agents.defaults) || {}
@@ -184,7 +190,7 @@ export async function loadSettingsWithProviders(): Promise<void> {
 }
 
 export const settingsSnapshot = (): SettingsSnapshot => ({
-  raw: RAW, configPath: configPathLive, skillHub, projectSkillsOn, pictureSearch, everos: everosLive, everosCloud: everosCloudLive,
+  raw: RAW, configPath: configPathLive, skillHub, projectSkillsOn, pictureSearch, contextWindowTokens, everos: everosLive, everosCloud: everosCloudLive,
   // Both default-scoped on purpose: the settings page describes what new
   // conversations start on, so pairing the default model with the visible
   // session's provider badged the wrong row whenever the two scopes differ.
@@ -629,6 +635,7 @@ export function _resetForTests(): void {
   configPathLive = '~/.raven/config.json'
   skillHub = { on: false }
   pictureSearch = { vendor: '', ready: false, fallback: false }
+  contextWindowTokens = null
   everosLive = null
   everosCloudLive = null
   cloudProbe = Promise.resolve(null)

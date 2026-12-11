@@ -344,6 +344,22 @@ returns it. The base measured 3,868 without it.
 
 Measured at 3,880.
 
+
+3,890 -> 3,960 (2026-12-11), for the window route a request carries. Three
+methods on the provider paper, 58 lines with their prose, and the prose is
+most of it: ``wire_route`` (the wire id beside the gateway that request goes
+through), ``window_api_base`` (the one address it dials, when the provider can
+say without building anything) and ``window_route`` (both facts in one read, so
+a per-call router cannot name one adapter's gateway beside another's address
+when its live config moved in between). A window read had to infer the route
+from the stored id, and a stored id is a placeholder the moment a gateway
+rewrites its prefix or a native transport strips it -- so the papers are where
+the question belongs. The base measured 3,880 without them.
+
+Measured at 3,938, and the twenty-odd above it is the headroom this docstring
+has argued for since the first bump: a ceiling the next field trips is a
+ceiling somebody edits on the way past.
+
 """
 
 from __future__ import annotations
@@ -354,7 +370,7 @@ import sys
 from pathlib import Path
 
 LINE_CEILING = 2_000
-CONTRACTS_LINE_CEILING = 3_890
+CONTRACTS_LINE_CEILING = 3_960
 THIRD_PARTY_ALLOWED = frozenset({"loguru"})
 DEBT_MARKER = re.compile(r"\b(TODO|FIXME|HACK)\b")
 

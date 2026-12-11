@@ -99,27 +99,45 @@ class ResolvingProvider(LLMProvider):
         self._config = current.model_copy(update={"agents": self._boot_agents})
         self._by_vendor.clear()
 
-    def _pick(self, model: str | None) -> LLMProvider:
-        self._refresh_credentials()
+    def _pick(self, model: str | None, *, refresh: bool = True, store: bool = True) -> LLMProvider:
+        """The vendor adapter this model routes to.
+
+        ``refresh`` is the request path's: it adopts a moved ``providers``
+        section and drops the adapters built from the old one. A window read
+        passes ``refresh=False`` -- that shared state belongs to the request
+        path, and a metadata read in a worker has no business moving it.
+
+        ``store=False`` answers from an adapter built on the current config
+        without caching it, which is what a window read wants: the facts it
+        needs, without writing anything this thread does not own.
+        """
+        if refresh:
+            self._refresh_credentials()
+        # One snapshot for the whole pick: another thread's refresh may replace
+        # ``self._config`` at any point, and a vendor looked up in one config
+        # while the adapter is built from the next is not one decision.
+        config = self._config
         effective = model or self._default_model
-        vendor = self._config.get_provider_name(effective)
+        vendor = config.get_provider_name(effective)
         if vendor is None:
             effective = self._default_model
-            vendor = self._config.get_provider_name(effective) or "_default"
+            vendor = config.get_provider_name(effective) or "_default"
         cached = self._by_vendor.get(vendor)
         if cached is not None:
             return cached
-        built = self._build(effective)
-        self._by_vendor[vendor] = built
+        built = self._build(config, effective)
+        if store:
+            self._by_vendor[vendor] = built
         return built
 
-    def _build(self, model: str) -> LLMProvider:
-        from raven.providers.factory import make_provider
+    def _build(self, config: "Config", model: str) -> LLMProvider:
+        from raven.providers.factory import make_provider, request_route
 
         sub = LazyProvider(
-            factory=lambda: make_provider(self._config, model),
+            factory=lambda: make_provider(config, model),
             default_model=model,
             generation=self.generation,
+            route=request_route(config, model),
         )
         return sub
 
@@ -187,3 +205,55 @@ class ResolvingProvider(LLMProvider):
         catalogue files with different numbers.
         """
         return self._pick(model).wire_model_id(model)
+
+    def window_route(self, model: str) -> "tuple[tuple[str, Any | None] | None, str | None]":
+        """The route and the address this router would hand ``model``, read once.
+
+        One pick answers both facts, and the picked adapter's own
+        ``window_route`` is asked as one question. Splitting it into
+        ``wire_route`` plus ``window_api_base`` would bypass the adapter's final
+        identity gate: a ``LazyProvider`` whose declared route carries
+        ``identity_unconfirmed``, and the built adapter whose effective
+        overrides may rename the request, both answer ``(None, None)`` from
+        ``window_route`` -- a separate address read would still look settled and
+        let ``rates`` retain the stored id's row for a request that asks another
+        model.
+
+        The pick neither refreshes this router's adapters nor caches the
+        throwaway adapter it builds, because this is also read from the window
+        worker: the request path owns adopting a moved ``providers`` section,
+        and a metadata read has no business replacing those adapters under it.
+        A read therefore sizes against the config this router last adopted.
+
+        ``None`` for the route means the picked adapter cannot name one yet (a
+        caller must not read it as settled); ``None`` for the address means the
+        section states no single address, and the id-keyed window answers
+        instead of one daemon's report. The split read below is only for a
+        duck-typed adapter without the composed answer -- the production pick is
+        always a ``LazyProvider``, which has it.
+        """
+        picked = self._pick(model, refresh=False, store=False)
+        ask = getattr(picked, "window_route", None)
+        if callable(ask):
+            return ask(model)
+        route = getattr(picked, "wire_route", None)
+        resolved = route(model) if callable(route) else (picked.wire_model_id(model), None)
+        base = getattr(picked, "window_api_base", None)
+        address = base(model) if callable(base) else getattr(picked, "api_base", None)
+        return resolved, (address if isinstance(address, str) and address.strip() else None)
+
+    def wire_route(self, model: str) -> "tuple[str, Any | None] | None":
+        """The route this router would hand ``model``, read without mutating it.
+
+        Answered from the same single read as ``window_route``, so the route a
+        caller keeps and the address beside it describe one adapter.
+        """
+        return self.window_route(model)[0]
+
+    def window_api_base(self, model: str) -> str | None:
+        """The address the adapter this router would hand ``model`` sends to.
+
+        Answered from the same single read as ``window_route`` (see there for
+        what the pick does and does not touch).
+        """
+        return self.window_route(model)[1]

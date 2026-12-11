@@ -466,6 +466,30 @@ async def test_check_key_remembers_what_a_valid_key_serves(fake_home: Path, monk
     assert not config.exists() or "sk-or-good" not in config.read_text()
 
 
+async def test_check_key_does_not_resolve_a_display_window(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check keeps the served facts and leaves the picker's window badges to the catalogue read."""
+    from raven.providers.served_models import recall
+
+    seen: dict = {}
+    monkeypatch.setattr(
+        "raven.config.update_providers.test_provider",
+        _probe_answering(
+            {"ok": True, "status": "valid", "http_status": 200, "models_count": 1, "model_ids": ["zz-live-only-model"]},
+            seen,
+        ),
+    )
+
+    def refused_window(*_args, **_kwargs):
+        raise AssertionError("model.check_key resolved a display window")
+
+    monkeypatch.setattr("raven.rpc.methods.model._shown_window", refused_window)
+
+    result = await model_check_key({"slug": "openrouter", "api_key": "sk-or-good"})
+
+    assert result["status"] == "valid"
+    assert [m for m in recall("openrouter") if "zz-live-only-model" in m]
+
+
 async def test_check_key_sends_only_the_fields_the_form_holds(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A local deployment is reached by address: no key is laid over the section."""
     seen: dict = {}
@@ -2332,6 +2356,21 @@ async def test_the_context_window_a_picker_shows_is_the_one_a_request_is_sized_w
     assert shown == resolve_context_window("openai/gpt-4o", allow_fetch=False)
 
 
+def test_a_picker_read_does_not_wait_for_a_cold_litellm(fake_home: Path, monkeypatch) -> None:
+    """The picker reads what is on hand; it never starts the import wait."""
+    from raven.providers import rates
+    from raven.rpc.methods.model import _model_labels
+
+    called: list[None] = []
+    monkeypatch.setattr(rates, "_litellm_ready", lambda: False)
+    monkeypatch.setattr(rates, "ensure_litellm_ready", lambda: called.append(None))
+
+    labels = _model_labels("minimax", ["minimax/MiniMax-M3.1-Flash"], section=None)
+
+    assert labels["minimax/MiniMax-M3.1-Flash"]["context_window"] == 1_000_000
+    assert called == []
+
+
 async def test_options_read_cached_windows_without_asking_the_ollama_daemon(fake_home, monkeypatch):
     from litellm.llms.ollama.common_utils import OllamaModelInfo
 
@@ -2363,6 +2402,42 @@ async def test_options_read_cached_windows_without_asking_the_ollama_daemon(fake
     assert entry["model_labels"][cached]["context_window"] == 16384
     assert "context_window" not in entry["model_labels"].get(uncached, {})
     assert asked == []
+
+
+async def test_options_show_the_gateway_row_an_explicit_section_routes_through(
+    fake_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row asked ``resolve_context_window`` by stored id only.
+
+    An explicit OpenRouter section sends ``minimax/MiniMax-M3.1-Flash`` through
+    the gateway, whose catalogue row is 1,048,576; the stored id's vendor figure
+    is 1,000,000. The picker now asks the section's own route, the answer the
+    first turn is sized with.
+    """
+    from raven.providers import rates
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    _write_config(
+        fake_home,
+        {
+            "agents": {"defaults": {"model": model, "provider": "openrouter"}},
+            "providers": {"openrouter": {"apiKey": "sk-or-test", "models": [model]}},
+        },
+    )
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        rates,
+        "_OPENROUTER_CACHE",
+        {"minimax/minimax-m3.1-flash": {"context_length": 1_048_576}},
+        raising=False,
+    )
+    monkeypatch.setattr(rates, "_OPENROUTER_CACHE_TIME", 0.0, raising=False)
+
+    result = await model_options({})
+    entry = _entry(result, "openrouter")
+    assert entry["model_labels"][model]["context_window"] == 1_048_576
 
 
 async def test_options_config_reads_do_not_scale_with_the_row_count(
@@ -3092,3 +3167,262 @@ async def test_an_effort_set_refreshes_the_codex_catalogue(tmp_path, monkeypatch
     )
     assert result["effort"] == "high"
     assert calls == [("gpt-5.6-sol", True)]
+
+
+async def test_a_live_list_survives_a_window_lookup_fault(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A badge is auxiliary: the host refusing that one question must not fail the list.
+
+    ``model.fetch_models`` returns a catalogue the vendor already answered.
+    The window badge is a second, cache-only question, and its local relay may
+    answer with a fault. The probe succeeded, so the rows must still be
+    returned -- without the badge, not with an RPC error.
+    """
+    from raven.providers import rates
+
+    _write_config(fake_home, {"providers": {"custom": {"apiKey": "k", "apiBase": "https://example.test/v1"}}})
+    payload = {"ok": True, "status": "valid", "model_ids": ["zz-vendor/window-fault-model"]}
+    monkeypatch.setattr("raven.config.update_providers.test_provider", lambda *a, **k: payload)
+
+    def refuse(*args, **kwargs):
+        from raven.providers.relay import RelayFaultError
+
+        raise RelayFaultError("the host does not serve that function")
+
+    monkeypatch.setattr(rates, "resolve_context_window", refuse)
+    monkeypatch.setattr(rates, "gateway_context_window", refuse)
+
+    out = await model_fetch_models({"slug": "custom"})
+
+    assert out["status"] == "ok"
+    live = [row for row in out["models"] if row["source"] == "live"]
+    assert live, "the vendor's successful answer must still be listed"
+    assert "context_window" not in live[0], "the failed badge is left off"
+
+
+async def test_the_live_list_builds_its_rows_off_the_event_loop(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row build reads a window per offered id, and a cache-only tier may
+    still ask the host through the local relay. The loop carrying the caller
+    must not be the thread that waits on it."""
+    import threading
+
+    _write_config(fake_home, {"providers": {"custom": {"apiKey": "k", "apiBase": "https://example.test/v1"}}})
+    payload = {"ok": True, "status": "valid", "model_ids": ["zz-vendor/thread-model"]}
+    monkeypatch.setattr("raven.config.update_providers.test_provider", lambda *a, **k: payload)
+    seen: list[int] = []
+
+    def shown(*args, **kwargs):
+        seen.append(threading.get_ident())
+        return None
+
+    monkeypatch.setattr(model_module, "_shown_window", shown)
+
+    out = await model_fetch_models({"slug": "custom"})
+
+    assert out["status"] == "ok"
+    assert seen, "no window read ran; the assertion below would be vacuous"
+    assert threading.get_ident() not in seen, "the row build ran on the event loop"
+
+
+def test_the_picker_does_not_offer_a_learned_daemon_window(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A window one running daemon reported is not a model option.
+
+    A settings surface can adopt a row's ``context_window`` as an explicit
+    fixed setting, which then outranks every later resolution. The picker row
+    cannot say which daemon the section reaches, so it must not offer an
+    instance's answer: this asserts the display read asks for no daemon memo
+    even when one is on hand.
+    """
+    from raven.providers import rates
+    from raven.rpc.methods import model as model_methods
+
+    monkeypatch.delenv("OLLAMA_API_BASE", raising=False)
+    model = "ollama/raven-picker-model"
+    rates.reset_openrouter_cache()
+    rates._remember_endpoint(model, window=8192, ceiling=None)
+    assert rates._endpoint_memo(model) == (8192, None), "the daemon answer exists, so the check below is not vacuous"
+
+    seen: list[dict] = []
+
+    def shown(model_id, *, allow_fetch=True, allow_endpoint_memo=True):
+        seen.append({"allow_fetch": allow_fetch, "allow_endpoint_memo": allow_endpoint_memo})
+        return 8192 if allow_endpoint_memo else None
+
+    monkeypatch.setattr(rates, "resolve_context_window", shown)
+
+    assert model_methods._shown_window("ollama_chat", model, None) is None
+    assert seen == [{"allow_fetch": False, "allow_endpoint_memo": False}]
+
+
+def test_the_picker_offers_no_window_for_a_section_whose_endpoints_disagree(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mixed section states no route, so its row prefills nothing.
+
+    One endpoint sends through OpenRouter, the other straight to the vendor;
+    the window differs by which one answers. A settings surface would write
+    whichever number the row carried as a fixed window, so the row must carry
+    none until the section itself says which route it takes.
+    """
+    from raven.config.schema import ProviderConfig
+    from raven.providers import rates
+    from raven.providers.factory import section_route
+    from raven.rpc.methods import model as model_methods
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    section = ProviderConfig(
+        endpoints=[
+            {"label": "gateway", "api_key": "sk-or-test"},
+            {"label": "direct", "api_key": "sk-minimax-test"},
+        ],
+        models=[model],
+    )
+
+    # The section itself states no one route, which is the condition the badge
+    # rule is about -- asserted here so the None below is not an exception the
+    # display path swallowed.
+    settled, gateway = section_route(section, "minimax", model, fallback_base=None)
+    assert settled is False and gateway is None
+
+    asked: list[str] = []
+    monkeypatch.setattr(rates, "resolve_context_window", lambda name, **_: asked.append(name) or 1_000_000)
+    monkeypatch.setattr(rates, "gateway_context_window", lambda name, gateway: 1_048_576)
+
+    assert model_methods._shown_window("minimax", model, section) is None
+    assert asked == [], "an unconfirmable route must not fall back to an id-keyed estimate"
+
+
+def test_the_picker_offers_no_window_when_an_override_may_rename_the_request(fake_home: Path) -> None:
+    """A row whose stored id no longer names the request offers no window.
+
+    ``model_overrides`` can replace the id, address or driver the request asks
+    for. The request path already refuses to retain a window resolved from the
+    stored id then; the picker must reach the same verdict, because a settings
+    surface writes the row's ``context_window`` as an explicit
+    ``agents.defaults.contextWindowTokens`` when the user switches to a fixed
+    window. The test uses the same model twice -- a neutral entry first, then a
+    renaming one -- so the None below is the override's doing and not a cold
+    cache.
+    """
+    from raven.config.schema import ProviderConfig
+    from raven.rpc.methods import model as model_methods
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    section = ProviderConfig(api_key="test", models=[model])
+
+    _write_config(
+        fake_home,
+        {"agents": {"defaults": {"modelOverrides": {"MiniMax-M3.1-Flash": {"temperature": 0.2}}}}},
+    )
+    assert model_methods._shown_window("minimax", model, section) == 1_000_000, "a body-only entry keeps the row"
+
+    _write_config(
+        fake_home,
+        {"agents": {"defaults": {"modelOverrides": {"MiniMax-M3.1-Flash": {"model": "minimax/renamed"}}}}},
+    )
+    assert model_methods._shown_window("minimax", model, section) is None, "a rename leaves no window to offer"
+
+    labels = model_methods._model_labels("minimax", [model], section=section)
+    assert labels.get(model, {}).get("context_window") is None, (
+        "the display source the settings page reads carries none either"
+    )
+
+
+def test_the_picker_keeps_the_daemons_figure_out_of_an_unconfirmed_override(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identity gate is asked before any tier, including the confirmed-route one.
+
+    Even a section whose route is stated must not show a number when an
+    override may change what is sent: the row would be adopted as a fixed
+    window for a request the figure does not describe.
+    """
+    from raven.config.schema import ProviderConfig
+    from raven.providers import rates
+    from raven.rpc.methods import model as model_methods
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    section = ProviderConfig(api_key="test", models=[model])
+    _write_config(
+        fake_home,
+        {"agents": {"defaults": {"modelOverrides": {"MiniMax-M3.1-Flash": {"model": "minimax/renamed"}}}}},
+    )
+
+    asked: list[str] = []
+    monkeypatch.setattr(rates, "resolve_context_window", lambda name, **_: asked.append(name) or 1_000_000)
+    monkeypatch.setattr(rates, "gateway_context_window", lambda name, gateway: 1_048_576)
+
+    assert model_methods._shown_window("minimax", model, section) is None
+    assert asked == [], "an unconfirmed identity must not reach the window tiers at all"
+
+
+def test_the_picker_offers_no_window_for_a_model_knn_routing_sends_elsewhere(fake_home: Path) -> None:
+    """A row whose request leaves this section offers no window.
+
+    ``knn`` routing wraps the provider in ``PerModelProvider``, which serves an
+    id its table names from that endpoint's own adapter. The row is still drawn
+    from the ordinary provider section, so the section's figure describes a
+    provider the request never reaches -- and a settings surface can write it as
+    an explicit fixed window. The match is the wrapper's own: the exact id.
+    """
+    from raven.config.schema import ProviderConfig
+    from raven.rpc.methods import model as model_methods
+
+    model = "minimax/MiniMax-M3.1-Flash"
+    section = ProviderConfig(api_key="test", models=[model])
+
+    _write_config(fake_home, {})
+    assert model_methods._shown_window("minimax", model, section) == 1_000_000
+
+    _write_config(
+        fake_home,
+        {
+            "routing": {
+                "enabled": True,
+                "backend": "knn",
+                "models": [{"model": model, "apiBase": "http://127.0.0.1:9", "apiKey": "EMPTY"}],
+            }
+        },
+    )
+    assert model_methods._shown_window("minimax", model, section) is None
+
+
+def test_the_picker_offers_nothing_when_the_sections_wires_could_disagree(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two wires under one vendor mean the section's number is not the request's.
+
+    ``ResolvingProvider`` caches one adapter per vendor, built from whichever
+    model asked first, so a section whose models resolve to different wires can
+    send this row through an adapter built for another one. The picker's own
+    verdict is per row and per declared wire; when those verdicts split, no
+    single number describes the request and the row offers none.
+    """
+    from raven.config.schema import ProviderConfig
+    from raven.providers import rates
+    from raven.rpc.methods import model as model_methods
+
+    monkeypatch.setattr(rates, "gateway_context_window", lambda name, gateway: 4242)
+    _write_config(
+        fake_home,
+        {"agents": {"defaults": {"modelOverrides": {"openrouter": {"model": "openrouter/renamed"}}}}},
+    )
+
+    # One wire for the whole section: the row keeps its number.
+    single = ProviderConfig(
+        api_key="sk-or-v1-test",
+        models=["acme/alpha", "acme/beta"],
+        model_protocols={"acme/alpha": "anthropic", "acme/beta": "anthropic"},
+    )
+    assert model_methods._shown_window("acme", "acme/beta", single) == 4242
+
+    # The same section with a chat wire beside it: the override matches the
+    # gateway spelling the chat path reads and not the stored id the native
+    # paths read, so the row's verdict depends on which adapter serves it.
+    mixed = ProviderConfig(
+        api_key="sk-or-v1-test",
+        models=["acme/alpha", "acme/beta"],
+        model_protocols={"acme/alpha": "chat", "acme/beta": "anthropic"},
+    )
+    assert model_methods._shown_window("acme", "acme/beta", mixed) is None

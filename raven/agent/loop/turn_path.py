@@ -80,7 +80,6 @@ from raven.agent.loop._shared import (
     merge_mid_turn,
     monotonic,
     replace,
-    resolve_context_window,
     semconv,
     stream_llm_call,
     strip_think_blocks,
@@ -2077,7 +2076,7 @@ class TurnPathMixin:
             )
             return True
 
-        def _switch_to_next_model() -> str | None:
+        async def _switch_to_next_model() -> str | None:
             """Put the rest of the turn on its next fallback model, and return the model it leaves.
 
             The prefill rows at the end of ``messages`` come off: they are the thought of the model
@@ -2086,6 +2085,14 @@ class TurnPathMixin:
             for the model being left still reaches the new one, ending the request on a user row.
             Whatever the reason for the switch -- an empty reply's FALLBACK or a streamed error --
             the same holds.
+
+            The turn's window stays with the prompt: the messages in hand were assembled
+            and trimmed against the window of the model being left, and replacing it here
+            would size the output reserve, an overflow shrink and the wrap-up against a
+            window no message was cut to. The request's own decisions keep reading the
+            figure the messages were fitted to; the usage branch withholds it once
+            ``call_model`` names another model, and a real re-trim is a separate change
+            rather than something this switch can claim.
             """
             nonlocal active_model
             previous, active_model = active_model, fallbacks_left.pop(0)
@@ -2532,22 +2539,41 @@ class TurnPathMixin:
                 usage_sink["cost_usd"] = spend.cost_usd
                 usage_sink["cost_missing_calls"] = spend.cost_missing_calls
             elif usage_sink is not None and response.usage:
-                # An explicitly configured window always wins over the live
-                # table -- that is what setting it means. Otherwise the live
-                # window from the model's provider table (e.g. OpenRouter,
-                # when LiteLLM lags) answers instead; unknown to that table
-                # too, 0 tells the UI to show its empty state rather than a
-                # number that isn't this model's.
-                from raven.providers.binding import active_binding
-
-                configured = (active_binding() or self._default_binding).configured_window
-                if configured:
-                    context_max = configured
-                else:
-                    # Off the event loop: allow_fetch=True here can hit the
-                    # network for up to 10s on an OpenRouter model with both
-                    # caches expired. See rates._fetch_openrouter_models.
-                    context_max = await asyncio.to_thread(resolve_context_window, call_model) or 0
+                # The window this call was sized with, held for the turn at its
+                # first consumer (``_prepare_turn_window``). Not a second lookup
+                # keyed by ``call_model``: that path can answer a different
+                # figure than the one the trimmer used -- a daemon's default
+                # address, a live catalogue row -- and the gauge would then
+                # report a window this turn never divided. An explicit
+                # ``contextWindowTokens`` rides on the same binding, so it still
+                # wins outright.
+                #
+                # A figure is only reported when it is provably the budget the
+                # messages just sent were fitted to. The sink keeps its existing
+                # "unknown" value (zero) otherwise, rather than put a number on a
+                # window this turn did not divide:
+                #
+                # - the held window belongs to a model other than the one
+                #   called: a visible fallback or a before_llm_call strategy can
+                #   move ``call_model`` while the prompt stays the one assembled
+                #   and trimmed for the window on the left. The held figure
+                #   describes those messages, not the model now called;
+                # - a non-streaming call was handed a non-empty fallback chain.
+                #   The provider walks that chain itself (``chat_with_retry``),
+                #   and nothing at this seam can name the hop that answered -- a
+                #   success on the first hop and a success after one are the same
+                #   response here. That is an unattributable reading, not a
+                #   confirmed hop, and re-trimming per hop is another change.
+                #
+                # An explicit ``contextWindowTokens`` is none of these: it sizes
+                # the prompt whatever model serves it, so the budget it names is
+                # still the one the turn divided.
+                window_model = self.context_window_model
+                pinned = self.context_window_pinned
+                attributable = pinned or window_model is None or window_model == call_model
+                if attributable and not pinned and call_fallbacks and not streamed_call:
+                    attributable = False
+                context_max = self.context_window_tokens if attributable else 0
                 usage_sink.clear()
                 usage_sink["prompt_tokens"] = prompt_tokens
                 usage_sink["completion_tokens"] = completion_tokens
@@ -3178,7 +3204,7 @@ class TurnPathMixin:
                     # ``[model, *fallbacks]`` inside the provider's own retry layer, and
                     # has already been through it by the time it comes back an error.
                     if streamed_call and fallbacks_left and verdict is not None and verdict.should_fallback:
-                        previous = _switch_to_next_model()
+                        previous = await _switch_to_next_model()
                         logger.warning(
                             "LLM error [{}] on {}; trying fallback model {}: {}",
                             verdict.category,
@@ -3400,7 +3426,7 @@ class TurnPathMixin:
                     continue
                 if action is RecoveryAction.FALLBACK:
                     # The same step asked again, of the next model, so no iteration is billed.
-                    previous = _switch_to_next_model()
+                    previous = await _switch_to_next_model()
                     # A refusal is switched on once: the next model's own refusal is
                     # the upstream's verdict again, and ends the turn.
                     recovery.refusal_fell_back = recovery.refusal_fell_back or kind is ReplyKind.REFUSAL
@@ -3444,7 +3470,9 @@ class TurnPathMixin:
                 if action is RecoveryAction.CONTINUE and kind is ReplyKind.TRUNCATED:
                     if response.truncation_reason == "context_window":
                         shrunk = await _shrink(
-                            WindowPressure.OVERFLOW, active_model, refused_output_limit=response.max_tokens
+                            WindowPressure.OVERFLOW,
+                            call_model or active_model,
+                            refused_output_limit=response.max_tokens,
                         )
                         messages = shrunk.messages
                         if shrunk.changed:
@@ -4057,6 +4085,15 @@ class TurnPathMixin:
             ]
             return ("\n".join(lines), [])
         if not self.harness.memory.owns_compaction:
+            # Token consolidation against the window is this engine's
+            # pre-assembly consumer; an engine that owns compaction does the
+            # same work inside ``assemble``, which resolves before its budget.
+            # With no messages, or with a non-positive window, the consolidator
+            # returns before sizing anything. Preparing the window for that
+            # return would wait for a consumer that cannot run; a turn that
+            # does assemble resolves at ``_assemble_context_messages``.
+            if session.messages and self.memory_consolidator.context_window_tokens > 0:
+                await self._prepare_turn_window()
             await self.memory_consolidator.maybe_consolidate_by_tokens(session)
 
         # ── Personalization flow (global switch: agents.defaults.enablePersonalization) ──

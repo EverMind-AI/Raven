@@ -86,6 +86,21 @@ def wire_model(
     return _direct(model)
 
 
+def gateway_wire_prefix(gateway: ProviderSpec | None) -> str:
+    """The prefix ``gateway`` puts on every wire id it sends, or ``""``.
+
+    A section ``find_gateway`` resolves is carried by whichever driver its spec
+    names -- ``ollama_chat`` for a local Ollama deployment, a gateway's own
+    vendor for a gateway in front -- and that driver is what every id the
+    section sends is prefixed with (see :func:`_through_gateway`). A caller
+    asking "which driver will this section's request travel on" reads the
+    answer here rather than rebuilding it: the prefix is this module's to
+    build, and a second spelling of it is how one path came to send an id
+    another path could not find.
+    """
+    return gateway.model_prefix if gateway is not None else ""
+
+
 def _through_gateway(model: str, gateway: ProviderSpec) -> str:
     """Put the gateway's own prefix in front, replacing the vendor's if asked.
 

@@ -18,20 +18,21 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hashlib
+import os
 import pathlib
 import re
-import sys
 import threading
 import time
 from functools import lru_cache
-from typing import Iterator
+from typing import Any, Iterator
 
 import httpx
 from loguru import logger
 
 from raven.providers import model_catalog_cache
+from raven.providers.relay import RelayFaultError, relayed
 from raven.providers.relay import active as relay_active
-from raven.providers.relay import relayed
 
 #: One home for the window ladder's documented fallback: an unknown model gets
 #: this many tokens of headroom rather than a number invented at the call site.
@@ -60,21 +61,61 @@ _FALLBACK_RATES: dict[str, tuple[float, float]] = {
     "z-ai/glm-4.5-air": (0.13e-6, 0.85e-6),  # $0.13/$0.85 per 1M
 }
 
+#: Context windows the vendor documents for a model it serves itself. A gateway
+#: catalogue states its own context length for the same model: OpenRouter files
+#: MiniMax-M3 and MiniMax-M3.1-Flash at 1,048,576 (1 MiB) where MiniMax's global
+#: and CN guides both state 1,000,000 (decimal 1M). A route that sends the
+#: request to the vendor is sized by the vendor's figure, not by another
+#: operator's. Keyed by the metadata id, case-folded like the catalogue lookup.
+_DOCUMENTED_WINDOWS: dict[str, int] = {
+    "minimax/minimax-m3": 1_000_000,
+    "minimax/minimax-m3.1-flash": 1_000_000,
+}
+
 # Live OpenRouter price table, fetched lazily and cached 1h in-process.
 _OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 _OPENROUTER_CACHE_TTL = 3600
 _OPENROUTER_CACHE: dict[str, dict] = {}
 _OPENROUTER_CACHE_TIME: float = 0.0
 
-# What a model's own server said its window is, keyed by the id the request
-# goes out under. The server is asked once and its answer is a fact about the
-# model, so the later readers that are not allowed to ask -- ``ModelBinding``
-# resolves inside a running turn, on the event loop -- read it instead of
-# falling back to a default that is wrong by an order of magnitude for a local
-# model. Only a real figure is kept: a server that is down answers a row of
+# What a model's own server said its window is, keyed by the address the probe
+# dialled and the id it answered for. The server is asked once and its answer is
+# a fact about one running instance -- the same model name on two daemons can
+# hold two windows -- so a reader may use it only for a request that reaches that
+# same address (see ``_endpoint_memo``). A window that sizes a turn reads it when
+# the binding's provider names its request's address; a section whose endpoints
+# carry different addresses names none, and the id-keyed tiers answer instead.
+# The output-ceiling tiers keep the default-address read they had before this
+# branch. Only a real figure is kept: a server that is down answers a row of
 # nulls, and remembering that would answer the fallback for the life of the
 # process, which is the one state a server that comes up later cannot correct.
-_ENDPOINT_WINDOWS: dict[str, tuple[int, int | None]] = {}
+_ENDPOINT_WINDOWS: dict[tuple[str, str], tuple[int, int | None]] = {}
+
+#: The address LiteLLM's own metadata lookup dials when the caller passes none:
+#: its Ollama driver reads ``OLLAMA_API_BASE`` and falls back to this.
+_ENDPOINT_DEFAULT_BASE = "http://localhost:11434"
+
+
+def _endpoint_base(api_base: str | None = None) -> str:
+    """The address a lookup is about, spelled the way the probe recorded it.
+
+    ``None`` is the default instance -- the one ``get_model_info`` asks when it
+    is handed no address -- not "unknown". Both spellings of one address answer
+    as one, by ``providers.endpoints.address_identity``: the trailing slash and
+    the ``/api/...`` path suffix are dropped, the way LiteLLM's own
+    ``get_server_api_base`` drops them.
+
+    That is the rule of the driver the probe travels, and of a caller deciding
+    whether two addresses reach this server over that same driver
+    (``providers.endpoints.wire_address_identity``). Only a request that driver
+    carries names an address here: another local deployment, a gateway and the
+    native clients all answer no address, so one arriving here is one the
+    probe's driver confirmed; the lookup cannot answer for a path the probe
+    never dialled.
+    """
+    from raven.providers.endpoints import address_identity
+
+    return address_identity(api_base or os.environ.get("OLLAMA_API_BASE") or _ENDPOINT_DEFAULT_BASE)
 
 
 def _endpoint_key(name: str) -> str:
@@ -87,19 +128,34 @@ def _endpoint_key(name: str) -> str:
         return name
 
 
-def _endpoint_memo(model: str) -> tuple[int, int | None] | None:
-    """What the model's own server reported, if it was ever asked."""
+def _endpoint_memo(model: str, api_base: str | None = None) -> tuple[int, int | None] | None:
+    """What the model's own server reported at ``api_base``, if it was asked.
+
+    A static table row is a fact about the id and answers any route; this memo
+    is a fact about the daemon that answered it. Only a caller that names that
+    daemon -- or leaves the address unset, which means the default one the probe
+    itself dialled -- may read it. A window that sizes a turn names the address
+    its request carries (see ``resolve_binding_context_window``); one that
+    cannot is answered by the id-keyed tiers instead. The output-ceiling tier
+    keeps the unset-address read it had before this branch.
+    """
     if not _names_endpoint_vendor(model):
         return None
+    base = _endpoint_base(api_base)
     for candidate in _candidates(model):
-        found = _ENDPOINT_WINDOWS.get(_endpoint_key(candidate))
+        found = _ENDPOINT_WINDOWS.get((base, _endpoint_key(candidate)))
         if found is not None:
             return found
     return None
 
 
 def _remember_endpoint(name: str, *, window: int, ceiling: int | None) -> None:
-    """Keep what the server reported, under the id the request goes out under.
+    """Keep what the server reported, under the address the ask reached and the id.
+
+    The lookup that produces ``window`` passes LiteLLM no address, so the daemon
+    it dialled is the default one (``OLLAMA_API_BASE`` or LiteLLM's own
+    fallback). That is the address filed here, and a later request may use the
+    number only when it can name the same one.
 
     ``window`` is required rather than optional, and that is the guard: the one
     caller has a window in hand before it calls, so a signature that accepts
@@ -107,7 +163,10 @@ def _remember_endpoint(name: str, *, window: int, ceiling: int | None) -> None:
     server answers with -- which reads back as a real figure and pins the
     fallback for the life of the process.
     """
-    _ENDPOINT_WINDOWS[_endpoint_key(name)] = (int(window), int(ceiling) if ceiling else None)
+    _ENDPOINT_WINDOWS[(_endpoint_base(None), _endpoint_key(name))] = (
+        int(window),
+        int(ceiling) if ceiling else None,
+    )
 
 
 # An offline context (a trajectory replay feeding recorded responses, say) must
@@ -706,15 +765,26 @@ def _lookup_openrouter_entry(
     # need not. Raven's own shortlist stores ``minimax/MiniMax-M3``, which is
     # the row keyed ``minimax/minimax-m3`` -- an exact match on the string as
     # typed missed it and left a built-in route on the fallback window.
-    key = model.removeprefix("openrouter/").lower()
+    keys = [model.removeprefix("openrouter/").lower()]
+    if by_vendor and not own:
+        # A regional or subscription route names the vendor its own way, while
+        # the catalogue files the model under the vendor's own spelling, as
+        # LiteLLM does. ``minimax-cn-api/MiniMax-M3.1-Flash`` missed the row
+        # keyed ``minimax/minimax-m3.1-flash`` and the CN route stayed on the
+        # fallback window while the global one resolved.
+        from raven.providers.registry import metadata_model_id
+
+        if filed_as := metadata_model_id(model):
+            keys.append(filed_as.lower())
     if table is None:
         table = _fetch_openrouter_models() if allow_fetch and own else _cache_only_openrouter_models()
-    for candidate in (key, *_dotted_version_variants(key)):
-        entry = table.get(candidate)
-        if entry is None and own and "/" in candidate:
-            entry = table.get(candidate.split("/", 1)[1])
-        if entry is not None:
-            return entry
+    for key in keys:
+        for candidate in (key, *_dotted_version_variants(key)):
+            entry = table.get(candidate)
+            if entry is None and own and "/" in candidate:
+                entry = table.get(candidate.split("/", 1)[1])
+            if entry is not None:
+                return entry
     return None
 
 
@@ -846,24 +916,35 @@ def _trustworthy_ceiling(entry: dict | None) -> int | None:
 
 
 def _litellm_ready() -> bool:
-    """Whether LiteLLM is imported *and* done initializing.
+    """Whether a cache-only read may proceed locally or ask a relay.
 
-    ``sys.modules`` gains the key when the import starts, not when it ends, so
-    membership alone is true for the seconds the module body is still running.
-    A caller that reads it that way and then imports does not get the cheap
-    hit it asked for: it blocks on LiteLLM's module import lock until the
-    thread already importing it is finished -- the exact wait ``allow_import``
-    exists to refuse. ``__spec__._initializing`` is the flag CPython's own
-    import machinery reads to tell a live import from a finished one; a module
-    carrying no spec is one no import is still running.
+    A litellm entry in ``sys.modules`` is not enough. The pass that silences
+    the import, registers Raven's rows and drops the tokenizer copies still
+    holds ``litellm_setup._INITIALISING`` after the module body returns, so a
+    caller that treats the bare module as ready can wait on that lock -- and
+    no event-loop caller may. ``litellm_initialised`` reports the module that
+    pass stores once its work is done, and a later ``import_litellm`` answers
+    with that stored module before taking the lock.
     """
     if relay_active():
-        # The tables are the host's, already loaded there; asking costs a local round trip.
+        # Legacy reads may ask the host without importing in this process.
+        # Binding resolution asks the host to finish its pass in the worker.
         return True
-    module = sys.modules.get("litellm")
-    if module is None:
-        return False
-    return not getattr(getattr(module, "__spec__", None), "_initializing", False)
+    from raven.providers.litellm_setup import litellm_initialised
+
+    return litellm_initialised()
+
+
+def ensure_litellm_ready() -> None:
+    """Block until LiteLLM is imported and Raven's initialisation pass is done.
+
+    This is the blocking half of the two-step readiness check: callers on an
+    event loop must run it in a worker thread. Raven defaults LiteLLM to the
+    bundled model table and honors an explicit environment override.
+    """
+    from raven.providers.litellm_setup import import_litellm
+
+    import_litellm()
 
 
 @relayed()
@@ -980,7 +1061,14 @@ def resolve_max_output_tokens(
 
 
 @relayed()
-def _try_litellm_context_window(model: str, *, allow_import: bool = True, allow_fetch: bool = True) -> int | None:
+def _try_litellm_context_window(
+    model: str,
+    *,
+    allow_import: bool = True,
+    allow_fetch: bool = True,
+    allow_endpoint_memo: bool = True,
+    endpoint_api_base: str | None = None,
+) -> int | None:
     """LiteLLM's model metadata, covering most mapped providers.
 
     Falls back to ``max_tokens`` (the output ceiling) for the handful of rows
@@ -990,16 +1078,24 @@ def _try_litellm_context_window(model: str, *, allow_import: bool = True, allow_
     bound only over-trims, where this module's documented default (200000) would
     over-estimate an 8k model by a factor of twenty-five.
 
-    ``allow_import=False`` answers only from a LiteLLM that has already
-    finished importing (see ``_litellm_ready``): importing it costs ~2-7s, and
-    a caller passing this (``AgentLoop`` construction, racing the lazy
-    provider's prewarm thread over that same import) wants the cheap tiers
-    only, not to wait out the import it is trying to defer. Once LiteLLM is in
-    hand the check is free and the lookup proceeds exactly as with
-    ``allow_import=True``.
+    ``allow_import=False`` answers only from a LiteLLM whose Raven
+    initialisation pass has finished (see ``_litellm_ready``): importing it
+    costs ~2-7s, and a caller passing this -- a sync window read on the event
+    loop -- wants the cheap tiers only, not to wait out the import it is trying
+    to defer. Once the pass is finished the check is free and the lookup
+    proceeds exactly as with ``allow_import=True``.
 
     ``allow_fetch=False`` skips ``get_model_info`` for a model LiteLLM would
     answer by asking the model's own server (see ``_may_query_endpoint``).
+
+    ``allow_endpoint_memo`` says whether what a daemon reported earlier may
+    answer, and ``endpoint_api_base`` says which daemon that is: the memo holds
+    a fact about one address, so a read may use it only when it names the
+    address its request carries. ``None`` means the default instance the probe
+    dialled, which is what the ceiling tier and a display read ask for. A read
+    that sizes a turn passes the address its provider named, and a read that
+    cannot name one passes ``allow_endpoint_memo=False`` -- another daemon's
+    figure is not this request's window.
     """
     if not allow_import and not _litellm_ready():
         return None
@@ -1021,8 +1117,9 @@ def _try_litellm_context_window(model: str, *, allow_import: bool = True, allow_
         # ships is this module's first source for this id, and the memo holds
         # what a previous ask answered -- which is authoritative for the daemon
         # but ranks below a table the caller could have read offline.
-        if not allow_fetch and (memo := _endpoint_memo(model)) is not None:
-            return memo[0]
+        if not allow_fetch and allow_endpoint_memo:
+            if (memo := _endpoint_memo(model, endpoint_api_base)) is not None:
+                return memo[0]
         if may_prompt(candidate) or may_fetch(candidate) or (not allow_fetch and _may_query_endpoint(model)):
             continue
         try:
@@ -1037,10 +1134,94 @@ def _try_litellm_context_window(model: str, *, allow_import: bool = True, allow_
     return None
 
 
-def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | None:
+def _documented_window(model: str) -> int | None:
+    """The vendor's own window for a model it serves directly, or None.
+
+    Only a route that reaches the vendor reads this: an ``openrouter/`` id
+    names a gateway, and the gateway's row is that gateway's own context
+    length, not the vendor's.
+    """
+    key = model.lower()
+    if key in _DOCUMENTED_WINDOWS:
+        return _DOCUMENTED_WINDOWS[key]
+    if key.startswith("openrouter/"):
+        return None
+    from raven.providers.registry import metadata_model_id
+
+    filed_as = metadata_model_id(model)
+    return _DOCUMENTED_WINDOWS.get(filed_as.lower()) if filed_as else None
+
+
+def documented_context_window(model: str | None, *, wire_model: str | None = None) -> int | None:
+    """The vendor's documented window for a direct route, or None.
+
+    Reads only this module's static table (and the registry's metadata id), so
+    a caller may ask before LiteLLM is imported without waiting for it. A
+    gateway id answers None here even when this table names the model: the
+    gateway's own context length is a different answer and comes from its row.
+
+    ``wire_model`` is the id the request is actually sent under, when the caller
+    knows it (see ``LLMProvider.wire_model_id``). The stored id is not the
+    route: an explicit OpenRouter provider serving ``minimax/MiniMax-M3.1-Flash``
+    sends under ``openrouter/minimax/MiniMax-M3.1-Flash``, whose window is the
+    gateway's row rather than the vendor's documented figure. A direct route
+    whose borrowed driver rewrites the prefix (``minimax-global`` reaches the
+    vendor as a bare id) still answers from the stored id's metadata mapping.
+    """
+    if not model:
+        return None
+    try:
+        if wire_model and wire_model != model:
+            routed = _documented_window(wire_model)
+            if routed:
+                return routed
+            if _routes_through_gateway(wire_model):
+                return None
+        return _documented_window(model)
+    except Exception:
+        return None
+
+
+def _reaches_gateway(spec: Any) -> bool:
+    """Whether ``spec`` is a gateway that re-files the id, rather than a local section.
+
+    ``registry.find_gateway`` answers with the spec of every section a request
+    reaches by ``api_base`` rather than by the vendor's own key, and that is two
+    different things: a gateway (``is_gateway``) re-files the model id under its
+    own row, while a local deployment (``is_local``) serves the model itself and
+    keeps the stored id (see ``_metadata_model``). Only the first hides the
+    vendor's row behind another's, so only the first makes the stored name a
+    guess about the route. Read through the spec's own flag -- the same test
+    ``_routes_through_gateway`` and the picker already apply -- because "the
+    section has a spec" is true for both kinds.
+    """
+    return bool(spec is not None and getattr(spec, "is_gateway", False))
+
+
+def _routes_through_gateway(model: str) -> bool:
+    """Whether this wire id's prefix names a gateway rather than its vendor.
+
+    Read from the route the provider reported, not rebuilt from the stored id:
+    the prefix that goes on the wire is the one that decides whose row answers.
+    """
+    from raven.providers.registry import find_gateway, split_model_id
+
+    prefix, _ = split_model_id(model)
+    if not prefix:
+        return False
+    return _reaches_gateway(find_gateway(provider_name=prefix))
+
+
+def resolve_context_window(
+    model: str,
+    *,
+    allow_fetch: bool = True,
+    allow_endpoint_memo: bool = True,
+) -> int | None:
     """Return a model's real context window in tokens, or None.
 
-    LiteLLM's static metadata first, then OpenRouter's catalogue -- for ids that
+    The vendor's documented figure for its own route first, then LiteLLM's
+    static metadata, then OpenRouter's catalogue -- for ids that
     name OpenRouter, and for vendor-qualified ids reaching the vendor directly
     (``by_vendor``). LiteLLM's table ships pinned with the dependency, so it
     knows nothing about a model released after that pin: every model this repo's
@@ -1057,11 +1238,68 @@ def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | Non
     and keeps the LiteLLM tier to lookups that read: no fresh import, and no
     metadata request to the model's own server, runs on this caller's behalf
     (see ``_try_litellm_context_window``).
+
+    ``allow_endpoint_memo=False`` keeps a cache-only read from answering with
+    what a daemon reported earlier; see ``_try_litellm_context_window``. The
+    display path that offers a number a settings surface may write as a fixed
+    window passes it, because such a row cannot name the instance the request
+    reaches. A turn that sizes a request resolves through
+    ``resolve_binding_context_window`` instead, which names the address when its
+    provider can state one.
     """
-    window = _try_litellm_context_window(model, allow_import=allow_fetch, allow_fetch=allow_fetch)
+    documented = _documented_window(model)
+    if documented:
+        return documented
+    return _window_tiers(
+        model,
+        allow_fetch=allow_fetch,
+        allow_endpoint_memo=allow_endpoint_memo,
+    )
+
+
+def gateway_context_window(model: str, gateway: Any) -> int | None:
+    """The window for a request that reaches ``gateway`` with ``model``.
+
+    The gateway's own row, filed under the id it routes with; a local section
+    keeps the stored id (see ``_metadata_model``). The vendor's documented tier
+    is not read: it answers only for a request that reaches the vendor itself.
+    Reads what is on hand, like every window lookup a display path makes.
+
+    A gateway spec names the section, not the address of any one daemon behind
+    it, so a probe's memo is not read here: this is a display answer about a
+    route, and another instance's figure is not this route's window.
+    """
+    return _window_tiers(_metadata_model(model, gateway), allow_fetch=False, allow_endpoint_memo=False)
+
+
+def _window_tiers(
+    model: str,
+    *,
+    allow_fetch: bool,
+    allow_endpoint_memo: bool = True,
+    endpoint_api_base: str | None = None,
+) -> int | None:
+    """LiteLLM's table, then the catalogue -- no vendor documented figure.
+
+    The documented table answers only for a route that reaches the vendor
+    itself. A gateway's stored row and a route whose provider is not built yet
+    both ask here: neither may read the vendor's documented figure for the
+    stored name. The endpoint memo is read only for the address a caller names
+    (see ``allow_endpoint_memo`` and ``endpoint_api_base``).
+    """
+    window = _try_litellm_context_window(
+        model,
+        allow_import=allow_fetch,
+        allow_fetch=allow_fetch,
+        allow_endpoint_memo=allow_endpoint_memo,
+        endpoint_api_base=endpoint_api_base,
+    )
     if window:
         return window
+    return _catalogue_context_window(model, allow_fetch=allow_fetch)
 
+
+def _catalogue_context_window(model: str, *, allow_fetch: bool) -> int | None:
     entry = _lookup_openrouter_entry(model, allow_fetch=allow_fetch, by_vendor=True)
     if entry:
         try:
@@ -1071,6 +1309,208 @@ def resolve_context_window(model: str, *, allow_fetch: bool = True) -> int | Non
         if length:
             return length
     return None
+
+
+def _request_window_route(provider: Any, model: str) -> "tuple[tuple[str, Any] | None, str | None]":
+    """The route and the address one request for ``model`` takes, read once.
+
+    Both facts have to describe the same request: a router asked twice could
+    answer with two adapters when its live config moved in between, so the
+    provider's own single answer (``LLMProvider.window_route``) is preferred --
+    a per-call router picks one adapter and reads both from it. A provider
+    without that answer composes the two reads it already gives.
+
+    ``None`` for the route means the provider cannot name one before its build
+    (see ``LLMProvider.wire_route``); the stored id is then a placeholder and
+    the address beside it is not a fact either, so the answer resolved here must
+    not be retained. ``None`` for the address means the provider names no single
+    address for this request, and a daemon's reported window is not used for it.
+    """
+    ask = getattr(provider, "window_route", None)
+    if callable(ask):
+        route, base = ask(model)
+    else:
+        wire = getattr(provider, "wire_route", None)
+        route = wire(model) if callable(wire) else (model, None)
+        base = getattr(provider, "api_base", None)
+    return route, (base if isinstance(base, str) and base.strip() else None)
+
+
+def _metadata_model(model: str, gateway: Any) -> str:
+    """The id a window lookup is filed under, given the gateway in the way.
+
+    The id a request carries and the id its window is filed under are two
+    questions. A native transport strips the section's own prefix before
+    posting the body (``minimax/...``), while the gateway that carries it files
+    its row under the prefix it routes with (``openrouter/minimax/...``).
+    ``providers.wire`` is the one rule for that spelling, so the metadata id is
+    rebuilt through it rather than by prefixing here.
+
+    A local section is not a gateway that re-files anything: it serves the
+    model itself. For an endpoint vendor that matters beyond spelling -- LiteLLM
+    files Ollama's completion route under ``ollama/`` while ``wire_model`` sends
+    it through ``ollama_chat/``, and this module keeps the two keys apart on
+    purpose (see ``_endpoint_metadata_model``) -- so the stored id answers the
+    lookup and the request spelling stays where it belongs.
+    """
+    if getattr(gateway, "is_local", False) and _names_endpoint_vendor(model):
+        return model
+    from raven.providers.wire import wire_model
+
+    return wire_model(model, gateway=gateway)
+
+
+def _route_key(metadata_model: str, gateway: Any, endpoint_base: str | None = None) -> "tuple[str, ...]":
+    """What a retained window belongs to: the row asked, the gateway that filed it,
+    and -- when the provider named one -- the address the request carries.
+
+    The first two are facts about the section and serve every endpoint of it. A
+    window a daemon reported is a fact about one address, so an address the
+    section names is part of the identity too: moving the section to another
+    daemon makes the retained number stop matching, and the next read resolves
+    again instead of sizing one instance's request with another's figure. The
+    address is hashed rather than kept, so the key distinguishes instances
+    without retaining connection details.
+    """
+    key: tuple[str, ...] = (metadata_model, (getattr(gateway, "name", "") or ""))
+    if endpoint_base:
+        key += (hashlib.sha256(endpoint_base.encode("utf-8")).hexdigest(),)
+    return key
+
+
+def resolve_binding_context_window(
+    model: str,
+    provider: Any = None,
+    *,
+    remembered: "tuple[tuple[str, ...], int] | None" = None,
+) -> "tuple[int | None, bool, tuple[str, ...] | None]":
+    """Read the window, whether it can be retained, and the route it belongs to.
+
+    ``provider`` is the binding's provider, asked for the id, the gateway its
+    request goes out under, and -- when it can say -- the address that request
+    carries, all in one read (``LLMProvider.window_route``). An explicit section
+    can route a direct-looking model through a gateway, and the two file
+    different numbers for the same stored name. The wait and every disk read
+    stay here.
+
+    ``remembered`` is the binding's retained answer, as ``(route key, window)``.
+    When the provider still names that key, the answer is returned as is: one
+    route keeps its window without asking the catalogue again, while a route
+    that moved (a rebuilt adapter under a hot-edited section, an endpoint whose
+    gateway or address changed) no longer matches and is resolved afresh. The
+    key is ``None`` for a route not known before the build, so such an answer is
+    never remembered.
+
+    What a daemon reported is read only for a request this read can tie to that
+    daemon: the provider names the address it will carry
+    (``LLMProvider.window_route``), matching the address the probe dialled, and
+    it names one only for a wire the Ollama driver carries
+    (``providers.endpoints.wire_address_identity``). That is the
+    fixed-single-endpoint case -- one local Ollama section, one address, one
+    daemon -- and it is where the figure the probe learned is worth more than
+    the id-keyed default. The stored id does not decide this: a gateway or
+    another local deployment rewrites the wire id's prefix, so a section that
+    serves an ``ollama/<model>`` id through ``hosted_vllm`` is not that
+    daemon's request, and a native Responses or Messages client is its own
+    driver. The entry a LiteLLM request applies can decide it too: when the
+    longest matching ``model_overrides`` entry is not a proven request-body
+    parameter, the provider names no route at all, because the request could
+    ask another model, address or driver (``LLMProvider.window_route`` and
+    ``LLMProvider.window_api_base``). No daemon memo is read, and nothing
+    resolved from the stored id is retained. A section whose endpoints carry
+    different addresses names no address, a gateway re-files the id under
+    another vendor, a route built for another driver names none, and a route
+    not known before the build has no id whose daemon this could be; all of
+    those keep the id-keyed tiers -- the static table and the catalogue --
+    which are the same for every endpoint of the model. The address is not read
+    from the request path: the provider answers it statically, without
+    building, refreshing or asking anything, so this worker still leaves the
+    adapters it does not own alone. A request path that adopts a gateway edit
+    after this read can therefore still be sized by the previous route's row
+    for one turn; the next turn resolves against the adopted one.
+
+    A relay is a host this process does not own, and the memo a host holds is
+    keyed by its own daemons: the client cannot confirm that its section's
+    address is the one the host's probe dialled, so a relay never reads it here
+    and keeps the id-keyed answer.
+
+    The catalog key is not the request body id. A native transport posts the id
+    with the section's own prefix stripped, while a direct route's cold
+    declaration reports the stored id and a gateway files its row under the
+    gateway spelling. ``metadata`` therefore keeps the stored id for a direct
+    route, so both states name the same row; the body id is still what
+    ``wire_route`` reported and is not used as a catalog key.
+
+    A route that is not known before the build resolves from the stored id for
+    this operation only: it is not the vendor's confirmed figure, so the answer
+    is not retained. The same is true of an override that may replace the
+    request's id, address or driver, of a relay fault (the host refused this
+    one call) and of a local initialisation that fails or has not finished --
+    all still read the offline rows instead of dropping the window already on
+    hand, and the next operation asks again.
+    """
+    route, request_base = _request_window_route(provider, model)
+    settled = route is not None
+    if settled:
+        routed, gateway = route
+        metadata = _metadata_model(model, gateway) if gateway is not None else model
+    else:
+        routed = metadata = model
+        gateway = None
+    endpoint_base = request_base if settled else None
+    identity = _endpoint_base(endpoint_base) if endpoint_base is not None else None
+    key = _route_key(metadata, gateway, identity) if settled else None
+
+    if remembered is not None and key is not None and remembered[0] == key:
+        return int(remembered[1]), True, key
+
+    if settled and not _reaches_gateway(gateway):
+        documented = documented_context_window(model, wire_model=routed)
+        if documented:
+            return documented, True, key
+
+    if relay_active():
+        try:
+            window = _try_litellm_context_window(
+                metadata,
+                allow_import=True,
+                allow_fetch=False,
+                allow_endpoint_memo=False,
+            )
+        except RelayFaultError:
+            # A fault reply is the host refusing the question, not a provider
+            # answer. The offline row still answers this operation.
+            window = None
+        if window:
+            return window, settled, key
+        # The existing relay reply uses None for both a lookup miss and an
+        # import failure. Keep any catalogue fallback eligible for a retry.
+        return _catalogue_context_window(metadata, allow_fetch=False), False, key
+
+    ready = _litellm_ready()
+    if not ready:
+        try:
+            ensure_litellm_ready()
+        except Exception:
+            # A failed import must not cost the offline answer this operation
+            # can still use.
+            pass
+        ready = _litellm_ready()
+    # A direct route's documented tier is already settled above. What follows
+    # is the table, then the daemon the provider named (if any), then the
+    # catalogue -- asked under the stored id, the id the cold declaration
+    # reports, because the catalogue and the table file a vendor-qualified id
+    # while ``routed`` may be the prefix-stripped body id a native transport
+    # posts. A gateway's id is not the vendor's, and an unsettled route has
+    # none: neither may read the documented table for the stored name, which
+    # this ladder leaves out.
+    window = _window_tiers(
+        metadata,
+        allow_fetch=False,
+        allow_endpoint_memo=endpoint_base is not None,
+        endpoint_api_base=endpoint_base,
+    )
+    return window, bool(window) and ready and settled, key
 
 
 _DEFAULT_WINDOW_WARNED: set[str] = set()

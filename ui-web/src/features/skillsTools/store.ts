@@ -76,6 +76,7 @@ const emptySnap = (): SettingsSnapshot => ({
   skillHub: { on: false },
   projectSkillsOn: true,
   pictureSearch: { vendor: '', ready: false, fallback: false },
+  contextWindowTokens: null,
   everos: null,
   everosCloud: null,
   providers: [],

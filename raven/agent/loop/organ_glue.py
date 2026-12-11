@@ -261,14 +261,6 @@ class OrganGlueMixin:
         from raven.context_engine.history.markers import HISTORY_COMPACTED_META
         from raven.context_engine.prompt_baseline import record_prompt_baseline
 
-        # The session log this turn reads. ``/clear`` mints a new log id on the
-        # same key; a frozen array captured under the old one is dropped and
-        # recaptured here, before the engine budgets with it.
-        session_messages = self._context_messages_for_session(session)
-        revision = session.revision if isinstance(session, Session) else None
-        log_id = revision.log_id if revision is not None else None
-        self._bind_session_log(session_key, log_id, session_messages, revision)
-
         # Reset the metadata stash BEFORE calling the engine. If
         # ``engine.assemble`` raises partway, the next caller falls back to
         # the ``_collect_injected_skill_ids`` path rather than accidentally consuming a previous turn's
@@ -276,6 +268,30 @@ class OrganGlueMixin:
         self._last_injected_skill_ids = None
         self._last_window_parts = {}
         self._last_degraded_segments: list[str] = []
+        # The first consumer of the turn's window is this call: the budget
+        # below reserves output against it, and the engine's trimmer and
+        # compaction size themselves with it. Resolving here is what keeps the
+        # wait out of turns that never reach an assembly. ``model`` is the id
+        # this request will actually reach, so an auto-routed turn is sized by
+        # that model's window rather than the session binding's; no id keeps
+        # the binding's own path, and its call shape, unchanged.
+        if model is None:
+            await self._prepare_turn_window()
+        else:
+            await self._prepare_turn_window(model)
+        # The wait above yields to the loop. A channel or cron turn is not in
+        # the RPC busy map ``session.clear`` consults, so a clear can land in
+        # it: ``clear`` empties the messages and mints a new log id in place.
+        # Take the snapshot this assembly is built from after that wait and in
+        # one place -- the history, the log the tool registry is bound to, and
+        # the revision the engine budgets with. Reading the revision again
+        # after copying the history would hand the engine a new log id over the
+        # old messages, and binding the registry earlier would leave it naming
+        # the log the turn no longer reads.
+        session_messages = self._context_messages_for_session(session)
+        revision = session.revision if isinstance(session, Session) else None
+        log_id = revision.log_id if revision is not None else None
+        self._bind_session_log(session_key, log_id, session_messages, revision)
         assembled = await self.harness.memory.assemble(
             session_key,
             session_messages,

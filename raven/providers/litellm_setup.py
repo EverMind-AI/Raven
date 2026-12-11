@@ -103,6 +103,19 @@ _DEEPSEEK_FLASH_ROW = {
     "supports_reasoning": True,
     "source": "https://api-docs.deepseek.com/quick_start/pricing (peak-hour rates)",
 }
+#: MiniMax documents five effort words for Flash and defaults to ``max``. The
+#: installed LiteLLM row already carries these levels, but Raven keeps its own
+#: row so the declaration and its minimal-flag check do not depend on that row
+#: surviving an upgrade. The row states no price or window: the generated
+#: registry already carries those, and a second copy here would answer the CN
+#: route with the global price.
+_MINIMAX_FLASH_ROW = {
+    "litellm_provider": "minimax",
+    "mode": "chat",
+    "supports_reasoning": True,
+    "supports_minimal_reasoning_effort": False,
+    "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"],
+}
 RAVEN_MODEL_ROWS: dict[str, dict] = {
     "deepseek/deepseek-flash": _DEEPSEEK_FLASH_ROW,
     "deepseek-flash": _DEEPSEEK_FLASH_ROW,
@@ -125,6 +138,7 @@ RAVEN_MODEL_ROWS: dict[str, dict] = {
         "reasoning_effort_levels": ["low", "medium", "high", "xhigh", "max"],
         "source": "https://platform.minimax.io/docs/pricing/overview",
     },
+    "minimax/MiniMax-M3.1-Flash": _MINIMAX_FLASH_ROW,
 }
 
 
@@ -214,6 +228,17 @@ def import_litellm():
 
         _READY = litellm
         return litellm
+
+
+def litellm_initialised() -> bool:
+    """Whether ``import_litellm`` has finished its pass and published the module.
+
+    A litellm entry in ``sys.modules`` is not this signal: the pass that
+    silences the import and registers Raven's rows still holds
+    ``_INITIALISING`` after the module body returns. A caller that must not
+    block on that lock -- an event loop, for one -- asks this instead.
+    """
+    return _READY is not None
 
 
 def warm_up_in_background() -> threading.Thread:

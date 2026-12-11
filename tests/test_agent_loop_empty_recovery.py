@@ -30,7 +30,7 @@ from raven.agent.context.silence import SILENCE_INSTRUCTION
 from raven.agent.hook import AgentHook
 from raven.agent.loop import AgentLoop, recovery, turn_path
 from raven.agent.loop._shared import _MAX_ITER_STATIC_FALLBACK
-from raven.agent.loop.bundles import HostWiring, ToolWiring, TurnPolicy
+from raven.agent.loop.bundles import EngineWiring, HostWiring, ToolWiring, TurnPolicy
 from raven.agent.loop.recovery import (
     EMPTY_REPLY_FAILURE,
     MAX_CONTINUATIONS,
@@ -67,6 +67,7 @@ from raven.agent.loop.recovery import (
 from raven.agent.window import shrink
 from raven.config.schema import CompactionConfig
 from raven.contracts.llm_provider import REASONING_EFFORT_LADDER
+from raven.contracts.token_strategy import TokenStrategy
 from raven.contracts.tool import Tool
 from raven.providers import rates, streaming
 from raven.providers.base import (
@@ -82,6 +83,7 @@ from raven.providers.streaming import STREAM_CUT
 from raven.spine.events import NoticeKind
 from raven.spine.message import ChatType, Source
 from raven.spine.turn import AnswerlessTurnError, Origin, TurnRequest
+from raven.token_wise.registry import StrategyRegistry
 
 
 @pytest.fixture
@@ -122,7 +124,11 @@ def _make_agent(
     *,
     max_iterations: int = 10,
     hooks=(),
+    strategies: StrategyRegistry | None = None,
 ) -> AgentLoop:
+    kwargs: dict = {}
+    if strategies is not None:
+        kwargs["engine"] = EngineWiring(strategies=strategies)
     return AgentLoop(
         provider=provider,
         workspace=workspace,
@@ -130,6 +136,7 @@ def _make_agent(
         policy=TurnPolicy(max_iterations=max_iterations, empty_recovery=limits),
         host=HostWiring(hooks=list(hooks)),
         tools=ToolWiring(restrict_to_workspace=True),
+        **kwargs,
     )
 
 
@@ -1131,6 +1138,79 @@ async def test_context_window_cut_shrinks_prompt_without_doubling_max_tokens(wor
     failed = await _run_answerless(agent, "hi")
     assert len(calls) == 1
     assert CONTEXT_WINDOW_FAILURE in failed
+
+
+class _SwitchToOther(TokenStrategy):
+    """A before_llm_call strategy that sends every call to another model."""
+
+    name = "switch_to_other"
+
+    async def before_llm_call(self, messages, tools, model):
+        return messages, tools, "other"
+
+    async def after_llm_call(self, response, usage) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_context_window_cut_learns_under_the_model_that_answered(workspace):
+    """An empty cut at the window is an overflow sample for the model that sent it."""
+    from raven.context_engine import headroom
+
+    headroom.reset()
+    response = LLMResponse(
+        content=None,
+        finish_reason="length",
+        truncated=True,
+        truncation_reason="context_window",
+        max_tokens=4096,
+    )
+
+    class CutAtTheWindow:
+        default_model = "stub"
+        generation = None
+
+        async def chat_with_retry(self, *, messages, tools=None, model=None, max_tokens=None, **_kwargs):
+            return response
+
+    agent = _make_agent(workspace, CutAtTheWindow())
+
+    with pytest.raises(AnswerlessTurnError):
+        await agent._process_message(_turn("hi"), session_key="s1")
+
+    assert headroom.required_headroom("stub") > headroom.DEFAULT_MIN_REPLY_HEADROOM_TOKENS
+    headroom.reset()
+
+
+@pytest.mark.asyncio
+async def test_a_context_window_cut_after_a_model_switch_does_not_learn_under_the_held_model(workspace):
+    """The empty cut was the call model's refusal; the held window is another model's."""
+    from raven.context_engine import headroom
+
+    headroom.reset()
+    response = LLMResponse(
+        content=None,
+        finish_reason="length",
+        truncated=True,
+        truncation_reason="context_window",
+        max_tokens=4096,
+    )
+
+    class CutAtTheWindow:
+        default_model = "stub"
+        generation = None
+
+        async def chat_with_retry(self, *, messages, tools=None, model=None, max_tokens=None, **_kwargs):
+            return response
+
+    agent = _make_agent(workspace, CutAtTheWindow(), strategies=StrategyRegistry([_SwitchToOther()]))
+
+    with pytest.raises(AnswerlessTurnError):
+        await agent._process_message(_turn("hi"), session_key="s1")
+
+    assert headroom.required_headroom("stub") == 0
+    assert headroom.required_headroom("other") == 0
+    headroom.reset()
 
 
 @pytest.mark.asyncio

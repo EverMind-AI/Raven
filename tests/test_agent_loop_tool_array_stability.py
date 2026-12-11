@@ -375,3 +375,46 @@ def test_a_recovered_compaction_in_a_new_scope_refreshes_the_array(tmp_path: Pat
     ]
     loop._bind_session_log("s", log_id, recovered, after_undo)
     assert "later_tool" not in names(), "a baseline recorded in this scope is not refreshed again"
+
+
+def test_a_clear_during_the_window_wait_moves_the_whole_snapshot(tmp_path: Path, monkeypatch) -> None:
+    """The assembly wait must not mix the old log's history with the new log's id.
+
+    ``_prepare_turn_window`` is the new yield between a turn's arrival and its
+    first assembly, and a channel or cron turn is not in the RPC busy map
+    ``session.clear`` consults. A clear landing in that wait empties the
+    messages and mints a new log id in place. The history the engine budgets,
+    the log the tool registry is bound to, and the revision the engine reads
+    must then all be the post-clear snapshot -- not the old history under the
+    new revision.
+    """
+    loop = _loop(tmp_path)
+    key = "test:c1"
+    session = loop.sessions.get_or_create(key)
+    session.record({"role": "user", "content": "before the clear"})
+    history: list[list[dict]] = []
+    turns: list[Any] = []
+    bound: list[str | None] = []
+
+    async def assemble(session_key, messages, budget, *, turn):
+        history.append(list(messages))
+        turns.append(turn.session_revision)
+        return _assembled({})
+
+    async def wait_then_clear():
+        session.clear()
+        session.record({"role": "user", "content": "after the clear"})
+        return 200_000
+
+    monkeypatch.setattr(loop.harness.memory, "assemble", assemble)
+    monkeypatch.setattr(loop.tools, "bind_session_revision", lambda k, log, **told: bound.append(log))
+    monkeypatch.setattr(loop, "_prepare_turn_window", wait_then_clear)
+
+    asyncio.run(loop._assemble_context_messages(session=session, session_key=key, current_message="go"))
+
+    revision = session.revision
+    assert [message["content"] for message in history[0]] == ["after the clear"], (
+        "the engine was handed history from before the clear"
+    )
+    assert turns == [revision], "the engine's revision must be the log its history came from"
+    assert bound == [revision.log_id], "the tool registry must be bound to the log the assembly reads"
