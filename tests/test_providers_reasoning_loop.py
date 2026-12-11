@@ -172,6 +172,74 @@ def test_an_orphan_think_closer_is_not_reclassified_as_a_previously_spoken_run()
 
 
 @pytest.mark.asyncio
+async def test_an_inline_loop_with_mixed_case_think_tags_is_stopped():
+    provider = _Thinking(_pieces(f"<THINK>\n{_LOOP * 4}"), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2
+    assert provider.closed
+
+    mixed = _Thinking(_pieces(f"<Think>\n{_LOOP * 4}"), inline=True)
+    mixed_response = await stream_llm_call(mixed, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert mixed_response.finish_reason == REASONING_LOOP
+    assert mixed.sent < len(mixed.pieces) // 2
+
+
+class _ThinkingThenToolCall:
+    def __init__(self, pieces: list[str]) -> None:
+        self.pieces = pieces
+        self.sent = 0
+        self.closed = False
+
+    async def chat_stream(self, **_kwargs: Any):
+        try:
+            yield ChatDelta(
+                content=None,
+                tool_call_delta={
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "function": {"name": "web_search", "arguments": '{"query":"x"}'},
+                        }
+                    ]
+                },
+            )
+            for piece in self.pieces:
+                self.sent += 1
+                yield ChatDelta(content=piece)
+            yield ChatDelta(content=None, finish_reason="length")
+        finally:
+            self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_an_inline_loop_after_tool_call_delta_is_not_stopped():
+    provider = _ThinkingThenToolCall(_pieces(f"<think>\n{_LOOP * 4}"))
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.tool_calls
+    assert provider.sent == len(provider.pieces)
+    assert provider.closed
+
+
+@pytest.mark.asyncio
+async def test_whitespace_only_preface_before_inline_think_does_not_disable_watch():
+    for preface in ("\n", " "):
+        provider = _Thinking(_pieces(f"{preface}<think>\n{_LOOP * 4}"), inline=True)
+
+        response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+        assert response.finish_reason == REASONING_LOOP
+        assert provider.sent < len(provider.pieces) // 2
+        assert provider.closed
+
+
+@pytest.mark.asyncio
 async def test_an_inline_reply_with_no_think_tags_runs_unchecked():
     """Content without a think tag is the answer, so the stop never fires on it."""
     provider = _Thinking(_pieces(_PROSE), inline=True)
