@@ -6,6 +6,7 @@ from a2a.types import TaskState
 
 from raven.a2a.asking import A2aQuestionBroker
 from raven.agent.tools.ask_user import AskUserTool
+from raven.contracts.asking import TimedOutAnswer
 
 
 async def test_await_question_parks_and_then_returns_the_answer():
@@ -28,6 +29,7 @@ async def test_answering_an_unknown_task_reports_that_it_did_nothing():
 async def test_a_timed_out_question_returns_the_default_and_unparks():
     broker = A2aQuestionBroker(on_park=lambda _: None)
     out = await broker.await_question("task-2", prompt="?", default="fallback", timeout_s=0.01)
+    assert isinstance(out, TimedOutAnswer)
     assert out == "fallback"
     assert broker.answer("task-2", "too late") is False
 

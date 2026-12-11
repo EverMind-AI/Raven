@@ -660,6 +660,15 @@ async def test_an_ask_user_timeout_is_filed_on_its_tool_result(workspace):
     assert not any(m.get("notice") for m in msgs)
 
 
+def test_unanswered_lines_filters_by_reported_tool_call_id():
+    from raven.permissions.turn import PermissionTurn, Unanswered, unanswered_lines
+
+    turn = PermissionTurn(unanswered=[Unanswered("q", "ask1")])
+    assert unanswered_lines(turn, reported_by=frozenset()) == ["q"]
+    assert unanswered_lines(turn, reported_by=frozenset({"ask1"})) == []
+    assert unanswered_lines(turn, reported_by=frozenset({"other"})) == ["q"]
+
+
 @pytest.mark.asyncio
 async def test_a_removed_file_reaches_the_tool_event_and_the_stored_entry(workspace):
     """A deletion has no other carrier. The command's arguments are a string,
