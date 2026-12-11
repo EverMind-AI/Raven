@@ -51,6 +51,7 @@ import { LayoutAlignLeftIcon } from '@hugeicons/core-free-icons'
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 
+import { watchSettingsScrollbars } from './chrome/behaviour/scrollbars'
 import { ChatTop } from './chrome/ChatTop'
 import { Dock } from './chrome/Dock'
 import { FailureBars } from './chrome/FailureBar'
@@ -197,8 +198,13 @@ function keepSettingsFocus(event: KeyboardEvent<HTMLDivElement>): void {
 
 function SettingsModal(): JSX.Element {
   useSyncExternalStore(lang.subscribe, lang.get)
+  const open = useSyncExternalStore(settings.subscribeOpen, settings.isOpen)
+  const veil = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (open && veil.current) return watchSettingsScrollbars(veil.current)
+  }, [open])
   return (
-    <div className="veil setveil" id="setVeil" onClick={onScrim(settings.close)} data-open="false" data-section="usage">
+    <div ref={veil} className="veil setveil" id="setVeil" onClick={onScrim(settings.close)} data-open="false" data-section="usage">
       <div
         className="smodal"
         id="setModal"
@@ -214,14 +220,12 @@ function SettingsModal(): JSX.Element {
             <p className="sub" id="setSub" />
           </div>
           <button
-            className="icb"
             id="setClose"
             type="button"
             aria-label={t('gui.close')}
             onClick={settings.close}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-            <span className="chrome-settings-close-label">{t('gui.close')}</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
         </header>
         <nav className="snav" id="snav" aria-label={t('gui.settings.nav.sections')}>

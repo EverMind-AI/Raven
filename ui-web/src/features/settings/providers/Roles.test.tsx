@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetSources, setSources } from '../../../state/sources'
 import { install, modelSource, mount, snap, source as settingsSource } from '../../../test/settingsHarness'
 import * as store from '../store'
-import { ROLES, everosLocked, followsChat, roleProviders, roleValue, rolesUsing } from './Roles'
+import { ROLES, ROLE_GROUPS, everosLocked, followsChat, roleProviders, roleValue, rolesUsing } from './Roles'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -61,6 +61,12 @@ const withMiniMax = (data = snap()): ReturnType<typeof snap> => {
 }
 
 describe('model roles', () => {
+  it('the role groups partition ROLES without overlap or omission', () => {
+    const grouped = ROLE_GROUPS.flatMap(group => group.roles.map(r => r.id))
+    expect(new Set(grouped).size).toBe(grouped.length)
+    expect([...grouped].sort()).toEqual(ROLES.map(r => r.id).sort())
+  })
+
   it.each([
     ['title', 'claude-sonnet-4-5', 'Anthropic'],
     ['embedding', 'text-embedding-3-small', 'OpenRouter'],

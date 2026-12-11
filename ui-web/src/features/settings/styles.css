@@ -66,7 +66,25 @@ h1 {font-size:34px; font-weight:700; letter-spacing:-.02em; margin:8px 0 8px}
    on a warm ground an inversion reads as a hole, and a sheet reads as the
    page you are looking at. */
 .settings-nav-toggle {display:none}
-.settings-nav-items {display:grid; gap:2px; align-content:start}
+.settings-nav-items {display:grid; gap:10px; align-content:start}
+.settings-nav-find {
+  display:flex; align-items:center; gap:7px; min-width:0; padding:0 9px; min-height:32px;
+  background:var(--set-paper-2); border:1px solid var(--set-control); border-radius:8px;
+  color:var(--set-muted)
+}
+.settings-nav-find:focus-within {outline:2px solid var(--set-accent); outline-offset:-1px}
+.settings-nav-find svg {width:14px; height:14px; flex:none}
+.settings-nav-find input[type="search"] {
+  flex:1; min-width:0; padding:0; background:transparent; border:0; outline:0;
+  font:inherit; font-size:13px; color:var(--set-ink)
+}
+.settings-nav-find input::placeholder {color:var(--set-faint)}
+.settings-nav-group {display:grid; gap:2px; min-width:0}
+.settings-nav-heading {
+  padding:4px 10px; color:var(--set-faint); font-size:11px; font-weight:600;
+  letter-spacing:.06em; text-transform:uppercase
+}
+.settings-nav-empty {padding:4px 10px; color:var(--set-muted); font-size:13px}
 @media (max-width: 900px) {
   .settings-nav-toggle {
     display:flex; align-items:center; gap:8px; width:100%; min-height:44px; padding:7px 11px;
@@ -76,20 +94,26 @@ h1 {font-size:34px; font-weight:700; letter-spacing:-.02em; margin:8px 0 8px}
   .settings-nav-toggle span:nth-child(2) {margin-inline-start:auto; color:var(--set-muted)}
   .settings-nav-toggle svg {flex:none}
   .settings-nav-toggle[aria-expanded="true"] svg {transform:rotate(180deg)}
-  .settings-nav-items {grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; margin-top:8px}
+  .settings-nav-items {margin-top:8px}
   .settings-nav-items[data-expanded="false"] {display:none}
+  .settings-nav-find {min-height:44px}
+  .settings-nav-group {grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px}
+  .settings-nav-heading {grid-column:1/-1}
   .settings-nav-items .settings-nitem {
     min-height:44px; height:auto; padding-block:4px; border:1px solid var(--set-rule-soft)
   }
 }
-.settings-nitem {display:flex; align-items:center; gap:8px; width:100%; height:32px; text-align:left; font:inherit; font-size:14px;
-  background:none; border:0; color:var(--set-muted); padding:0 8px; border-radius:8px; cursor:pointer; position:relative}
-.settings-nitem:hover {background:var(--set-paper-2); color:var(--set-ink)}
-.settings-nitem[aria-current="true"] {background:var(--set-paper-2); color:var(--set-ink); font-weight:500;
+.settings-nitem {display:flex; align-items:center; gap:9px; width:100%; min-width:0; min-height:34px; text-align:left; font:inherit; font-size:14px;
+  background:none; border:1px solid transparent; color:var(--set-muted); padding:4px 10px; border-radius:8px; cursor:pointer; position:relative}
+.settings-nitem span {min-width:0; overflow-wrap:anywhere}
+.settings-nitem:hover:not([aria-current="true"]) {background:color-mix(in oklab, var(--set-paper-2) 65%, transparent); color:var(--set-ink)}
+.settings-nitem[aria-current="true"] {background:var(--set-paper-2); color:var(--set-ink); font-weight:600;
   border-color:transparent; box-shadow:inset 0 0 0 1px var(--set-rule), inset 3px 0 0 var(--focus-warm)}
 .settings-nitem svg {width:16px; height:16px; flex:0 0 16px; color:var(--set-faint)}
 .settings-nitem[aria-current="true"] svg {color:var(--set-accent)}
-.settings-nitem:hover svg {color:var(--set-muted)}
+@media (forced-colors:active) {
+  .settings-nitem[aria-current="true"] {border-color:Highlight}
+}
 .settings-nitem.settings-soon {opacity:.55; cursor:default}
 .settings-nitem.settings-soon:hover {background:none; color:var(--muted)}
 .settings-nitem .settings-p2 {margin-left:auto; font-size:11px; font-family:var(--disp); font-weight:600; letter-spacing:.06em;
@@ -130,6 +154,10 @@ h1 {font-size:34px; font-weight:700; letter-spacing:-.02em; margin:8px 0 8px}
 .settings-swi[aria-checked="true"] {background:var(--set-accent-2); border-color:var(--set-accent-2)}
 .settings-swi[aria-checked="true"]::after {transform:translateX(16px); box-shadow:none}
 .settings-swi:focus-visible {outline:2px solid var(--focus-warm); outline-offset: -1px}
+#setModal .settings-swi:not(.settings-swi-fixed)[aria-checked="false"] {
+  border-color:var(--set-control); background:var(--set-switch-off)
+}
+#setModal .settings-swi:not(.settings-swi-fixed)[aria-checked="true"] {border-color:var(--set-accent)}
 /* Built in: the row is here so the tool is not invisible, and there is
    nothing to set. `aria-disabled` alone says so only to a screen reader --
    drawn like every other switch, with a pointer cursor, it reads as a
@@ -650,24 +678,27 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
    The shape is one page's for now -- the prototype shares it with channels and
    memory, which are not built here, so it is copied when they are rather than
    abstracted for pages that do not exist. */
-/* A definite height, not a max: a grid's fr row resolves against the container
-   only when that is definite, so under max-height both columns grew to the
-   vendor list's 2000px and were clipped -- the list could not scroll and the
-   "pick one" placeholder, centred in a column that tall, sat below the fold.
-   Of the 220, the dialog's shell and body padding take 184. */
-.settings-tp {display:grid; grid-template-columns:286px minmax(0,1fr); grid-template-rows:minmax(0,1fr); border:1px solid var(--line); border-radius:12px; overflow:hidden; height:calc(100vh - 220px); min-height:420px}
-.settings-tp-side {border-right:1px solid var(--line-soft); padding:13px; display:flex; flex-direction:column; gap:9px; min-height:0; min-width: 0; overflow: hidden}
+/* Height comes from the dialog's panel track, so both columns can scroll
+   independently even on short viewports. */
+.settings-panel[data-section="provider"] {height:100%}
+.settings-tp {display:grid; grid-template-columns:min(310px, 36%) minmax(0,1fr); grid-template-rows:minmax(0,1fr); border:1px solid var(--line); border-radius:12px; overflow:hidden; height:100%; min-height:0; background:var(--set-paper-2)}
+.settings-tp-side {border-inline-end:1px solid var(--line); padding:13px; display:flex; flex-direction:column; gap:9px; min-height:0; min-width:0; overflow:hidden;
+  background:color-mix(in oklab, var(--set-rail) 55%, var(--set-paper))}
+@media (max-width:900px) {
+  .settings-tp {grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(110px, 35%) minmax(0,1fr)}
+  .settings-tp-side {border-inline-end:0; border-bottom:1px solid var(--line)}
+}
 .settings-tp-find {display:flex; gap:8px; align-items:center}
-.settings-tp-find input {flex:1; min-width:0; font:inherit; font-size:14px; padding:0 11px; border:1px solid var(--line);
+.settings-tp-find input {flex:1; min-width:0; font:inherit; font-size:14px; padding:0 11px; border:1px solid var(--set-control);
   border-radius:var(--ctl-r); background:var(--paper); color:var(--text); outline:none;
   height:var(--ctl-h); box-sizing:border-box}
 .settings-tp-find input:focus {border-color:var(--focus-warm)}
 .settings-tp-filt {flex:none; width:var(--ctl-h); height:var(--ctl-h); border-radius:var(--ctl-r);
-  display:grid; place-items:center; border:1px solid var(--line); background:var(--paper); color:var(--muted); cursor:pointer}
+  display:grid; place-items:center; border:1px solid var(--set-control); background:var(--paper); color:var(--muted); cursor:pointer}
 .settings-tp-filt:hover {border-color:var(--amber); color:var(--text)}
 .settings-tp-filt svg {width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round}
 .settings-tp-foot {margin-top:24px; padding-top:16px; border-top:1px solid var(--line-soft)}
-.settings-tp-list {display:flex; flex-direction:column; gap:1px; flex:1; min-height:0; overflow-y:auto; margin:0 -5px; padding: 0 5px 2px}
+.settings-tp-list {--set-scroll-edge-gap:1px; display:flex; flex-direction:column; gap:1px; flex:1; min-height:0; overflow-y:auto; margin:0 -5px; padding:0 var(--set-scroll-gutter) 2px 5px}
 .settings-tp-row {display:flex; align-items:center; border-radius:8px}
 .settings-tp-row:hover {background:var(--surface)}
 .settings-tp-row[aria-current="true"] {background:var(--raised)}
@@ -690,6 +721,7 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-quiet .settings-es {margin-top:0; color:var(--faint)}
 .settings-tp-side > .settings-empty {padding:28px 12px}
 .settings-tp-main {padding:17px 20px 20px; min-width:0; min-height:0; overflow-y:auto}
+#setModal .settings-tbox:not(:focus), #setModal .settings-tp-main .keyfield:not(:focus-within) {border-color:var(--set-control)}
 /* Every one-line field on a provider's page is one width, and every button
    beside one stands at the pane's right edge -- the edge "Add model" already
    stands at. The field is the row less one button slot, whether or not that

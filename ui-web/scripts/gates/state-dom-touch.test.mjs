@@ -138,7 +138,7 @@ const FRAME = {
   'chrome/UpgradeShade.tsx': 1,
   'chrome/WsPane.tsx': 2,
   'chrome/behaviour/panes.ts': 6,
-  'chrome/behaviour/scrollbars.ts': 3,
+  'chrome/behaviour/scrollbars.ts': 2,
 }
 
 /* WRITE matches, per file, over every layer this gate reads. Down or gone, and

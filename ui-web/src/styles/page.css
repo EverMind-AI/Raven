@@ -205,19 +205,26 @@
      is the current one" in the dialog. Rules and separators are hairlines
      over the sheet rather than boxes around it -- a line drawn on paper, not
      a panel mounted on a page. */
-  --set-paper:    #fdfbf5;   /* the sheet the pages are written on */
-  --set-paper-2:  #fffdf8;   /* a raised card on that sheet */
-  --set-rail:     #f8f5ec;   /* the section rail beside it */
-  --set-rail-2:   #f1eee4;   /* an icon tile in that rail */
-  --set-ink:      #2b2620;   /* what the reader reads */
-  --set-ink-2:    #3b342a;
-  --set-muted:    #6f675c;
-  --set-faint:    #9d9587;
-  --set-rule:     rgba(60, 50, 30, .10);
-  --set-rule-soft:rgba(60, 50, 30, .05);
-  --set-accent:   #b5791c;   /* the gold: one accent, used sparingly */
-  --set-accent-2: #e0a63a;   /* the same gold, lighter -- a lit switch */
-  --set-accent-wash: rgba(181, 121, 28, .09);
+  --set-paper:    #f3efe5;   /* the sheet the pages are written on */
+  --set-paper-2:  #fffdf9;   /* a raised card on that sheet */
+  --set-rail:     #eae4d6;   /* the section rail beside it */
+  --set-rail-2:   #e0d8c7;   /* an icon tile in that rail */
+  --set-ink:      #1e1a15;   /* what the reader reads */
+  --set-ink-2:    #383128;
+  --set-muted:    #524b40;
+  --set-faint:    #61594d;
+  --set-rule:     #cfc6b4;
+  --set-control: #837969;
+  --set-switch-off: #cfc6b4;
+  --set-scroll-thumb: #73695b;
+  --set-scroll-hot: #9c6108;
+  --set-scroll-glow: none;
+  --set-scroll-shadow: rgba(30, 24, 15, .14);
+  --set-scroll-gutter: 14px;
+  --set-rule-soft:#e3dccb;
+  --set-accent:   #8f5a08;   /* the gold: one accent, used sparingly */
+  --set-accent-2: #b87918;   /* the same gold, lighter -- a lit switch */
+  --set-accent-wash: #f4e6cb;
   --set-glow:     rgba(252, 191, 78, .58);
   --set-shadow:   0 30px 70px -34px rgba(60, 45, 20, .55), 0 2px 6px rgba(60, 45, 20, .08);
   /* The rail's own lamp: a warm wash in its top corner, so the eye lands on
@@ -451,19 +458,25 @@
        lit from one corner. The black is a warm near-black rather than the
        page's, so the dialog is a different room and not a dimmer one, and the
        accent is the lit amber -- the one thing in it that glows. */
-    --set-paper:    #141210;
-    --set-paper-2:  #1e1a16;
-    --set-rail:     #171410;
-    --set-rail-2:   #241f19;
-    --set-ink:      #f1e9da;
-    --set-ink-2:    #d8cdb8;
-    --set-muted:    #a2988a;
-    --set-faint:    #7c7367;
-    --set-rule:     rgba(255, 225, 180, .09);
-    --set-rule-soft:rgba(255, 225, 180, .05);
-    --set-accent:   #e9b44c;
-    --set-accent-2: #f5c46a;
-    --set-accent-wash: rgba(233, 180, 76, .11);
+    --set-paper:    #15120f;
+    --set-paper-2:  #211d18;
+    --set-rail:     #0e0c0a;
+    --set-rail-2:   #2a241e;
+    --set-ink:      #f4ede0;
+    --set-ink-2:    #e8dfd0;
+    --set-muted:    #c4baa8;
+    --set-faint:    #a49a89;
+    --set-rule:     #463e34;
+    --set-control: #857968;
+    --set-switch-off: #3b332b;
+    --set-scroll-thumb: #9a8e7d;
+    --set-scroll-hot: var(--set-accent);
+    --set-scroll-glow: 0 0 10px rgba(240, 185, 77, .45);
+    --set-scroll-shadow: rgba(0, 0, 0, .45);
+    --set-rule-soft:#312b23;
+    --set-accent:   #f0b94d;
+    --set-accent-2: #e6aa3e;
+    --set-accent-wash: rgba(240, 185, 77, .14);
     --set-glow:     rgba(233, 180, 76, .58);
     --set-shadow:   0 40px 90px -36px rgba(0, 0, 0, .9), 0 0 0 1px rgba(255, 200, 130, .04),
                      0 0 90px -30px rgba(233, 180, 76, .18);
@@ -599,19 +612,25 @@
      has to carry its own copy, because this block outranks that one -- and
      because a reader who picked dark on a light system never matches that
      one at all. */
-  --set-paper:    #141210;
-  --set-paper-2:  #1e1a16;
-  --set-rail:     #171410;
-  --set-rail-2:   #241f19;
-  --set-ink:      #f1e9da;
-  --set-ink-2:    #d8cdb8;
-  --set-muted:    #a2988a;
-  --set-faint:    #7c7367;
-  --set-rule:     rgba(255, 225, 180, .09);
-  --set-rule-soft:rgba(255, 225, 180, .05);
-  --set-accent:   #e9b44c;
-  --set-accent-2: #f5c46a;
-  --set-accent-wash: rgba(233, 180, 76, .11);
+  --set-paper:    #15120f;
+  --set-paper-2:  #211d18;
+  --set-rail:     #0e0c0a;
+  --set-rail-2:   #2a241e;
+  --set-ink:      #f4ede0;
+  --set-ink-2:    #e8dfd0;
+  --set-muted:    #c4baa8;
+  --set-faint:    #a49a89;
+  --set-rule:     #463e34;
+  --set-control: #857968;
+  --set-switch-off: #3b332b;
+  --set-scroll-thumb: #9a8e7d;
+  --set-scroll-hot: var(--set-accent);
+  --set-scroll-glow: 0 0 10px rgba(240, 185, 77, .45);
+  --set-scroll-shadow: rgba(0, 0, 0, .45);
+  --set-rule-soft:#312b23;
+  --set-accent:   #f0b94d;
+  --set-accent-2: #e6aa3e;
+  --set-accent-wash: rgba(240, 185, 77, .14);
   --set-glow:     rgba(233, 180, 76, .58);
   --set-shadow:   0 40px 90px -36px rgba(0, 0, 0, .9), 0 0 0 1px rgba(255, 200, 130, .04),
                    0 0 90px -30px rgba(233, 180, 76, .18);
@@ -702,19 +721,25 @@
   /* The settings dialog, same as the base block's: an explicit light theme
      has to carry its own copy, because this block outranks the media query's
      dark one -- a reader who picked light on a dark system still gets paper. */
-  --set-paper:    #fdfbf5;
-  --set-paper-2:  #fffdf8;
-  --set-rail:     #f8f5ec;
-  --set-rail-2:   #f1eee4;
-  --set-ink:      #2b2620;
-  --set-ink-2:    #3b342a;
-  --set-muted:    #6f675c;
-  --set-faint:    #9d9587;
-  --set-rule:     rgba(60, 50, 30, .10);
-  --set-rule-soft:rgba(60, 50, 30, .05);
-  --set-accent:   #b5791c;
-  --set-accent-2: #e0a63a;
-  --set-accent-wash: rgba(181, 121, 28, .09);
+  --set-paper:    #f3efe5;
+  --set-paper-2:  #fffdf9;
+  --set-rail:     #eae4d6;
+  --set-rail-2:   #e0d8c7;
+  --set-ink:      #1e1a15;
+  --set-ink-2:    #383128;
+  --set-muted:    #524b40;
+  --set-faint:    #61594d;
+  --set-rule:     #cfc6b4;
+  --set-control: #837969;
+  --set-switch-off: #cfc6b4;
+  --set-scroll-thumb: #73695b;
+  --set-scroll-hot: #9c6108;
+  --set-scroll-glow: none;
+  --set-scroll-shadow: rgba(30, 24, 15, .14);
+  --set-rule-soft:#e3dccb;
+  --set-accent:   #8f5a08;
+  --set-accent-2: #b87918;
+  --set-accent-wash: #f4e6cb;
   --set-glow:     rgba(252, 191, 78, .58);
   --set-shadow:   0 30px 70px -34px rgba(60, 45, 20, .55), 0 2px 6px rgba(60, 45, 20, .08);
   --set-lamp:     radial-gradient(120% 45% at 0% 0%, rgba(224, 166, 58, .10), rgba(224, 166, 58, 0) 62%);
@@ -844,6 +869,7 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 * { scrollbar-width: none; }
 ::-webkit-scrollbar { width: 0; height: 0; }
 .sbars { position: fixed; inset: 0; z-index: var(--z-scrollbars); pointer-events: none; }
+body:has(> .sbars > .sbar[data-drag="true"]) { user-select: none; }
 .sbar {
   position: fixed; border-radius: 4px; opacity: 0; pointer-events: auto;
   background: color-mix(in oklab, var(--faint) 60%, transparent);
@@ -854,7 +880,34 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 /* Nothing to grab while it is invisible, or a stray click near the edge would
    land on a bar that is not there. */
 .sbar:not([data-on="true"]) { pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { .sbar { transition: none; } }
+.sbar[data-over="settings"][data-axis="v"] {
+  width: var(--set-scroll-gutter); transform: translateX(-100%);
+  background: none; touch-action: none; cursor: grab;
+}
+.sbar[data-over="settings"][data-axis="v"]::before {
+  content: ""; position: absolute; inset: 0 3px 0 6px; border-radius: 999px;
+  background: var(--set-scroll-thumb); pointer-events: none;
+  transition: inset .14s ease, background-color .14s ease, box-shadow .14s ease;
+}
+.sbar[data-over="settings"][data-axis="v"]:is(:hover, [data-drag="true"])::before {
+  inset-inline: 3px; background: var(--set-scroll-hot); box-shadow: var(--set-scroll-glow);
+}
+.sbar[data-over="settings"][data-drag="true"] { cursor: grabbing; }
+body:has(> #veil[data-open="true"], > #findVeil[data-open="true"], > #setVeil [role="dialog"] [role="dialog"]) .sbar[data-over="settings"] {
+  visibility: hidden;
+}
+@media (prefers-contrast: more) {
+  .sbar[data-over="settings"] { --set-scroll-thumb: var(--set-ink); --set-scroll-glow: none; }
+}
+@media (forced-colors: active) {
+  .sbar[data-over="settings"][data-axis="v"]::before {
+    forced-color-adjust: none; background: CanvasText; box-shadow: none;
+  }
+  .sbar[data-over="settings"][data-axis="v"]:is(:hover, [data-drag="true"])::before {
+    background: Highlight; box-shadow: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) { .sbar, .sbar::before { transition: none; } }
 
 /* utility label: the mono face doing display duty */
 .lab {
@@ -5251,8 +5304,8 @@ details[open] summary { margin-bottom: 8px; }
   /* The containing block for the add-model drawer, which is clipped by this
      dialog rather than floating over the window. */
   position: relative;
-  width: min(1000px, 94vw); height: min(680px, 88vh);
-  display: grid; grid-template-columns: 208px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+  width: min(1240px, 92vw); height: min(820px, 90vh); height: min(820px, 90dvh);
+  display: grid; grid-template-columns: 236px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
   background: var(--set-paper); border: 1px solid var(--set-rule); border-radius: 16px;
   box-shadow: var(--set-shadow);
   overflow: hidden;
@@ -5277,6 +5330,7 @@ details[open] summary { margin-bottom: 8px; }
   --gold: var(--set-accent);
   --warm: var(--set-accent-2);
   --amber-dp: var(--set-accent-wash);
+  --focus-warm: var(--set-accent);
 }
 /* The lamp: in the dark theme a warm light falls into the dialog's top corner,
    so the one thing in it that glows is the accent. It sits over the whole
@@ -5286,13 +5340,9 @@ details[open] summary { margin-bottom: 8px; }
   content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none;
   background: var(--set-lamp);
 }
-/* Same seam grammar as the app shell: the rail's ground against the body's
-   white is the boundary, no rule. Here the rail is a shade warmer than the
-   sheet beside it, so the seam is a change of paper rather than a change of
-   grey. */
 .snav {
   grid-column: 1; grid-row: 1 / -1; display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0;
-  background: var(--set-rail);
+  background: var(--set-rail); border-inline-end: 1px solid var(--set-rule);
 }
 /* Inside the settings dialog a small button is the control standard's size,
    the way the prototype's settings document sizes it -- 32 and 8, beside a
@@ -5309,6 +5359,7 @@ details[open] summary { margin-bottom: 8px; }
   height: var(--ctl-h); min-width: 64px; border-radius: var(--ctl-r);
   font-size: 13px; padding: 0 13px;
 }
+.smodal .mini:not(.go, .ghost, .danger):not(:disabled) { border-color: var(--set-control); }
 :root[data-lang="en"] .smodal .mini { min-width: 88px; }
 .smodal .mini:hover:not(:disabled) { border-color: var(--set-accent); background: var(--set-paper-2); }
 .smodal .mini.ghost { background: none; color: var(--set-muted); }
@@ -5322,26 +5373,53 @@ details[open] summary { margin-bottom: 8px; }
 .smodal .mini.go:hover:not(:disabled) {
   filter: brightness(1.18); border-color: var(--set-go); background: var(--set-go);
 }
-.snav .brandrow { display: flex; align-items: center; height: 64px; padding: 0 24px; }
+.snav .brandrow { display: flex; align-items: center; height: 58px; padding: 0 18px; }
 .snav .wm { font-size: 16px; font-weight: 600; color: var(--set-ink); }
-.snavlist { overflow-y: auto; min-height: 0; padding: 0 16px 16px; }
-.sbody { grid-column: 2; grid-row: 2; display: grid; min-height: 0; min-width: 0; }
+.snavlist { overflow-y: auto; min-height: 0; padding: 0 calc(8px + var(--set-scroll-gutter)) 16px 12px; }
+.sbody { grid-column: 2; grid-row: 2; display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; min-width: 0; }
 .shd {
-  grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; padding: 18px 20px 14px;
+  grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 12px; padding: 15px 24px 13px;
   border-bottom: 1px solid var(--set-rule-soft);
 }
 .shd .ttl { flex: 1; min-width: 0; }
-.shd h3 { font-size: 16.5px; font-weight: 600; margin: 0; letter-spacing: -.01em; color: var(--set-ink); }
+.shd h3 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -.015em; color: var(--set-ink); }
 .shd .chrome-settings-title { display: none; }
 .shd .sub { font-size: 12.5px; color: var(--set-muted); margin: 3px 0 0; line-height: 1.5; }
 #setClose {
-  display: grid; place-items: center; width: var(--ctl-h); height: var(--ctl-h);
-  border-radius: var(--ctl-r); flex: none;
+  appearance: none; display: grid; place-items: center; width: 34px; height: 34px;
+  padding: 0; background: transparent; border: 0; color: var(--set-ink-2); flex: none;
 }
-#setClose:focus-visible { outline: 2px solid var(--set-accent); outline-offset: -2px; border-color: transparent; }
+#setClose:hover { color: var(--set-accent); }
+#setClose:focus-visible { outline: 2px solid var(--set-accent); outline-offset: -2px; }
 #setClose svg { width: 16px; height: 16px; }
-#setClose .chrome-settings-close-label { display: none; }
-.spanels { overflow-y: auto; min-height: 0; padding: 18px 20px 26px; }
+.spanels { overflow-y: auto; min-height: 0; padding: 18px max(20px, var(--set-scroll-gutter)) 26px 20px; }
+
+.smodal .two-pane { background: var(--set-paper-2); }
+.smodal .two-pane-side { background: color-mix(in oklab, var(--set-rail) 55%, var(--set-paper)); }
+.smodal .two-pane-list { padding-inline-end: var(--set-scroll-gutter); }
+.smodal .two-pane-sel { right: var(--set-scroll-gutter); }
+
+@supports (container-type: scroll-state) {
+  [data-scroll-edges] { container: settings-scroll / scroll-state; }
+  [data-scroll-edges]::before, [data-scroll-edges]::after {
+    content: ""; display: block; position: sticky; z-index: 1; flex: none;
+    height: 12px; pointer-events: none; opacity: 0;
+  }
+  [data-scroll-edges]::before {
+    top: 0; margin-bottom: calc(-12px - var(--set-scroll-edge-gap, 0px));
+    background: radial-gradient(farthest-side at 50% 0, var(--set-scroll-shadow), transparent);
+  }
+  [data-scroll-edges]::after {
+    bottom: 0; margin-top: calc(-12px - var(--set-scroll-edge-gap, 0px));
+    background: radial-gradient(farthest-side at 50% 100%, var(--set-scroll-shadow), transparent);
+  }
+  @container settings-scroll scroll-state(scrollable: block-start) {
+    [data-scroll-edges]::before { opacity: 1; }
+  }
+  @container settings-scroll scroll-state(scrollable: block-end) {
+    [data-scroll-edges]::after { opacity: 1; }
+  }
+}
 
 /* One section is another domain's island, rooted in a box of its own beside
    #spanels rather than inside it (src/App.tsx renders both, and
@@ -5393,6 +5471,7 @@ details[open] summary { margin-bottom: 8px; }
   /* The gutter the list pads by and the card below steps in by: one value, so
      the two cannot drift apart. */
   --two-pane-gutter: 5px;
+  --set-scroll-edge-gap: 1px;
   display: flex; flex-direction: column; gap: 1px; flex: 1; min-height: 0;
   overflow-y: auto; margin: 0 calc(-1 * var(--two-pane-gutter)); padding: 0 var(--two-pane-gutter) 2px;
   /* A context of its own, so the card below stays inside it and does not
@@ -6740,19 +6819,13 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
     width: 96vw; height: 92dvh;
   }
   .shd { grid-column: 1; grid-row: 1; padding: 10px 16px; }
-  .snav { grid-column: 1; grid-row: 2; grid-template-rows: auto; border-bottom: 1px solid var(--set-rule); }
+  .snav { grid-column: 1; grid-row: 2; grid-template-rows: auto; border-inline-end: 0; border-bottom: 1px solid var(--set-rule); }
   .snav .brandrow { display: none; }
   .snavlist { max-height: min(54dvh, 18rem); padding: 12px 16px; }
   .shd #setTitle { display: none; }
   .shd .chrome-settings-title { display: block; }
   .sbody { grid-column: 1; grid-row: 3; }
-  #setClose {
-    width: auto; height: auto; min-height: 44px; padding-inline: 14px; font: inherit; font-size: 14px;
-    border: 1px solid var(--set-rule); background: var(--set-paper-2); color: var(--set-ink);
-  }
-  #setClose:hover { background: var(--set-rail-2); }
-  #setClose svg { display: none; }
-  #setClose .chrome-settings-close-label { display: block; }
+  #setClose { width: 44px; height: 44px; }
   /* The hosted sections stack with it. A 276px list track beside the detail
      leaves the detail about forty pixels at this width, which is a pane you
      can open and cannot use -- so the list becomes a capped band above it and
