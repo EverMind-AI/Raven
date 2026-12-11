@@ -1,9 +1,12 @@
 //! Native Raven session client built on Rune.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod app;
 mod gateway;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos;
 mod protocol;
 mod view;
 
@@ -14,6 +17,21 @@ use app::{Connection, State};
 use gateway::Update;
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        let mut args = std::env::args()
+            .skip(1)
+            .filter(|arg| !arg.starts_with("-psn_"));
+        match args.next().as_deref() {
+            Some("--web-host-self-test") => std::process::exit(macos::selftest()),
+            None if std::env::var_os("RAVEN_RUNE_NATIVE_SESSION").is_none() => {
+                macos::run();
+                return;
+            }
+            _ => {}
+        }
+    }
+
     let spec = AppSpec {
         min_size: Some((700.0, 510.0)),
         scenes: &[("demo", State::demo)],

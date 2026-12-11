@@ -1,8 +1,9 @@
 # Raven Rune prototype
 
-A native session client for macOS. It shows Raven sessions and their history,
-streams Markdown replies, stops a running turn, and renders tool approval
-requests with one-time allow and deny actions.
+A Rune window for macOS that hosts Raven's existing Web UI in WKWebView. It
+shares the desktop launch and WebKit controller with `Raven.app`, so the
+session rail, settings, skills and tools, and workspace use the views served
+by the local Gateway.
 
 See the [macOS build and verification guide (Chinese)](README.zh-CN.md) for
 checkout, packaging, and smoke-test steps.
@@ -24,18 +25,18 @@ sh build.sh
 open 'build/Raven Rune.app'
 ```
 
-The client reuses the macOS launch script to start or attach to the local
-Gateway. It exchanges the one-time link for a session cookie and speaks
-JSON-RPC over the Gateway's loopback WebSocket. On reconnect it reloads the
-open session and resumes its stream and pending approvals. A message whose
-acknowledgement was interrupted stays in the composer for review.
+The bundle includes the WebKit host library and launch script. The build
+runs the shared navigation self-test against the packaged executable. The
+installed Raven CLI supplies the Gateway and its Web UI assets.
 
-## Headless preview
+## Native session prototype
 
 ```sh
 cargo test --locked
 cargo run --locked -- --scene demo --snap /tmp/raven-rune.png --tree /tmp/raven-rune.json
+RAVEN_RUNE_NATIVE_SESSION=1 cargo run --locked
 ```
 
 The demo uses sample data and can be rendered without a Gateway or a display
-server. Live mode focuses on local sessions, text messages and tool approvals.
+server. The native Rune session client is available for live sessions, text
+messages and tool approvals.
