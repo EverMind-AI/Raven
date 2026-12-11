@@ -99,10 +99,10 @@ class _InlineThink:
     so a split tag reads as one tag. Everything before an opener and after a
     closer is spoken.
 
-    Unlike the whole-text ``think_blocks`` pairing, a nested same-name opener
-    does not extend the block: the first matching closer ends the thought run.
-    That is a safe streaming downgrade because it can only miss a later loop,
-    never stop a real answer early.
+    Like the whole-text ``think_blocks`` pairing, a nested same-name opener
+    does not extend the block: the nearest matching closer ends the thought
+    run. That is a safe streaming downgrade because it can only miss a later
+    loop, never stop a real answer early.
     """
 
     def __init__(self) -> None:

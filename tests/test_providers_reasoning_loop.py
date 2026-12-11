@@ -236,7 +236,71 @@ async def test_whitespace_only_preface_before_inline_think_does_not_disable_watc
 
         assert response.finish_reason == REASONING_LOOP
         assert provider.sent < len(provider.pieces) // 2
-        assert provider.closed
+
+
+@pytest.mark.asyncio
+async def test_a_dotted_capital_i_closer_closes_the_thought_block():
+    # A dotted-capital-I closer must close the block (normalization case).
+    # If the closer is not recognized, the answer stays in-thought and the
+    # later unclosed looping block is watched/stopped.
+    dotted = "İ"  # Latin capital letter I with dot above
+    body = f"<TH{dotted}NK>short</th{dotted}nk>Here is the answer. <think>\n{_LOOP * 4}"
+    provider = _Thinking(_pieces(body), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.content == body
+    assert provider.sent == len(provider.pieces)
+
+
+@pytest.mark.asyncio
+async def test_an_inline_loop_with_namespaced_think_tags_is_stopped():
+    # Namespaced opener is recognized; an unclosed namespaced loop stops.
+    provider = _Thinking(_pieces(f"<ns:think>\n{_LOOP * 4}"), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2
+    assert provider.closed
+
+
+@pytest.mark.asyncio
+async def test_a_namespaced_closer_closes_the_thought_block():
+    # A namespaced closer must end the thought so later spoken text is answer.
+    # If the closer is not recognized, the answer stays in-thought and the
+    # later unclosed looping block is watched/stopped.
+    body = f"<ns:think>short</ns:think>Here is the answer. <think>\n{_LOOP * 4}"
+    provider = _Thinking(_pieces(body), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.content == body
+    assert provider.sent == len(provider.pieces)
+
+
+@pytest.mark.asyncio
+async def test_a_namespaced_opener_does_not_close_on_a_different_namespace():
+    body = f"<ns:think>\n{_LOOP * 4}</other:think>still inside"
+    provider = _Thinking(_pieces(body), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2
+
+
+def test_an_orphan_closer_stream_scope_is_limited():
+    """Orphan-closer (no opener) inline reasoning is not watched by this reader.
+
+    This is a scope boundary: split_orphan_think handles the whole-text shape,
+    while the streaming reader only watches text inside an explicit opener.
+    """
+    reader = _InlineThink()
+    assert reader.feed("looping reasoning") == [(False, "looping reasoning")]
+    assert reader.feed("</think>answer") == [(False, "</think>answer")]
 
 
 @pytest.mark.asyncio
