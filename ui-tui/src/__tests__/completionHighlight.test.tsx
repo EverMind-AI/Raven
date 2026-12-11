@@ -2,11 +2,9 @@
 // Copyright (c) 2026 EverMind.
 // See NOTICES.md.
 //
-// The 16-color completion menu paints the current row on a bright yellow
-// background. The palette's own `label`/`muted` roles are brightBlack there,
-// and brightBlack on brightYellow is only 3.7:1 -- so the current row draws
-// its text with the palette's `completionCurrentFg` instead. This renders the
-// menu at tier 1 and reads the cell styles back off a terminal model.
+// The 16-color completion menu uses `completionCurrentFg` to keep the
+// current row readable on bright yellow. This renders the menu at tier 1
+// and reads the cell styles back off a terminal model.
 
 import { Box, renderSync } from '@hermes/ink'
 import React from 'react'
@@ -93,8 +91,7 @@ describe('16-color completion highlight', () => {
   it('keeps the current row distinguishable from the rows around it', async () => {
     const screen = await renderMenu()
 
-    // The rows around it stay brightBlack on black.
-    expect(styleOf(screen, '/help')).toBe('fg:90,bg:40,bold')
+    expect(styleOf(screen, '/help')).toBe('fg:37,bg:40,bold')
     expect(styleOf(screen, '/model')).not.toBe(styleOf(screen, '/help'))
   })
 })
