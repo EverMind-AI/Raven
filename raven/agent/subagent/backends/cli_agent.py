@@ -1456,7 +1456,13 @@ class CliAgentBackend:
                 "\n\n[raven] Warning: no session id could be extracted from the create "
                 "output, so this instance is not resumable. Use a new handle to recreate."
             )
-        await self._registry.bind_if_absent(run.session_key, self.name, run.handle, agent_id)
+        try:
+            await self._registry.bind_if_absent(run.session_key, self.name, run.handle, agent_id)
+        except OSError:
+            return (
+                "\n\n[raven] Warning: the session id could not be saved, so this instance "
+                "is not resumable. Use a new handle to recreate."
+            )
         return ""
 
     async def _attempt(

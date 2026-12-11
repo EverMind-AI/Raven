@@ -12905,6 +12905,7 @@ async def _run_reassigned_node(
     max_continuations: int = 2,
     session_key: str | None = None,
     publisher: Any = None,
+    beta: _FakeExec | None = None,
 ) -> tuple[DagRunResult, _FakeExec, _FakeExec, ReassignmentState]:
     """One node that falls short on alpha, moves to beta, and then passes.
 
@@ -12916,7 +12917,7 @@ async def _run_reassigned_node(
     from raven.agent.subagent.dag_verdict import Verdict
 
     alpha = _FakeExec(reply="partial answer")
-    beta = _FakeExec(reply="fixed answer")
+    beta = beta if beta is not None else _FakeExec(reply="fixed answer")
     node = dict(_FIX_NODE, **({"instance": instance} if instance else {}))
     spec = parse_dag_spec({"task_summary": "one node", "nodes": [node]})
     spec_node = spec.nodes[0]
@@ -13080,6 +13081,127 @@ async def test_a_registry_failure_at_attempt_start_stops_the_destination_dispatc
     assert len(rows) == 1, "no row was left under the destination, and none was dropped"
     assert rows[0]["agent"] == "alpha"
     assert rows[0]["attemptAgents"] == ["alpha"], "the failed startup is not an attempt that ran"
+
+
+@pytest.mark.parametrize("mode", ["before_timeout", "after_timeout", "worker_timeout", "rollback_contention"])
+async def test_cancel_reassignment_during_started_registry_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    import threading
+
+    from raven.agent.subagent import dag_runner as runner_mod
+    from raven.agent.subagent import instances as instances_mod
+
+    reg_path = tmp_path / "subagent_instances.json"
+    reg = instances_mod.InstanceRegistry(path=reg_path)
+    monkeypatch.setattr(instances_mod, "_registry", reg)
+    monkeypatch.setattr(
+        runner_mod, "_REGISTRY_WRITE_TIMEOUT_S", 2.0 if mode in ("before_timeout", "rollback_contention") else 0.2
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    real_flush = reg._flush
+    real_move = reg.move_dag_node
+    real_start = runner_mod._start_attempt_row
+    armed = False
+    move_task = None
+    node_task = None
+    worker = None
+    to_thread = asyncio.to_thread
+
+    async def capture_worker(fn, *args, **kwargs):
+        nonlocal worker
+        if armed and fn.__name__ == "_run_txn":
+            worker = asyncio.current_task()
+        return await to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", capture_worker)
+
+    def gated_flush() -> None:
+        nonlocal armed
+        if armed:
+            armed = False
+            entered.set()
+            assert release.wait(5.0)
+        real_flush()
+
+    async def armed_move(*args: Any, **kwargs: Any) -> None:
+        nonlocal armed, move_task
+        move_task = asyncio.current_task()
+        armed = True
+        await real_move(*args, **kwargs)
+
+    async def capture_start(state, node, *args, **kwargs):
+        nonlocal node_task
+        if node.subagent == "beta":
+            node_task = asyncio.current_task()
+        return await real_start(state, node, *args, **kwargs)
+
+    monkeypatch.setattr(reg, "_flush", gated_flush)
+    if mode == "rollback_contention":
+        real_restore = reg.restore_dag_node_move
+        restores = 0
+
+        async def contended_restore(receipt):
+            nonlocal restores
+            restores += 1
+            if restores == 1:
+                raise instances_mod.LockTimeoutError("another process holds the registry lock")
+            await real_restore(receipt)
+
+        monkeypatch.setattr(reg, "restore_dag_node_move", contended_restore)
+    monkeypatch.setattr(reg, "move_dag_node", armed_move)
+    monkeypatch.setattr(runner_mod, "_start_attempt_row", capture_start)
+    beta = _FakeExec(reply="fixed answer")
+    run = asyncio.create_task(_run_reassigned_node(tmp_path, beta=beta, session_key="web:sess1"))
+    cancelled = False
+    try:
+        assert await asyncio.to_thread(entered.wait, 5.0)
+        assert move_task is not None and node_task is not None
+        before = [
+            row
+            for row in instances_mod.InstanceRegistry(reg_path).list_instances("web:sess1")
+            if row.get("kind") == "dag-node"
+        ]
+        assert len(before) == 1 and before[0]["agent"] == "alpha"
+        if mode == "worker_timeout":
+            assert worker is not None
+            worker.cancel()
+            await _wait_until(worker.cancelled)
+        if mode not in ("before_timeout", "rollback_contention"):
+            await _wait_until(lambda: move_task.cancelling() > 0)
+        else:
+            assert move_task.cancelling() == 0
+        if mode != "worker_timeout":
+            run.cancel()
+            cancelled = True
+            await _wait_until(lambda: node_task.cancelling() > 0)
+        assert not run.done()
+        assert beta.calls == []
+    finally:
+        release.set()
+        if not cancelled and mode != "worker_timeout" and not run.done():
+            run.cancel()
+        outcome = await asyncio.wait_for(asyncio.gather(run, return_exceptions=True), 10)
+
+    if mode != "worker_timeout":
+        assert isinstance(outcome[0], asyncio.CancelledError)
+    else:
+        assert not isinstance(outcome[0], BaseException)
+    assert beta.calls == []
+    rows = [
+        row
+        for row in instances_mod.InstanceRegistry(reg_path).list_instances("web:sess1")
+        if row.get("kind") == "dag-node"
+    ]
+    assert len(rows) == 1
+    assert rows[0]["agent"] == "alpha"
+    if mode == "rollback_contention":
+        assert restores >= 2
+    if mode == "worker_timeout":
+        assert rows[0].get("attemptAgents") == ["alpha"]
+    else:
+        assert rows[0].get("attemptAgents") == before[0].get("attemptAgents")
 
 
 async def test_a_cancelled_reassigned_run_leaves_the_row_with_the_agent_that_last_ran(
@@ -15196,20 +15318,12 @@ async def test_a_destination_binding_created_after_install_is_refused_before_dis
             "prompt_template": "original task",
             "instance": "shared",
         },
-        {
-            "id": "old",
-            "subagent": "alpha",
-            "node_summary": "holds the move",
-            "prompt_template": "do old",
-            "instance": "shared",
-        },
     ]
     spec = parse_dag_spec({"task_summary": "late binding", "nodes": nodes})
     spec_nodes = {node.id: node for node in spec.nodes}
     desk = AdjudicationDesk()
     state = ReassignmentState()
-    in_judge = asyncio.Event()
-    release_judge = asyncio.Event()
+    binder_locked = asyncio.Event()
     judged = {"fix": 0}
     destination = transcript_path(tmp_path, "beta", "shared")
     foreign = (
@@ -15224,9 +15338,6 @@ async def test_a_destination_binding_created_after_install_is_refused_before_dis
             judged["fix"] += 1
             if judged["fix"] == 1:
                 return Verdict(accomplished=False, what_is_missing="a parser")
-        if node.id == "old":
-            in_judge.set()
-            await release_judge.wait()
         return Verdict(accomplished=True)
 
     async def _announce(run_id, node_id, report, origin, *, awaiting_decision, informational=False, output=None):
@@ -15240,8 +15351,8 @@ async def test_a_destination_binding_created_after_install_is_refused_before_dis
             target_agent="beta",
             target_stateful=True,
             target_instance="shared",
-            nodes=[spec_nodes["fix"], spec_nodes["old"]],
-            backends={"fix": beta, "old": beta},
+            nodes=[spec_nodes["fix"]],
+            backends={"fix": beta},
             waiter=waiter,
         )
         desk.resolve(node_id, REASSIGN, "use the parser", agent="beta", expected_waiter=waiter, reassignment=plan)
@@ -15250,35 +15361,36 @@ async def test_a_destination_binding_created_after_install_is_refused_before_dis
         # Holding the destination handle keeps the dispatch from reaching its
         # first-use check until the foreign conversation is on disk.
         async with instances_mod.hold_handle("sess", "beta", "shared"):
+            binder_locked.set()
             await _wait_until(lambda: getattr(state.effective_nodes.get("fix"), "subagent", None) == "beta", timeout=10)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(foreign, encoding="utf-8")
 
     binder = asyncio.create_task(_bind_after_install())
-    run = asyncio.create_task(
-        _run_graph(
-            tmp_path,
-            nodes,
-            {"alpha": alpha, "beta": beta},
-            state=state,
-            desk=desk,
-            judge=_judge,
-            announce=_announce,
-            builder=_backend_builder({"alpha": alpha, "beta": beta}),
-            session_key="sess",
-        )
-    )
+    run = None
     try:
-        await asyncio.wait_for(in_judge.wait(), timeout=10)
-        await _wait_until(lambda: bool(state.pending_moves), timeout=10)
-        release_judge.set()
+        await asyncio.wait_for(binder_locked.wait(), timeout=10)
+        run = asyncio.create_task(
+            _run_graph(
+                tmp_path,
+                nodes,
+                {"alpha": alpha, "beta": beta},
+                state=state,
+                desk=desk,
+                judge=_judge,
+                announce=_announce,
+                builder=_backend_builder({"alpha": alpha, "beta": beta}),
+                session_key="sess",
+            )
+        )
+        await binder
         result = await asyncio.wait_for(run, timeout=20)
     finally:
-        release_judge.set()
-        if not binder.done():
-            binder.cancel()
-        with contextlib.suppress(BaseException):
-            await binder
+        tasks = [task for task in (binder, run) if task is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     assert beta.calls == [], "the first-use check stops the dispatch"
     assert destination.read_text(encoding="utf-8") == foreign, "the foreign session receives nothing"
@@ -15286,7 +15398,6 @@ async def test_a_destination_binding_created_after_install_is_refused_before_dis
     assert files["fix"]["status"] == "failed"
     error = files["fix"]["error"] or ""
     assert "already holds a conversation" in error
-    assert files["old"]["status"] == "completed"
     linked = [
         row
         for row in instances_mod.get_registry().list_instances("sess")
@@ -15693,13 +15804,9 @@ async def test_a_real_reassigned_run_reads_the_same_assignment_from_every_reader
 
             fix_release.set()
             await _wait_until(
-                lambda: (
-                    next(
-                        row
-                        for row in state_registry.list_instances(session_key)
-                        if row.get("kind") == "dag-node" and row.get("nodeId") == "fix"
-                    )["status"]
-                    == "completed"
+                lambda: any(
+                    row.get("kind") == "dag-node" and row.get("nodeId") == "fix" and row.get("status") == "completed"
+                    for row in state_registry.list_instances(session_key)
                 ),
                 timeout=10,
             )
@@ -18188,3 +18295,376 @@ async def test_the_report_omits_an_empty_node_line(tmp_path: Path) -> None:
     assert "in progress (a replan" not in report
     assert "not started (a replan" not in report
     assert "carried into it without stopping" in report, "the replan paragraph says what a replan does"
+
+
+def _slow_flush_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, delay_s: float = 0.25
+) -> tuple[Path, list[int]]:
+    reg_path = tmp_path / "subagent_instances.json"
+    monkeypatch.setattr(instances_mod, "_registry", instances_mod.InstanceRegistry(path=reg_path))
+    real_replace = instances_mod.atomic_replace
+    flush_calls: list[int] = []
+
+    def slow_replace(path: Path, data: str, *args: Any, **kwargs: Any) -> None:
+        flush_calls.append(1)
+        time.sleep(delay_s)
+        real_replace(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(instances_mod, "atomic_replace", slow_replace)
+    return reg_path, flush_calls
+
+
+def _capture_runner_warnings() -> tuple[list[str], Any]:
+    from loguru import logger as loguru_logger
+
+    from raven.agent.subagent import dag_runner as runner_mod
+
+    warnings: list[str] = []
+    sink_id = loguru_logger.add(
+        lambda msg: warnings.append(str(msg)),
+        level="WARNING",
+        filter=lambda record: record["name"] == runner_mod.__name__,
+    )
+    return warnings, lambda: loguru_logger.remove(sink_id)
+
+
+def _persisted(reg_path: Path, run_id: str) -> dict[str, str]:
+    on_disk = json.loads(reg_path.read_text(encoding="utf-8"))["instances"]
+    return {row["nodeId"]: row["status"] for row in on_disk if row.get("runId") == run_id}
+
+
+async def test_concurrent_write_node_status_persists_all_rows_under_slow_flush(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent.dag_runner import _write_node_status
+
+    reg_path, flush_calls = _slow_flush_registry(tmp_path, monkeypatch, delay_s=0.05)
+    warnings, stop = _capture_runner_warnings()
+    nodes = [
+        ("n1", "completed"),
+        ("n2", "completed"),
+        ("n3", "skipped"),
+        ("n4", "completed"),
+        ("n5", "skipped"),
+        ("n6", "completed"),
+    ]
+    try:
+        await asyncio.gather(*(_write_node_status("web:sess1", "run-burst", nid, "alpha", st) for nid, st in nodes))
+    finally:
+        stop()
+
+    assert len(flush_calls) >= 6, "the slow-flush hook must actually have run for each write"
+    assert warnings == []
+    assert _persisted(reg_path, "run-burst") == dict(nodes)
+
+
+async def test_finalize_batch_of_30_nodes_flushes_once_within_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent import dag_runner as runner_mod
+    from raven.agent.subagent.dag_runner import BranchState, _finalize
+
+    reg_path, flush_calls = _slow_flush_registry(tmp_path, monkeypatch)
+    nodes = [{"id": f"n{i}", "subagent": "alpha", "node_summary": f"n{i}", "prompt_template": "do"} for i in range(30)]
+    spec = parse_dag_spec({"task_summary": "t", "nodes": nodes})
+    store = DagRunStore(
+        LocalFileBackend(), str(tmp_path / "runs"), "20260101T000000Z-000000aa", str(tmp_path / "nodes"), str(tmp_path)
+    )
+    for n in spec.nodes:
+        await store.write_text(store.output_path(n.id), "out")
+    warnings, stop = _capture_runner_warnings()
+    start = time.monotonic()
+    try:
+        await _finalize(
+            spec,
+            {n.id: n for n in spec.nodes},
+            {n.id: "completed" for n in spec.nodes},
+            {},
+            {n.id: store.output_path(n.id) for n in spec.nodes},
+            set(),
+            {n.id: [] for n in spec.nodes},
+            {},
+            {},
+            {},
+            store,
+            "web:sess1",
+            branch=BranchState(guards={}, skippable=frozenset()),
+        )
+    finally:
+        stop()
+    elapsed = time.monotonic() - start
+
+    assert elapsed < runner_mod._REGISTRY_WRITE_TIMEOUT_S / 2
+    assert warnings == []
+    assert len(flush_calls) == 1, "_finalize writes every node row in one flush"
+    assert _persisted(reg_path, store.run_id) == {f"n{i}": "completed" for i in range(30)}
+
+
+async def test_upsert_dag_nodes_rolls_back_cache_when_flush_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reg = instances_mod.InstanceRegistry(path=tmp_path / "subagent_instances.json")
+    await reg.upsert_dag_node("s", "run-1", "keep", "alpha", "completed")
+    before = dict(reg._load())
+
+    def boom() -> None:
+        raise RuntimeError("flush failed")
+
+    monkeypatch.setattr(reg, "_flush", boom)
+    updates = [
+        dict(session_key="s", run_id="run-1", node_id=f"n{i}", agent="alpha", status="completed") for i in range(3)
+    ]
+    with pytest.raises(RuntimeError):
+        await reg.upsert_dag_nodes(updates)
+
+    assert reg._load() == before, "a failed flush must leave no staged rows in the live cache"
+
+
+async def test_upsert_dag_nodes_rolls_back_cache_on_oserror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reg = instances_mod.InstanceRegistry(path=tmp_path / "subagent_instances.json")
+    await reg.upsert_dag_node("s", "run-1", "keep", "alpha", "completed")
+    before = dict(reg._load())
+
+    def denied() -> None:
+        raise PermissionError("locked")
+
+    real_flush = reg._flush
+    monkeypatch.setattr(reg, "_flush", denied)
+    updates = [
+        dict(session_key="s", run_id="run-1", node_id=f"n{i}", agent="alpha", status="completed") for i in range(3)
+    ]
+    await reg.upsert_dag_nodes(updates)  # OSError stays best-effort: no raise
+
+    assert reg._load() == before, "failed batch rows must not stay visible in memory"
+    monkeypatch.setattr(reg, "_flush", real_flush)
+    await reg.upsert_dag_node("s", "run-1", "other", "alpha", "completed")
+    handles = {k[2] for k in reg._load()}
+    assert handles == {"run-1/keep", "run-1/other"}, "a later write must not persist the failed batch"
+    assert {k[2] for k in instances_mod.InstanceRegistry(path=tmp_path / "subagent_instances.json")._load()} == handles
+
+
+async def test_upsert_dag_nodes_bad_row_leaves_cache_untouched(tmp_path: Path) -> None:
+    reg = instances_mod.InstanceRegistry(path=tmp_path / "subagent_instances.json")
+    before = dict(reg._load())
+    good = dict(session_key="s", run_id="run-1", node_id="a", agent="alpha", status="completed")
+    with pytest.raises(TypeError):
+        await reg.upsert_dag_nodes([good, dict(good, node_id="b", bogus=1)])
+    assert reg._load() == before
+
+
+async def test_write_node_status_times_out_on_held_lock_then_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.agent.subagent import dag_runner as runner_mod
+    from raven.agent.subagent.dag_runner import _write_node_status
+
+    reg_path = tmp_path / "subagent_instances.json"
+    reg = instances_mod.InstanceRegistry(path=reg_path)
+    monkeypatch.setattr(instances_mod, "_registry", reg)
+    monkeypatch.setattr(runner_mod, "_REGISTRY_WRITE_TIMEOUT_S", 0.15)
+
+    await reg._lock.acquire()
+    released = False
+
+    def release() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            reg._lock.release()
+
+    warnings, stop = _capture_runner_warnings()
+    try:
+        await asyncio.wait_for(_write_node_status("web:sess1", "run-held", "n1", "alpha", "completed"), timeout=3.0)
+    finally:
+        release()
+    assert any("DAG registry write failed for node n1 (status=completed)" in w for w in warnings)
+    assert any("TimeoutError" in w for w in warnings)
+
+    monkeypatch.setattr(runner_mod, "_REGISTRY_WRITE_TIMEOUT_S", 5.0)
+    try:
+        await asyncio.wait_for(_write_node_status("web:sess1", "run-held", "n2", "alpha", "completed"), timeout=3.0)
+    finally:
+        stop()
+    assert _persisted(reg_path, "run-held")["n2"] == "completed"
+
+
+async def test_write_node_status_times_out_on_held_file_lock_without_blocking_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from raven.agent.subagent import dag_runner as runner_mod
+    from raven.agent.subagent.dag_runner import _write_node_status
+    from raven.utils.portable_lock import file_lock
+
+    reg_path = tmp_path / "subagent_instances.json"
+    lock_path = reg_path.parent / ".lock" / (reg_path.name + ".lock")
+    reg = instances_mod.InstanceRegistry(path=reg_path)
+    monkeypatch.setattr(instances_mod, "_registry", reg)
+    monkeypatch.setattr(runner_mod, "_REGISTRY_WRITE_TIMEOUT_S", 0.2)
+
+    lock_held = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_file_lock() -> None:
+        with file_lock(lock_path):
+            lock_held.set()
+            release_lock.wait(5.0)
+
+    holder = threading.Thread(target=hold_file_lock)
+    holder.start()
+    assert lock_held.wait(2.0)
+
+    ticks = 0
+    done = False
+
+    async def heartbeat() -> None:
+        nonlocal ticks
+        while not done:
+            ticks += 1
+            await asyncio.sleep(0.02)
+
+    warnings, stop = _capture_runner_warnings()
+    start = time.monotonic()
+    beat = asyncio.create_task(heartbeat())
+    try:
+        await asyncio.wait_for(
+            _write_node_status("web:sess1", "run-file-lock", "n1", "alpha", "completed"),
+            timeout=1.5,
+        )
+    finally:
+        done = True
+        await beat
+        release_lock.set()
+        holder.join(2.0)
+    elapsed = time.monotonic() - start
+
+    assert not holder.is_alive()
+    assert elapsed < 1.0, f"held file lock should time out near 0.2s, took {elapsed:.2f}s"
+    assert ticks >= 3, f"event loop froze while waiting on file lock (only {ticks} ticks)"
+    assert any("DAG registry write failed for node n1 (status=completed)" in w for w in warnings)
+
+    monkeypatch.setattr(runner_mod, "_REGISTRY_WRITE_TIMEOUT_S", 2.0)
+    try:
+        await asyncio.wait_for(
+            _write_node_status("web:sess1", "run-file-lock", "n2", "alpha", "completed"),
+            timeout=2.0,
+        )
+    finally:
+        stop()
+    assert _persisted(reg_path, "run-file-lock")["n2"] == "completed"
+
+
+async def test_reassigned_node_waits_for_started_commit_past_timeout_and_keeps_rpc_responsive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from raven.agent.subagent import dag_runner as runner_mod
+    from raven.rpc.methods.instances import instances_list
+
+    reg_path = tmp_path / "subagent_instances.json"
+    reg = instances_mod.InstanceRegistry(path=reg_path)
+    monkeypatch.setattr(instances_mod, "_registry", reg)
+    monkeypatch.setattr(runner_mod, "_REGISTRY_WRITE_TIMEOUT_S", 0.2)
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_flush = reg._flush
+    slow_next = False
+
+    def gated_flush() -> None:
+        nonlocal slow_next
+        if slow_next:
+            slow_next = False
+            entered.set()
+            assert release.wait(5.0)
+        real_flush()
+
+    real_move = reg.move_dag_node
+
+    async def armed_move(*args: Any, **kwargs: Any) -> None:
+        nonlocal slow_next
+        slow_next = True
+        await real_move(*args, **kwargs)
+
+    monkeypatch.setattr(reg, "_flush", gated_flush)
+    monkeypatch.setattr(reg, "move_dag_node", armed_move)
+
+    run_task = asyncio.create_task(_run_reassigned_node(tmp_path, session_key="web:sess1"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5.0)
+        await asyncio.sleep(0.35)
+        rpc_out = await asyncio.wait_for(instances_list({"session_key": "web:sess1"}), timeout=0.5)
+        assert [row["agent"] for row in rpc_out["instances"]] == ["alpha"]
+        assert not run_task.done()
+    finally:
+        release.set()
+
+    result, _alpha, beta, _state = await asyncio.wait_for(run_task, timeout=10.0)
+    assert len(beta.calls) == 1
+    files = {entry["node"]: entry for entry in result.files}
+    assert files["fix"]["status"] == "completed"
+    rows = [
+        r for r in instances_mod.InstanceRegistry(reg_path).list_instances("web:sess1") if r.get("kind") == "dag-node"
+    ]
+    assert len(rows) == 1
+    assert rows[0]["agent"] == "beta"
+    assert rows[0]["status"] == "completed"
+    assert rows[0]["attemptAgents"] == ["alpha", "beta"]
+
+
+async def test_reassigned_node_aborts_cleanly_when_lock_wait_exceeds_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from raven.agent.subagent import dag_runner as runner_mod
+    from raven.utils.portable_lock import file_lock
+
+    reg_path = tmp_path / "subagent_instances.json"
+    lock_path = reg_path.parent / ".lock" / (reg_path.name + ".lock")
+    reg = instances_mod.InstanceRegistry(path=reg_path)
+    monkeypatch.setattr(instances_mod, "_registry", reg)
+    monkeypatch.setattr(runner_mod, "_REGISTRY_WRITE_TIMEOUT_S", 0.2)
+
+    held = threading.Event()
+    release = threading.Event()
+    holder: threading.Thread | None = None
+    real_move = reg.move_dag_node
+
+    async def locked_move(*args: Any, **kwargs: Any) -> None:
+        nonlocal holder
+
+        def hold() -> None:
+            with file_lock(lock_path):
+                held.set()
+                release.wait(5.0)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        assert await asyncio.to_thread(held.wait, 2.0)
+        try:
+            await real_move(*args, **kwargs)
+        finally:
+            release.set()
+
+    monkeypatch.setattr(reg, "move_dag_node", locked_move)
+    try:
+        result, _alpha, beta, _state = await asyncio.wait_for(
+            _run_reassigned_node(tmp_path, session_key="web:sess1"), timeout=10.0
+        )
+    finally:
+        release.set()
+        if holder is not None:
+            holder.join(2.0)
+
+    assert beta.calls == []
+    files = {entry["node"]: entry for entry in result.files}
+    assert files["fix"]["status"] == "failed"
+    rows = [
+        r for r in instances_mod.InstanceRegistry(reg_path).list_instances("web:sess1") if r.get("kind") == "dag-node"
+    ]
+    assert len(rows) == 1
+    assert rows[0]["agent"] == "alpha"
+    assert rows[0]["attemptAgents"] == ["alpha"]

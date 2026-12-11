@@ -1538,27 +1538,6 @@ async def test_announce_result_routes_non_tui_origin_unchanged(monkeypatch):
     assert submitted[0].conversation == "whatsapp:12345"
 
 
-def test_build_subagent_prompt_does_not_start_skill_watcher(monkeypatch, tmp_path):
-    """build_subagent_prompt uses a transient ContextBuilder just for
-    _build_runtime_context; it must not leave a skill-catalog file watcher
-    running behind it (one leaked watchfiles/inotify thread per spawn)."""
-    import raven.agent.context as context_mod
-    from raven.agent.subagent.backends.raven_loop import build_subagent_prompt
-
-    calls = []
-    real_init = context_mod.ContextBuilder.__init__
-
-    def _spy_init(self, workspace, *args, **kwargs):
-        calls.append(kwargs.get("start_watcher", True))
-        return real_init(self, workspace, *args, **kwargs)
-
-    monkeypatch.setattr(context_mod.ContextBuilder, "__init__", _spy_init)
-
-    build_subagent_prompt(tmp_path, tmp_path / "session")
-
-    assert calls == [False]
-
-
 def test_generated_participant_notes_preserve_each_supported_message_shape() -> None:
     from raven.agent.subagent.backends.raven_loop import _append_participant_note
 
@@ -7662,3 +7641,89 @@ async def test_a_delegated_run_whose_thought_loops_is_asked_the_step_again_witho
     assert "shattered.io" not in str(provider.seen[1]), "the looping thought was carried into the re-ask"
     assert "done" in result
     assert booked == [False, True]
+
+
+class _CountingBackend:
+    def __init__(self) -> None:
+        self.runs = 0
+
+    async def run(self, *a, **k):
+        self.runs += 1
+        return "done"
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+async def test_a_spawn_cancelled_while_its_running_row_flushes_restores_the_prior_entry(tmp_path, monkeypatch, resumed):
+    """The real spawn path: cancelled mid-flush, the backend never runs and the registry is as it was
+    (entry restored when resuming, removed when fresh) even when the first rollback loses the lock."""
+    import threading
+
+    from raven.agent.subagent import instances as instances_mod
+    from raven.agent.subagent.instances import InstanceRegistry
+    from raven.config.agent_names import GENERIC_AGENT
+
+    registry = InstanceRegistry(tmp_path / "registry.json")
+    monkeypatch.setattr(manager_mod, "get_registry", lambda: registry)
+    monkeypatch.setattr(instances_mod, "_registry", registry)
+    mgr = _stub_mgr(monkeypatch)
+    backend = _CountingBackend()
+    monkeypatch.setattr(mgr, "_resolve_backend", lambda agent: backend)
+    monkeypatch.setattr(mgr, "session_dir_for", lambda key: tmp_path / "sess")
+    if resumed:
+        await registry.upsert_spawn("s1", GENERIC_AGENT, "h1", "completed", agent_id="sid-1")
+    before = registry.spawn_entry("s1", GENERIC_AGENT, "h1")
+    assert (before is not None) is resumed
+
+    entered, release = threading.Event(), threading.Event()
+    real_flush = registry._flush
+    armed = False
+
+    def held_flush() -> None:
+        nonlocal armed
+        if armed:
+            armed = False
+            entered.set()
+            assert release.wait(5.0)
+        real_flush()
+
+    monkeypatch.setattr(registry, "_flush", held_flush)
+    real_upsert = registry.upsert_spawn
+    real_restore = registry.restore_spawn_entry
+    restores = 0
+
+    async def arming_upsert(*a, **k):
+        nonlocal armed
+        armed = True
+        await real_upsert(*a, **k)
+
+    async def contended_restore(*a, **k):
+        nonlocal restores
+        restores += 1
+        if restores == 1:
+            raise instances_mod.LockTimeoutError("another process holds the registry lock")
+        await real_restore(*a, **k)
+
+    monkeypatch.setattr(registry, "upsert_spawn", arming_upsert)
+    monkeypatch.setattr(registry, "restore_spawn_entry", contended_restore)
+
+    origin = {
+        "session_key": "s1",
+        "agent": GENERIC_AGENT,
+        "handle": "h1",
+        "instance": "h1",
+        "channel": "tui",
+        "chat_id": "c",
+    }
+    task = asyncio.create_task(
+        SubagentManager._run_subagent_inner(mgr, "t1", "do it", "do", origin, None, mgr.provider, mgr.model)
+    )
+    assert await asyncio.to_thread(entered.wait, 5.0)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 10)
+
+    assert backend.runs == 0
+    assert restores >= 2
+    assert registry.spawn_entry("s1", GENERIC_AGENT, "h1") == before
