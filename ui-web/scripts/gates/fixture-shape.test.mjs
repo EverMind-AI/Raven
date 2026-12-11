@@ -289,6 +289,10 @@ const UNSENT = new Set([
   'settings.everosCloud.hint', 'settings.everosCloud.key_source', 'settings.everosCloud.status',
   // settings.everosSet: 1 -- the gateway's re-index warning, which only a real embedding move raises
   'settings.everosSet.warning',
+  // settings.get: 1 -- the demo config pins no window, so the answer is the
+  // same null the live handler gives for "no pin". On this field null is the
+  // answer rather than an omission: the walk above counts null as unsent.
+  'settings.get.context_window_tokens',
   // settings.set: 1 -- the gateway's reload-only warning, which the key the gate writes (a live one) never raises
   'settings.set.warning',
   // settings.usage: 3
