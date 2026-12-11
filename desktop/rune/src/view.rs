@@ -1,0 +1,486 @@
+//! Native conversation window, session rail and composer.
+
+use std::borrow::Cow;
+
+use rune::{Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text, text_input};
+use rune_kit::{Kit, Markdown};
+
+use crate::app::{Connection, Role, State};
+use crate::gateway::Action;
+use crate::protocol::{Approval, Decision, Session};
+
+const BASE: &str = "#1a1713";
+const RAIL: &str = "#15120f";
+const PANEL: &str = "#211d18";
+const RULE: &str = "#3b3329";
+const TEXT: &str = "#f1e9da";
+const MUTED: &str = "#bdb2a0";
+const GOLD: &str = "#f0b94d";
+const WASH: &str = "#332819";
+const GREEN: &str = "#8fc482";
+const ERROR: &str = "#f2ad9d";
+
+fn color(hex: &str) -> Color {
+    rune::color::hex(hex).expect("valid Raven palette")
+}
+
+fn label(value: impl Into<String>, size: f32, weight: f32, ink: &str) -> El {
+    text(value.into())
+        .font(TextStyle::new(size, weight).lh(size + 6.0))
+        .color(color(ink))
+}
+
+fn button(
+    key: &str,
+    title: &str,
+    primary: bool,
+    enabled: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    let (bg, hover, ink) = match (primary, enabled) {
+        (true, true) => (GOLD, "#ffcc68", BASE),
+        (false, true) => (PANEL, "#332b21", TEXT),
+        _ => ("#24201b", "#24201b", "#8e8374"),
+    };
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(36.0)
+        .px(13.0)
+        .center()
+        .radius(7.0)
+        .fill(color(bg))
+        .hover_fill(color(hover))
+        .child(label(title, 13.0, 600.0, ink));
+    if enabled {
+        control.on_press(action)
+    } else {
+        control
+    }
+}
+
+fn session_row(state: &State, entry: &Session) -> El {
+    let selected = state
+        .selected
+        .as_ref()
+        .is_some_and(|current| current.id == entry.id);
+    let enabled = state.can_switch() && !selected;
+    let mut item = row()
+        .key(format!("session-{}", entry.id))
+        .role("button")
+        .label(entry.label())
+        .focusable(enabled)
+        .h(38.0)
+        .center_y()
+        .gap(9.0)
+        .px(10.0)
+        .w_full()
+        .radius(7.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            el().size(5.0, 5.0)
+                .radius(3.0)
+                .fill(color(if entry.running {
+                    GREEN
+                } else if selected {
+                    GOLD
+                } else {
+                    RULE
+                })),
+        )
+        .child(
+            label(
+                entry.label(),
+                13.0,
+                if selected { 600.0 } else { 450.0 },
+                if selected { TEXT } else { MUTED },
+            )
+            .grow(1.0)
+            .shrink()
+            .truncate(),
+        );
+    if enabled {
+        let entry = entry.clone();
+        item = item.on_press(move |s: &mut State| s.open(Action::Open(entry.clone())));
+    }
+    item
+}
+
+fn rail(state: &State) -> El {
+    let (status, dot) = match state.connection {
+        Connection::Connecting => ("Connecting to Raven", GOLD),
+        Connection::Online => ("Local gateway connected", GREEN),
+        Connection::Offline => ("Gateway disconnected", ERROR),
+        Connection::Demo => ("Preview data", MUTED),
+    };
+    let header = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(label("Sessions", 13.0, 600.0, MUTED))
+        .child(button(
+            "refresh",
+            "Refresh",
+            false,
+            state.can_switch(),
+            |s| s.open(Action::Refresh),
+        ));
+    col()
+        .key("session-rail")
+        .role("navigation")
+        .label("Sessions")
+        .w(234.0)
+        .h_full()
+        .padding(16.0)
+        .gap(14.0)
+        .fill(color(RAIL))
+        .child(label("Raven", 26.0, 650.0, TEXT))
+        .child(
+            button(
+                "new-session",
+                "New session",
+                true,
+                state.can_switch(),
+                |s| s.open(Action::New),
+            )
+            .w_full(),
+        )
+        .child(header)
+        .child(
+            col()
+                .key("session-list")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .gap(4.0)
+                .children(state.sessions.iter().map(|entry| session_row(state, entry))),
+        )
+        .child(
+            row()
+                .h(25.0)
+                .center_y()
+                .gap(8.0)
+                .child(el().size(7.0, 7.0).radius(4.0).fill(color(dot)))
+                .child(label(status, 12.0, 500.0, MUTED)),
+        )
+}
+
+fn message(state: &State, position: usize) -> El {
+    let entry = &state.entries[position];
+    let live = state.live == Some(position);
+    rune::memo(
+        format!("entry-{}", entry.id),
+        (entry.text.len(), live),
+        || {
+            if entry.role == Role::User {
+                col()
+                    .w_full()
+                    .items_end()
+                    .gap(7.0)
+                    .child(label("You", 12.0, 600.0, MUTED))
+                    .child(
+                        col()
+                            .max_w(548.0)
+                            .ml(48.0)
+                            .padding(13.0)
+                            .radius(11.0)
+                            .fill(color(PANEL))
+                            .border_sides([1.0; 4], color(RULE))
+                            .child(
+                                label(&entry.text, 14.0, 450.0, TEXT)
+                                    .wrap_anywhere()
+                                    .selectable(true),
+                            ),
+                    )
+            } else {
+                let mut kit = Kit::neutral(true);
+                kit.c.text_base = color(TEXT);
+                kit.c.text_muted = color(MUTED);
+                kit.c.text_accent = color(GOLD);
+                kit.c.bg_base = color(BASE);
+                kit.c.layer_01 = color(PANEL);
+                col()
+                    .w_full()
+                    .gap(9.0)
+                    .pr(24.0)
+                    .child(label("Raven", 13.0, 650.0, GOLD))
+                    .child(
+                        Markdown::new(&entry.text)
+                            .key(format!("markdown-{}", entry.id))
+                            .streaming(live)
+                            .selectable(true)
+                            .wrap_code(true)
+                            .build(&kit),
+                    )
+            }
+        },
+    )
+}
+
+fn transcript(state: &State) -> El {
+    let mut viewport = col()
+        .key("conversation")
+        .role("log")
+        .label("Conversation")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .items_center()
+        .scroll(ScrollSpec { stick_bottom: true });
+    if state.entries.is_empty() {
+        let (title, detail) = if state.selected.is_some() {
+            (
+                "Start the conversation",
+                "Send a message to Raven to begin this session.",
+            )
+        } else {
+            (
+                "Your conversations",
+                "Open a session from the sidebar or start a new one.",
+            )
+        };
+        viewport = viewport.child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .center()
+                .px(18.0)
+                .gap(8.0)
+                .child(label(title, 23.0, 600.0, TEXT))
+                .child(label(detail, 14.0, 450.0, MUTED).wrap_anywhere()),
+        );
+    } else {
+        viewport = viewport.child(
+            col()
+                .key("messages")
+                .w_full()
+                .max_w(750.0)
+                .px(34.0)
+                .py(22.0)
+                .gap(22.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    state.entries.len(),
+                    86.0,
+                    |s: &State, i| Cow::Owned(s.entries[i].id.to_string()),
+                    message,
+                )
+                .virtual_rows_version(state.revision),
+        );
+    }
+    viewport
+}
+
+fn approval(state: &State, pending: &Approval) -> El {
+    let allow_id = pending.approval_id.clone();
+    let deny_id = allow_id.clone();
+    let mut detail = col()
+        .w_full()
+        .gap(6.0)
+        .max_h(125.0)
+        .scroll(ScrollSpec::default());
+    if let Some(origin) = &pending.origin
+        && !origin.name.is_empty()
+    {
+        detail = detail.child(label(&origin.name, 12.0, 550.0, MUTED).wrap_anywhere());
+    }
+    if !pending.command.is_empty() {
+        detail = detail.child(
+            text(&pending.command)
+                .color(color(TEXT))
+                .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    }
+    if pending
+        .evidence
+        .as_object()
+        .is_some_and(|evidence| !evidence.is_empty())
+    {
+        let evidence = serde_json::to_string_pretty(&pending.evidence).unwrap_or_default();
+        detail = detail.child(
+            text(evidence)
+                .color(color(MUTED))
+                .font(TextStyle::new(12.0, 450.0).mono().lh(18.0))
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    }
+    col()
+        .key(format!("approval-{}", pending.approval_id))
+        .role("group")
+        .label("Tool approval")
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(9.0)
+        .fill(color(WASH))
+        .border_sides([1.0; 4], color("#71542b"))
+        .child(label("Approval required", 13.0, 650.0, GOLD))
+        .child(
+            label(
+                if pending.description.is_empty() {
+                    &pending.kind
+                } else {
+                    &pending.description
+                },
+                13.0,
+                500.0,
+                TEXT,
+            )
+            .wrap_anywhere(),
+        )
+        .child(detail)
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(button(
+                    "deny",
+                    "Deny",
+                    false,
+                    state.can_switch(),
+                    move |s| s.respond(&deny_id, Decision::Deny),
+                ))
+                .child(button(
+                    "allow",
+                    "Allow once",
+                    true,
+                    state.can_switch(),
+                    move |s| s.respond(&allow_id, Decision::Allow),
+                )),
+        )
+}
+
+fn composer(state: &State) -> El {
+    let mut footer = col()
+        .key("composer-area")
+        .w_full()
+        .max_w(750.0)
+        .px(34.0)
+        .py(16.0)
+        .gap(9.0);
+    if let Some(message) = &state.error {
+        footer = footer.child(label(message, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    if let Some(pending) = state.approvals.values().next() {
+        footer = footer.child(approval(state, pending));
+    }
+    if state.selected.is_none() {
+        return footer;
+    }
+    let mut editor = text_input(&state.composer, TextStyle::new(14.0, 450.0).lh(21.0))
+        .key("composer")
+        .label("Message to Raven")
+        .w_full()
+        .min_h(51.0)
+        .px(10.0)
+        .py(7.0)
+        .color(color(TEXT))
+        .placeholder("Message Raven", color(MUTED))
+        .reveal_caret_on_focus(true);
+    if state.connection == Connection::Online {
+        editor = editor
+            .on_edit(|s: &mut State| &mut s.composer)
+            .on_submit(|s: &mut State, _| s.send());
+    } else {
+        editor = editor.disabled(true);
+    }
+    let note = if let Some(tool) = state.tools.values().next() {
+        format!("Running {tool}")
+    } else if state.opening {
+        "Opening session".into()
+    } else if state.stopping {
+        "Stopping turn".into()
+    } else if state.running {
+        "Turn in progress".into()
+    } else if state.sending {
+        "Sending message".into()
+    } else {
+        "Return to send".into()
+    };
+    let primary = if state.running {
+        button(
+            "stop",
+            "Stop",
+            false,
+            state.can_switch() && state.turn.is_some(),
+            State::stop,
+        )
+    } else {
+        button("send", "Send", true, state.can_send(), State::send)
+    };
+    footer.child(
+        col()
+            .w_full()
+            .padding(8.0)
+            .gap(5.0)
+            .radius(11.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(
+                col()
+                    .key("draft-scroll")
+                    .w_full()
+                    .max_h(93.0)
+                    .scroll(ScrollSpec::default())
+                    .child(editor),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .px(3.0)
+                    .gap(10.0)
+                    .child(label(note, 12.0, 500.0, MUTED).shrink().truncate())
+                    .child(primary),
+            ),
+    )
+}
+
+pub fn build(state: &State, _: &mut Cx<State>) -> El {
+    let title = state.selected.as_ref().map_or("Sessions", Session::label);
+    let mut header = row()
+        .w_full()
+        .h(63.0)
+        .px(24.0)
+        .center_y()
+        .justify_between()
+        .border_sides([0.0, 0.0, 1.0, 0.0], color(RULE))
+        .child(label(title, 16.0, 620.0, TEXT).shrink().truncate());
+    if state.connection == Connection::Offline {
+        header = header.child(button("reconnect", "Reconnect", true, true, |s| {
+            s.dispatch(Action::Reconnect);
+        }));
+    }
+    row()
+        .key("raven-window")
+        .w_full()
+        .h_full()
+        .fill(color(BASE))
+        .child(rail(state))
+        .child(el().w(1.0).h_full().fill(color(RULE)))
+        .child(
+            col()
+                .role("main")
+                .h_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .items_center()
+                .child(header)
+                .child(transcript(state))
+                .child(composer(state)),
+        )
+}

@@ -1,0 +1,395 @@
+//! Conversation state shared by Rune's view and the Gateway event handler.
+
+use std::collections::BTreeMap;
+
+use rune::{TextEdit, Tx};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::gateway::{Action, Update};
+use crate::protocol::{Approval, Decision, Session, TurnEvent};
+
+#[derive(PartialEq)]
+pub enum Connection {
+    Connecting,
+    Online,
+    Offline,
+    Demo,
+}
+
+#[derive(PartialEq)]
+pub enum Role {
+    User,
+    Raven,
+}
+
+pub struct Entry {
+    pub id: u64,
+    pub role: Role,
+    pub text: String,
+}
+
+pub struct State {
+    pub connection: Connection,
+    pub commands: Option<UnboundedSender<Action>>,
+    pub sessions: Vec<Session>,
+    pub selected: Option<Session>,
+    pub entries: Vec<Entry>,
+    pub live: Option<usize>,
+    pub revision: u64,
+    pub composer: TextEdit,
+    pub approvals: BTreeMap<String, Approval>,
+    pub answering: Option<String>,
+    pub tools: BTreeMap<String, String>,
+    pub error: Option<String>,
+    pub running: bool,
+    pub opening: bool,
+    pub sending: bool,
+    pub stopping: bool,
+    pub turn: Option<String>,
+    drafts: BTreeMap<String, TextEdit>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            connection: Connection::Connecting,
+            commands: None,
+            sessions: Vec::new(),
+            selected: None,
+            entries: Vec::new(),
+            live: None,
+            revision: 0,
+            composer: TextEdit::new(""),
+            approvals: BTreeMap::new(),
+            answering: None,
+            tools: BTreeMap::new(),
+            error: None,
+            running: false,
+            opening: false,
+            sending: false,
+            stopping: false,
+            turn: None,
+            drafts: BTreeMap::new(),
+        }
+    }
+}
+
+impl State {
+    pub fn can_switch(&self) -> bool {
+        self.connection == Connection::Online
+            && !self.opening
+            && !self.sending
+            && !self.stopping
+            && self.answering.is_none()
+    }
+
+    pub fn can_send(&self) -> bool {
+        self.can_switch()
+            && self.selected.is_some()
+            && !self.running
+            && !self.composer.text.trim().is_empty()
+    }
+
+    pub fn dispatch(&mut self, action: Action) -> bool {
+        self.error = None;
+        if self
+            .commands
+            .as_ref()
+            .is_some_and(|worker| worker.send(action).is_ok())
+        {
+            return true;
+        }
+        self.connection = Connection::Offline;
+        self.error = Some("The gateway worker is unavailable. Relaunch Raven Rune.".into());
+        false
+    }
+
+    pub fn open(&mut self, action: Action) {
+        if self.can_switch() {
+            self.opening = self.dispatch(action);
+        }
+    }
+
+    pub fn send(&mut self) {
+        if self.can_send()
+            && let Some(session) = &self.selected
+        {
+            self.sending = self.dispatch(Action::Send {
+                session: session.id.clone(),
+                text: self.composer.text.trim().to_owned(),
+            });
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if self.can_switch()
+            && self.running
+            && let (Some(session), Some(turn)) = (&self.selected, &self.turn)
+        {
+            self.stopping = self.dispatch(Action::Stop {
+                session: session.id.clone(),
+                turn: turn.clone(),
+            });
+        }
+    }
+
+    pub fn respond(&mut self, approval: &str, decision: Decision) {
+        if self.can_switch()
+            && let Some(session) = &self.selected
+            && self.approvals.contains_key(approval)
+        {
+            let id = approval.to_owned();
+            if self.dispatch(Action::Respond {
+                session: session.id.clone(),
+                approval: id.clone(),
+                decision,
+            }) {
+                self.answering = Some(id);
+            }
+        }
+    }
+
+    pub fn apply(&mut self, update: Update, tx: &mut Tx) {
+        match update {
+            Update::Connecting => {
+                self.connection = Connection::Connecting;
+                if self.sending {
+                    self.error = Some("Connection lost before send was confirmed. Check the conversation before retrying.".into());
+                }
+                self.reset_requests();
+                self.approvals.clear();
+            }
+            Update::Connected => self.connection = Connection::Online,
+            Update::Offline(message) => {
+                self.connection = Connection::Offline;
+                self.reset_requests();
+                self.approvals.clear();
+                self.error = Some(message);
+            }
+            Update::Failed(message) => {
+                self.reset_requests();
+                self.error = Some(message);
+            }
+            Update::Sessions(sessions) => {
+                self.opening = false;
+                self.sessions = sessions;
+                if let Some(selected) = &self.selected
+                    && !self
+                        .sessions
+                        .iter()
+                        .any(|session| session.id == selected.id)
+                {
+                    self.sessions.insert(0, selected.clone());
+                }
+            }
+            Update::Opened { session, messages } => {
+                let previous = self.selected.as_ref().map(|entry| &entry.id);
+                let changed = previous != Some(&session.id);
+                if changed {
+                    let draft = self
+                        .drafts
+                        .remove(&session.id)
+                        .unwrap_or_else(|| TextEdit::new(""));
+                    if let Some(key) = previous {
+                        self.drafts
+                            .insert(key.clone(), std::mem::replace(&mut self.composer, draft));
+                    } else {
+                        self.composer = draft;
+                    }
+                }
+                self.reset_requests();
+                self.entries.clear();
+                self.approvals.clear();
+                self.finish_turn();
+                self.running = session.running;
+                self.revision += 1;
+                self.selected = Some(session);
+                self.update_session_row();
+                for message in messages {
+                    let role = match message.role.as_str() {
+                        "user" => Role::User,
+                        "assistant" => Role::Raven,
+                        _ => continue,
+                    };
+                    if let Some(body) = message.text
+                        && !body.trim().is_empty()
+                    {
+                        self.add(role, body);
+                    }
+                }
+                tx.scroll_to_bottom_instant("conversation");
+                if changed {
+                    tx.focus("composer", false);
+                }
+            }
+            Update::Sent { text, turn } => {
+                if self.composer.text.trim() == text {
+                    self.composer = TextEdit::new("");
+                }
+                self.sending = false;
+                self.begin_turn(turn);
+                tx.scroll_to_bottom_instant("conversation");
+            }
+            Update::Event(event) => self.event(event),
+            Update::Approval(approval) => {
+                self.approvals
+                    .insert(approval.approval_id.clone(), approval);
+            }
+            Update::ApprovalClosed(id) => {
+                self.approvals.remove(&id);
+                if self.answering.as_ref() == Some(&id) {
+                    self.answering = None;
+                }
+            }
+        }
+    }
+
+    fn reset_requests(&mut self) {
+        self.opening = false;
+        self.sending = false;
+        self.stopping = false;
+        self.answering = None;
+    }
+
+    fn add(&mut self, role: Role, text: String) {
+        self.revision += 1;
+        self.entries.push(Entry {
+            id: self.revision,
+            role,
+            text,
+        });
+    }
+
+    fn begin_turn(&mut self, id: String) {
+        self.live = None;
+        self.running = true;
+        self.turn = Some(id);
+        self.update_session_row();
+    }
+
+    fn finish_turn(&mut self) {
+        self.running = false;
+        self.stopping = false;
+        self.turn = None;
+        self.live = None;
+        self.tools.clear();
+        self.update_session_row();
+    }
+
+    fn update_session_row(&mut self) {
+        if let Some(session) = &mut self.selected {
+            session.running = self.running;
+            if let Some(row) = self.sessions.iter_mut().find(|row| row.id == session.id) {
+                *row = session.clone();
+            } else {
+                self.sessions.insert(0, session.clone());
+            }
+        }
+    }
+
+    fn event(&mut self, event: TurnEvent) {
+        match event {
+            TurnEvent::User {
+                turn_id,
+                content,
+                target: None,
+            } => {
+                self.begin_turn(turn_id);
+                if !content.is_empty() {
+                    if let Some(session) = &mut self.selected
+                        && session.preview.is_empty()
+                    {
+                        session.preview = content
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .take(65)
+                            .collect();
+                    }
+                    self.update_session_row();
+                    self.add(Role::User, content);
+                }
+            }
+            TurnEvent::Started { turn_id } => self.begin_turn(turn_id),
+            TurnEvent::Token { text, target: None } => {
+                if let Some(i) = self.live {
+                    self.entries[i].text.push_str(&text);
+                } else {
+                    self.live = Some(self.entries.len());
+                    self.add(Role::Raven, text);
+                }
+            }
+            TurnEvent::Tool { tool_call_id, name } => {
+                self.live = None;
+                self.tools.insert(tool_call_id, name);
+            }
+            TurnEvent::ToolDone { tool_call_id } => {
+                self.tools.remove(&tool_call_id);
+            }
+            TurnEvent::Complete {
+                turn_id,
+                target: None,
+            } if self.turn.as_ref().is_none_or(|active| active == &turn_id) => {
+                self.finish_turn();
+            }
+            TurnEvent::Error {
+                code,
+                turn_id,
+                message,
+                target: None,
+            } if turn_id.as_deref().is_none_or(str::is_empty)
+                || self
+                    .turn
+                    .as_ref()
+                    .is_none_or(|active| Some(active) == turn_id.as_ref()) =>
+            {
+                self.finish_turn();
+                self.error = Some(if message == "turn_cancelled" {
+                    "Turn stopped.".into()
+                } else {
+                    code.map_or_else(
+                        || "The turn failed.".into(),
+                        |code| format!("The turn failed ({code})."),
+                    )
+                });
+            }
+            TurnEvent::Named { session_id, title } => {
+                if let Some(session) = &mut self.selected
+                    && session.id == session_id
+                {
+                    session.title = title;
+                    self.update_session_row();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn demo(&mut self) {
+        self.connection = Connection::Demo;
+        let session = Session::new("demo:checks".into(), "Review the release checks");
+        self.sessions = vec![
+            session.clone(),
+            Session::new("demo:docs".into(), "Outline the setup guide"),
+            Session::new("demo:notes".into(), "Sort the project notes"),
+        ];
+        self.selected = Some(session);
+        self.add(
+            Role::User,
+            "Review the release checks and flag anything that could block the build.".into(),
+        );
+        self.add(
+            Role::Raven,
+            concat!(
+                "I found three checks that matter for this release. ",
+                "The first two cover the code and the third confirms the bundle can launch.\n\n",
+                "1. **Source checks** cover formatting and the RPC contract.\n",
+                "2. **Session tests** cover streaming, cancellation and reconnect.\n",
+                "3. **Bundle smoke test** opens the signed app and starts a session."
+            )
+            .into(),
+        );
+        self.composer = TextEdit::new("Show me the session test results.");
+    }
+}
