@@ -39,6 +39,7 @@ const store = makeStore<Tip>({ host: null, text: null })
 let pointed: HTMLElement | null = null
 let focused: HTMLElement | null = null
 let byPointer = true
+let frame = 0
 
 export const { get, set, subscribe } = store
 
@@ -69,7 +70,16 @@ function place(): void {
   if (!el) { lower(); return }
   const text = el.dataset.tip
   if (!text) { lower(); return }
-  set({ host: get().host, text })
+  const vw = document.documentElement.clientWidth
+  const vh = document.documentElement.clientHeight
+  const r = el.getBoundingClientRect()
+  /* A focused control can scroll out of the window; a pill pinned to the edge
+     for a control nobody can see is worse than no pill. */
+  if (r.bottom <= 0 || r.right <= 0 || r.top >= vh || r.left >= vw) { lower(); return }
+  /* The store notifies synchronously (state/store.ts), and a scroll can call
+     this many times; only a changed label is a write. */
+  const state = get()
+  if (state.text !== text) set({ host: state.host, text })
   const pill = get().host
   if (!pill) return
   /* A label that is a sentence wraps to a fixed width instead of running the
@@ -84,9 +94,6 @@ function place(): void {
      whole label (page.css `.tipp[data-focus]`). A pointer on the same control
      keeps the one-line pill. */
   pill.dataset.focus = el === focused && pointed !== el ? 'true' : 'false'
-  const vw = document.documentElement.clientWidth
-  const vh = document.documentElement.clientHeight
-  const r = el.getBoundingClientRect()
   /* The pill still wears its entrance -- `scale(.97)` and a few pixels toward
      the control -- until `data-on` flips below, so a rect sampled now is the
      first frame rather than the box that settles, which lands a label a few
@@ -130,11 +137,18 @@ function lower(): void {
 }
 
 /** The pointer's claim on the label ends -- it left the control, or the page
- * scrolled under it. A focused control keeps its label: focus did not move. */
+ * scrolled under it. A focused control keeps its label while it is on screen;
+ * scroll re-places it on one frame, because a scroll can fire many events per
+ * frame and each placement measures the pill. */
 export function hide(): void {
   pointed = null
   byPointer = true
-  place()
+  if (!focused) { lower(); return }
+  if (frame) return
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    place()
+  })
 }
 
 function tipTarget(target: EventTarget | null): HTMLElement | null {
@@ -176,14 +190,19 @@ export function blur(event: Event): void {
 }
 
 /* A control that rewrites its own label while the pill is about it -- the copy
-   button's "copied" flash -- keeps the visible pill in step. */
+   button's "copied" flash -- keeps the visible pill in step. The observer also
+   watches childList: a focused control removed from the page gets no bubbling
+   focusout at the document, so its claim has to be dropped here. */
 export function watch(): void {
-  new MutationObserver(() => { if (focused || pointed) place() })
-    .observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-tip'] })
+  new MutationObserver((records) => {
+    if (focused && !focused.isConnected) { focused = null; place(); return }
+    if (records.some((record) => record.type === 'attributes') && (focused || pointed)) place()
+  }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-tip'] })
 }
 
 /** Test seam only: the layer and the pointed-at control outlive a test. */
 export function _resetForTests(): void {
+  if (frame) { cancelAnimationFrame(frame); frame = 0 }
   pointed = null
   focused = null
   byPointer = true

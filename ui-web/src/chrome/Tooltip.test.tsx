@@ -6,7 +6,7 @@
  * zeroes would clamp to the corner and prove nothing about the flip.
  */
 import { cleanup, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { _resetForTests as resetLayers } from '../state/portals'
 import { _resetForTests as resetTip, blur, focus, follow, hide, mount, watch } from '../state/tooltip'
@@ -58,6 +58,7 @@ afterEach(() => {
   resetTip()
   resetLayers()
   document.body.innerHTML = ''
+  vi.unstubAllGlobals()
 })
 
 /* The store reads event.target, which happy-dom only sets while an event is
@@ -215,6 +216,28 @@ describe('the hover pill', () => {
     expect(pill().dataset.on).toBe('false')
   })
 
+  it('lets go of a focused control the page removes', () => {
+    setup()
+    watch()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.on).toBe('true')
+    link.remove()
+    return new Promise<void>((done) => {
+      /* The observer answers in a microtask, after the removal is recorded. */
+      queueMicrotask(() => {
+        expect(pill().dataset.on).toBe('false')
+        done()
+      })
+    })
+  })
+
   it('leaves a pointed-at label up when focus lands on a control without one', () => {
     setup()
     const btn = control('Expand workspace', { top: 200, left: 100 })
@@ -275,6 +298,42 @@ describe('the hover pill', () => {
     /* Both claims gone: now the label goes down. */
     link.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
     expect(pill().dataset.on).toBe('false')
+  })
+
+  it('goes down when focus lands on a control outside the window', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/out'
+    link.textContent = 'Offscreen'
+    link.dataset.tip = 'https://example.com/out'
+    document.body.appendChild(link)
+    box(link, { top: 900, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.on).toBe('false')
+  })
+
+  it('coalesces the scroll re-placement into one frame', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    const queued: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
+      queued.push(cb)
+      return queued.length
+    })
+    hide()
+    hide()
+    hide()
+    expect(queued).toHaveLength(1)
+    queued[0]!(0)
+    expect(pill().dataset.on).toBe('true')
   })
 
   it('keeps a pointed-at label when focus leaves the control the pointer is on', () => {
