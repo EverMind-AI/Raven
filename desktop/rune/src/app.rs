@@ -5,13 +5,23 @@ use std::collections::BTreeMap;
 use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::protocol::{Approval, Decision, Session, StoredMessage, TurnEvent};
+use crate::protocol::{Approval, Decision, SearchHit, Session, StoredMessage, TurnEvent};
 
 pub enum Action {
     Reconnect,
     Refresh,
     Open(Session),
     New,
+    Rename {
+        session: String,
+        title: String,
+    },
+    Delete {
+        session: String,
+    },
+    Search {
+        query: String,
+    },
     Send {
         session: String,
         text: String,
@@ -32,6 +42,19 @@ pub enum Update {
     Connected,
     Offline(String),
     Sessions(Vec<Session>),
+    Searched {
+        query: String,
+        hits: Vec<SearchHit>,
+        truncated: bool,
+    },
+    Renamed {
+        session: String,
+        title: String,
+    },
+    Deleted {
+        session: String,
+        still_on_disk: bool,
+    },
     Opened {
         session: Session,
         messages: Vec<StoredMessage>,
@@ -84,6 +107,13 @@ pub struct State {
     pub sending: bool,
     pub stopping: bool,
     pub turn: Option<String>,
+    pub search: TextEdit,
+    pub hits: Vec<SearchHit>,
+    pub searched: bool,
+    pub search_truncated: bool,
+    pub renaming: Option<String>,
+    pub rename: TextEdit,
+    pub confirm_delete: bool,
     drafts: BTreeMap<String, TextEdit>,
 }
 
@@ -107,6 +137,13 @@ impl Default for State {
             sending: false,
             stopping: false,
             turn: None,
+            search: TextEdit::new(""),
+            hits: Vec::new(),
+            searched: false,
+            search_truncated: false,
+            renaming: None,
+            rename: TextEdit::new(""),
+            confirm_delete: false,
             drafts: BTreeMap::new(),
         }
     }
@@ -187,6 +224,71 @@ impl State {
         }
     }
 
+    pub fn search_sessions(&mut self) {
+        let query = self.search.text.trim().to_owned();
+        if query.is_empty() {
+            self.clear_search();
+            return;
+        }
+        if self.can_switch() {
+            self.dispatch(Action::Search { query });
+        }
+    }
+
+    pub fn clear_search(&mut self) {
+        self.search = TextEdit::new("");
+        self.hits.clear();
+        self.searched = false;
+        self.search_truncated = false;
+    }
+
+    pub fn begin_rename(&mut self) {
+        let Some((id, title)) = self
+            .selected
+            .as_ref()
+            .map(|session| (session.id.clone(), session.label().to_owned()))
+        else {
+            return;
+        };
+        self.rename = TextEdit::new(&title);
+        self.renaming = Some(id);
+    }
+
+    pub fn commit_rename(&mut self) {
+        let Some(session) = self.renaming.clone() else {
+            return;
+        };
+        let title = self.rename.text.trim().to_owned();
+        if title.is_empty() {
+            self.renaming = None;
+            return;
+        }
+        if self.dispatch(Action::Rename { session, title }) {
+            self.renaming = None;
+        }
+    }
+
+    pub fn cancel_rename(&mut self) {
+        self.renaming = None;
+    }
+
+    pub fn ask_delete(&mut self) {
+        self.confirm_delete = self.selected.is_some() && self.can_switch();
+    }
+
+    pub fn confirm_delete(&mut self) {
+        let Some(session) = self.selected.as_ref().map(|entry| entry.id.clone()) else {
+            return;
+        };
+        if self.dispatch(Action::Delete { session }) {
+            self.confirm_delete = false;
+        }
+    }
+
+    pub fn cancel_delete(&mut self) {
+        self.confirm_delete = false;
+    }
+
     pub fn apply(&mut self, update: Update, tx: &mut Tx) {
         match update {
             Update::Connecting => {
@@ -218,6 +320,55 @@ impl State {
                         .any(|session| session.id == selected.id)
                 {
                     self.sessions.insert(0, selected.clone());
+                }
+            }
+            Update::Searched {
+                query,
+                hits,
+                truncated,
+            } => {
+                if query == self.search.text.trim() {
+                    self.hits = hits;
+                    self.searched = true;
+                    self.search_truncated = truncated;
+                }
+            }
+            Update::Renamed { session, title } => {
+                if let Some(entry) = self.sessions.iter_mut().find(|entry| entry.id == session) {
+                    entry.title.clone_from(&title);
+                }
+                if let Some(selected) = self.selected.as_mut().filter(|entry| entry.id == session) {
+                    selected.title = title;
+                }
+                if self.renaming.as_deref() == Some(session.as_str()) {
+                    self.renaming = None;
+                }
+            }
+            Update::Deleted {
+                session,
+                still_on_disk,
+            } => {
+                if still_on_disk {
+                    self.error = Some(
+                        "The session file survived the delete. Close it elsewhere and try again."
+                            .into(),
+                    );
+                } else {
+                    self.sessions.retain(|entry| entry.id != session);
+                    self.hits.retain(|hit| hit.session_id != session);
+                    if self
+                        .selected
+                        .as_ref()
+                        .is_some_and(|entry| entry.id == session)
+                    {
+                        self.selected = None;
+                        self.entries.clear();
+                        self.approvals.clear();
+                        self.live = None;
+                        self.running = false;
+                        self.turn = None;
+                        self.revision += 1;
+                    }
                 }
             }
             Update::Opened { session, messages } => {

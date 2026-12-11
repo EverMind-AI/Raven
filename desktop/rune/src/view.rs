@@ -6,7 +6,7 @@ use rune::{Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text,
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, State};
-use crate::protocol::{Approval, Decision, Session};
+use crate::protocol::{Approval, Decision, SearchHit, Session};
 
 const BASE: &str = "#1a1713";
 const RAIL: &str = "#15120f";
@@ -113,6 +113,33 @@ fn session_row(state: &State, entry: &Session) -> El {
     item
 }
 
+fn hit_row(state: &State, hit: &SearchHit) -> Option<El> {
+    let session = state
+        .sessions
+        .iter()
+        .find(|entry| entry.id == hit.session_id)?
+        .clone();
+    let snippet: String = hit.text.chars().take(160).collect();
+    let opened = session.clone();
+    Some(
+        col()
+            .key(format!("hit-{}", hit.session_id))
+            .role("button")
+            .label(format!("{}: {snippet}", session.label()))
+            .focusable(true)
+            .w_full()
+            .px(9.0)
+            .py(7.0)
+            .gap(3.0)
+            .radius(7.0)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(color(WASH))
+            .child(label(session.label(), 12.5, 600.0, TEXT).truncate())
+            .child(label(snippet.as_str(), 11.5, 450.0, MUTED).wrap_anywhere())
+            .on_press(move |s: &mut State| s.open(Action::Open(opened.clone()))),
+    )
+}
+
 fn rail(state: &State) -> El {
     let (status, dot) = match state.connection {
         Connection::Connecting => ("Connecting to Raven", GOLD),
@@ -132,6 +159,150 @@ fn rail(state: &State) -> El {
             state.can_switch(),
             |s| s.open(Action::Refresh),
         ));
+    let mut search = text_input(&state.search, TextStyle::new(12.5, 450.0))
+        .key("session-search")
+        .label("Search messages")
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .color(color(TEXT))
+        .placeholder("Search messages", color(MUTED))
+        .on_edit(|s: &mut State| &mut s.search)
+        .on_submit(|s: &mut State, _| s.search_sessions());
+    if !state.can_switch() {
+        search = search.disabled(true);
+    }
+
+    let query = state.search.text.trim();
+    let mut list = col()
+        .key("session-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(4.0);
+    if query.is_empty() {
+        list = list.children(state.sessions.iter().map(|entry| session_row(state, entry)));
+    } else {
+        let hits: Vec<El> = state
+            .hits
+            .iter()
+            .filter_map(|hit| hit_row(state, hit))
+            .collect();
+        if hits.is_empty() {
+            list = list.child(
+                label(
+                    if state.searched {
+                        "No matches"
+                    } else {
+                        "Return to search"
+                    },
+                    12.0,
+                    500.0,
+                    MUTED,
+                )
+                .px(9.0)
+                .py(7.0),
+            );
+        } else {
+            list = list.children(hits);
+        }
+        if state.search_truncated {
+            list = list.child(
+                label("More matches not shown", 11.0, 450.0, MUTED)
+                    .px(9.0)
+                    .py(5.0),
+            );
+        }
+    }
+
+    let mut panels = col().w_full().gap(8.0);
+    if !query.is_empty() {
+        panels = panels.child(button(
+            "search-clear",
+            "Clear search",
+            false,
+            true,
+            State::clear_search,
+        ));
+    }
+    if state.renaming.is_some() {
+        let mut rename = text_input(&state.rename, TextStyle::new(12.5, 450.0))
+            .key("session-rename")
+            .label("Session title")
+            .w_full()
+            .h(32.0)
+            .px(9.0)
+            .color(color(TEXT))
+            .placeholder("Session title", color(MUTED))
+            .on_edit(|s: &mut State| &mut s.rename)
+            .on_submit(|s: &mut State, _| s.commit_rename());
+        if !state.can_switch() {
+            rename = rename.disabled(true);
+        }
+        panels = panels.child(
+            col()
+                .w_full()
+                .padding(8.0)
+                .gap(6.0)
+                .radius(7.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label("Rename session", 12.0, 600.0, MUTED))
+                .child(rename)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .child(
+                            button("rename-cancel", "Cancel", false, true, State::cancel_rename)
+                                .grow(1.0),
+                        )
+                        .child(
+                            button(
+                                "rename-save",
+                                "Save",
+                                true,
+                                state.can_switch(),
+                                State::commit_rename,
+                            )
+                            .grow(1.0),
+                        ),
+                ),
+        );
+    }
+    if state.confirm_delete {
+        panels = panels.child(
+            col()
+                .w_full()
+                .padding(8.0)
+                .gap(6.0)
+                .radius(7.0)
+                .fill(color(PANEL))
+                .border_sides([1.0; 4], color(RULE))
+                .child(label("Delete this session?", 12.0, 600.0, TEXT))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .child(
+                            button("delete-cancel", "Cancel", false, true, State::cancel_delete)
+                                .grow(1.0),
+                        )
+                        .child(
+                            button(
+                                "delete-confirm",
+                                "Delete",
+                                false,
+                                state.can_switch(),
+                                State::confirm_delete,
+                            )
+                            .grow(1.0),
+                        ),
+                ),
+        );
+    }
+
     col()
         .key("session-rail")
         .role("navigation")
@@ -154,15 +325,33 @@ fn rail(state: &State) -> El {
         )
         .child(header)
         .child(
-            col()
-                .key("session-list")
+            row()
                 .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .gap(4.0)
-                .children(state.sessions.iter().map(|entry| session_row(state, entry))),
+                .gap(6.0)
+                .child(
+                    button(
+                        "rename-session",
+                        "Rename",
+                        false,
+                        state.selected.is_some() && state.can_switch() && state.renaming.is_none(),
+                        State::begin_rename,
+                    )
+                    .grow(1.0),
+                )
+                .child(
+                    button(
+                        "delete-session",
+                        "Delete",
+                        false,
+                        state.selected.is_some() && state.can_switch(),
+                        State::ask_delete,
+                    )
+                    .grow(1.0),
+                ),
         )
+        .child(search)
+        .child(panels)
+        .child(list)
         .child(
             row()
                 .h(25.0)
