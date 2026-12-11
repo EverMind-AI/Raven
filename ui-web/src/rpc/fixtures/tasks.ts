@@ -537,8 +537,8 @@ export function createTasks(env: FixtureEnv): TasksFixture {
           board_epoch: epochOf(p.session_key), upserted_groups: [group], removed_groups: [],
         }
       },
-      /* The board model's rule: the question leaves its step, and a group whose
-         latest step then asks nothing goes idle. */
+      /* The board model's rule: the question leaves its step, a group whose
+         latest step then asks nothing goes idle, and its updated_at stays. */
       'tasks.ignore_question': (p) => {
         const board = boards.get(p.session_key) ?? { version: 1, groups: [], unassigned: [] }
         let changed = false
@@ -553,7 +553,7 @@ export function createTasks(env: FixtureEnv): TasksFixture {
               s.id === p.step_id ? { ...s, questions: s.questions.filter((q) => q !== p.question) } : s
             ))
             const waits = steps[steps.length - 1]!.questions.length > 0
-            return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status, updated_at: env.now() }
+            return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status }
           }),
         }
         boards.set(p.session_key, next)

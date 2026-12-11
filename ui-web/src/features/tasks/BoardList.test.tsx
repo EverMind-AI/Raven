@@ -79,7 +79,8 @@ const source = (): TasksSource => ({
     return deltaFor(changed ?? group(gid, Date.now(), status))
   },
   /* The server's rule, as the board model keeps it: the question leaves its
-     step, and a group whose latest step then asks nothing goes idle. */
+     step, a group whose latest step then asks nothing goes idle, and its
+     updated_at stays, so the card keeps its place. */
   ignoreQuestion: async (key, gid, sid, question) => {
     ignoreCalls.push([key, gid, sid, question])
     board = {
@@ -88,7 +89,7 @@ const source = (): TasksSource => ({
         if (g.id !== gid) return g
         const steps = g.steps.map((st) => (st.id === sid ? { ...st, questions: st.questions.filter((q) => q !== question) } : st))
         const waits = steps[steps.length - 1]!.questions.length > 0
-        return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status, updated_at: Date.now() }
+        return { ...g, steps, status: g.status === 'needs_you' && !waits ? 'idle' : g.status }
       }),
     }
     const changed = board.groups.find((g) => g.id === gid)
@@ -994,7 +995,6 @@ describe('cards moving when the board is replaced', () => {
     const migratedGroup = {
       ...board.groups[0]!,
       status: 'idle' as const,
-      updated_at: NOW,
       steps: board.groups[0]!.steps.map((s) => ({ ...s, questions: [] })),
     }
     const migratedDelta: TasksBoardDelta = {
