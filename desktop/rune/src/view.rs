@@ -5,8 +5,7 @@ use std::borrow::Cow;
 use rune::{Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text, text_input};
 use rune_kit::{Kit, Markdown};
 
-use crate::app::{Connection, Role, State};
-use crate::gateway::Action;
+use crate::app::{Action, Connection, Role, State};
 use crate::protocol::{Approval, Decision, Session};
 
 const BASE: &str = "#1a1713";
