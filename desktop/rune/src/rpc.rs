@@ -6,8 +6,8 @@ use tokio::sync::mpsc;
 
 use crate::app::{Action, Update};
 use crate::protocol::{
-    ApprovalList, ApprovalResult, Cancelled, Push, Sent, Session, SessionDelete, SessionList,
-    SessionOpen, SessionSearch, SessionTitle, Subscription,
+    ApprovalList, ApprovalResult, Cancelled, ConfigSet, ModelOptions, Push, Sent, Session,
+    SessionDelete, SessionList, SessionOpen, SessionSearch, SessionTitle, Subscription,
 };
 
 #[derive(Debug)]
@@ -29,6 +29,13 @@ impl Failure {
                 method: "turn.send",
                 code: -32008,
             } => "The gateway needs a configured model. Set one up in Raven and try again.".into(),
+            Self::Rejected {
+                method: "config.set",
+                code: -32008,
+            } => {
+                "That provider has no usable key yet. Add one in Settings before switching models."
+                    .into()
+            }
             Self::Rejected { method, code } => format!("The gateway refused {method} ({code})."),
         }
     }
@@ -293,6 +300,40 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     hits: reply.hits,
                     truncated: reply.truncated,
                 });
+            }
+            Action::LoadModels => {
+                let current = self.current.as_ref().map(|session| session.id.clone());
+                let params = match current {
+                    Some(id) => json!({"session_id": id}),
+                    None => json!({}),
+                };
+                let options: ModelOptions = self.rpc.call("model.options", params).await?;
+                (self.notify)(Update::Models(options));
+            }
+            Action::ChooseModel { model, provider } => {
+                let current = self.current.as_ref().map(|session| session.id.clone());
+                let params = match current {
+                    Some(id) => json!({
+                        "key": "model",
+                        "value": model,
+                        "provider": provider,
+                        "session_id": id,
+                    }),
+                    None => json!({
+                        "key": "model",
+                        "value": model,
+                        "provider": provider,
+                        "scope": "default",
+                    }),
+                };
+                let reply: ConfigSet = self.rpc.call("config.set", params).await?;
+                if reply.applied {
+                    (self.notify)(Update::ModelChosen { model, provider });
+                } else {
+                    (self.notify)(Update::Failed(
+                        "The gateway refused this model switch.".into(),
+                    ));
+                }
             }
             Action::Send { session, text } if active == Some(session.as_str()) => {
                 let sent: Sent = self

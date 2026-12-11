@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::protocol::{Approval, Decision, SearchHit, Session, StoredMessage, TurnEvent};
+use crate::protocol::{
+    Approval, Decision, ModelOptions, SearchHit, Session, StoredMessage, TurnEvent,
+};
 
 pub enum Action {
     Reconnect,
@@ -21,6 +23,11 @@ pub enum Action {
     },
     Search {
         query: String,
+    },
+    LoadModels,
+    ChooseModel {
+        model: String,
+        provider: String,
     },
     Send {
         session: String,
@@ -54,6 +61,11 @@ pub enum Update {
     Deleted {
         session: String,
         still_on_disk: bool,
+    },
+    Models(ModelOptions),
+    ModelChosen {
+        model: String,
+        provider: String,
     },
     Opened {
         session: Session,
@@ -114,6 +126,9 @@ pub struct State {
     pub renaming: Option<String>,
     pub rename: TextEdit,
     pub confirm_delete: bool,
+    pub settings_open: bool,
+    pub models: Option<ModelOptions>,
+    pub model_busy: bool,
     drafts: BTreeMap<String, TextEdit>,
 }
 
@@ -144,6 +159,9 @@ impl Default for State {
             renaming: None,
             rename: TextEdit::new(""),
             confirm_delete: false,
+            settings_open: false,
+            models: None,
+            model_busy: false,
             drafts: BTreeMap::new(),
         }
     }
@@ -289,6 +307,29 @@ impl State {
         self.confirm_delete = false;
     }
 
+    pub fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.model_busy = true;
+        if !self.dispatch(Action::LoadModels) {
+            self.model_busy = false;
+        }
+    }
+
+    pub fn close_settings(&mut self) {
+        self.settings_open = false;
+        self.model_busy = false;
+    }
+
+    pub fn choose_model(&mut self, model: &str, provider: &str) {
+        if self.model_busy {
+            return;
+        }
+        self.model_busy = self.dispatch(Action::ChooseModel {
+            model: model.to_owned(),
+            provider: provider.to_owned(),
+        });
+    }
+
     pub fn apply(&mut self, update: Update, tx: &mut Tx) {
         match update {
             Update::Connecting => {
@@ -308,6 +349,7 @@ impl State {
             }
             Update::Failed(message) => {
                 self.reset_requests();
+                self.model_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -370,6 +412,20 @@ impl State {
                         self.revision += 1;
                     }
                 }
+            }
+            Update::Models(options) => {
+                self.models = Some(options);
+                self.model_busy = false;
+            }
+            Update::ModelChosen { model, provider } => {
+                if let Some(options) = self.models.as_mut() {
+                    options.model = model;
+                    options.provider = provider.clone();
+                    for entry in &mut options.providers {
+                        entry.is_current = entry.slug == provider;
+                    }
+                }
+                self.model_busy = false;
             }
             Update::Opened { session, messages } => {
                 let previous = self.selected.as_ref().map(|entry| &entry.id);
