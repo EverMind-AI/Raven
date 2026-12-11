@@ -1,11 +1,10 @@
-//! Authenticated loopback transport and session lifecycle for the native client.
+//! Native gateway transport: launch the CLI, exchange the sign-in nonce, and drive the shared client.
 
 use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -19,40 +18,43 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use url::Url;
 
 use crate::app::{Action, Update};
-use crate::protocol::{
-    ApprovalList, ApprovalResult, Cancelled, Push, Sent, Session, SessionList, SessionOpen,
-    Subscription,
-};
+use crate::rpc::{Client, Failure, Result, Rpc, Wire};
 
 const LAUNCH: &str = include_str!("../../macos/scripts/launch.sh");
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 
-#[derive(Debug)]
-enum Failure {
-    Connection(&'static str),
-    Protocol(&'static str),
-    Rejected { method: &'static str, code: i64 },
-}
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-impl Failure {
-    fn message(&self) -> String {
-        match self {
-            Self::Connection(message) | Self::Protocol(message) => (*message).into(),
-            Self::Rejected {
-                method: "turn.send",
-                code: -32003,
-            } => "A turn is already running in this session.".into(),
-            Self::Rejected {
-                method: "turn.send",
-                code: -32008,
-            } => "The gateway needs a configured model. Set one up in Raven and try again.".into(),
-            Self::Rejected { method, code } => format!("The gateway refused {method} ({code})."),
+struct NativeWire(Socket);
+
+impl Wire for NativeWire {
+    async fn send_text(&mut self, text: String) -> Result<()> {
+        self.0
+            .send(Message::Text(text.into()))
+            .await
+            .map_err(|_| Failure::Connection("The gateway connection was lost."))
+    }
+
+    async fn recv_text(&mut self) -> Result<String> {
+        loop {
+            match self.0.next().await {
+                Some(Ok(Message::Text(text))) => return Ok(text.to_string()),
+                Some(Ok(Message::Ping(_))) => self
+                    .0
+                    .flush()
+                    .await
+                    .map_err(|_| Failure::Connection("The gateway connection was lost."))?,
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Ok(_)) => {}
+                Some(Err(_)) => {
+                    return Err(Failure::Connection("The gateway connection was lost."));
+                }
+            }
         }
+        Err(Failure::Connection("The gateway disconnected."))
     }
 }
-
-type Result<T> = std::result::Result<T, Failure>;
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct Endpoint {
     origin: String,
@@ -176,284 +178,18 @@ impl Endpoint {
     }
 }
 
-struct Rpc {
-    socket: Socket,
-    request_id: u64,
-    buffered: Vec<Push>,
-}
-
-impl Rpc {
-    async fn connect() -> Result<Self> {
-        let socket = Endpoint::launch().await?.authenticate().await?;
-        let mut rpc = Self {
-            socket,
-            request_id: 0,
-            buffered: Vec::new(),
-        };
-        rpc.call::<Value>(
-            "system.hello",
-            json!({
-                "client_version": env!("CARGO_PKG_VERSION"),
-                "surface": "shell",
-                "client_capabilities": ["task-board-delta-v1"]
-            }),
-        )
-        .await?;
-        Ok(rpc)
-    }
-
-    async fn receive(&mut self) -> Result<Value> {
-        while let Some(frame) = self.socket.next().await {
-            match frame.map_err(|_| Failure::Connection("The gateway connection was lost."))? {
-                Message::Text(text) => {
-                    return serde_json::from_str(&text)
-                        .map_err(|_| Failure::Protocol("The gateway sent an invalid RPC frame."));
-                }
-                Message::Ping(_) => self
-                    .socket
-                    .flush()
-                    .await
-                    .map_err(|_| Failure::Connection("The gateway connection was lost."))?,
-                Message::Close(_) => break,
-                _ => {}
-            }
-        }
-        Err(Failure::Connection("The gateway disconnected."))
-    }
-
-    async fn call<T: DeserializeOwned>(
-        &mut self,
-        method: &'static str,
-        params: Value,
-    ) -> Result<T> {
-        self.request_id += 1;
-        let id = self.request_id;
-        let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        timeout(REQUEST_TIMEOUT, async {
-            self.socket
-                .send(Message::Text(frame.to_string().into()))
-                .await
-                .map_err(|_| Failure::Connection("The gateway connection was lost."))?;
-            loop {
-                let mut reply = self.receive().await?;
-                if reply["id"].as_u64() == Some(id) {
-                    if let Some(code) = reply["error"]["code"].as_i64() {
-                        return Err(Failure::Rejected { method, code });
-                    }
-                    return serde_json::from_value(reply["result"].take()).map_err(|_| {
-                        Failure::Protocol("The gateway returned an invalid RPC result.")
-                    });
-                }
-                if let Ok(push) = serde_json::from_value(reply) {
-                    self.buffered.push(push);
-                }
-            }
-        })
-        .await
-        .map_err(|_| Failure::Connection("The gateway did not answer in time."))?
-    }
-}
-
-struct Client<'a, F> {
-    rpc: Rpc,
-    current: &'a mut Option<Session>,
-    subscription: Option<String>,
-    notify: &'a F,
-    ready: bool,
-}
-
-impl<F: Fn(Update)> Client<'_, F> {
-    async fn refresh(&mut self) -> Result<()> {
-        let list: SessionList = self.rpc.call("session.list", json!({"limit": 100})).await?;
-        (self.notify)(Update::Sessions(list.sessions));
-        Ok(())
-    }
-
-    async fn open(
-        &mut self,
-        mut session: Session,
-        mut view: SessionOpen,
-        restoring: bool,
-    ) -> Result<()> {
-        if view.session_id != session.id && !restoring {
-            (self.notify)(Update::Failed(
-                "This session is no longer available. Refresh the session list.".into(),
-            ));
-            return Ok(());
-        }
-        let sub: Subscription = self
-            .rpc
-            .call("turn.subscribe", json!({"session_key": session.id}))
-            .await?;
-        if view.info.running && !sub.running {
-            // The turn finished before this subscription existed, so its final reply is on disk.
-            view = self.resume(&session.id).await?;
-        }
-        if let Some(old) = self.subscription.replace(sub.subscription_id) {
-            self.rpc
-                .call::<Value>("turn.unsubscribe", json!({"subscription_id": old}))
-                .await?;
-        }
-        session.running = sub.running;
-        if let Some(title) = view.info.title {
-            session.title = title;
-        }
-        *self.current = Some(session.clone());
-        (self.notify)(Update::Opened {
-            session: session.clone(),
-            messages: view.messages,
-        });
-        match self
-            .rpc
-            .call::<ApprovalList>("approval.pending", json!({"session_id": session.id}))
-            .await
-        {
-            Ok(pending) => {
-                for approval in pending.requests {
-                    self.push(Push::Approval(approval));
-                }
-            }
-            Err(Failure::Rejected { code: -32601, .. }) => {}
-            Err(error) => return Err(error),
-        }
-        Ok(())
-    }
-
-    async fn resume(&mut self, id: &str) -> Result<SessionOpen> {
-        self.rpc
-            .call("session.resume", json!({"session_id": id}))
-            .await
-    }
-
-    fn push(&self, push: Push) {
-        let Some(active) = self.current.as_ref() else {
-            return;
-        };
-        match push {
-            Push::Event {
-                subscription_id,
-                event,
-            } if Some(&subscription_id) == self.subscription.as_ref() => {
-                (self.notify)(Update::Event(event));
-            }
-            Push::Approval(approval) if approval.conversation_id.as_ref() == Some(&active.id) => {
-                (self.notify)(Update::Approval(approval));
-            }
-            Push::ApprovalClosed { approval_id } => {
-                (self.notify)(Update::ApprovalClosed(approval_id))
-            }
-            _ => {}
-        }
-    }
-
-    fn flush(&mut self) {
-        for push in std::mem::take(&mut self.rpc.buffered) {
-            self.push(push);
-        }
-    }
-
-    async fn act(&mut self, action: Action) -> Result<()> {
-        let active = self.current.as_ref().map(|entry| entry.id.as_str());
-        match action {
-            Action::Reconnect => {}
-            Action::Refresh => self.refresh().await?,
-            Action::Open(session) => {
-                let view = self.resume(&session.id).await?;
-                self.open(session, view, false).await?;
-            }
-            Action::New => {
-                let view: SessionOpen = self.rpc.call("session.create", json!({})).await?;
-                let session = Session::new(view.session_id.clone(), "");
-                self.open(session, view, false).await?;
-            }
-            Action::Send { session, text } if active == Some(session.as_str()) => {
-                let sent: Sent = self
-                    .rpc
-                    .call(
-                        "turn.send",
-                        json!({"session_key": session, "content": text}),
-                    )
-                    .await?;
-                if sent.accepted {
-                    (self.notify)(Update::Sent {
-                        text,
-                        turn: sent.turn_id,
-                    });
-                } else {
-                    (self.notify)(Update::Failed(
-                        "The gateway did not accept the message.".into(),
-                    ));
-                }
-            }
-            Action::Stop { session, turn } if active == Some(session.as_str()) => {
-                let reply: Cancelled = self
-                    .rpc
-                    .call(
-                        "turn.cancel",
-                        json!({"session_key": session, "turn_id": turn}),
-                    )
-                    .await?;
-                if !reply.cancelled {
-                    (self.notify)(Update::Failed(
-                        "That turn is no longer available to stop.".into(),
-                    ));
-                }
-            }
-            Action::Respond {
-                session,
-                approval,
-                decision,
-            } if active == Some(session.as_str()) => {
-                let result: ApprovalResult = self.rpc.call("approval.respond", json!({
-                    "session_id": session, "approval_id": approval, "choice": decision.wire()
-                })).await?;
-                (self.notify)(Update::ApprovalClosed(approval));
-                if !result.ok {
-                    (self.notify)(Update::Failed("This approval is no longer pending.".into()));
-                }
-            }
-            _ => (self.notify)(Update::Failed(
-                "The action belongs to a different session.".into(),
-            )),
-        }
-        Ok(())
-    }
-
-    async fn drive(&mut self, actions: &mut mpsc::UnboundedReceiver<Action>) -> Result<()> {
-        self.refresh().await?;
-        if let Some(session) = self.current.clone() {
-            let view = self.resume(&session.id).await?;
-            self.open(session, view, true).await?;
-        }
-        self.flush();
-        self.ready = true;
-        (self.notify)(Update::Connected);
-        loop {
-            tokio::select! {
-                action = actions.recv() => {
-                    let Some(action) = action else { return Ok(()) };
-                    match self.act(action).await {
-                        Ok(()) => {}
-                        Err(error @ Failure::Rejected { .. }) => (self.notify)(Update::Failed(error.message())),
-                        Err(error) => return Err(error),
-                    }
-                    self.flush();
-                }
-                frame = self.rpc.receive() => {
-                    if let Ok(push) = serde_json::from_value(frame?) {
-                        self.push(push);
-                    }
-                }
-            }
-        }
-    }
+async fn connect() -> Result<Rpc<NativeWire>> {
+    let socket = Endpoint::launch().await?.authenticate().await?;
+    let mut rpc = Rpc::new(NativeWire(socket));
+    rpc.hello("shell").await?;
+    Ok(rpc)
 }
 
 pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(Update)) {
     let mut current = None;
     loop {
         notify(Update::Connecting);
-        let disconnected = match Rpc::connect().await {
+        let disconnected = match connect().await {
             Ok(rpc) => {
                 let mut client = Client {
                     rpc,
@@ -466,7 +202,7 @@ pub async fn run(mut actions: mpsc::UnboundedReceiver<Action>, notify: impl Fn(U
                     Ok(()) => return,
                     Err(Failure::Connection(_)) if client.ready => {
                         notify(Update::Connecting);
-                        sleep(Duration::from_millis(500)).await;
+                        sleep(RECONNECT_DELAY).await;
                         // A mutation without an acknowledgement may already have reached the gateway.
                         while actions.try_recv().is_ok() {}
                         continue;
