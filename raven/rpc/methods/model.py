@@ -443,7 +443,14 @@ def _shown_window(
         return None
 
 
-def _model_labels(slug: str, models: "list[str]", *, section: Any = _UNLOADED) -> dict[str, dict[str, Any]]:
+def _model_labels(
+    slug: str,
+    models: "list[str]",
+    *,
+    section: Any = _UNLOADED,
+    overrides: Any = _UNLOADED,
+    routing: Any = _UNLOADED,
+) -> dict[str, dict[str, Any]]:
     """Display facts for each offered id, skipping the ones nothing knows about.
 
     What the user wrote under ``model_overlay`` wins: they are describing their
@@ -460,6 +467,12 @@ def _model_labels(slug: str, models: "list[str]", *, section: Any = _UNLOADED) -
     is no place to reach the network. When the section's route is known, that
     route's row answers (see ``_shown_window``); a cold cache answers None,
     which the surfaces render as no badge rather than as a zero.
+
+    ``overrides`` and ``routing`` are the two config facts ``_shown_window``
+    judges identity with. A caller listing every row has read them already and
+    passes them down, so the picker parses the config once instead of twice per
+    provider; ``_UNLOADED`` means "read it here", which is what a one-row caller
+    does.
     """
     from raven.providers.catalog import describe
     from raven.providers.registry_data import kind_of
@@ -468,8 +481,10 @@ def _model_labels(slug: str, models: "list[str]", *, section: Any = _UNLOADED) -
 
     loaded = _provider_section(slug, section)
     overlays = _configured_overlays(slug, section=loaded)
-    overrides = _configured_model_overrides()
-    routing = _configured_routing()
+    if overrides is _UNLOADED:
+        overrides = _configured_model_overrides()
+    if routing is _UNLOADED:
+        routing = _configured_routing()
     declared_protocols = _declared_protocols(slug, loaded) if loaded is not None else set()
     served = {merge_key(slug, model): facts for model, facts in recall(slug).items()}
     out: dict[str, dict[str, Any]] = {}
@@ -559,6 +574,8 @@ def _build_provider_entry(
     current_provider: str | None,
     providers: dict[str, dict[str, Any]] | None = None,
     section: Any = _UNLOADED,
+    overrides: Any = _UNLOADED,
+    routing: Any = _UNLOADED,
 ) -> dict[str, Any]:
     spec = find_by_name(slug)
     if providers is None:
@@ -616,7 +633,7 @@ def _build_provider_entry(
         # model is rather than only what it is called on the wire. Omitted for
         # ids no catalogue carries -- a local finetune, or a release newer than
         # the bundled snapshot -- and the picker falls back to the id for those.
-        "model_labels": _model_labels(slug, models, section=section),
+        "model_labels": _model_labels(slug, models, section=section, overrides=overrides, routing=routing),
         "slug": slug,
         "name": info.get("display_name") or (spec.label if spec else slug),
         "homepage": (spec.homepage or None) if spec else None,
@@ -695,9 +712,11 @@ async def _entries_off_loop(current_provider: str | None) -> list[dict[str, Any]
     """Build every picker row in one thread hop rather than one hop per row.
 
     The config is also read once for all rows rather than once per row:
-    ``_build_provider_entry`` re-derives the ``list_providers`` mapping and
-    the provider's own section when called for a single row, and both are
-    hoisted here for the all-rows case.
+    ``_build_provider_entry`` re-derives the ``list_providers`` mapping, the
+    provider's own section, and the two facts a row's window identity is judged
+    with (``agents.defaults.modelOverrides`` and ``routing``) when called for a
+    single row, and all four are hoisted here for the all-rows case. Reading
+    them per row is what made the picker parse the file twice per provider.
     """
 
     def _build() -> list[dict[str, Any]]:
@@ -705,8 +724,13 @@ async def _entries_off_loop(current_provider: str | None) -> list[dict[str, Any]
 
         rows = list_providers()
         providers = {p["name"]: p for p in rows}
+        overrides: Any = _UNLOADED
+        routing: Any = _UNLOADED
         try:
-            sections = load_config().providers
+            config = load_config()
+            sections = config.providers
+            overrides = config.agents.defaults.model_overrides
+            routing = config.routing
         except Exception:
             sections = None
         return [
@@ -715,6 +739,8 @@ async def _entries_off_loop(current_provider: str | None) -> list[dict[str, Any]
                 current_provider=current_provider,
                 providers=providers,
                 section=sections.get(p["name"]) if sections is not None else _UNLOADED,
+                overrides=overrides,
+                routing=routing,
             )
             for p in rows
         ]
