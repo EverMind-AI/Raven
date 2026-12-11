@@ -123,6 +123,40 @@ def test_a_block_inside_a_fenced_example_is_no_call():
     assert recover_text_tool_calls(_reply(example), _OFFERED) is None
 
 
+def test_a_block_inside_a_quoted_or_list_fence_is_no_call():
+    for opening, closing in (("> ```xml", "> ```"), ("1.  ```xml", "1.  ```")):
+        example = f"{opening}\n{_BLOCK}\n{closing}\n"
+
+        assert recover_text_tool_calls(_reply(example), _OFFERED) is None
+
+        recovered = recover_text_tool_calls(_reply(example + _BLOCK), _OFFERED)
+        assert recovered is not None
+        assert [call.name for call in recovered.tool_calls] == ["web_search"]
+        assert recovered.content == example.strip()
+
+
+def test_wrapper_tags_inside_a_preserved_fence_remain_unchanged():
+    example = f"```xml\n<toolbox>\n{_BLOCK}\n</toolbox>\n```\n"
+
+    recovered = recover_text_tool_calls(_reply(example + _BLOCK), _OFFERED)
+
+    assert recovered is not None
+    assert recovered.content == example.strip()
+
+
+def test_a_think_family_close_closes_an_open_think_without_closing_nested_thoughts():
+    for opening, closing in (("<think>", "</thinking>"), ("<thinking>", "</think>")):
+        thought = f"{opening}reason{closing}\n"
+        recovered = recover_text_tool_calls(_reply(thought + _BLOCK), _OFFERED)
+
+        assert recovered is not None
+        assert [call.name for call in recovered.tool_calls] == ["web_search"]
+        assert recovered.content == thought.strip()
+
+    nested = f"<think>outer <thinking>inner</thinking> {_BLOCK}"
+    assert recover_text_tool_calls(_reply(nested, finish_reason="length"), _OFFERED) is None
+
+
 def test_a_fenced_example_leaves_the_call_after_it_running():
     example = f"Here is the form:\n\n```xml\n{_BLOCK}\n```\n\nNow searching.\n"
 

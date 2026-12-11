@@ -58,7 +58,8 @@ _BLOCK_RE = re.compile(
 _TOOL_RE = re.compile(r"<tool_name>\s*(?P<name>.*?)\s*</tool_name>", re.DOTALL)
 _ARGS_RE = re.compile(r"<arguments>(?P<args>.*?)</arguments>", re.DOTALL)
 _WRAPPER_RE = re.compile(r"</?toolbox>")
-_FENCE_LINE = r"^[ ]{0,3}(?P<fence>`{3,}|~{3,})(?=(?P<info>[^\r\n]*))"
+_FENCE_PREFIX = r"(?:[ ]{0,3}(?:>[ ]{0,3})+(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?[ ]{0,3}|[ ]{0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+[ ]{0,3}|[ ]{0,3})"
+_FENCE_LINE = rf"^{_FENCE_PREFIX}(?P<fence>`{{3,}}|~{{3,}})(?=(?P<info>[^\r\n]*))"
 _FENCE_RE = re.compile(_FENCE_LINE, re.MULTILINE)
 _NS = r"(?:[a-z][\w.-]{0,15}:)?"
 _CONTEXT_RE = re.compile(
@@ -208,9 +209,12 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
         close = hit.group("close") is not None
         name = hit.group("thought").casefold()
         if opened is not None and opened[0] == "think":
-            if close and name == opened[2]:
+            depth = opened[3] + (-1 if close else 1)
+            if depth == 0:
                 spans.append((opened[1], hit.end()))
                 opened = None
+            else:
+                opened = ("think", opened[1], opened[2], depth)
             continue
         if opened is not None:
             continue
@@ -222,7 +226,7 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
                 orphan_seen = True
             continue
         seen_open = True
-        opened = ("think", hit.start(), name, 0)
+        opened = ("think", hit.start(), name, 1)
     if opened is not None and opened[0] == "think":
         spans.append((opened[1], len(content)))
     return spans
@@ -237,6 +241,18 @@ def _spoken(content: str) -> list[tuple[bool, str]]:
         at = end
     runs.append((True, content[at:]))
     return runs
+
+
+def _strip_wrappers_outside_fences(text: str) -> str:
+    """Remove toolbox wrappers from *text*, leaving fenced examples byte-for-byte intact."""
+    pieces: list[str] = []
+    at = 0
+    for start, end in _fenced_spans(text):
+        pieces.append(_WRAPPER_RE.sub("", text[at:start]))
+        pieces.append(text[start:end])
+        at = end
+    pieces.append(_WRAPPER_RE.sub("", text[at:]))
+    return "".join(pieces)
 
 
 def recover_text_tool_calls(response: LLMResponse, tools: Iterable[dict[str, Any]] | None) -> LLMResponse | None:
@@ -271,7 +287,9 @@ def recover_text_tool_calls(response: LLMResponse, tools: Iterable[dict[str, Any
         kept.append(_without(text, [hit.span() for hit in blocks]))
     if not calls:
         return None
-    rest = "".join(_WRAPPER_RE.sub("", piece) if spoken else piece for (spoken, _), piece in zip(runs, kept)).strip()
+    rest = "".join(
+        _strip_wrappers_outside_fences(piece) if spoken else piece for (spoken, _), piece in zip(runs, kept)
+    ).strip()
     return replace(response, content=rest or None, tool_calls=calls, finish_reason="tool_calls")
 
 
