@@ -93,12 +93,16 @@ class _InlineThink:
     """Split a content stream at the inline think tags, one chunk at a time.
 
     ``feed`` yields ``(in_thought, text)`` runs as the tags resolve. An opener
-    puts the reader inside the block until the nearest same-name closer, the
-    pairing the whole-text reader applies (namespace spellings ignored); a
-    tag a chunk boundary cuts in half is held back -- a suffix of ``<`` with
-    no ``>`` that a tag could still grow from -- and settles with the next
-    chunk, so a split tag reads as one tag. Everything before an opener and
-    after a closer is spoken.
+    puts the reader inside the block until the nearest same-name closer. A tag
+    a chunk boundary cuts in half is held back -- a suffix of ``<`` with no
+    ``>`` that a tag could still grow from -- and settles with the next chunk,
+    so a split tag reads as one tag. Everything before an opener and after a
+    closer is spoken.
+
+    Unlike the whole-text ``think_blocks`` pairing, a nested same-name opener
+    does not extend the block: the first matching closer ends the thought run.
+    That is a safe streaming downgrade because it can only miss a later loop,
+    never stop a real answer early.
     """
 
     def __init__(self) -> None:
@@ -173,7 +177,8 @@ async def stop_looping_thought(stream: AsyncGenerator[ChatDelta, None]) -> Async
                 for in_thought, text in reader.feed(delta.content):
                     if not in_thought:
                         # Once spoken content starts the answer, later think tags do not reopen the watch.
-                        answering = True
+                        if text.strip():
+                            answering = True
                     elif watch.stop(text, answering=answering):
                         yield ChatDelta(content=None, finish_reason=REASONING_LOOP)
                         return
