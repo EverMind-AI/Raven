@@ -379,6 +379,60 @@
      with no JavaScript paints nothing at all. What keeps it off a normal boot
      is time, not the ladder -- see #noJs below. */
   --z-noscript: 125;
+
+  /* Entrance motion. Every value an entrance reads lives here, so a tuning
+     panel can move them live and one edit retimes the whole product. Durations
+     are named by role, not by element: an overlay opened from a trigger, a
+     panel that carries content, a height that has to move what is below it,
+     and the exit, which is always the shortest.
+     Each duration is multiplied by `--speed`, which nothing sets in the shipped
+     page: it is the dev tuning panel's slow-motion factor, and a plain
+     `var(--speed, 1)` costs nothing when the property is absent. */
+  --enter-fast: calc(140ms * var(--speed, 1));   /* tooltip, hover card */
+  --enter: calc(240ms * var(--speed, 1));        /* panel, tab panel, list item */
+  --enter-slow: calc(360ms * var(--speed, 1));   /* overlay anchored on a trigger, with bounce */
+  --enter-panel: calc(180ms * var(--speed, 1));
+  --enter-window: calc(540ms * var(--speed, 1));
+  --enter-toast: calc(270ms * var(--speed, 1));
+  --expand: calc(280ms * var(--speed, 1));       /* accordion, height that moves what is below */
+  --exit: calc(150ms * var(--speed, 1));
+  /* Opacity finishes in about half the transform's time, so an element is
+     fully shown before it settles. */
+  --enter-fade: calc(170ms * var(--speed, 1));
+  --enter-fade-fast: calc(100ms * var(--speed, 1));
+  /* Fast-in, slow-out. The default; the bounce is for small overlays only --
+     a large window, a sheet, a drawer and a page never bounce. */
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-bounce: cubic-bezier(.2, 1.45, .35, 1);
+  --ease-in: cubic-bezier(.33, 0, .68, 0);
+  /* Squash along the axis an overlay opens, and the offset back toward its
+     trigger. A submenu squashes a little more and starts a little further. */
+  --squash: .86; --squash-across: .96; --offset: 6px;
+  --squash-sub: .88; --squash-sub-across: .98; --offset-sub: 8px;
+  /* The stagger between the items of a list or grid, and how many are spread
+     before the rest arrive together. */
+  --stagger: calc(30ms * var(--speed, 1));
+  /* Springs, sampled into linear() below where the engine takes it. A
+     cubic-bezier of the same shape is the fallback for engines that do not. */
+  --spring-panel: cubic-bezier(.18, 1.32, .32, 1);   /* damping ratio ~.68, lands 180ms */
+  --spring-window: cubic-bezier(.2, .9, .3, 1.3);    /* stiffness 600, damping 26 */
+  --spring-toast: cubic-bezier(.2, .9, .3, 1.3);     /* stiffness 600, damping 30 */
+}
+
+/* Springs sampled from their stiffness and damping (mass 1) rather than drawn
+   by hand, so they run on the compositor and keep the numbers the presets
+   give. A tuning panel overrides these alongside the bezier values above. */
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    /* damping ratio .68, lands in 180ms, about 5% past the end */
+    --spring-panel: linear(0, .055, .185, .347, .513, .664, .791, .89, .961, 1.009, 1.038, 1.051, 1.054, 1.051, 1.043, 1.034, 1);
+    /* stiffness 600, damping 26, about 540ms. The curve peaks at 1.138; a
+       window starting from scale(.78) therefore overshoots its size by about
+       3%, the share of the end size rather than the share of the travel. */
+    --spring-window: linear(0, .123, .388, .673, .905, 1.056, 1.127, 1.138, 1.114, 1.074, 1.036, 1.006, .988, .981, .981, .986, .991, .996, 1, 1.002, 1.003, 1.002, 1.002, 1.001, 1);
+    /* stiffness 600, damping 30 */
+    --spring-toast: linear(0, .058, .196, .37, .549, .712, .847, .949, 1.02, 1.063, 1.083, 1.088, 1.081, 1.068, 1.052, 1.037, 1.023, 1.012, 1);
+  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1191,9 +1245,25 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
    the grip leaves the reader half a target. */
 .chrome-navfly {
   position: absolute; left: calc(100% + 15px); top: 0; z-index: var(--z-rail-fly);
-  width: 232px; padding: 6px; border-radius: 12px; display: none;
+  width: 232px; padding: 6px; border-radius: 12px;
+  /* Opens to the right of the row that raised it, so it comes in along the
+     horizontal axis from its own left edge, which is the edge the row is on.
+     8px rather than the 14px a pane slides: this is a popover, and a short
+     motion carries a small one. */
+  visibility: hidden; opacity: 0; pointer-events: none;
+  --enter-from: translateX(calc(-1 * var(--offset-sub))) scale(var(--squash-sub), var(--squash-sub-across));
+  transform: var(--enter-from);
+  transform-origin: 0 50%;
+  transition: opacity var(--exit) ease-in,
+              transform var(--exit) ease-in,
+              visibility 0s linear var(--exit);
 }
-.chrome-navfly[data-open="true"] { display: block; animation: paneInL .16s ease both; }
+.chrome-navfly[data-open="true"] {
+  visibility: visible; opacity: 1; pointer-events: auto; transform: none;
+  transition: opacity var(--enter-fade) ease,
+              transform var(--enter-slow) var(--ease-bounce),
+              visibility 0s;
+}
 /* The rows in the popover are the strip's rows, a little taller and a little
    further apart: a popover is read apart from the column that raised it, and
    the glyph slot and the label are the same as every other row in the rail. */
@@ -1207,9 +1277,8 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
 @media (max-width: 639px) {
   .chrome-navfly {
     inset: calc(100% + 4px) 0 auto; width: auto;
-  }
-  .chrome-navfly[data-open="true"] {
-    animation: up .16s ease both;
+    --enter-from: translateY(calc(-1 * var(--offset-sub))) scale(var(--squash-sub-across), var(--squash-sub));
+    transform-origin: 0 0;
   }
 }
 
@@ -2227,9 +2296,21 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   width: min(340px, 100%); min-width: 0; padding: 16px;
   border-radius: 12px; background: var(--ink); box-shadow: 0 0 0 1px var(--ring);
   transition: box-shadow .14s;
-  animation: artifact-in .18s ease-out;
+  /* A list arriving: each card rises 8px and fades in 30ms after the one
+     before it, so the stack reads as arriving rather than appearing. */
+  animation: artifact-in var(--enter) var(--ease-out) both;
 }
-@keyframes artifact-in { from { opacity: 0; transform: translateY(3px); } }
+@keyframes artifact-in { from { opacity: 0; transform: translateY(8px); } }
+/* Eight at most are spread out; the rest of a long list arrives with the
+   eighth rather than trailing behind it. */
+.atiles > .atile:nth-child(2) { animation-delay: calc(var(--stagger) * 1); }
+.atiles > .atile:nth-child(3) { animation-delay: calc(var(--stagger) * 2); }
+.atiles > .atile:nth-child(4) { animation-delay: calc(var(--stagger) * 3); }
+.atiles > .atile:nth-child(5) { animation-delay: calc(var(--stagger) * 4); }
+.atiles > .atile:nth-child(6) { animation-delay: calc(var(--stagger) * 5); }
+.atiles > .atile:nth-child(7) { animation-delay: calc(var(--stagger) * 6); }
+.atiles > .atile:nth-child(8) { animation-delay: calc(var(--stagger) * 7); }
+.atiles > .atile:nth-child(n+9) { animation-delay: calc(var(--stagger) * 8); }
 .atile:hover { box-shadow: 0 0 0 1px var(--ring), var(--elev); }
 .atile.missing { opacity: .72; }
 .atile.missing:hover { box-shadow: 0 0 0 1px var(--ring); }
@@ -2595,10 +2676,23 @@ button, [role="button"] { -webkit-user-select: none; user-select: none; }
   overflow: auto;
   background: color-mix(in oklab, var(--ink) 82%, transparent); backdrop-filter: blur(4px);
   cursor: zoom-out; border: 0;
+  animation: lightbox-fade var(--enter-fade-fast) ease-out both;
 }
 .lightbox img {
   width: auto; height: auto;
   border-radius: 12px; box-shadow: var(--shadow);
+  /* Grows out of the point it was clicked at (chrome/Lightbox.tsx writes the
+     origin), from .78 of its size. The curve peaks at 1.138, so the picture
+     overshoots its own size by about 3% -- the share of the end size, not of
+     the travel. Mounted on open, so the entrance is a keyframe. */
+  transform-origin: 50% 50%;
+  visibility: hidden;
+}
+.lightbox img[data-ready="true"] { visibility: visible; animation: lightbox-in var(--enter-window) var(--spring-window) both; }
+@keyframes lightbox-fade { from { opacity: 0; } }
+@keyframes lightbox-in { from { transform: scale(.78); } }
+@media (prefers-reduced-motion: reduce) {
+  .lightbox, .lightbox img[data-ready="true"] { animation: none; }
 }
 /* The scrollbar layer sits under every overlay, and the lightbox is the one
    above it that scrolls. While it is open the layer stands over it, showing
@@ -2708,10 +2802,18 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 .tipp {
   position: fixed; z-index: var(--z-tip); background: var(--text); color: var(--ink);
   font: 400 11px/1.4 var(--sans); letter-spacing: 0; padding: 3px 7px; border-radius: 6px;
-  white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .12s;
+  /* From the side of the trigger it sits on: 4px back toward it and a touch
+     small, on the shared fast curve. No bounce -- a tooltip is too small and
+     too quick to carry one. The origin follows the side, set below. */
+  white-space: nowrap; opacity: 0; pointer-events: none;
+  --enter-from: translateY(var(--tip-offset, 4px)) scale(.97);
+  transform: var(--enter-from);
+  transform-origin: 50% var(--tip-origin, 100%);
+  transition: opacity var(--enter-fade-fast) ease,
+              transform var(--enter-fast) var(--ease-out);
   max-width: calc(100vw - 16px); overflow: hidden; text-overflow: ellipsis;
 }
-.tipp[data-on="true"] { opacity: 1; }
+.tipp[data-on="true"] { opacity: 1; transform: none; }
 /* A sentence rather than a name: wrapped at a reading width, set a little
    looser, instead of one line across the window (state/tooltip.ts). */
 .tipp[data-wrap="true"] { white-space: normal; max-width: 240px; line-height: 1.5; padding: 5px 8px; text-align: left; }
@@ -3039,10 +3141,12 @@ body:has(> .lightbox) .sbar:not([data-over="lightbox"]) { display: none; }
 .rail { animation: paneInL .19s ease backwards; }
 
 @media (prefers-reduced-motion: reduce) {
-  * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+  * { animation-duration: .001ms !important; transition-duration: .001ms !important;
+      animation-delay: 0s !important; transition-delay: 0s !important; }
   .scroll { scroll-behavior: auto; }
 }
-:root[data-motion="off"] * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+:root[data-motion="off"] * { animation-duration: .001ms !important; transition-duration: .001ms !important;
+  animation-delay: 0s !important; transition-delay: 0s !important; }
 :root[data-motion="off"] .scroll { scroll-behavior: auto; }
 /* The code-font picker offers what a developer machine tends to have; a face
    that is not installed falls through the stack, same as any font menu. */
@@ -3527,7 +3631,16 @@ textarea:focus, textarea:focus-visible,
  * it.
  */
 .model-picker {background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--elev-up);
-  width:min(720px, 100%); height:min(78vh, 560px); display:flex; flex-direction:column; overflow:hidden}
+  width:min(720px, 100%); height:min(78vh, 560px); display:flex; flex-direction:column; overflow:hidden;
+  /* Mounted on open under the row that raised it (lib/popover.ts), so it comes
+     up from that row: the squash runs along the vertical axis and the origin
+     is the top left, the corner nearest the row. A flip above the row turns
+     both, the same way .mpick does. */
+  transform-origin:0 0; animation:model-picker-in var(--enter-slow) var(--ease-bounce) both}
+.model-picker[data-side="above"] {transform-origin:0 100%; animation-name:model-picker-in-down}
+@keyframes model-picker-in {from {opacity:0; transform:translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash))}}
+@keyframes model-picker-in-down {from {opacity:0; transform:translateY(var(--offset)) scale(var(--squash-across), var(--squash))}}
+@media (prefers-reduced-motion:reduce) {.model-picker {animation:none}}
 .model-picker-search {display:flex; align-items:center; gap:10px; padding:10px 14px; border-bottom:1px solid var(--line)}
 .model-picker-search svg {width:15px; height:15px; flex:0 0 15px; fill:none; stroke:var(--faint); stroke-width:1.7; stroke-linecap:round}
 .model-picker-search input {flex:1; font:inherit; font-size:14px; border:0; background:none; color:var(--text); outline:none}
@@ -3572,7 +3685,24 @@ textarea:focus, textarea:focus-visible,
 .mpick {
   position: fixed; z-index: var(--z-picker); width: 340px; max-width: calc(100% - 32px);
   border-radius: 12px; overflow: hidden;
-  display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; animation: up .16s ease both;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+  --enter-from: translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash));
+  transform-origin: 100% 0;
+  pointer-events: none; opacity: 0; transform: var(--enter-from);
+}
+.mpick[data-positioned] {
+  transition: opacity var(--exit) ease-in, transform var(--exit) ease-in;
+}
+.mpick[data-side="above"] {
+  --enter-from: translateY(var(--offset)) scale(var(--squash-across), var(--squash));
+  transform-origin: 100% 100%;
+}
+.mpick[data-open="true"][data-positioned] {
+  pointer-events: auto; opacity: 1; transform: none;
+  transition: opacity var(--enter-fade) ease, transform var(--enter-slow) var(--ease-bounce);
+}
+@starting-style {
+  .mpick[data-open="true"][data-positioned] { opacity: 0; transform: var(--enter-from); }
 }
 .mpick .find { display: flex; align-items: center; gap: 9px; height: 40px; padding: 0 14px;
   border-bottom: 1px solid var(--line-soft); color: var(--faint); }
@@ -3652,9 +3782,25 @@ textarea:focus, textarea:focus-visible,
 
 .pop {
   position: absolute; bottom: calc(100% + 8px); right: 0; width: 296px; z-index: var(--z-pop);
-  border-radius: 11px; padding: 6px; display: none;
+  border-radius: 11px; padding: 6px;
+  /* These open upward from the chip below them, so the squash runs along the
+     vertical axis and the box grows from its own bottom edge, which is the
+     edge the chip is on. Kept in the layout and hidden with visibility, so a
+     close leaves from wherever the open has got to. */
+  visibility: hidden; opacity: 0; pointer-events: none;
+  --enter-from: translateY(var(--offset)) scale(var(--squash-across), var(--squash));
+  transform: var(--enter-from);
+  transform-origin: 100% 100%;
+  transition: opacity var(--exit) ease-in,
+              transform var(--exit) ease-in,
+              visibility 0s linear var(--exit);
 }
-.pop[data-open="true"] { display: block; animation: up .16s ease both; }
+.pop[data-open="true"] {
+  visibility: visible; opacity: 1; pointer-events: auto; transform: none;
+  transition: opacity var(--enter-fade) ease,
+              transform var(--enter-slow) var(--ease-bounce),
+              visibility 0s;
+}
 .pop.slash { left: 0; right: auto; width: 320px; }
 .pop .hd { display: flex; align-items: center; padding: 6px 8px 8px; }
 .srow {
@@ -4381,7 +4527,6 @@ details[open] summary { margin-bottom: 8px; }
 /* No entry fade: a translucent frame shows the chat header underneath,
    which reads as a leftover title flashing in the corner. */
 .page[data-open="true"] { display: flex; }
-@keyframes pgin { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .page[data-open="true"] { animation: none; } }
 /* Same header treatment as the chat: no rule and no fade, so page headers and
    the chat header read as one idiom. A fade over this strip has to be drawn
@@ -5110,7 +5255,7 @@ details[open] summary { margin-bottom: 8px; }
   display: grid; grid-template-columns: 208px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
   background: var(--set-paper); border: 1px solid var(--set-rule); border-radius: 16px;
   box-shadow: var(--set-shadow);
-  overflow: hidden; animation: up .18s ease both;
+  overflow: hidden;
 
   /* The dialog's own neutrals, re-pointed at the warm set. Every rule inside
      it that names a colour by role -- paper, line, text -- reads the warm one
@@ -6231,9 +6376,11 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 
 .csheet {
   border-radius: 12px; padding: 12px 14px;
-  animation: sheetUp .2s ease; max-height: 380px; overflow-y: auto;
+  /* Docked above the composer and 8px of travel, not 16: the card is a panel
+     that carries content, and a panel's entrance moves less the larger it is. */
+  animation: sheetUp var(--enter) var(--ease-out); max-height: 380px; overflow-y: auto;
 }
-@keyframes sheetUp { from { opacity: 0; transform: translateY(16px); } }
+@keyframes sheetUp { from { opacity: 0; transform: translateY(8px); } }
 .csheet .hd { display: flex; align-items: center; gap: 6px; }
 .csheet .q { font-weight: 600; font-size: 13.5px; line-height: 1.5; flex: 1; min-width: 0; }
 .csheet[data-fold="true"] .q { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
@@ -6253,7 +6400,6 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .csheet[data-fold="true"] .ic .cv { transform: rotate(180deg); }
 .csheet .ic:hover { color: var(--text); background: var(--raised); }
 .csheet .body { display: grid; gap: 4px; margin-top: 8px; }
-.csheet[data-fold="true"] .body, .csheet[data-fold="true"] .foot { display: none; }
 .csheet .opt { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left;
   padding: 8px 10px; border: 0; border-radius: 8px; background: var(--surface);
   cursor: pointer; font: inherit; font-size: 13px; color: var(--text); }
@@ -6334,7 +6480,7 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   width: min(960px, 94vw); height: min(720px, 90vh); display: flex; flex-direction: column;
   background: var(--ink); border: 1px solid var(--line); border-radius: 14px;
   box-shadow: 0 24px 64px -20px rgba(0,0,0,.45), 0 2px 8px rgba(0,0,0,.12);
-  overflow: hidden; animation: up .18s ease both;
+  overflow: hidden;
 }
 .chrome-export-modal:focus { outline: none; }
 .chrome-export-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -6342,8 +6488,24 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 /* The page behind is dimmed and blurred the way the settings dialog's is
    (.setveil), not blacked out. */
 .veil { position: fixed; inset: 0; background: var(--scrim-soft); backdrop-filter: blur(3px);
-  display: none; place-items: center; z-index: var(--z-veil); }
-.veil[data-open="true"] { display: grid; }
+  display: grid; place-items: center; z-index: var(--z-veil);
+  /* Kept in the layout and hidden with visibility, so a close leaves rather
+     than cuts and the blur behind it fades with it. `display` would drop the
+     backdrop-filter with no frame to interpolate. */
+  visibility: hidden; opacity: 0; pointer-events: none;
+  transition: opacity var(--exit) ease-in, visibility 0s linear var(--exit); }
+.veil[data-open="true"] { visibility: visible; opacity: 1; pointer-events: auto;
+  transition: opacity var(--enter-fade) ease, visibility 0s; }
+/* A card centred on the window scales evenly rather than squashing along an
+   axis, and comes up 8px from below on the panel spring. */
+.veil .sheet, .veil .chrome-find-card, .veil .chrome-export-modal, .veil .smodal {
+  transform: translateY(8px) scale(.94); transform-origin: 50% 50%;
+  transition: transform var(--exit) ease-in;
+}
+.veil[data-open="true"] .sheet, .veil[data-open="true"] .chrome-find-card,
+.veil[data-open="true"] .chrome-export-modal, .veil[data-open="true"] .smodal {
+  transform: none; transition: transform var(--enter-panel) var(--spring-panel);
+}
 /* The confirm dialog's own card, sized like the upgrade shade's card
    (.upshade .upcard) because that card is what replaces it when the question
    was an upgrade, so the two read as one surface. Placed before .btn.key /
@@ -6358,11 +6520,13 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 /* ---- the search dialog ------------------------------------------------
    The page's second use of the veil: a card at the top of the window rather
    than in the middle, because the field is what the reader's eyes are on and
-   a centred card moves it between openings. Everything inside reads off the
-   same tokens as the rest of the page, so both themes fall out of the ramps
-   above rather than out of anything written here. */
-#findVeil[data-open="true"] { align-items: start; padding-top: 20vh; }
-#findVeil { z-index: var(--z-find); }
+   a centred card moves it between openings. The alignment is not tied to
+   `data-open`: the exit keeps the card on screen while it fades, and an
+   open-only rule put it in the grid's centre for those frames and snapped it
+   back on a reopen. Everything inside reads off the same tokens as the rest of
+   the page, so both themes fall out of the ramps above rather than out of
+   anything written here. */
+#findVeil { z-index: var(--z-find); align-items: start; padding-top: 20vh; }
 .chrome-find-card { width: min(640px, calc(100vw - 32px)); background: var(--ink);
   border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
   overflow: hidden; }
@@ -6506,9 +6670,9 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
   pointer-events: auto; display: flex; align-items: center; gap: 12px;
   background: var(--raised); border: 1px solid var(--line); border-radius: 9px;
   padding: 9px 14px; box-shadow: var(--shadow); font-size: 13px; max-width: 90vw;
-  animation: rise .2s ease both;
+  animation: toast-in var(--enter-toast) var(--spring-toast) both;
 }
-@keyframes rise { from { opacity: 0; transform: translateY(7px); } }
+@keyframes toast-in { from { opacity: 0; transform: translateY(12px) scale(.96); } }
 .toast .t { color: var(--text); }
 .toast button { color: var(--amber); font-size: 12.5px; white-space: nowrap; }
 .toast button:hover { text-decoration: underline; }
@@ -6534,11 +6698,28 @@ button.mtog[disabled] { cursor: not-allowed; opacity: .4; }
 .menu {
   position: fixed; z-index: var(--z-menu); min-width: 178px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 5px; overflow: auto;
   border-radius: 12px;
-  display: none;
+  /* Kept in the layout and hidden with visibility, so an open can be
+     interrupted from wherever it is and a close can leave rather than cut.
+     `visibility` flips at the end of the exit, which is what keeps it out of
+     the hit-testing and the tab order while it is down. */
+  visibility: hidden; opacity: 0; pointer-events: none;
+  /* From the point it was raised at: state/menu.ts writes the origin and the
+     offset back toward it, so the menu grows out of the pointer rather than
+     out of its own centre. */
+  --enter-from: translate(var(--menu-dx, 0px), var(--menu-dy, 6px)) scale(var(--squash-across), var(--squash));
+  transform: var(--enter-from);
+  transform-origin: var(--menu-origin, 0 0);
+  transition: opacity var(--exit) ease-in,
+              transform var(--exit) ease-in,
+              visibility 0s linear var(--exit);
 }
-.menu[data-open="true"] { display: block; animation: menu-in .12s ease; }
-@keyframes menu-in { from { opacity: 0; transform: scale(.97); } }
-@media (prefers-reduced-motion: reduce) { .menu[data-open="true"] { animation: none; } }
+.menu[data-open="true"] {
+  visibility: visible; opacity: 1; pointer-events: auto; transform: none;
+  transition: opacity var(--enter-fade) ease,
+              transform var(--enter-slow) var(--ease-bounce),
+              visibility 0s;
+}
+@media (prefers-reduced-motion: reduce) { .menu { transition: none; } }
 .menu button { display: flex; width: 100%; text-align: left; padding: 6.5px 11px;
   border-radius: 8px; font-size: 13px; color: var(--text); gap: 8px; }
 .menu button:hover { background: color-mix(in oklab, var(--text) 7%, transparent); }
@@ -8354,3 +8535,56 @@ html[data-traj] .chat > .dock > :not(#sheetRack) { display: none }
 html[data-traj] #deskHost { display: none }
 /* Its chip goes with it, and the capsule closes up to the switch and the menu. */
 html[data-traj] .desk-follow-toggle { display: none }
+
+/* ── dev motion tuning panel ─────────────────────────────────────────────
+   Drawn only by the dev entry: main.tsx imports the panel under
+   `!import.meta.env.PROD`, so the production bundle carries none of this
+   markup. The rules themselves live in page.css, which every build ships; an
+   element that never wears these names is what keeps them inert. The names
+   are prefixed and take no part in the product's own layer order: the panel
+   sits above everything, the splash included, because a slider has to stay
+   reachable while the thing it moves is on screen. Its step is the ladder's
+   top one plus one, so a later layer added to the ladder still lands under it. */
+.mtune-fab, .mtune {
+  position: fixed; top: calc(var(--topbar-h) + 14px); right: 14px;
+  z-index: calc(var(--z-noscript) + 1);
+}
+.mtune-fab {
+  font: 600 11px/1 var(--mono); letter-spacing: .04em; padding: 7px 10px; border-radius: 99px;
+  background: var(--text); color: var(--ink); border: 0; cursor: pointer; opacity: .55;
+  transition: opacity .14s ease; }
+.mtune-fab:hover { opacity: 1; }
+.mtune { width: min(292px, calc(100% - 28px)); max-height: min(45dvh, 620px);
+  display: flex; flex-direction: column; border-radius: 12px; overflow: hidden;
+  background: var(--ink); color: var(--text); border: 1px solid var(--line);
+  box-shadow: 0 18px 48px -18px rgba(0, 0, 0, .5); font: 400 12px/1.4 var(--sans); }
+.mtune-hd { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); }
+.mtune-hd b { font: 600 11px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.mtune-speed { display: flex; gap: 2px; margin-left: auto; }
+.mtune button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px;
+  padding: 3px 8px; cursor: pointer; }
+.mtune button:hover { background: var(--raised); }
+.mtune-speed button[aria-pressed="true"] { background: var(--text); color: var(--ink); border-color: var(--text); }
+.mtune-x { border: 0 !important; padding: 2px 6px !important; font-size: 15px !important; }
+.mtune-tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line-soft); }
+.mtune-tabs button { border: 0 !important; border-radius: 6px 6px 0 0 !important; padding: 5px 8px !important; }
+.mtune-tabs button[aria-selected="true"] { background: var(--raised); font-weight: 600; }
+.mtune-note { margin: 0; padding: 7px 10px 3px; color: var(--muted); font-size: 11px; }
+.mtune-rows { display: flex; flex-direction: column; gap: 2px; padding: 4px 10px 8px; overflow-y: auto; }
+.mtune-row { display: grid; grid-template-columns: 92px 1fr 46px 8px; align-items: center; gap: 6px; padding: 2px 0; }
+.mtune-row > span { color: var(--muted); }
+.mtune-row input[type="range"] { width: 100%; accent-color: var(--amber); }
+.mtune-row output { font: 500 11px/1 var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
+.mtune-row output.mtune-changed { color: var(--amber); font-weight: 700; }
+/* A dot beside a value that has left its default, so a tuned panel says which
+   rows are no longer what page.css ships. */
+.mtune-def { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
+.mtune-spring { padding: 6px 0 8px; border-top: 1px solid var(--line-soft); }
+.mtune-spring:first-child { border-top: 0; }
+.mtune-spring-hd { display: flex; align-items: baseline; gap: 6px; padding-bottom: 2px; }
+.mtune-spring-hd span { font-weight: 600; }
+.mtune-spring-hd code { font: 10px/1 var(--mono); color: var(--muted); }
+.mtune-spring-hd b { margin-left: auto; font: 600 11px/1 var(--mono); color: var(--amber); }
+.mtune-settle { margin: 0; padding: 2px 0 0; color: var(--muted); font-size: 10.5px; }
+.mtune-ft { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line-soft); }
+.mtune-ft button:last-child { margin-left: auto; }

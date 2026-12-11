@@ -344,27 +344,31 @@ export function ClarifySheet(
           <Glyph d={CROSS} />
         </button>
       </div>
-      <div className="body">
-        {step.multi ? <div className="cp-hint">{words.multiHint}</div> : null}
-        {step.choices.map((c, i) => (
-          <SheetOption key={i} n={i + 1} cls={rowClass(c)} row={{ label: c, run: () => choose(c) }}>
-            {c === step.recommended ? <span className="cp-rec">{words.recommended}</span> : null}
-            {step.multi ? <span className="cp-box" aria-hidden="true" /> : null}
-          </SheetOption>
-        ))}
-        <div className="other">
-          <span className="n">{step.choices.length + 1}</span>
-          <input placeholder={step.choices.length ? words.otherPh : words.answerPh} ref={field} />
+      <div className="cp-fold">
+        <div inert={folded}>
+          <div className="body">
+            {step.multi ? <div className="cp-hint">{words.multiHint}</div> : null}
+            {step.choices.map((c, i) => (
+              <SheetOption key={i} n={i + 1} cls={rowClass(c)} row={{ label: c, run: () => choose(c) }}>
+                {c === step.recommended ? <span className="cp-rec">{words.recommended}</span> : null}
+                {step.multi ? <span className="cp-box" aria-hidden="true" /> : null}
+              </SheetOption>
+            ))}
+            <div className="other">
+              <span className="n">{step.choices.length + 1}</span>
+              <input placeholder={step.choices.length ? words.otherPh : words.answerPh} ref={field} />
+            </div>
+          </div>
+          <div className="foot">
+            {at > 0 ? <button className="btn cp-back" onClick={() => { move(-1) }}>{words.back}</button> : null}
+            <button className="btn" onClick={skipStep}>{words.skip}</button>
+            <button className="btn key" onClick={forward}
+              disabled={at === steps.length - 1 ? !complete(form) : !answerOf(step, filled)}>
+              {at === steps.length - 1 ? words.submit : words.next}
+              <KeyCap keys={chordLabel()} />
+            </button>
+          </div>
         </div>
-      </div>
-      <div className="foot">
-        {at > 0 ? <button className="btn cp-back" onClick={() => { move(-1) }}>{words.back}</button> : null}
-        <button className="btn" onClick={skipStep}>{words.skip}</button>
-        <button className="btn key" onClick={forward}
-          disabled={at === steps.length - 1 ? !complete(form) : !answerOf(step, filled)}>
-          {at === steps.length - 1 ? words.submit : words.next}
-          <KeyCap keys={chordLabel()} />
-        </button>
       </div>
     </>
   )

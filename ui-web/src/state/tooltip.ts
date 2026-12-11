@@ -49,7 +49,6 @@ function place(): void {
   set({ host: get().host, text: hovered.dataset.tip })
   const pill = get().host
   if (!pill) return
-  pill.dataset.on = 'true'
   /* A label that is a sentence wraps to a fixed width instead of running the
      window's; the control says so with `data-tip-wrap`. Before the measure
      below, since wrapping is what decides the pill's height. */
@@ -60,13 +59,38 @@ function place(): void {
   const vw = document.documentElement.clientWidth
   const vh = document.documentElement.clientHeight
   const r = hovered.getBoundingClientRect()
+  /* The pill still wears its entrance -- `scale(.97)` and a few pixels toward
+     the control -- until `data-on` flips below, so a rect sampled now is the
+     first frame rather than the box that settles, which lands a label a few
+     pixels off near an edge. Both properties are taken out of the sample the
+     way lib/popover.ts's `parkedAt` takes the panel's entrance out of its own;
+     the reflow after they go back is what lets the entrance run from there. */
+  pill.style.setProperty('transition', 'none')
+  pill.style.setProperty('transform', 'none')
   const tr = pill.getBoundingClientRect()
   const below = hovered.classList.contains('tipdn')
   let top = below ? r.bottom + 5 : r.top - tr.height - 5
   if (top < 4) top = r.bottom + 5
   if (top + tr.height > vh - 4) top = r.top - tr.height - 5
+  /* The pill comes from the side of the control it sits on, so the entrance
+     has to know which side that ended up being -- the flip above can put a
+     label under a control that asked for it over. A pill above its control
+     starts lower and grows from its own bottom edge; one below starts higher
+     and grows from its top. Written before the transition comes back, so the
+     offset is part of the frame the entrance starts from. */
+  const under = top >= r.bottom
+  pill.style.setProperty('--tip-offset', under ? '-4px' : '4px')
+  pill.style.setProperty('--tip-origin', under ? '0%' : '100%')
   pill.style.left = `${Math.max(4, Math.min(vw - tr.width - 4, r.left + r.width / 2 - tr.width / 2))}px`
   pill.style.top = `${Math.max(4, top)}px`
+  pill.style.removeProperty('transform')
+  pill.style.removeProperty('transition')
+  /* Removing the overrides and flipping `data-on` in one task would present
+     `transform: none` on both sides of the change and the entrance would never
+     start; this read commits the restored entrance as the before-change style
+     first. */
+  pill.getBoundingClientRect()
+  pill.dataset.on = 'true'
 }
 
 /* The label is left where it was: nothing reads it while the pill is down, and

@@ -48,12 +48,11 @@ export function PermPopover(): JSX.Element {
       className="pop"
       id="permPop"
       data-open={s.open ? 'true' : 'false'}
+      inert={!s.open}
       role="dialog"
       aria-labelledby="perm-pop-title"
     >
-      {/* Only while it stands: a closed popover has no rows, so nothing under
-          it can take a click, and the served tree carries the shell alone. */}
-      {s.open && s.listed
+      {s.listed
         ? (
           <>
             <div className="hd"><span className="chrome-perm-title" id="perm-pop-title">{t('gui.perm.title')}</span></div>

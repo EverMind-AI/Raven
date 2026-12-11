@@ -1,9 +1,14 @@
 /* The More group's popover: hidden until its row opens it, and where it opens.
  *
- * happy-dom applies no stylesheet, so a popover that is `display: none` and
- * one painted on every page load are the same assertion there -- delete the
- * hidden rule and nothing else in the suite goes red. These are the paint
- * rules the door depends on, read from src/styles/page.css.
+ * happy-dom applies no stylesheet, so a popover that is hidden and one painted
+ * on every page load are the same assertion there -- delete the hidden rule
+ * and nothing else in the suite goes red. These are the paint rules the door
+ * depends on, read from src/styles/page.css.
+ *
+ * The popover is hidden with `visibility`, not `display`: it stays in the
+ * layout so its entrance can be interrupted from wherever it is and its close
+ * can leave rather than cut. What keeps it out of reach while hidden is
+ * `pointer-events` and the visibility itself, which the two cases below read.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -17,13 +22,16 @@ describe('the More group popover', () => {
   it('is hidden until its row opens it', () => {
     const body = decls(NAVFLY)
     /* The rule's existence first: a deleted rule and one that never said
-       `display: none` must not both read as "not visible". */
+       `visibility: hidden` must not both read as "not visible". */
     expect(body, `${NAVFLY} is missing from page.css`).toBeTruthy()
-    expect(body.get('display')).toBe('none')
+    expect(body.get('visibility')).toBe('hidden')
+    expect(body.get('pointer-events')).toBe('none')
   })
 
   it('is drawn once the row opens it', () => {
-    expect(decls(OPEN)?.get('display')).toBe('block')
+    const open = decls(OPEN)
+    expect(open?.get('visibility')).toBe('visible')
+    expect(open?.get('pointer-events')).toBe('auto')
   })
 
   it('hangs 15px past the rail, anchored to its row', () => {

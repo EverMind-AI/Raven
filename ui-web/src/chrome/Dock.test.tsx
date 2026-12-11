@@ -734,6 +734,47 @@ describe('the anchored popovers', () => {
     expect(wd.isOpen()).toBe(false)
   })
 
+  /* The close commit writes data-open=false and inert, and the popover keeps
+     the rows it last showed for the stylesheet's exit. The next open reads the
+     store again, so the retained rows are not a second source of truth. */
+  it('keeps the plus rows it last showed through the close, out of reach at once', () => {
+    ready()
+    const names = (): (string | null)[] =>
+      [...el('plusPop').querySelectorAll('.prow .nm')].map((n) => n.textContent)
+
+    act(() => { el('plusBtn').click() })
+    expect(names()).toEqual(['t:gui.plus.upload'])
+    expect(el('plusPop').hasAttribute('inert')).toBe(false)
+
+    act(() => { el('plusBtn').click() })
+    expect(el('plusPop').dataset.open).toBe('false')
+    expect(el('plusPop').hasAttribute('inert')).toBe(true)
+    expect(names()).toEqual(['t:gui.plus.upload'])
+
+    act(() => { el('plusBtn').click() })
+    expect(el('plusPop').hasAttribute('inert')).toBe(false)
+    expect(names()).toEqual(['t:gui.plus.upload'])
+  })
+
+  it('keeps the folder rows it last showed through the close, out of reach at once', () => {
+    ready()
+    const names = (): (string | null)[] =>
+      [...el('wdPop').querySelectorAll('.prow .nm')].map((n) => n.textContent)
+
+    act(() => { wd.open() })
+    expect(names()).toContain('t:gui.wd.none')
+    expect(el('wdPop').hasAttribute('inert')).toBe(false)
+
+    act(() => { wd.close() })
+    expect(el('wdPop').dataset.open).toBe('false')
+    expect(el('wdPop').hasAttribute('inert')).toBe(true)
+    expect(names()).toContain('t:gui.wd.none')
+
+    act(() => { wd.open() })
+    expect(el('wdPop').hasAttribute('inert')).toBe(false)
+    expect(names()).toContain('t:gui.wd.none')
+  })
+
   it('survives a language applied while it stands', () => {
     ready()
     for (const { popover } of POPOVERS) popover.open()

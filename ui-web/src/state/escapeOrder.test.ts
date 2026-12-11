@@ -54,6 +54,7 @@ import type { ComposerSource } from '../features/composer/types'
    The composer bar's three sit next to last: every layer above them covers the
    bar, and the turn below them is the last resort. */
 const LAYER_IDS = [
+  '#menu',
   '.lightbox',
   '#findVeil',
   '#veil',
@@ -85,6 +86,7 @@ const source = (path: string): string => readFileSync(path, 'utf8') as string
    two rail shortcuts write. */
 const PAGE = [
   '<div class="app" data-rail="on">',
+  '<div class="menu" id="menu" data-open="false"></div>',
   '<button id="newBtn"></button>',
   '<div class="chrome-navfly" id="chrome-navfly" data-open="false"></div>',
   '<div class="find" id="findBox" hidden><input id="sfind"></div>',
@@ -137,6 +139,7 @@ const called = (spy: { mock: { calls: unknown[] } }) => (): boolean => spy.mock.
    was left alone" means the layer below, not a flag some other close also
    lowers. */
 const LAYERS: Record<string, { up: () => void; taken: () => boolean }> = {
+  '#menu': { up: flag('menu'), taken: () => document.getElementById('menu')!.dataset.open === 'false' },
   '.lightbox': {
     up: () => {
       const box = document.createElement('button')
@@ -306,7 +309,7 @@ describe('the Escape priority order', () => {
     LAYER_IDS.slice(i + 1).filter((second) => !shared(first, second)).map((second) => ({ first, second })))
 
   it('covers every pair except the ten that share a close', () => {
-    expect(pairs).toHaveLength(200)
+    expect(pairs).toHaveLength((LAYER_IDS.length * (LAYER_IDS.length - 1)) / 2 - 10)
   })
 
   it('reaches the five pages that share a close in table order', () => {

@@ -6,7 +6,14 @@
  * ui-web/build.py (features/extAgents/styles.css says how). The colour tokens
  * are the page's own; the two the prototype added are scoped to the panel.
  */
-.settings-panel { --stage: #eceae4; --disp: var(--sans); }
+.settings-panel { --stage: #eceae4; --disp: var(--sans);
+  /* The panel is remounted by its epoch key on every section change, so each
+     arrival is a new element and the entrance plays once on insert. 8px of
+     travel, no squash: a tab panel carries content rather than opening from a
+     trigger. */
+  animation: settings-panel-in var(--enter) var(--ease-out) both; }
+@keyframes settings-panel-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .settings-panel { animation: none; } }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .settings-panel { --stage: #181818; } }
 :root[data-theme="dark"] .settings-panel { --stage: #181818; }
 
@@ -490,11 +497,8 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 /* An open row gives up its own separator: a line between a row and the panel it
    just opened reads as a third row, and on the role rows -- which carry no
    separator at all -- one appeared out of nowhere on expand, because opening
-   the drawer is what stopped the row being its wrapper's :last-child. The tool
-   and plugin rows do carry one, and hand it to the drawer below. */
-.settings-row.settings-open,.settings-xrow.settings-open {border-bottom:0}
-.settings-xrow.settings-open + .settings-cfg {border-bottom:1px solid var(--line-soft)}
-.settings-xrow.settings-open + .settings-cfg:last-child {border-bottom:0}
+   the drawer is what stopped the row being its wrapper's :last-child. */
+.settings-row.settings-open {border-bottom:0}
 /* The add-a-provider block opts back out to a box: it is a standalone form with
    its own edges, not a row's dependents, so it keeps the border, the ground and
    the label column, and drops the rail. These outrank the rules above by
@@ -536,24 +540,7 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-plink:hover:not(:disabled) {text-decoration:underline}
 .settings-plink:disabled {color:var(--faint); cursor:default}
 .settings-pline {margin:-4px 0 10px}
-.settings-xrow.settings-xopen {cursor:pointer}
-/* Only a row with a panel answers the pointer: on the rest the switch is the
-   one control, and a row-wide hover promised a click that did nothing. */
-.settings-xrow.settings-xopen:hover {background:var(--surface)}
-.settings-xrow .settings-k {gap:9px}
-/* The same chevron the role rows and the page's own folds show: a mark that
-   turns. In a bordered box it read as a second control beside the name, and
-   gave one list three looks at once -- a grey box, an amber-filled box, and
-   nothing at all on a row with no panel. The element IS the svg, so it carries
-   its own stroke; the `.settings-chev svg` rule matched nothing. The two
-   [aria-expanded] rules matched nothing either: the attribute is on the button
-   inside the row, not on the row. */
-.settings-xrow .settings-chev {flex:none; width:11px; height:11px; color:var(--faint); fill:none; stroke:currentColor;
-  stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; transition:transform .16s, color .16s}
-.settings-xrow.settings-xopen:hover .settings-chev {color:var(--muted)}
-@media (prefers-reduced-motion:reduce) {.settings-xrow .settings-chev {transition:none}}
 .settings-row.settings-dim .settings-k {color:var(--faint)}
-.settings-xrow.settings-dim .settings-chev {opacity:.5}
 .settings-srch {display:flex; align-items:center; gap:9px; border:1px solid var(--line); border-radius:var(--ctl-r);
   background:var(--paper); padding:0 11px; height:var(--ctl-h); box-sizing:border-box; margin-bottom:14px}
 .settings-srch:focus-within {border-color:var(--focus-warm)}
@@ -655,18 +642,6 @@ figcaption {color:var(--faint); font-size:13px; margin-top:14px; text-align:cent
 .settings-disc .settings-sn {color:var(--faint); margin-right:3px}
 .settings-opttag {font-size:11px; font-family:var(--disp); font-weight:600; letter-spacing:.04em; color:var(--muted); background:var(--raised); border-radius:4px; padding:0 5px}
 
-/* The expandable rows (tools, plugins): the name is the button, the switch
-   and the chip stay outside it. */
-/* --line-soft, the weight every other row on this page separates with; these
-   were a shade darker, so a list of tools read as ruled and a list of roles
-   did not. */
-.settings-xrow {display:flex; align-items:center; gap:10px; padding:10px 14px; border-bottom:1px solid var(--line-soft)}
-.settings-xrow:last-child {border-bottom:0}
-.settings-xrow.settings-dim .settings-xn {color:var(--muted)}
-.settings-xname {display:inline-flex; align-items:center; gap:9px; flex:1; min-width:0; font:inherit; color:inherit; background:none; border:0; padding:0; text-align:left}
-button.settings-xname {cursor:pointer}
-.settings-xname .settings-xn {font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-.settings-xrow.settings-open .settings-chev {transform:rotate(90deg); color:var(--amber)}
 .settings-lnkico {margin-left:6px; vertical-align:middle}
 
 /* ---- Model providers: the catalogue in two columns ------------------------
@@ -766,7 +741,13 @@ button.settings-xname {cursor:pointer}
    The prototype's `apop` family, prefixed. Positioned in JS against the button
    (AddModelPop.tsx) because its height follows the room, not the list. */
 /* At the body, so above the settings veil (--z-veil 40) like the picker. */
-.settings-apop {position:fixed; z-index:47; width:min(470px, calc(100vw - 32px)); display:flex; flex-direction:column; background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--elev-up); overflow:hidden}
+.settings-apop {position:fixed; z-index:47; width:min(470px, calc(100vw - 32px)); display:flex; flex-direction:column; background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--elev-up); overflow:hidden;
+  /* Mounted on open under the button that raised it, so it comes up from that
+     edge: the squash runs along the vertical axis and the origin is the top
+     left, the corner nearest the button. */
+  transform-origin:0 0; animation:settings-apop-in var(--enter-slow) var(--ease-bounce) both}
+@keyframes settings-apop-in {from {opacity:0; transform:translateY(calc(-1 * var(--offset))) scale(var(--squash-across), var(--squash))}}
+@media (prefers-reduced-motion:reduce) {.settings-apop {animation:none}}
 .settings-apsearch {display:flex; align-items:center; gap:9px; padding:9px 13px; border-bottom:1px solid var(--line-soft)}
 .settings-apsearch svg {width:14px; height:14px; flex:none; fill:none; stroke:var(--faint); stroke-width:1.7; stroke-linecap:round}
 .settings-apsearch input {flex:1; min-width:0; font:inherit; font-size:14px; border:0; background:none; color:var(--text); outline:none}

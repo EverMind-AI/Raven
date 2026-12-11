@@ -680,12 +680,32 @@ describe('a task pane', () => {
         expect(document.querySelector('.tkchips')?.hasAttribute('data-open')).toBe(true)
         const strip = document.querySelector('.tkstrip') as HTMLElement
         expect(strip.style.getPropertyValue('--tkopen-h')).toBe(`${29 * 6}px`)
-        const less = document.querySelector('.tkchips > .tkless') as HTMLElement
+        const less = document.querySelector('.tkchips .tkless') as HTMLElement
         expect(less.parentElement).not.toBe(strip)
 
         act(() => { less.click() })
         expect(visible()).toHaveLength(5)
         expect(document.querySelector('.tkless')).toBeNull()
+      })
+
+      it('keeps a folding strip out of the tab order until its fold finishes', async () => {
+        render(<TaskPane task={manyFiles(40)} />)
+        act(() => { (document.querySelector('.tkfold') as HTMLElement).click() })
+        const strip = document.querySelector('.tkstrip') as HTMLElement
+        const settle: Array<() => void> = []
+        strip.getAnimations = (() => {
+          let done!: () => void
+          const finished = new Promise<void>((resolve) => { done = resolve })
+          settle.push(done)
+          return [{ transitionProperty: 'max-height', finished }] as unknown as Animation[]
+        }) as Element['getAnimations']
+        expect(strip.hasAttribute('inert')).toBe(false)
+
+        act(() => { (document.querySelector('.tkchips .tkless') as HTMLElement).click() })
+        expect(strip.hasAttribute('inert'), 'the folding strip leaves the tab order').toBe(true)
+
+        await act(async () => { settle[0]!() })
+        expect(strip.hasAttribute('inert')).toBe(false)
       })
     })
 

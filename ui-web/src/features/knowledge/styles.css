@@ -248,6 +248,7 @@
   display: grid;
   place-items: center;
   background: var(--scrim-detail);
+  animation: knowledge-fade var(--enter-fade-fast) ease-out both;
 }
 
 .knowledge-sheet {
@@ -260,6 +261,17 @@
   border-radius: 14px;
   background: var(--ink);
   box-shadow: var(--elev-up);
+  /* Centred on the window, so it scales evenly rather than squashing along an
+     axis, and comes up 8px from below. The sheet is mounted on open, so the
+     entrance is a keyframe: there is no element to transition from. */
+  transform-origin: 50% 50%;
+  animation: knowledge-fade var(--enter-fade-fast) ease-out both,
+             knowledge-sheet-in var(--enter-panel) var(--spring-panel) both;
+}
+@keyframes knowledge-fade { from { opacity: 0; } }
+@keyframes knowledge-sheet-in { from { transform: translateY(8px) scale(.94); } }
+@media (prefers-reduced-motion: reduce) {
+  .knowledge-scrim, .knowledge-sheet { animation: none; }
 }
 
 .knowledge-sheet h2 {

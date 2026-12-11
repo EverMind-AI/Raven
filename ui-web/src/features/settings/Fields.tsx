@@ -263,36 +263,6 @@ export function IconBtn({ label, onClick, glyph }: {
   )
 }
 
-/* A row that opens its own panel: the tool and plugin rows. The name is the
-   button; the switch and the chip stay outside it. */
-export function Xrow({ name, status, ctl, panel, open, dim, onToggle }: {
-  name: ReactNode
-  status?: ReactNode
-  ctl: ReactNode
-  panel?: ReactNode
-  open: boolean
-  dim?: boolean
-  onToggle(): void
-}): JSX.Element {
-  const cls = ['settings-xrow', panel ? 'settings-xopen' : '', dim ? 'settings-dim' : '', open ? 'settings-open' : ''].filter(Boolean).join(' ')
-  return (
-    <>
-      <div className={cls}>
-        {panel ? (
-          <button type="button" className="settings-xname" aria-expanded={open} onClick={onToggle}>
-            <span className="settings-xn">{name}</span>
-            <svg className="settings-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-          </button>
-        ) : (
-          <span className="settings-xname"><span className="settings-xn">{name}</span></span>
-        )}
-        <div className="settings-ctl"><span className="settings-taglist">{status}{ctl}</span></div>
-      </div>
-      {open && panel && <div className="settings-cfg">{panel}</div>}
-    </>
-  )
-}
-
 export function InlineErr({ text }: { text: string }): JSX.Element | null {
   return text ? <div className="settings-inline-err" role="alert">{text}</div> : null
 }

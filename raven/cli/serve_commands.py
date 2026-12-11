@@ -38,6 +38,11 @@ same page a browser gets, so nothing here distinguishes them and nothing should.
 from __future__ import annotations
 
 import asyncio
+import hmac
+import os
+import secrets
+import shutil
+import subprocess
 import webbrowser
 from collections.abc import Callable
 from contextlib import suppress
@@ -57,6 +62,7 @@ from raven.utils.heap import start_trimmer
 # `_install_guard` reads back out of the RECORD.
 _UI_DIR = Path(__file__).resolve().parent.parent.parent / "ui-web"
 _PACKAGED_UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
+_WEB_DEV_ORIGIN = "http://127.0.0.1:5173"
 
 SERVED_PAGE_SURFACE = "page"
 """What this host calls itself in a trace. See ``raven.tracing.set_surface``.
@@ -740,7 +746,18 @@ def _read_serve_state() -> Optional[tuple[int, str, int, str]]:
     return port, token, pid, boot
 
 
-async def _attach(port: int, token: str, boot_id: str = "", *, _retry: bool = True) -> Optional[str]:
+class _DevAttachRefusedError(RuntimeError):
+    """The dev gateway refused a sign-in link for a reason the operator can act on.
+
+    Deliberately not an ``OSError``: aiohttp rewrites those raised while a
+    connection is being created into its own ``ClientOSError``, which the probe
+    below reads as a transport failure and reports as "did not answer".
+    """
+
+
+async def _attach(
+    port: int, token: str, boot_id: str = "", *, _retry: bool = True, dev_instance: str | None = None
+) -> Optional[str]:
     """A one-time auth URL against the gateway on ``port``, or None if it is gone.
 
     Health first, and the answer has to name this service: a stale file can point
@@ -766,23 +783,56 @@ async def _attach(port: int, token: str, boot_id: str = "", *, _retry: bool = Tr
 
     base = f"http://127.0.0.1:{port}"
     timeout = aiohttp.ClientTimeout(total=2)
+    trace = aiohttp.TraceConfig()
+    verified = False
+
+    async def only_verified_connection(_session: Any, _context: Any, _params: Any) -> None:
+        if verified and dev_instance is not None:
+            # A deliberate refusal rather than a transport failure: the nonce has
+            # to be minted over the connection whose health answer was verified,
+            # and a connection this process had to open again carries no such
+            # proof. Raised as the refusal the caller already reports, so it is
+            # not folded into the generic "did not answer".
+            raise _DevAttachRefusedError(
+                "the gateway closed the verified connection before minting a sign-in link; "
+                "run `raven web-dev --print-url` again"
+            )
+
+    health_headers = {}
+    expected = None
+    if dev_instance is not None:
+        from raven.rpc.transports.ws import dev_proof_key
+
+        challenge = secrets.token_hex(16)
+        health_headers["X-Raven-Dev-Challenge"] = challenge
+        expected = hmac.digest(dev_proof_key(token), f"g:{boot_id}:{challenge}".encode(), "sha256").hex()
+        trace.on_connection_create_start.append(only_verified_connection)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(f"{base}/health") as health:
+        async with aiohttp.ClientSession(timeout=timeout, trace_configs=[trace]) as session:
+            async with session.get(f"{base}/health", headers=health_headers, allow_redirects=False) as health:
                 if health.status != 200:
+                    return None
+                proof = health.headers.get("X-Raven-Dev-Gateway-Proof", "")
+                if expected is not None and (not proof.isascii() or not hmac.compare_digest(proof, expected)):
                     return None
                 answered = await health.json()
                 if not isinstance(answered, dict) or answered.get("service") != "raven-serve":
                     return None
                 if boot_id and answered.get("boot_id") != boot_id:
                     return None
-            async with session.post(f"{base}/auth/nonce", headers={"X-Raven-Token": token}) as minted:
+                verified = True
+            headers = {"X-Raven-Token": token}
+            if dev_instance is not None:
+                headers["X-Raven-Dev-Instance"] = dev_instance
+            async with session.post(f"{base}/auth/nonce", headers=headers, allow_redirects=False) as minted:
                 if minted.status != 200:
                     fresh = _read_serve_state()
                     if _retry and fresh is not None:
                         fresh_port, fresh_token, _fresh_pid, fresh_boot = fresh
                         if (fresh_port, fresh_token) != (port, token):
-                            return await _attach(fresh_port, fresh_token, fresh_boot, _retry=False)
+                            return await _attach(
+                                fresh_port, fresh_token, fresh_boot, _retry=False, dev_instance=dev_instance
+                            )
                     # A live gateway of ours that will not mint: the recorded
                     # token is not its token. Starting a second engine would
                     # leave two, so this is reported rather than worked around.
@@ -1706,6 +1756,110 @@ def _await_attach(
     return None
 
 
+async def _verify_web_dev(key: bytes) -> str | None:
+    """Check that the loopback origin is running Vite for this Raven session."""
+    import aiohttp
+
+    challenge = secrets.token_hex(16)
+    timeout = aiohttp.ClientTimeout(total=2)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                f"{_WEB_DEV_ORIGIN}/__raven_dev_proof?{challenge}", allow_redirects=False
+            ) as response:
+                proof = response.headers.get("X-Raven-Dev-Proof", "")
+                instance = response.headers.get("X-Raven-Dev-Instance", "")
+                if response.status != 204 or len(instance) != 32 or not all(c in "0123456789abcdef" for c in instance):
+                    return None
+                expected = hmac.digest(key, f"v:{instance}:{challenge}".encode(), "sha256").hex()
+                return instance if proof.isascii() and hmac.compare_digest(proof, expected) else None
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return None
+
+
+def _web_dev(*, print_url: bool = False) -> None:
+    """``raven web-dev`` -- the page from source, against the gateway already up.
+
+    Vite serves ``src/page.html`` with the stylesheet and the module entry
+    spliced into build.py's two markers, and proxies backend routes to the
+    gateway this command resolves. The browser redeems the
+    one-time nonce at the dev origin so the gateway sets that port's session
+    cookie.
+
+    Nothing here builds: the dist page is the artifact, and this is a developer
+    path over the same source. It holds the terminal, because a dev server is
+    something you watch and stop with Ctrl-C, not a resident service.
+    """
+    if not (_UI_DIR / "package.json").exists():
+        typer.echo(f"error: no ui-web source tree at {_UI_DIR}; web-dev needs the repository checkout", err=print_url)
+        raise typer.Exit(1)
+
+    target = _read_serve_state()
+    if target is None:
+        typer.echo(
+            "error: no gateway is running. `raven web-dev` proxies the page's "
+            "backend routes to a live `raven serve`, so start one first: `raven web`.",
+            err=print_url,
+        )
+        raise typer.Exit(1)
+
+    port, token, _pid, boot_id = target
+    if not boot_id:
+        typer.echo("error: restart the Raven gateway before running `raven web-dev`", err=True)
+        raise typer.Exit(1)
+    from raven.rpc.transports.ws import dev_proof_key
+
+    proof_key = dev_proof_key(token)
+    if print_url:
+        instance = asyncio.run(_verify_web_dev(proof_key))
+        if instance is None:
+            typer.echo("error: start `raven web-dev` for this gateway before requesting a sign-in link", err=True)
+            raise typer.Exit(1)
+        try:
+            attached = asyncio.run(_attach(port, token, boot_id, _retry=False, dev_instance=instance))
+        except (_DevAttachRefusedError, PermissionError) as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(1) from None
+        if attached is None:
+            typer.echo(f"error: the Raven gateway on port {port} did not answer", err=True)
+            raise typer.Exit(1)
+        typer.echo(f"{_WEB_DEV_ORIGIN}/auth#{attached.partition('#')[2]}")
+        return
+
+    npm = shutil.which("npm")
+    if npm is None:
+        typer.echo("error: npm is not on PATH; web-dev runs ui-web's Vite dev server")
+        raise typer.Exit(1)
+
+    if not (_UI_DIR / "node_modules").exists():
+        typer.echo(f"installing ui-web's dependencies first (npm ci in {_UI_DIR})...")
+        try:
+            subprocess.run([npm, "ci"], cwd=_UI_DIR, check=True)  # noqa: S603 - npm from PATH
+        except subprocess.CalledProcessError as exc:
+            typer.echo(f"error: npm ci failed with exit code {exc.returncode}")
+            raise typer.Exit(1) from None
+
+    typer.echo(f"dev page on {_WEB_DEV_ORIGIN}/, proxying to the gateway on port {port}")
+    typer.echo("Once Vite is ready, run `raven web-dev --print-url` for a sign-in link.")
+    typer.echo("Ctrl-C stops it. Nothing is written to dist; rebuild for `raven web` as usual.")
+    try:
+        subprocess.run(  # noqa: S603 - npm from PATH
+            [npm, "run", "dev"],
+            cwd=_UI_DIR,
+            check=True,
+            env={
+                **os.environ,
+                "RAVEN_WEB_DEV_GATEWAY_PORT": str(port),
+                "RAVEN_WEB_DEV_BOOT_ID": boot_id,
+                "RAVEN_WEB_DEV_PROOF_KEY": proof_key.hex(),
+            },
+        )
+    except KeyboardInterrupt:
+        pass
+    except subprocess.CalledProcessError as exc:
+        raise typer.Exit(exc.returncode or 1) from None
+
+
 def _web(
     port: int,
     *,
@@ -1938,6 +2092,18 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Open Raven in a browser, on a gateway that stays up after you close the terminal."""
         _web(port, foreground=foreground, stop=stop, supervise=supervise, print_url=print_url)
+
+    @app.command("web-dev")
+    def web_dev(
+        print_url: bool = typer.Option(False, "--print-url", help="Print a fresh sign-in URL for the dev page."),
+    ) -> None:
+        """Serve the page from ui-web/src through Vite, against the gateway already running.
+
+        Its own command rather than an option on `web`: `--dev` is a name the
+        page commands gave up on purpose (#948), and `web`'s options are all
+        about the resident gateway this one does not start.
+        """
+        _web_dev(print_url=print_url)
 
 
 __all__ = ["SERVE", "register", "resolve_ui_dist"]

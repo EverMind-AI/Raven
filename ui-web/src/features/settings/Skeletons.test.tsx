@@ -39,11 +39,11 @@ async function waiting(tab: SectionId): Promise<void> {
 
 const count = (sel: string): number => document.querySelectorAll(sel).length
 
-/* What a section's wait is made of, as the four things it can be made of. Two
+/* What a section's wait is made of, as the three things it can be made of. Two
    sections drawing the same numbers means one of them has no shape of its own
    and fell through to the default. */
 const shape = (): string =>
-  [count('.settings-card'), count('.settings-row'), count('.settings-xrow'), count('.settings-wbar')].join('/')
+  [count('.settings-card'), count('.settings-row'), count('.settings-wbar')].join('/')
 
 const SECTIONS: SectionId[] = ['general', 'usage', 'provider', 'model', 'archive', 'about']
 

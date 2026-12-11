@@ -1110,8 +1110,8 @@
       "zh": "服务没有在运行——在终端运行：raven web"
     },
     "gui.auth.stale": {
-      "en": "The service is running but this tab's sign-in expired - get a fresh link with: raven web",
-      "zh": "服务在运行，但这个标签页的登录已失效——在终端运行 raven web 拿一个新链接"
+      "en": "The service is running but this tab's sign-in expired - get a fresh link with: {command}",
+      "zh": "服务在运行，但这个标签页的登录已失效——在终端运行 {command} 拿一个新链接"
     },
     "gui.auth.dead_app": {
       "en": "Sign-in expired - quit Raven and open it again",

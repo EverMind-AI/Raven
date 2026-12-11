@@ -566,13 +566,12 @@
   flex: none;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
   min-height: 0;
   margin-top: 8px;
 }
 /* Unfolded, the strip gives way before the board does: at most this share of
    the pane, the rest scrolling inside it. */
-.tkchips[data-open] {
+.tkchips[data-expanded-chips] {
   flex: 0 1 auto;
   max-height: 45%;
 }
@@ -592,12 +591,23 @@
   gap: 5px;
   align-self: stretch;
   min-height: 0;
+  /* Capped at two rows while folded and six while open, both measured from a
+     real chip (TasksPage.tsx), so unfolding interpolates the cap instead of
+     jumping: the chips past the fold come back into the flow and the strip
+     grows to hold them, and whatever is under the strip moves with it. */
+  max-height: var(--tkfold-h, 56px);
+  overflow: hidden;
+  transition: max-height var(--expand) var(--ease-out);
 }
-[data-open] > .tkstrip {
-  max-height: var(--tkopen-h, 200px);
+[data-expanded-chips] > .tkstrip {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+[data-open] > .tkstrip { max-height: var(--tkopen-h, 200px); }
+.tkless-slot { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--expand) var(--ease-out); }
+[data-open] > .tkless-slot { grid-template-rows: 1fr; }
+.tkless-slot > div { min-height: 0; overflow: hidden; }
+@media (prefers-reduced-motion: reduce) { .tkstrip, .tkless-slot { transition: none; } }
 /* The page hides every scrollbar, so a box cut mid-list says so by fading at
    the edge that has more past it. */
 .tkstrip[data-below] {
@@ -645,6 +655,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  margin-top: 6px;
   padding: 2px 4px;
   border-radius: 6px;
   font-size: 11.5px;
@@ -890,6 +901,21 @@
 /* The thread, under a hairline inside the card: one rail, a mark per event --
    a moss tick when done, a clay "!" when a Task failed, a turning ring while
    one still runs. */
+/* The fold around a card's thread. The rows are what interpolate -- 0fr to 1fr
+   -- and the card's height follows, so the cards under it move with the one
+   opening. The thread itself stays mounted; `inert` on the fold keeps its
+   buttons out of the tab order while it is closed. */
+.tkthreadfold { display: grid; grid-template-rows: 0fr;
+  transition: grid-template-rows var(--expand) var(--ease-out); }
+.tkthreadfold[data-open] { grid-template-rows: 1fr; }
+.tkthreadfold > * { min-height: 0; overflow: hidden;
+  /* A 0fr track is zero only for the box's content box: the thread's own
+     padding and rule stay outside it, and a folded card would keep 21px of
+     empty thread under it. Both go with the fold -- the rule's width too, a
+     transparent one still takes its pixel. */
+  transition: padding var(--expand) var(--ease-out), border-top-width var(--expand) var(--ease-out); }
+.tkthreadfold:not([data-open]) > * { visibility: hidden; padding-top: 0; padding-bottom: 0; border-top-width: 0; }
+@media (prefers-reduced-motion: reduce) { .tkthreadfold, .tkthreadfold > * { transition: none; } }
 .tkthread { display: flex; flex-direction: column; margin: 0 12px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
 /* The room between two steps, and above the first and below the last. Between
    steps it is the step's own padding and not a margin: the rail is a pseudo

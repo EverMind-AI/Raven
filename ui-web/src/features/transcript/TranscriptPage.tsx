@@ -416,7 +416,7 @@ function GeneratedShot({ path, size, ratio, batch }: MediaImage & { ratio?: numb
           height={frameSize?.height}
           decoding="async"
           loading="lazy"
-          onClick={() => lightbox.open(src, name)}
+          onClick={(event) => lightbox.open(src, name, { x: event.clientX, y: event.clientY })}
           onError={() => setState('error')}
           onLoad={(event) => {
             const measured = imageSize(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)
@@ -1114,7 +1114,7 @@ function AskShot({ path, live, size, square }: MediaImage & { live: boolean; squ
         setState('ready')
       }}
       onDragStart={(e) => e.dataTransfer.setData('text/uri-list', new URL(fileURL(String(path)), location.href).href)}
-      {...(live ? { title: t('gui.img.open', { name }), onClick: () => lightbox.open(src, name) } : {})}
+      {...(live ? { title: t('gui.img.open', { name }), onClick: (e: React.MouseEvent) => lightbox.open(src, name, { x: e.clientX, y: e.clientY }) } : {})}
     />
   )
   return (

@@ -74,6 +74,10 @@ describe('the hover pill', () => {
     expect(pill().style.top).toBe('171px')
     /* Centred on the control, clamped to the viewport either way. */
     expect(pill().style.left).toBe('60px')
+    /* Above the control, so the entrance starts 4px lower and grows from the
+       pill's bottom edge, the side facing the control. */
+    expect(pill().style.getPropertyValue('--tip-offset')).toBe('4px')
+    expect(pill().style.getPropertyValue('--tip-origin')).toBe('100%')
   })
 
   it('places the label below a control that asks for it', () => {
@@ -82,6 +86,36 @@ describe('the hover pill', () => {
     box(pill(), { top: 0, left: 0, height: 24, width: 140 })
     point(btn)
     expect(pill().style.top).toBe('225px')
+    /* Below the control, so the entrance starts 4px higher and grows from the
+       pill's top edge. */
+    expect(pill().style.getPropertyValue('--tip-offset')).toBe('-4px')
+    expect(pill().style.getPropertyValue('--tip-origin')).toBe('0%')
+  })
+
+  it('measures the pill without the entrance it is about to run', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    const rect = pill().getBoundingClientRect.bind(pill())
+    const sampled: Array<{ transform: string; transition: string }> = []
+    pill().getBoundingClientRect = function (this: HTMLElement): DOMRect {
+      sampled.push({
+        transform: this.style.getPropertyValue('transform'),
+        transition: this.style.getPropertyValue('transition'),
+      })
+      return rect()
+    }
+
+    point(btn)
+
+    /* The first read is the measurement, with the entrance transform and its
+       transition taken out; the second is the reflow that commits the restored
+       entrance as the before-change style. */
+    expect(sampled).toEqual([
+      { transform: 'none', transition: 'none' },
+      { transform: '', transition: '' },
+    ])
+    expect(pill().dataset.on).toBe('true')
   })
 
   it('flips below a control too near the top of the window to fit above', () => {

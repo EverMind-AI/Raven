@@ -1229,8 +1229,12 @@ const CHIP_ROWS_OPEN = 6
    while a node was picked comes back through a render, not a resize. */
 function ChipStrip({ chips }: { chips: JSX.Element[] }): JSX.Element {
   const box = useRef<HTMLDivElement | null>(null)
+  const moreButton = useRef<HTMLButtonElement | null>(null)
+  const restoreFocus = useRef(false)
   const [open, setOpen] = useState(false)
+  const [closing, setClosing] = useState(false)
   const [fit, setFit] = useState(chips.length)
+  const expandedChips = open || closing
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
@@ -1245,9 +1249,15 @@ function ChipStrip({ chips }: { chips: JSX.Element[] }): JSX.Element {
       const kids = Array.from(el.children) as HTMLElement[]
       const gap = parseFloat(getComputedStyle(el).rowGap) || 0
       const tall = kids[0] ? kids[0].getBoundingClientRect().height : 0
-      if (tall) el.style.setProperty('--tkopen-h', `${tall * CHIP_ROWS_OPEN + gap * (CHIP_ROWS_OPEN - 1)}px`)
+      if (tall) {
+        el.style.setProperty('--tkopen-h', `${tall * CHIP_ROWS_OPEN + gap * (CHIP_ROWS_OPEN - 1)}px`)
+        /* The folded height, so unfolding can interpolate between the two
+           rather than jump: the strip is capped at two rows while folded and
+           at six while open, and the cap is what transitions. */
+        el.style.setProperty('--tkfold-h', `${tall * CHIP_ROWS + gap * (CHIP_ROWS - 1)}px`)
+      }
       markEdges(el)
-      if (open) return
+      if (expandedChips) return
       const more = kids.pop()
       const widths = kids.map((k) => k.getBoundingClientRect().width)
       setFit(fitChips(widths, avail, gap, more ? more.getBoundingClientRect().width : 0, CHIP_ROWS))
@@ -1262,20 +1272,42 @@ function ChipStrip({ chips }: { chips: JSX.Element[] }): JSX.Element {
       if (ro) ro.disconnect()
     }
   })
-  const shown = open ? chips.length : Math.min(fit, chips.length)
+  useLayoutEffect(() => {
+    if (!closing) return
+    const height = box.current?.getAnimations?.().find((a) => (a as CSSTransition).transitionProperty === 'max-height')
+    if (!height) {
+      setClosing(false)
+      return
+    }
+    let active = true
+    const finish = (): void => { if (active) setClosing(false) }
+    void height.finished.then(finish, finish)
+    return () => { active = false }
+  }, [closing])
+
+  useLayoutEffect(() => {
+    if (expandedChips || !restoreFocus.current) return
+    restoreFocus.current = false
+    if (document.activeElement === document.body) moreButton.current?.focus({ preventScroll: true })
+  }, [expandedChips])
+
+  const shown = expandedChips ? chips.length : Math.min(fit, chips.length)
   const rest = chips.length - shown
-  const flip = (): void => {
+  const flip = (button: HTMLButtonElement): void => {
     if (open && box.current) box.current.scrollTop = 0
+    restoreFocus.current = open && document.activeElement === button
+    setClosing(open)
     setOpen(!open)
   }
   return (
-    <div className="tkchips" data-open={open || undefined}>
-      <div className="tkstrip" ref={box} onScroll={(e) => markEdges(e.currentTarget)}>
+    <div className="tkchips" data-open={open || undefined} data-expanded-chips={expandedChips || undefined}>
+      <div className="tkstrip" ref={box} inert={closing} onScroll={(e) => markEdges(e.currentTarget)}>
         {chips.map((chip, i) => (i < shown ? chip : <span key={chip.key} className="tkover" aria-hidden="true">{chip}</span>))}
-        {open ? null : (
+        {expandedChips ? null : (
           <button type="button" className={'wchip tkfold' + (rest ? '' : ' tkover')}
+            ref={moreButton}
             aria-expanded={false} tabIndex={rest ? undefined : -1}
-            aria-label={t('gui.tasks.files_more', { n: rest })} onClick={flip}>
+            aria-label={t('gui.tasks.files_more', { n: rest })} onClick={(e) => flip(e.currentTarget)}>
             {'+' + rest}
             <ChipChev />
           </button>
@@ -1283,12 +1315,16 @@ function ChipStrip({ chips }: { chips: JSX.Element[] }): JSX.Element {
       </div>
       {/* Outside the scroller, so folding back never needs a scroll to the
           end first. */}
-      {open ? (
-        <button type="button" className="tkless" aria-expanded={true} onClick={flip}>
-          {t('gui.tasks.files_less', { n: chips.length })}
-          <ChipChev />
-        </button>
-      ) : null}
+      <div className="tkless-slot">
+        <div>
+          {expandedChips ? (
+            <button type="button" className="tkless" aria-expanded={open} onClick={(e) => flip(e.currentTarget)}>
+              {t('gui.tasks.files_less', { n: chips.length })}
+              <ChipChev />
+            </button>
+          ) : null}
+        </div>
+      </div>
     </div>
   )
 }

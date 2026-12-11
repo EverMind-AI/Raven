@@ -32,6 +32,7 @@ import * as detail from './detail'
 import * as find from './find'
 import { close as closeImage, isOpen as imageOpen } from './lightbox'
 import * as mentions from './mentions'
+import * as menu from './menu'
 import * as navfly from './navfly'
 import * as page from './page'
 import { byEscape } from './pages'
@@ -84,6 +85,7 @@ const CLOSERS: Record<PageId, () => void> = {
 /* A settings section can raise the shared detail drawer. Escape dismisses
    the drawer before returning to the settings dialog. */
 const ABOVE: readonly EscapeLayer[] = [
+  { id: '#menu', isOpen: flagged('menu'), close: () => menu.close(true) },
   { id: '.lightbox', isOpen: imageOpen, close: closeImage },
   /* Over every other dialog: the reader raised it to find something, and the
      first Escape should give back what they raised. */

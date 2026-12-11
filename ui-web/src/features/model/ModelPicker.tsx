@@ -40,13 +40,15 @@ export const FOLD = 6
 
 export function ModelApp(): JSX.Element | null {
   const at = useSyncExternalStore(store.subscribe, store.openAt)
+  const [last, setLast] = useState(at)
+  const onClosed = useCallback(() => setLast(at), [at])
   /* The language the page resolved, so a pick repaints this island: every word
      below is a t(key) read at render time (state/lang/store.ts). */
   useSyncExternalStore(lang.subscribe, lang.get)
-  if (!at.host) return null
-  /* Keyed on the anchor so a second open against a different button starts
-     clean: the search term and the unfolded groups belong to one opening. */
-  return <Pick key={store.version()} />
+  if (at.host && at !== last) setLast(at)
+  const displayed = at.host ? at : last
+  if (!displayed.host) return null
+  return <Pick at={displayed} open={!!at.host} onClosed={onClosed} />
 }
 
 /** The tier's rising bars, as the chip used to draw them. */
@@ -174,10 +176,9 @@ function Row({ p, m, current, owner, account }: { p: Provider; m: string; curren
   )
 }
 
-function Pick(): JSX.Element {
-  const at = store.openAt()
+function Pick({ at, open, onClosed }: { at: store.OpenAt; open: boolean; onClosed(): void }): JSX.Element {
   const host = at.host as HTMLElement
-  const providers: Provider[] = store.listed()
+  const providers: Provider[] = store.listed(at.offer)
   /* What the picker marks: the chip's model, unless the opener named a different
      one to highlight (the settings control marks the default it edits). */
   const current = at.marked ?? store.current()
@@ -185,11 +186,17 @@ function Pick(): JSX.Element {
   const field = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set())
+  const [opening, setOpening] = useState(at)
+  if (opening !== at) {
+    setOpening(at)
+    setQuery('')
+    setUnfolded(new Set())
+  }
 
   const q = query.trim().toLowerCase()
   /* The kind narrows each group (store.column), the term narrows what is left. */
   const hits = providers.map((p) => {
-    const rows = store.column(p)
+    const rows = store.column(p, at.offer)
     return q ? rows.filter((m) => label(p, m).toLowerCase().includes(q) || store.short(m).toLowerCase().includes(q)) : rows
   })
   const anyHit = hits.some((h) => h.length > 0)
@@ -198,13 +205,13 @@ function Pick(): JSX.Element {
      else whichever lists the model. A slot opening the picker states its own
      pair, which outranks the conversation's. */
   const named = at.offer.current?.provider ?? store.currentProvider()
-  const currentProvider = providers.find((p) => p.id === named && store.column(p).some((m) => sameModel(p, m, current)))
-    ?? providers.find((p) => store.column(p).some((m) => sameModel(p, m, current)))
+  const currentProvider = providers.find((p) => p.id === named && store.column(p, at.offer).some((m) => sameModel(p, m, current)))
+    ?? providers.find((p) => store.column(p, at.offer).some((m) => sameModel(p, m, current)))
   /* Where a typed id goes: the provider serving the current model, which is
      the account the reader is already on, else the first listed. One row for
      it rather than one per group, because an id is added to one provider. */
   const typedTo = currentProvider ?? providers[0]
-  const exact = !!typedTo && providers.some((p) => store.column(p).some((m) => store.short(m).toLowerCase() === q))
+  const exact = !!typedTo && providers.some((p) => store.column(p, at.offer).some((m) => store.short(m).toLowerCase() === q))
   const showTyped = !!q && !exact && !!typedTo
 
   /* The last picks, for the composer's opening and only while nothing is
@@ -215,7 +222,7 @@ function Pick(): JSX.Element {
   const recents = !q && !at.offer.title
     ? recent().flatMap((r) => {
       const p = providers.find((x) => x.id === r.provider)
-      const m = p ? store.column(p).find((x) => sameModel(p, x, r.model)) : undefined
+      const m = p ? store.column(p, at.offer).find((x) => sameModel(p, x, r.model)) : undefined
       return p && m ? [{ p, m }] : []
     })
     : []
@@ -245,29 +252,55 @@ function Pick(): JSX.Element {
     const vw = document.documentElement.clientWidth
     const vh = document.documentElement.clientHeight
     const r = host.getBoundingClientRect()
-    const b = el.getBoundingClientRect()
-    el.style.left = `${Math.max(12, Math.min(r.right - b.width, vw - b.width - 12))}px`
+    const width = el.offsetWidth || el.getBoundingClientRect().width
+    const height = el.offsetHeight || el.getBoundingClientRect().height
+    el.style.left = `${Math.max(12, Math.min(r.right - width, vw - width - 12))}px`
     const below = r.bottom + 6
-    const above = r.top - 6 - b.height
+    const above = r.top - 6 - height
     if (at.offer.title) {
-      const top = below + b.height > vh - 12 && above >= 12 ? above : below
-      el.style.top = `${Math.max(12, Math.min(top, vh - b.height - 12))}px`
+      const flipped = below + height > vh - 12 && above >= 12
+      const top = flipped ? above : below
+      el.style.top = `${Math.max(12, Math.min(top, vh - height - 12))}px`
       el.style.bottom = 'auto'
-      return
-    }
-    if (above >= 12) {
+      el.dataset.side = flipped ? 'above' : 'below'
+    } else if (above >= 12) {
       el.style.top = 'auto'
       el.style.bottom = `${vh - r.top + 6}px`
+      el.dataset.side = 'above'
     } else {
-      el.style.top = `${Math.min(below, Math.max(12, vh - b.height - 12))}px`
+      el.style.top = `${Math.min(below, Math.max(12, vh - height - 12))}px`
       el.style.bottom = 'auto'
+      el.dataset.side = 'below'
+    }
+    if (!el.dataset.positioned) {
+      // The measured side owns the starting frame, including on a cold mount.
+      void el.offsetWidth
+      el.dataset.positioned = 'true'
     }
   }, [host, at.offer.title])
 
   useLayoutEffect(() => {
+    if (!open) return
     place()
     field.current?.focus()
-  }, [host, place])
+  }, [at, open, place])
+
+  useLayoutEffect(() => {
+    if (open) return
+    const animations = box.current?.getAnimations?.().filter((animation) => {
+      const property = (animation as CSSTransition).transitionProperty
+      return property === 'transform' || property === 'opacity'
+    }) ?? []
+    if (!animations.length) {
+      onClosed()
+      return
+    }
+    let closing = true
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+      if (closing) onClosed()
+    })
+    return () => { closing = false }
+  }, [open, onClosed])
 
   /* Only for a row in a list: the composer's anchor does not move under it.
      A scroll takes the row out from under the panel, and a panel pointing at a
@@ -279,7 +312,7 @@ function Pick(): JSX.Element {
      The baseline moves with every re-placement, or the next scroll would read a
      resize as a row that had slid away. */
   useEffect(() => {
-    if (!at.offer.title) return
+    if (!open || !at.offer.title) return
     let was = host.getBoundingClientRect().top
     const off = (e: Event): void => {
       /* A scroll inside the panel is the reader choosing, not the row leaving:
@@ -298,11 +331,12 @@ function Pick(): JSX.Element {
       document.removeEventListener('scroll', off, true)
       window.removeEventListener('resize', again)
     }
-  }, [host, at.offer.title, place])
+  }, [host, at.offer.title, open, place])
 
   /* Capture phase, and the anchor counts as inside: the chip's own click would
      otherwise close the popover it just opened. */
   useEffect(() => {
+    if (!open) return
     const onDown = (e: PointerEvent): void => {
       const target = e.target as HTMLElement | null
       if (!target) return
@@ -311,7 +345,7 @@ function Pick(): JSX.Element {
     }
     document.addEventListener('pointerdown', onDown, true)
     return () => document.removeEventListener('pointerdown', onDown, true)
-  }, [host])
+  }, [host, open])
 
   /* Scroll the chosen model into view once it is drawn, and only when nothing is
      being searched -- yanking the list while the reader types reads as a jump. */
@@ -347,7 +381,8 @@ function Pick(): JSX.Element {
        words already. Nothing here is served: the picker does not exist until it
        is opened, so there is no served text to leave standing and a reader who
        never picks a language would get no name at all. */
-    <div className="mpick" role="dialog" aria-label={at.offer.title || t('gui.picker.title')} ref={box}>
+    <div className="mpick" role="dialog" aria-label={at.offer.title || t('gui.picker.title')}
+      data-open={open ? 'true' : 'false'} inert={!open} ref={box}>
       <ModelTagDefs />
       <div className="find">
         {at.offer.title ? <span className="model-slot">{at.offer.title}</span> : null}
@@ -367,6 +402,7 @@ function Pick(): JSX.Element {
             if (e.key === 'Escape') {
               e.preventDefault()
               store.close()
+              host.focus({ preventScroll: true })
             }
             if (e.key === 'Enter') {
               /* The first hit in reading order, whichever group it is in; an id

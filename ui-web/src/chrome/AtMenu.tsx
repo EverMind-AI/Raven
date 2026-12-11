@@ -15,7 +15,7 @@
  * button's top edge and nothing here measures an element.
  */
 
-import { useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
 import { t } from '../i18n/t'
 import * as lang from '../state/lang'
@@ -99,6 +99,15 @@ export function AtPopover(): JSX.Element {
   const s = useSyncExternalStore(mentions.subscribe, mentions.get)
   const folder = useSyncExternalStore(wd.subscribe, wd.get)
   useSyncExternalStore(lang.subscribe, lang.get)
+  /* The panel the reader last saw (the root rows or the bases list) stays
+     through the exit, so the closing popover leaves with its content and
+     height; inert takes it out of reach in the same commit the close lands.
+     Nothing is here before the first open. */
+  const last = useRef<mentions.MentionState | null>(null)
+  useLayoutEffect(() => {
+    if (s.open) last.current = s
+  }, [s])
+  const shown = s.open ? s : last.current
   /* A conversation takes its working directory at the create and cannot be
      moved afterwards, which is why the chip hides itself there. The row has to
      go with it: offered and pressed, it would open a popover the same state
@@ -110,19 +119,18 @@ export function AtPopover(): JSX.Element {
       className="pop"
       id="atPop"
       data-open={s.open ? 'true' : 'false'}
+      inert={!s.open}
       role="dialog"
       aria-label={lang.attr('gui.at.point')}
     >
-      {/* Only while it stands, the way the "+" popover is built: a closed
-          popover has no rows, so nothing under it can take a click. */}
-      {s.open ? (
-        s.panel === 'bases' ? (
+      {shown ? (
+        shown.panel === 'bases' ? (
           <>
             <button className="prow chrome-at-row chrome-at-back" onClick={() => mentions.openRows()}>
               <span aria-hidden="true">{'‹'}</span>
               <span className="nm">{t('gui.at.bases')}</span>
             </button>
-            <Bases s={s} />
+            <Bases s={shown} />
           </>
         ) : (
           <>
@@ -147,7 +155,7 @@ export function AtPopover(): JSX.Element {
             <button className="prow chrome-plus-row" onClick={() => mentions.openBases()}>
               <Glyph d={BOOKS} />
               <span className="nm">{t('gui.at.bases')}</span>
-              {s.picked.length > 0 && <span className="chrome-at-count">{s.picked.length}</span>}
+              {shown.picked.length > 0 && <span className="chrome-at-count">{shown.picked.length}</span>}
             </button>
           </>
         )

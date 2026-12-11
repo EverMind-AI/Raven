@@ -73,6 +73,7 @@ describe('the settings dialog', () => {
     settings.open()
     expect(settings.isOpen()).toBe(true)
     expect(veil()).toBe('true')
+    expect(document.getElementById('setVeil')!.hasAttribute('inert')).toBe(false)
     expect(marks).toEqual(['markNew'])
   })
 
@@ -83,6 +84,7 @@ describe('the settings dialog', () => {
     settings.close()
     expect(settings.isOpen()).toBe(false)
     expect(veil()).toBe('false')
+    expect(document.getElementById('setVeil')!.hasAttribute('inert')).toBe(true)
     expect(marks).toEqual(['markNew'])
   })
 
