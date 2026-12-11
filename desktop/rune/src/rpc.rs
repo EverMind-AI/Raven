@@ -6,8 +6,9 @@ use tokio::sync::mpsc;
 
 use crate::app::{Action, Update};
 use crate::protocol::{
-    ApprovalList, ApprovalResult, Cancelled, ConfigSet, ModelOptions, Push, Sent, Session,
-    SessionDelete, SessionList, SessionOpen, SessionSearch, SessionTitle, Subscription,
+    ApprovalList, ApprovalResult, Cancelled, ConfigSet, ModelCheckKey, ModelDisconnect,
+    ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList, SessionOpen,
+    SessionSearch, SessionTitle, Subscription,
 };
 
 #[derive(Debug)]
@@ -200,6 +201,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
             .await
     }
 
+    async fn load_models(&mut self) -> Result<()> {
+        let current = self.current.as_ref().map(|session| session.id.clone());
+        let params = match current {
+            Some(id) => json!({"session_id": id}),
+            None => json!({}),
+        };
+        let options: ModelOptions = self.rpc.call("model.options", params).await?;
+        (self.notify)(Update::Models(options));
+        Ok(())
+    }
+
     fn push(&self, push: Push) {
         let Some(active) = self.current.as_ref() else {
             return;
@@ -301,15 +313,7 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     truncated: reply.truncated,
                 });
             }
-            Action::LoadModels => {
-                let current = self.current.as_ref().map(|session| session.id.clone());
-                let params = match current {
-                    Some(id) => json!({"session_id": id}),
-                    None => json!({}),
-                };
-                let options: ModelOptions = self.rpc.call("model.options", params).await?;
-                (self.notify)(Update::Models(options));
-            }
+            Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
                 let current = self.current.as_ref().map(|session| session.id.clone());
                 let params = match current {
@@ -334,6 +338,58 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                         "The gateway refused this model switch.".into(),
                     ));
                 }
+            }
+            Action::SaveKey { slug, key, base } => {
+                let mut params = json!({"slug": slug});
+                if !key.is_empty() {
+                    params["api_key"] = json!(key);
+                }
+                if !base.is_empty() {
+                    params["api_base"] = json!(base);
+                }
+                let saved: ModelSaveKey = self.rpc.call("model.save_key", params).await?;
+                let message = if saved.provider.authenticated {
+                    format!("{} is connected.", saved.provider.name)
+                } else if saved.provider.has_key {
+                    format!("{} saved a key.", saved.provider.name)
+                } else {
+                    format!("{} saved without a key.", saved.provider.name)
+                };
+                (self.notify)(Update::ProviderStatus(message));
+                self.load_models().await?;
+            }
+            Action::CheckKey { slug, key, base } => {
+                let mut params = json!({"slug": slug});
+                if !key.is_empty() {
+                    params["api_key"] = json!(key);
+                }
+                if !base.is_empty() {
+                    params["api_base"] = json!(base);
+                }
+                let reply: ModelCheckKey = self.rpc.call("model.check_key", params).await?;
+                let message = if reply.refused {
+                    format!("The vendor refused this key ({}).", reply.status)
+                } else if reply.ok {
+                    "The vendor accepted this key.".into()
+                } else if let Some(error) = reply.error {
+                    format!("Key check: {error}")
+                } else {
+                    format!("Key check: {}.", reply.status)
+                };
+                (self.notify)(Update::ProviderStatus(message));
+            }
+            Action::Disconnect { slug } => {
+                let reply: ModelDisconnect = self
+                    .rpc
+                    .call("model.disconnect", json!({"slug": slug}))
+                    .await?;
+                let message = if reply.disconnected {
+                    "Provider disconnected.".into()
+                } else {
+                    "Nothing was stored for that provider.".into()
+                };
+                (self.notify)(Update::ProviderStatus(message));
+                self.load_models().await?;
             }
             Action::Send { session, text } if active == Some(session.as_str()) => {
                 let sent: Sent = self

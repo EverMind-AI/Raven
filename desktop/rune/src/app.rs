@@ -29,6 +29,19 @@ pub enum Action {
         model: String,
         provider: String,
     },
+    SaveKey {
+        slug: String,
+        key: String,
+        base: String,
+    },
+    CheckKey {
+        slug: String,
+        key: String,
+        base: String,
+    },
+    Disconnect {
+        slug: String,
+    },
     Send {
         session: String,
         text: String,
@@ -67,6 +80,7 @@ pub enum Update {
         model: String,
         provider: String,
     },
+    ProviderStatus(String),
     Opened {
         session: Session,
         messages: Vec<StoredMessage>,
@@ -79,6 +93,12 @@ pub enum Update {
     Approval(Approval),
     ApprovalClosed(String),
     Failed(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum SettingsTab {
+    Model,
+    Providers,
 }
 
 #[derive(PartialEq)]
@@ -127,8 +147,14 @@ pub struct State {
     pub rename: TextEdit,
     pub confirm_delete: bool,
     pub settings_open: bool,
+    pub settings_tab: SettingsTab,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
+    pub provider: Option<String>,
+    pub provider_key: TextEdit,
+    pub provider_base: TextEdit,
+    pub provider_status: Option<String>,
+    pub provider_busy: bool,
     drafts: BTreeMap<String, TextEdit>,
 }
 
@@ -160,8 +186,14 @@ impl Default for State {
             rename: TextEdit::new(""),
             confirm_delete: false,
             settings_open: false,
+            settings_tab: SettingsTab::Model,
             models: None,
             model_busy: false,
+            provider: None,
+            provider_key: TextEdit::new(""),
+            provider_base: TextEdit::new(""),
+            provider_status: None,
+            provider_busy: false,
             drafts: BTreeMap::new(),
         }
     }
@@ -330,6 +362,73 @@ impl State {
         });
     }
 
+    pub fn show_models(&mut self) {
+        self.settings_tab = SettingsTab::Model;
+    }
+
+    pub fn show_providers(&mut self) {
+        self.settings_tab = SettingsTab::Providers;
+    }
+
+    pub fn select_provider(&mut self, slug: &str) {
+        self.provider = Some(slug.to_owned());
+        self.provider_key = TextEdit::new("");
+        let base = self
+            .models
+            .as_ref()
+            .and_then(|options| {
+                options
+                    .providers
+                    .iter()
+                    .find(|entry| entry.slug == slug)
+                    .and_then(|entry| entry.api_base.clone())
+            })
+            .unwrap_or_default();
+        self.provider_base = TextEdit::new(&base);
+        self.provider_status = None;
+    }
+
+    pub fn save_key(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_status = Some("Saving key...".into());
+        self.provider_busy = self.dispatch(Action::SaveKey {
+            slug,
+            key: self.provider_key.text.trim().to_owned(),
+            base: self.provider_base.text.trim().to_owned(),
+        });
+    }
+
+    pub fn check_key(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_status = Some("Checking key...".into());
+        self.provider_busy = self.dispatch(Action::CheckKey {
+            slug,
+            key: self.provider_key.text.trim().to_owned(),
+            base: self.provider_base.text.trim().to_owned(),
+        });
+    }
+
+    pub fn disconnect_provider(&mut self) {
+        let Some(slug) = self.provider.clone() else {
+            return;
+        };
+        if self.provider_busy {
+            return;
+        }
+        self.provider_status = Some("Disconnecting...".into());
+        self.provider_busy = self.dispatch(Action::Disconnect { slug });
+    }
+
     pub fn apply(&mut self, update: Update, tx: &mut Tx) {
         match update {
             Update::Connecting => {
@@ -350,6 +449,7 @@ impl State {
             Update::Failed(message) => {
                 self.reset_requests();
                 self.model_busy = false;
+                self.provider_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -416,6 +516,12 @@ impl State {
             Update::Models(options) => {
                 self.models = Some(options);
                 self.model_busy = false;
+                self.provider_busy = false;
+                self.provider_key = TextEdit::new("");
+            }
+            Update::ProviderStatus(message) => {
+                self.provider_status = Some(message);
+                self.provider_busy = false;
             }
             Update::ModelChosen { model, provider } => {
                 if let Some(options) = self.models.as_mut() {
