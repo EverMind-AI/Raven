@@ -14,6 +14,7 @@ optional banner fields actually populated by the stub.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -50,6 +51,7 @@ from raven.rpc.methods.session import (
 )
 from raven.session.manager import SessionManager
 from raven.session.refs import tool_result_view
+from raven.spine import ChatType, Origin, OriginPools, Scheduler, Source, TurnRequest, direct_lane
 
 _SESSION_ID_RE = re.compile(r"^tui:\d{8}_\d{6}_[0-9a-f]{6}$")
 
@@ -770,6 +772,38 @@ async def test_session_close_reports_a_transcript_another_process_wrote(
 
     with pytest.raises(SessionWriterConflictError, match="another process is writing this session"):
         await session_close({"session_id": session_key})
+
+
+async def test_session_close_on_a_deleted_transcript_answers_session_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The close path end to end: deleted transcript -> refused flush -> -32002.
+
+    The manager test pins the deletion conflict and the dispatcher test pins the
+    mapping; this runs the route a TUI close takes through both.
+    """
+    cfg = load_config()
+    cfg.agents.defaults.workspace = str(tmp_path)
+    monkeypatch.setattr(session_module, "load_config", lambda: cfg)
+
+    session_key = "tui:20260610_143052_gone01"
+    mgr = SessionManager(tmp_path)
+    stale = mgr.get_or_create(session_key)
+    stale.add_message("user", "written before deletion")
+    mgr.save(stale)
+    assert SessionManager(tmp_path).delete(session_key)
+    stale.add_message("assistant", "closed after deletion")
+    monkeypatch.setattr("raven.session.resolve.build_manager", lambda cfg: mgr)
+
+    dispatcher = Dispatcher()
+    register_session_methods(dispatcher)
+    resp = await dispatcher.dispatch(
+        {"jsonrpc": "2.0", "id": 12, "method": "session.close", "params": {"session_id": session_key}}
+    )
+
+    assert resp["error"]["code"] == -32002
+    assert resp["error"]["message"] == "session_locked"
+    assert "was deleted since this copy last read or wrote it" in resp["error"]["data"]["detail"]
 
 
 async def test_session_close_returns_ok_for_unknown_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2639,7 +2673,10 @@ async def test_session_list_scans_once_for_multiple_channels(tmp_path: Path, mon
     assert scans == 3, "every stored file is scanned once, not once per requested channel"
 
 
-async def test_session_delete_rejects_a_running_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("started_by_rpc", [False, True])
+async def test_session_delete_rejects_a_running_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started_by_rpc: bool
+) -> None:
     cfg = load_config()
     cfg.agents.defaults.workspace = str(tmp_path)
     monkeypatch.setattr(session_module, "load_config", lambda: cfg)
@@ -2650,12 +2687,103 @@ async def test_session_delete_rejects_a_running_session(tmp_path: Path, monkeypa
     session.add_message("user", "keep working")
     mgr.save(session)
     monkeypatch.setattr("raven.session.resolve.build_manager", lambda cfg: mgr)
-    monkeypatch.setattr(turn_module, "is_session_busy", lambda candidate: candidate == key)
+    monkeypatch.setattr(turn_module, "_active_turns", {key: object()} if started_by_rpc else {})
+    monkeypatch.setattr(turn_module, "_scheduler", None if started_by_rpc else _LaneScheduler(key))
 
+    assert turn_module.is_session_busy(key) is True
+    assert turn_module.is_turn_active(key) is started_by_rpc
+    assert turn_module.is_session_answering(key) is True
     with pytest.raises(TurnInProgressError):
         await session_delete({"session_id": key})
 
     assert mgr.exists(key), "a running writer must keep its transcript"
+
+
+async def test_session_busy_guard_sees_a_queued_turn_before_its_worker_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A submit is accepted one loop tick before its worker dequeues it.
+
+    The guard is what makes ``session.delete`` and the other session-level
+    operations wait out that window: a turn sitting in the lane's queue is
+    neither in ``_active_turns`` nor running, so only the scheduler's queue
+    view can report it. Nothing is awaited between the submit and the
+    assertions, which is the window itself.
+    """
+    key = "tui:parent#thread"
+    target = ("Coder", "handle")
+    started = asyncio.Event()
+
+    async def run(req, emit, drain):
+        started.set()
+        await asyncio.Future()
+
+    async def sink(event):
+        pass
+
+    scheduler = Scheduler(SimpleNamespace(run=run), OriginPools(user=1, system=1), sink)
+    monkeypatch.setattr(turn_module, "_active_turns", {})
+    monkeypatch.setattr(turn_module, "_scheduler", scheduler)
+    try:
+        scheduler.submit(
+            TurnRequest(
+                origin=Origin.CRON,
+                source=Source(channel="tui", chat_id="parent#thread", sender_id="cron", chat_type=ChatType.DM),
+                text="scheduled work",
+                conversation=direct_lane(key, *target),
+                direct_target=target,
+                parent_session=key,
+            )
+        )
+        assert started.is_set() is False
+        assert scheduler.has_session_inflight(key) is True
+        assert turn_module.is_session_busy(key) is True
+        assert turn_module.is_turn_active(key) is False
+        assert turn_module.is_session_answering(key) is False
+        assert turn_module.is_session_busy("tui:parent") is False
+    finally:
+        await scheduler.shutdown(grace=0)
+
+    assert turn_module.is_session_busy(key) is False
+
+
+async def test_session_delete_rejects_a_cron_turn_on_a_direct_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+    key = "tui:parent#thread"
+    target = ("Coder", "handle")
+    started = asyncio.Event()
+
+    async def run(req, emit, drain):
+        started.set()
+        await asyncio.Future()
+
+    async def sink(event):
+        pass
+
+    scheduler = Scheduler(SimpleNamespace(run=run), OriginPools(user=1, system=1), sink)
+    monkeypatch.setattr(turn_module, "_active_turns", {})
+    monkeypatch.setattr(turn_module, "_scheduler", scheduler)
+    try:
+        scheduler.submit(
+            TurnRequest(
+                origin=Origin.CRON,
+                source=Source(channel="tui", chat_id="parent#thread", sender_id="cron", chat_type=ChatType.DM),
+                text="scheduled work",
+                conversation=direct_lane(key, *target),
+                direct_target=target,
+                parent_session=key,
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert turn_module.is_session_busy(key) is True
+        assert turn_module.is_session_busy("tui:parent") is False
+        assert turn_module.is_turn_active(key) is False
+        assert turn_module.is_session_answering(key) is False
+        with pytest.raises(TurnInProgressError):
+            await session_delete({"session_id": key})
+    finally:
+        await scheduler.shutdown(grace=0)
+
+    assert turn_module.is_session_busy(key) is False
 
 
 async def test_session_most_recent_skips_archived_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

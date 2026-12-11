@@ -12,12 +12,15 @@ from pathlib import Path
 import pytest
 
 import raven.session.manager as manager_mod
+from raven.context_engine.history_trimmer import HistoryTrimmer
 from raven.session.manager import (
+    SYNTHETIC_INTERRUPTED_KEY,
     Session,
     SessionManager,
     SessionWriterConflictError,
     new_chat_id,
     read_session_file,
+    repair_dangling_tool_calls,
 )
 from raven.session.title import TITLE_STORAGE_MAX
 
@@ -769,6 +772,60 @@ def test_a_refused_save_hands_the_next_load_the_file_not_the_stale_copy(tmp_path
     ], "the reloaded copy could not save the session the conflict released"
 
 
+@pytest.mark.parametrize("has_messages", [False, True])
+def test_a_stale_copy_cannot_recreate_a_deleted_transcript(tmp_path: Path, has_messages: bool):
+    key = "tui:deleted"
+    manager = SessionManager(tmp_path)
+    stale = manager.get_or_create(key)
+    if has_messages:
+        stale.add_message("user", "before deletion")
+    manager.save(stale)
+    path = manager.session_path(key)
+    assert SessionManager(tmp_path).delete(key)
+
+    stale.add_message("assistant", "finished after deletion")
+    with pytest.raises(SessionWriterConflictError, match="was deleted"):
+        manager.save(stale)
+
+    assert not path.exists()
+    fresh = manager.get_or_create(key)
+    assert fresh is not stale
+    assert fresh.messages == []
+    fresh.add_message("user", "fresh start")
+    manager.save(fresh)
+    assert [row["content"] for row in SessionManager(tmp_path).get_or_create(key).messages] == ["fresh start"]
+
+
+def test_a_transient_open_failure_is_not_a_deleted_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """EACCES and EMFILE must surface as themselves, not as the deletion conflict.
+
+    ``_stamp`` returning None is the save's evidence that the transcript is
+    gone: the deletion guard drops the cached copy and the rows it has not
+    saved on that reading. An open that fails for another reason is not that
+    evidence, so it propagates and the copy stays where it is.
+    """
+    key = "tui:20260610_100000_transient"
+    manager = SessionManager(tmp_path)
+    stale = manager.get_or_create(key)
+    stale.add_message("user", "written before the failure")
+    manager.save(stale)
+    stamp = stale._file_stamp
+    assert stamp is not None
+
+    stale.add_message("assistant", "held in memory")
+
+    def _denied(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(manager_mod, "open", _denied, raising=False)
+    with pytest.raises(PermissionError):
+        manager.save(stale)
+
+    assert manager.get_or_create(key) is stale, "the guard dropped a copy whose file was never deleted"
+    assert stale._file_stamp == stamp
+    assert manager.session_path(key).exists()
+
+
 def _a_same_length_rewrite(tmp_path: Path, key: str) -> tuple[SessionManager, Session, Path, tuple]:
     """Let a second writer replace one turn with another of exactly the same length.
 
@@ -933,6 +990,8 @@ def test_a_turn_meta_leaves_another_clients_metadata_record_for_the_next_save(tm
     manager, session, path = _a_saved_turn(tmp_path, key)
 
     assert SessionManager(tmp_path).append_metadata_patch(key, {"archived": True})
+    with path.open("ab") as f:
+        f.write(b'{"role":"assistant","content":"price \xe2\x82')
     append_turn_meta(path, [{"row_id": "r1", "keys": {"duration_ms": 3}}], session=session)
     session.add_message("user", "next")
     manager.save(session)
@@ -953,6 +1012,8 @@ def test_a_metadata_patch_leaves_the_stamp_behind_another_clients_record(tmp_pat
     manager, session, path = _a_saved_turn(tmp_path, key)
 
     assert SessionManager(tmp_path).append_metadata_patch(key, {"pinned": True})
+    with path.open("ab") as f:
+        f.write(b'{"role":"assistant","content":"price \xe2\x82')
     assert manager.append_metadata_patch(key, {"archived": True})
     session.add_message("user", "next")
     manager.save(session)
@@ -987,6 +1048,55 @@ def test_a_turn_meta_is_not_filed_over_rows_another_writer_added(tmp_path: Path)
     session.add_message("assistant", "the first terminal's answer")
     with pytest.raises(SessionWriterConflictError):
         manager.save(session)
+
+
+def test_a_turn_meta_does_not_recreate_a_deleted_transcript(tmp_path: Path):
+    """A late stamp for rows that are gone leaves the deleted file deleted.
+
+    The record names rows of a transcript somebody removed. Appended anyway,
+    it would bring the file back holding that record alone, so a later load
+    would read the deleted session as a live one with no messages.
+    """
+    from raven.session.manager import append_turn_meta
+
+    key = "tui:20260610_100000_latemeta"
+    manager, session, path = _a_saved_turn(tmp_path, key)
+    assert manager.delete(key)
+
+    append_turn_meta(path, [{"row_id": "r1", "keys": {"duration_ms": 3}}], session=session)
+
+    assert not path.exists(), "a late stamp recreated the transcript a client deleted"
+
+
+def test_a_turn_meta_checks_presence_inside_the_write_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A delete between a stale presence check and the lock must not revive it.
+
+    The outside-lock check passed here because the file was still there when the
+    call started; deleting from inside the write transaction, before the lock is
+    taken, distinguishes the two placements. An outside check appends and
+    recreates the file, while the in-lock check leaves it gone.
+    """
+    from contextlib import contextmanager
+
+    from raven.session.manager import append_turn_meta
+
+    key = "tui:20260610_100000_latemeta_lock"
+    _manager, _session, path = _a_saved_turn(tmp_path, key)
+    real_write_transaction = manager_mod.write_transaction
+    deleted: list[Path] = []
+
+    @contextmanager
+    def delete_before_locking(target: Path):
+        if not deleted:
+            deleted.append(target)
+            target.unlink()
+        with real_write_transaction(target):
+            yield
+
+    monkeypatch.setattr(manager_mod, "write_transaction", delete_before_locking)
+    append_turn_meta(path, [{"row_id": "r1", "keys": {"duration_ms": 3}}], session=None)
+
+    assert not path.exists(), "the append recreated a transcript deleted under the lock"
 
 
 def test_a_cut_that_could_not_be_written_leaves_the_copy_as_it_was(tmp_path: Path, monkeypatch):
@@ -1270,22 +1380,95 @@ def test_find_most_recent_falls_back_to_empty_when_all_empty(tmp_path: Path):
     assert mgr.find_most_recent_chat_id("cli") == "newer"
 
 
-def test_loader_skips_partial_trailing_line(tmp_path: Path):
-    """A crash mid-append leaves a partial trailing line; loader skips it."""
-    session_dir = tmp_path / "sessions" / "tui"
+@pytest.mark.parametrize("partial_text", [b"tru", b"price \xe2\x82"])
+def test_loader_skips_partial_trailing_line(tmp_path: Path, partial_text: bytes):
+    key = "tui:crash01"
+    session_dir = tmp_path / "sessions" / "-project"
     session_dir.mkdir(parents=True)
-    full = json.dumps({"role": "user", "content": "full"})
-    (session_dir / "crash01.jsonl").write_text(
-        json.dumps({"_type": "metadata", "key": "tui:crash01", "metadata": {}})
-        + "\n"
-        + full
-        + "\n"
-        + '{"role": "assistant", "content": "tru',
-        encoding="utf-8",
-    )
+    path = session_dir / "crash01.jsonl"
+    rows = [{"_type": "metadata", "key": key, "metadata": {}}, {"role": "user", "content": "full"}]
+    intact = b"".join(json.dumps(row).encode("utf-8") + b"\n" for row in rows)
+    path.write_bytes(intact + b'{"role": "assistant", "content": "' + partial_text)
 
-    loaded = SessionManager(tmp_path).get_or_create("tui:crash01")
+    manager = SessionManager(tmp_path)
+    [listed] = manager.list_sessions()
+    assert listed["key"] == key
+    assert listed["message_count"] == 1
+    assert manager_mod._stored_key(path) == key
+    loaded = manager.get_or_create(key)
     assert [m["content"] for m in loaded.messages] == ["full"]
+    loaded.add_message("assistant", "recovered")
+    manager.save(loaded)
+    saved = path.read_bytes()
+    assert saved.startswith(intact)
+    assert saved.endswith(b"\n")
+    records = [json.loads(line) for line in saved.splitlines()]
+    assert [row["content"] for row in records if "role" in row] == ["full", "recovered"]
+    assert [m["content"] for m in SessionManager(tmp_path).get_or_create(key).messages] == ["full", "recovered"]
+
+
+def test_loader_skips_a_torn_tail_spanning_scan_blocks(tmp_path: Path):
+    key = "tui:crash02"
+    session_dir = tmp_path / "sessions" / "-project"
+    session_dir.mkdir(parents=True)
+    path = session_dir / "crash02.jsonl"
+    rows = [{"_type": "metadata", "key": key, "metadata": {}}, {"role": "user", "content": "full"}]
+    intact = b"".join(json.dumps(row).encode("utf-8") + b"\n" for row in rows)
+    fragment = b'{"role": "assistant", "content": "' + b"x" * 5000
+    path.write_bytes(intact + fragment)
+
+    manager = SessionManager(tmp_path)
+    [listed] = manager.list_sessions()
+    assert listed["key"] == key
+    assert listed["message_count"] == 1
+    loaded = manager.get_or_create(key)
+    assert [m["content"] for m in loaded.messages] == ["full"]
+    loaded.add_message("assistant", "recovered")
+    manager.save(loaded)
+    saved = path.read_bytes()
+    assert saved.startswith(intact)
+    assert saved.endswith(b"\n")
+    records = [json.loads(line) for line in saved.splitlines()]
+    assert [row["content"] for row in records if "role" in row] == ["full", "recovered"]
+
+
+def test_complete_record_with_invalid_utf8_is_refused(tmp_path: Path):
+    key = "tui:bad_utf8"
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create(key)
+    session.add_message("user", "full")
+    manager.save(session)
+    path = manager.session_path(key)
+    corrupt = path.read_bytes() + b'{"role": "assistant", "content": "price \xe2\x82"}\n'
+    path.write_bytes(corrupt)
+
+    assert manager.list_sessions() == []
+    assert read_session_file(path, key) is None
+    session.add_message("assistant", "unsaved")
+    with pytest.raises(UnicodeDecodeError):
+        manager.save(session)
+    assert path.read_bytes() == corrupt
+
+
+def test_save_keeps_a_valid_unterminated_last_line(tmp_path: Path):
+    key = "tui:unterminated"
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create(key)
+    content = "hello " * 1000
+    session.add_message("user", content)
+    manager.save(session)
+    path = manager.session_path(key)
+    intact = path.read_bytes()
+    path.write_bytes(intact.removesuffix(b"\n"))
+
+    manager = SessionManager(tmp_path)
+    assert manager.list_sessions()[0]["message_count"] == 1
+    reopened = manager.get_or_create(key)
+    assert [row["content"] for row in reopened.messages] == [content]
+    reopened.add_message("assistant", "next")
+    manager.save(reopened)
+    assert path.read_bytes().startswith(intact)
+    assert [row["content"] for row in SessionManager(tmp_path).get_or_create(key).messages] == [content, "next"]
 
 
 def test_legacy_global_sessions_shim_removed(tmp_path: Path, monkeypatch):
@@ -1887,6 +2070,39 @@ def _seed_dangling_call(mgr: SessionManager, key: str) -> None:
         }
     )
     mgr.save(session)
+
+
+def test_repair_pairs_reused_tool_call_ids_with_their_own_assistant_rows(tmp_path: Path):
+    call = {"id": "call_0", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    parallel_call = {**call, "id": "call_1"}
+    completed = {"role": "tool", "tool_call_id": "call_0", "content": "first result"}
+    parallel_result = {"role": "tool", "tool_call_id": "call_1", "content": "second result"}
+    messages = [
+        {"role": "user", "content": "first turn"},
+        {"role": "assistant", "tool_calls": [call]},
+        completed,
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "second turn"},
+        {"role": "assistant", "tool_calls": [call, parallel_call]},
+        parallel_result,
+    ]
+
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:reused_call")
+    session.messages = messages
+    manager.save(session)
+    repaired = SessionManager(tmp_path).get_or_create(session.key).messages
+
+    assert repaired[:-1] == messages
+    assert repaired[-1] == {
+        "role": "tool",
+        "tool_call_id": "call_0",
+        "name": "lookup",
+        "content": "[interrupted] this call never returned",
+        SYNTHETIC_INTERRUPTED_KEY: True,
+    }
+    assert repair_dangling_tool_calls(repaired, mark_synthetic=True) == repaired
+    assert HistoryTrimmer.structural_errors(repaired) == []
 
 
 def test_the_readers_repair_is_not_counted_as_a_file_row(tmp_path: Path):

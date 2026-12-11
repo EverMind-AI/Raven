@@ -16,12 +16,13 @@ transcripts it rewrites or deletes, since a replacement can keep both fields.
 
 from __future__ import annotations
 
-import json
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from raven.session.transcript import transcript_records
 
 _MAX_CACHE_FILES = 256
 _SNIPPET_BEFORE = 24
@@ -72,19 +73,11 @@ def _parse_file(path: Path) -> tuple[Entry, ...]:
     rows: list[Entry] = []
     index = 0
     try:
-        # A crash can leave a partial trailing line, and if the cut lands inside
-        # a multi-byte character the file no longer decodes. The listing reader
-        # drops such a transcript, and a resume cannot open it either; the scan
-        # leaves it out rather than failing the call for every other session.
-        with path.open(encoding="utf-8-sig") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+        # The shared reader drops only an unterminated crash tail, so a
+        # transcript a resume can open stays searchable too; a terminated
+        # undecodable line still fails the file, as it does for the listing.
+        with path.open("rb") as fh:
+            for row in transcript_records(path, fh):
                 if not isinstance(row, dict) or row.get("_type"):
                     continue
                 role = row.get("role")
