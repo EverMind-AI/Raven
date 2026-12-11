@@ -306,16 +306,28 @@ async def test_usage_sink_reuses_the_turns_window_without_a_live_lookup(workspac
     the default address, or a live catalogue row). The turn's binding holds its
     window at the first consumer, so the report reads that.
 
-    The turn's own vision-capability probe also joins the OpenRouter catalogue
-    and builds a client of its own. It is not the window read under test, so its
-    verdict is pinned here and the client count below measures only a window
-    fetch -- a report that reintroduced the second lookup would still trip it.
+    The probe is the resolver itself, not a count of HTTP clients: a turn
+    legitimately touches the catalogue -- the trimmer's vision gate warms it in
+    the background for an OpenRouter id -- so a client count measures that warm
+    as well as a window read and cannot tell them apart. A spy on
+    ``resolve_context_window`` names the read the report would have to make, in
+    the three spellings that lookup has had.
     """
+    import raven.agent.loop._shared as loop_shared
     from raven.providers import model_catalog_cache
 
     monkeypatch.setattr(model_catalog_cache, "_CACHE_PATH", tmp_path / "model-catalog.json", raising=False)
     _hide_litellm_entry(monkeypatch, "openrouter/deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro")
-    counter = _forbid_network_client(monkeypatch)
+
+    calls: list[str] = []
+
+    def spy(model, *args, **kwargs):
+        calls.append(model)
+        return 0
+
+    monkeypatch.setattr(rates, "resolve_context_window", spy)
+    monkeypatch.setattr(loop_shared, "resolve_context_window", spy, raising=False)
+    monkeypatch.setattr(agent_loop_main, "resolve_context_window", spy, raising=False)
 
     provider = UsageProvider("openrouter/deepseek/deepseek-v4-pro", 1000, 500)
     agent = _make_agent(
@@ -340,7 +352,7 @@ async def test_usage_sink_reuses_the_turns_window_without_a_live_lookup(workspac
     assert sink["context_max"] == rates.DEFAULT_CONTEXT_WINDOW_TOKENS
     assert sink["context_max"] == agent.default_binding.context_window
     assert sink["context_used"] == 1500
-    assert counter["calls"] == 0, "the report resolved a second window over the network"
+    assert calls == [], "the report resolved a second window"
 
 
 @pytest.mark.asyncio
