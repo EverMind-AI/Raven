@@ -622,11 +622,20 @@ async def _run_with_tool_events(workspace: Path, script: list[LLMResponse], *ext
 
 @pytest.mark.asyncio
 async def test_an_ask_user_timeout_is_filed_on_its_tool_result(workspace):
+    """A question the result already reports needs no notice of its own.
+
+    The turn is bound here because the notice is filed from this task's turn:
+    unbound, the question lands on a discarded unattended turn and the last
+    assertion holds whatever the result carries.
+    """
     from raven.agent.tools.ask_user import AskUserTool
+    from raven.permissions.turn import start_permission_turn
     from raven.rpc.question_broker import QuestionBroker
 
     async def send_frame(_frame):
         pass
+
+    turn = start_permission_turn(None, conversation_id="tui:chat1", turn_id="t")
 
     question = "Which base branch?"
     completes = await _run_with_tool_events(
@@ -647,6 +656,7 @@ async def test_an_ask_user_timeout_is_filed_on_its_tool_result(workspace):
     result = next(m for m in msgs if m.get("tool_call_id") == "ask1")
     assert result["metadata"] == completes[0]["metadata"]
     assert "user did not answer" in result["content"]
+    assert [item.tool_call_id for item in turn.unanswered] == ["ask1"]
     assert not any(m.get("notice") for m in msgs)
 
 

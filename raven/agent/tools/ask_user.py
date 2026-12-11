@@ -314,6 +314,12 @@ class AskUserTool(Tool):
         # the TUI transport, and re-reading config there would put a schema
         # failure in the path of the RPC server coming up.
         self._timeout_s = timeout_s
+        # A ContextVar, unlike the session-keyed handoff spawn and deliver_files
+        # use: their execute may run in a child context, while this tool is a
+        # blocking interaction, so the registry awaits execute in the loop's own
+        # task and the take_metadata that follows reads it there. A dict keyed
+        # by conversation would survive a call whose metadata nobody took and
+        # hand that outcome to the next one.
         self._outcome: ContextVar[str | None] = ContextVar("ask_user_outcome", default=None)
 
     def take_metadata(self) -> dict[str, Any] | None:
