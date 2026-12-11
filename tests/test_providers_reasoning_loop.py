@@ -9,7 +9,7 @@ import pytest
 
 from raven.agent.loop import recovery
 from raven.providers.base import ChatDelta
-from raven.providers.reasoning_loop import LOOP_WINDOW_CHARS, REASONING_LOOP, reasoning_loops
+from raven.providers.reasoning_loop import LOOP_WINDOW_CHARS, REASONING_LOOP, _InlineThink, reasoning_loops
 from raven.providers.streaming import stream_llm_call
 
 # The shape of the measured loop: one line whose slot changes, until the ceiling.
@@ -105,20 +105,70 @@ async def test_an_inline_thinking_loop_is_stopped_before_the_ceiling():
 
 
 @pytest.mark.asyncio
-async def test_an_inline_loop_is_stopped_when_the_tags_split_across_pieces():
-    """The tag reader carries a tag a chunk boundary cuts in half.
-
-    ``_pieces`` cuts every 200 characters, so ``<think>`` and a later
-    ``</think>`` land whole pieces apart and the opener itself is split in
-    the middle of the first piece.
-    """
-    body = f"Sure. <think>{_LOOP * 4}</think>\nHere is the answer.\n"
-    provider = _Thinking(_pieces(body, size=97), inline=True)
+async def test_an_inline_loop_is_stopped_when_its_opener_is_split_after_less_than():
+    pieces = ["<", "think>\n", *_pieces(_LOOP * 4)]
+    provider = _Thinking(pieces, inline=True)
 
     response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
 
     assert response.finish_reason == REASONING_LOOP
     assert provider.sent < len(provider.pieces) // 2, "the stream was read past the loop"
+    assert provider.closed, "the upstream stream was left open"
+
+
+@pytest.mark.asyncio
+async def test_a_spoken_preamble_starts_the_answer_independent_of_chunk_boundaries():
+    thought = f"<think>\n{_LOOP * 4}"
+    bodies = ((f"Sure. {thought}",), ("Sure. ", "<think>\n", *_pieces(_LOOP * 4)))
+    results = []
+
+    for pieces in bodies:
+        provider = _Thinking(list(pieces), inline=True)
+        response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+        results.append((response.finish_reason, response.content, provider.sent, len(provider.pieces)))
+
+    assert results[0][:2] == results[1][:2]
+    assert results[0][0] == "length"
+    assert results[0][1] == f"Sure. {thought}"
+    assert results[0][2] == results[0][3]
+    assert results[1][2] == results[1][3]
+
+
+@pytest.mark.asyncio
+async def test_a_short_closed_thought_does_not_hide_a_later_unclosed_loop():
+    body = f"<think>short</think><think>\n{_LOOP * 4}"
+    provider = _Thinking(_pieces(body), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2
+
+
+@pytest.mark.asyncio
+async def test_spoken_text_after_a_closed_thought_starts_the_answer():
+    body = f"<think>short</think>Here is the answer. <think>\n{_LOOP * 4}"
+    provider = _Thinking(_pieces(body), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.content == body
+    assert provider.sent == len(provider.pieces)
+
+
+def test_a_closing_tag_run_remains_thought_until_the_closer_finishes():
+    reader = _InlineThink()
+
+    assert reader.feed("<think>short</think>after") == [(True, "short</think>"), (False, "after")]
+
+
+def test_an_orphan_think_closer_is_not_reclassified_as_a_previously_spoken_run():
+    reader = _InlineThink()
+
+    assert reader.feed("spoken prefix") == [(False, "spoken prefix")]
+    assert reader.feed("</think>") == [(False, "</think>")]
+    assert reader.feed("<think>loop") == [(True, "loop")]
 
 
 @pytest.mark.asyncio
