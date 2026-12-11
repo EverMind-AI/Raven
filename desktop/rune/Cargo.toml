@@ -1,0 +1,22 @@
+[package]
+name = "raven-rune"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["accessibility", "embedded-fonts", "metal-backend", "png", "tooling", "x11"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418", default-features = false, features = ["markdown"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "process", "rt", "sync", "time"] }
+tokio-tungstenite = "0.28"
+url = "2"
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "540093331ba330cd57fd031376f57a01512df418" }
