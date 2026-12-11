@@ -12,17 +12,23 @@ and exits non-zero.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn, TypeVar
+from uuid import uuid4
 
 import typer
+from loguru import logger
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.text import Text
 
 from raven import __logo__
+from raven.agent import turn_clock
 from raven.cli._agent_result import AgentExitCode, AgentResult, AgentUsage, failure_exit_code
 from raven.cli._helpers import (
     load_runtime_config,
@@ -32,8 +38,11 @@ from raven.cli._helpers import (
     print_deprecated_memory_window_notice,
     report_memory_write_outcome,
 )
+from raven.contracts.permissions import DecisionSource
 from raven.core.provider_stack import build_model_routing
 from raven.providers.factory import make_provider
+from raven.spine import TurnFailed, TurnOutcome
+from raven.spine.turn import TurnReport
 from raven.utils.workspace import sync_workspace_templates
 
 console = Console()
@@ -104,7 +113,14 @@ def _report_unanswered(questions: list) -> None:
     )
 
 
-async def _wait_for_background_work(agent_loop, scheduler, conversation: str) -> None:
+def _one_shot_lanes(conversation: str) -> set[str]:
+    """The conversation's own lane plus the lane a sub-agent follow-up lands on."""
+    return {conversation, "cli:direct"}
+
+
+async def _wait_for_background_work(
+    agent_loop, scheduler, conversation: str, *, execution_id: str | None = None
+) -> None:
     """Wait for running sub-agents, this session's background commands, and the turns they start.
 
     A sub-agent completion submits a ``SUBAGENT`` turn after its running count
@@ -114,17 +130,26 @@ async def _wait_for_background_work(agent_loop, scheduler, conversation: str) ->
     Background commands are counted on their own: a command adopted past its
     limit outlives the call that started it, and returning before it ends
     would leave the reader with a task id and no output.
+
+    ``execution_id`` narrows that count to the commands this execution started.
+    A one-shot deadline passes it because it owns only the primary turn's work:
+    a sub-agent's commands belong to the sub-agent's own execution, and a
+    follow-up turn carries no report at all, so neither is waited for here. The
+    lane checks below still cover their turns; only their commands are outside
+    this wait.
     """
     from raven.agent.tools import background_exec
 
     subagents = getattr(agent_loop, "subagents", None)
-    lanes = {conversation, "cli:direct"}
+    lanes = _one_shot_lanes(conversation)
+    selection = {"execution_id": execution_id} if execution_id is not None else {}
 
     async def background_running() -> bool:
         return bool(
             await asyncio.to_thread(
                 background_exec.running,
                 session_key=conversation,
+                **selection,
             )
         )
 
@@ -146,6 +171,255 @@ async def _wait_for_background_work(agent_loop, scheduler, conversation: str) ->
             if not await busy():
                 return
         await asyncio.sleep(_BACKGROUND_POLL_S)
+
+
+async def _reap_follow_up_commands(conversation: str, *, report_until: float) -> None:
+    """Kill the detached commands a follow-up turn left, before shutdown.
+
+    A follow-up turn carries no report, so its commands are recorded with
+    ``execution_id=None`` and the execution-scoped reap never sees them.
+    Cancelling its lane stops the turn, not a detached process, and the atexit
+    reaper only runs on a normal exit; a launcher kill at the deadline would
+    leave the command running. The answer is already filed, so reaping these
+    does not change the outcome.
+    """
+    from raven.agent.tools import background_exec
+
+    reaping = asyncio.timeout(max(0.0, report_until - time.monotonic()))
+    try:
+        async with reaping:
+            leftovers = [
+                task for task in await background_exec.live_records(conversation) if task.get("execution_id") is None
+            ]
+            for task in leftovers:
+                await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
+    except TimeoutError:
+        if not reaping.expired():
+            raise
+        logger.warning("one-shot cleanup ran out of reporting time before reaping follow-up commands")
+
+
+async def _finish_background_work(
+    agent_loop, scheduler, conversation: str, *, budget: turn_clock.OneShotBudget, execution_id: str
+) -> bool:
+    """Stop what the deadline interrupts, keeping the same execution scope as the wait.
+
+    The wait and the first reap stay within this execution: a sub-agent's
+    commands belong to the sub-agent's own execution. A follow-up turn carries
+    no report, so its commands are recorded with no execution id and the lane
+    check stops the turn but not the detached process; those are reaped on
+    both exits, within the report window.
+    """
+    from raven.agent.tools import background_exec
+
+    wait = asyncio.timeout(max(0.0, budget.work_until - time.monotonic()))
+    try:
+        async with wait:
+            await _wait_for_background_work(agent_loop, scheduler, conversation, execution_id=execution_id)
+        await _reap_follow_up_commands(conversation, report_until=budget.report_until)
+        return False
+    except TimeoutError:
+        if not wait.expired():
+            raise
+    try:
+        running = await background_exec.live_records(conversation, execution_id=execution_id)
+        # reap only checks liveness and signals the process group, then returns; the
+        # thread keeps that probe and the signal off the event loop, whose budget is
+        # the one reserved for reporting and persistence.
+        for task in running:
+            await asyncio.to_thread(background_exec.reap, task["task_id"], force=True, data=task)
+        stopped = bool(running)
+    except Exception:
+        # Reached only after the wait above expired, so work was still running at
+        # the deadline. A scan that fails cannot prove there was none, and calling
+        # that run completed would tell a verifier the opposite of what happened.
+        logger.exception("one-shot cleanup could not scan for running commands; keeping the deadline stop")
+        stopped = True
+    # The caller has filed the turn's answer before calling this, so a fault
+    # below costs the cleanup, never the result -- but it must not also discard
+    # a stop this function already saw, or a run the deadline did cut would be
+    # reported as completed.
+    try:
+        subagents = getattr(agent_loop, "subagents", None)
+        if subagents is not None and subagents.get_running_count():
+            cancel = asyncio.timeout(max(0.0, budget.report_until - time.monotonic()))
+            try:
+                async with cancel:
+                    cancelled = await subagents.cancel_by_session(
+                        conversation, reason="the one-shot deadline was reached"
+                    )
+                    stopped = bool(cancelled) or stopped
+            except TimeoutError:
+                if not cancel.expired():
+                    raise
+                stopped = True
+        # A sub-agent's follow-up turn outlives the running count that scheduled
+        # it: the checks above can see an idle record set and no running
+        # sub-agent while the turn is already on its lane.
+        lanes = _one_shot_lanes(conversation)
+        if any(scheduler.has_inflight(lane) or scheduler.is_busy(lane) for lane in lanes):
+            for lane in lanes:
+                scheduler.cancel_conversation(lane)
+            stopped = True
+        await _reap_follow_up_commands(conversation, report_until=budget.report_until)
+    except Exception:
+        # Reached only after the wait above expired, so work was still running at
+        # the deadline. A cleanup that faults cannot prove it had ended, and
+        # calling the run completed would tell a verifier the opposite of what
+        # happened.
+        logger.exception("one-shot cleanup failed after the deadline; keeping the deadline stop")
+        stopped = True
+    return stopped
+
+
+async def _settle_one_shot_outcome(
+    agent_loop,
+    scheduler,
+    conversation: str,
+    outcome: TurnOutcome | TurnFailed | None,
+    budget: turn_clock.OneShotBudget | None,
+    report: TurnReport | None,
+    checkpoint: Callable[[TurnOutcome | TurnFailed | None], None],
+) -> TurnOutcome | TurnFailed | None:
+    if budget is None or report is None:
+        await _wait_for_background_work(agent_loop, scheduler, conversation)
+        return outcome
+    # Filed before the drain: the launcher may kill this process during shutdown,
+    # and a cleanup that fails must not cost the result already answered.
+    checkpoint(outcome)
+    try:
+        stopped = await _finish_background_work(
+            agent_loop, scheduler, conversation, budget=budget, execution_id=report.execution_id
+        )
+    except Exception:
+        # The turn's own answer is filed already. A cleanup fault must not fail
+        # the process, or the launcher discards that result as unmatched.
+        logger.exception("one-shot background cleanup failed; keeping the filed result")
+        return outcome
+    if stopped and isinstance(outcome, TurnOutcome) and outcome.status == "completed":
+        outcome = replace(outcome, status="interrupted", stopped_by="wall_clock")
+    checkpoint(outcome)
+    return outcome
+
+
+def _usage_tracking_on(raven_config: Any) -> bool:
+    """Whether this config installs the tracker that writes the usage rows.
+
+    Read from the block the strategy stack is built from, so ``--usage-dir``
+    answers for the tracker that would actually record the calls.
+    """
+    token_wise = getattr(raven_config, "token_wise", None)
+    return bool(getattr(token_wise, "enabled", True) and getattr(token_wise, "usage_tracking", True))
+
+
+def _read_one_shot_settings(
+    configuration_failure: Callable[[Exception], NoReturn],
+    *,
+    usage_tracking: bool,
+) -> tuple[turn_clock.OneShotBudget | None, str | None]:
+    budget_raw = os.environ.pop(turn_clock.ONE_SHOT_BUDGET_ENV, None)
+    telemetry_dir = os.environ.pop(turn_clock.ONE_SHOT_USAGE_DIR_ENV, None)
+    # The flag promises a file of usage rows. With tracking switched off no
+    # tracker writes them, so the directory would stay empty without a word.
+    if telemetry_dir is not None and not usage_tracking:
+        configuration_failure(ValueError("--usage-dir requires TokenWise usage tracking to be enabled"))
+    try:
+        budget = turn_clock.OneShotBudget.decode(budget_raw) if budget_raw is not None else None
+    except (ValueError, OverflowError):
+        configuration_failure(ValueError("Invalid one-shot deadline"))
+    return budget, telemetry_dir
+
+
+def _checkpoint_one_shot_result(
+    outcome: TurnOutcome | TurnFailed | None,
+    *,
+    refused: Callable[[], bool],
+    build_result: Callable[[TurnOutcome | TurnFailed | None, bool], AgentResult],
+    write_result: Callable[[AgentResult], int],
+) -> None:
+    """File the timed result before the launcher can kill the process during shutdown."""
+    write_result(build_result(outcome, refused()))
+
+
+def _unattended_refusal(runner_ref: list[Any]) -> bool:
+    """Whether this run refused a call because nobody was there to approve it.
+
+    ``runner_ref`` is filled when the spine is built, before the first turn
+    runs, so an empty list means no runner exists and nothing can be refused.
+    """
+    if not runner_ref:
+        return False
+    return any(item.source == DecisionSource.UNATTENDED.value for item in runner_ref[0].refusals())
+
+
+def _all_refusals(refusals: list, runner_ref: list[Any]) -> list:
+    """Every refusal this run made, from either record of them.
+
+    ``teardown`` hands its copy over only after the scheduler has shut down, and
+    a fault in any shutdown step ahead of that skips the hand-over. The runner
+    keeps every turn it bound from the moment the spine was built, so its list
+    is complete then too; extending with it re-adds only what the callback
+    already passed on, which ``_report_refusals`` collapses.
+    """
+    if runner_ref:
+        refusals.extend(runner_ref[0].refusals())
+    return refusals
+
+
+def _one_shot_result(
+    outcome: TurnOutcome | TurnFailed | None,
+    refused: bool,
+    *,
+    model: str,
+    tracker: Any,
+    started: float,
+    turn_failures: list[TurnOutcome | TurnFailed],
+    deadline_enabled: bool,
+) -> AgentResult:
+    """The result record for one one-shot outcome, read from this run's tracker and clock."""
+    return AgentResult.from_outcome(
+        outcome,
+        refused=refused,
+        model=model,
+        usage=AgentUsage.from_snapshot(tracker.snapshot()) if tracker is not None else None,
+        elapsed_ms=int((time.monotonic() - started) * 1000),
+        turn_failures=turn_failures,
+        deadline_enabled=deadline_enabled,
+    )
+
+
+def _one_shot_report(budget: turn_clock.OneShotBudget | None) -> TurnReport | None:
+    """The report a timed run files its progress into; an untimed run has none."""
+    return TurnReport(uuid4().hex) if budget is not None else None
+
+
+async def _shutdown_after_one_shot(
+    hub: Any, teardown: Callable[[], Awaitable[None]], agent_loop: Any, *, result_filed: bool
+) -> None:
+    """Finish the one-shot shutdown without letting one step cost the result.
+
+    ``result_filed`` says a result file is already on disk: a timed run that
+    also named ``--result-json`` writes its checkpoint before any shutdown step,
+    and the launcher reads that file only when the exit code matches the
+    process. Such a run's shutdown error has to be logged and skipped rather
+    than raised; each step still gets its turn, and the caller still writes the
+    final result. A run with no result file has nothing to protect -- the
+    launcher's budget alone files none -- so its shutdown keeps failing the
+    process the way it did before the deadline existed.
+    """
+    steps: tuple[tuple[str, Callable[[], Awaitable[None]]], ...] = (
+        ("render barrier", lambda: hub.wait_idle("cli")),
+        ("spine teardown", teardown),
+        ("MCP shutdown", agent_loop.close_mcp),
+    )
+    for label, step in steps:
+        if not result_filed:
+            await step()
+            continue
+        try:
+            await step()
+        except Exception:
+            logger.exception("one-shot {} failed during shutdown; the result is still written", label)
 
 
 def _print_turn_failure(text: str) -> None:
@@ -393,8 +667,6 @@ def register(app: typer.Typer) -> None:
 
         now_fn = _parse_fake_now_or_report(fake_now, setup_failure)
 
-        from loguru import logger
-
         from raven.agent.loop.bundles import HostWiring, TurnPolicy
         from raven.agent.loop.recovery import limits_from_defaults
         from raven.config.loader import ConfigReadError
@@ -554,13 +826,36 @@ def register(app: typer.Typer) -> None:
         # renders via the CliOutlet, gated by the same two config flags the
         # gateway honors (send_progress / send_tool_hints).
         from raven.cli._one_shot_spine import build_one_shot_spine
-        from raven.spine import ChatType, Origin, Source, TurnFailed, TurnOutcome, TurnRequest
+        from raven.spine import ChatType, Origin, Source, TurnRequest
+        from raven.token_wise.usage_context import bind_telemetry_dir
+
+        budget, telemetry_dir = _read_one_shot_settings(
+            configuration_failure, usage_tracking=_usage_tracking_on(ec_config)
+        )
 
         refusals: list = []
+        runner_ref: list[Any] = []
+
         unanswered: list = []
         turn_failures: list[TurnOutcome | TurnFailed] = []
         strategies = getattr(agent_loop, "strategies", None)
         tracker = strategies.get("usage_tracker") if result_json is not None and strategies is not None else None
+
+        result_from_outcome = partial(
+            _one_shot_result,
+            model=config.agents.defaults.model,
+            tracker=tracker,
+            started=started,
+            turn_failures=turn_failures,
+            deadline_enabled=budget is not None,
+        )
+
+        checkpoint = partial(
+            _checkpoint_one_shot_result,
+            refused=partial(_unattended_refusal, runner_ref),
+            build_result=result_from_outcome,
+            write_result=write_result,
+        )
 
         async def run_once() -> TurnOutcome | TurnFailed | None:
             # Bring the memory-backend plugin online before any turn
@@ -587,6 +882,7 @@ def register(app: typer.Typer) -> None:
                     on_refusals=refusals.extend,
                     on_unanswered=unanswered.extend,
                     on_failure=turn_failures.append,
+                    on_runner=runner_ref.append,
                 )
                 # Wire submit so a sub-agent's completion can schedule its
                 # follow-up turn. There is no hard exit here: the one-shot
@@ -594,6 +890,7 @@ def register(app: typer.Typer) -> None:
                 # work and the turns already submitted, and only then does
                 # teardown run.
                 agent_loop.subagents.set_submit(scheduler.submit)
+                report = _one_shot_report(budget)
                 with _thinking_ctx():
                     handle = scheduler.submit(
                         TurnRequest(
@@ -606,13 +903,15 @@ def register(app: typer.Typer) -> None:
                             ),
                             text=message,
                             conversation=session_id,
+                            report=report,
                         )
                     )
-                    outcome = await handle.result()
-                    await _wait_for_background_work(agent_loop, scheduler, session_id)
-                await hub.wait_idle("cli")  # render barrier: CliOutlet caught up
-                await teardown()
-                await agent_loop.close_mcp()
+                    outcome = await _settle_one_shot_outcome(
+                        agent_loop, scheduler, session_id, await handle.result(), budget, report, checkpoint
+                    )
+                await _shutdown_after_one_shot(
+                    hub, teardown, agent_loop, result_filed=budget is not None and result_json is not None
+                )
                 return outcome
             finally:
                 # The loop's skill watcher is a daemon thread parked inside
@@ -633,21 +932,13 @@ def register(app: typer.Typer) -> None:
                         )
 
         try:
-            outcome = asyncio.run(run_once())
+            with turn_clock.one_shot_budget_scope(budget), bind_telemetry_dir(telemetry_dir):
+                outcome = asyncio.run(run_once())
         except KeyboardInterrupt:
             outcome = None
-        refused = _report_refusals(refusals)
+        refused = _report_refusals(_all_refusals(refusals, runner_ref))
         _report_unanswered(unanswered)
-        code = write_result(
-            AgentResult.from_outcome(
-                outcome,
-                refused=refused,
-                model=config.agents.defaults.model,
-                usage=AgentUsage.from_snapshot(tracker.snapshot()) if tracker is not None else None,
-                elapsed_ms=int((time.monotonic() - started) * 1000),
-                turn_failures=turn_failures,
-            )
-        )
+        code = write_result(result_from_outcome(outcome, refused=refused))
         if code:
             raise typer.Exit(code)
 

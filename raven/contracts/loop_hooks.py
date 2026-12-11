@@ -359,7 +359,9 @@ class AgentHook(ABC):
 
         ``turn_end`` is written for every turn and holds scalars only. It
         carries ``status``, ``attempt`` (the loop runs more than once per turn when a product
-        budgets a dead-end rerun), ``iterations`` (that attempt's), ``wall_clock_budget_s``,
+        budgets a dead-end rerun), ``iterations`` (that attempt's), ``wall_clock_budget_s``
+        (the window the loop enforced: a one-shot budget's own work deadline when
+        one is set, else the product's clock),
         ``turn_elapsed_s`` (the turn's, across attempts), ``stopped_by`` (what ``status`` cannot
         answer: the cap, a stalled tool or a spent clock on ``interrupted``; with ``completed``,
         the host's report request or a tool's refusal) and ``failure`` (set only with ``error``),

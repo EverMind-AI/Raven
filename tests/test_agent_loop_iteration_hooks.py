@@ -12,6 +12,7 @@ and that the terminal seam sees an answerless exit.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -23,7 +24,7 @@ from raven.agent.loop import TURN_BUDGETS_KEY, AgentLoop, turn_path
 from raven.agent.loop.bundles import HostWiring, ToolWiring, TurnPolicy
 from raven.agent.loop.turn_path import _stamp_turn_observers
 from raven.contracts.llm_provider import LLMResponse, ToolCallRequest
-from raven.spine import ChatType, Origin, Source, TurnRequest
+from raven.spine import ChatType, Origin, Source, TurnOutcome, TurnRequest, Usage
 from raven.spine.turn import TurnReport
 
 
@@ -834,6 +835,328 @@ def _fake_model_declares_every_level(monkeypatch):
             "max",
         ),
     )
+
+
+@pytest.mark.asyncio
+async def test_one_shot_wrap_up_can_write_after_a_stalled_model_call(tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+    from raven.token_wise.usage_context import bind_telemetry_dir
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 0.02, now + 100, now + 101)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+    report = tmp_path / "report.txt"
+    telemetry = tmp_path / "usage"
+    clock_readings = []
+
+    class Provider(_ScriptedProvider):
+        async def chat_with_retry(self, **kwargs):
+            nonlocal now
+            response = await super().chat_with_retry(**kwargs)
+            if len(self.calls) == 1:
+                try:
+                    await asyncio.Future()
+                finally:
+                    now = budget.wrap_up_at
+            clock_readings.append(turn_clock.remaining())
+            return response
+
+    provider = Provider(
+        [_text("discarded"), _tool_call("write_file", {"path": str(report), "content": "Ready\n"}), _text("Ready.")]
+    )
+    loop = _loop(tmp_path, provider, [])
+    with turn_clock.one_shot_budget_scope(budget), bind_telemetry_dir(str(telemetry)):
+        result = await loop._process_message(_req("Write report.txt."))
+
+    assert result is not None and "Ready." in str(result)
+    assert report.read_text() == "Ready\n"
+    assert all(left is not None and left > 0 for left in clock_readings)
+    second_call, final_call = provider.calls[-2:]
+    assert second_call["tools"]
+    assert "nearing its deadline" in str(second_call["messages"])
+    assert str(final_call["messages"]).count("nearing its deadline") == 1
+    timing = (telemetry / "one-shot-timing.jsonl").read_text().splitlines()
+    rows = [json.loads(line) for line in timing]
+    assert [row["phase"] for row in rows] == ["work", "wrap_up", "finish"]
+    # The file serves every turn of the process, so a row has to name its own.
+    assert all({"session_key", "execution_id"} <= set(row) for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_a_call_cut_at_the_wrap_up_moment_does_not_spend_the_iteration_cap(tmp_path, monkeypatch):
+    """The cancelled call produced nothing, so it must not count against the cap.
+
+    The pass that injects the wrap-up reminder is the next one; spending an
+    iteration here would reach the cap first, skip that reminder, and report the
+    stop as the iteration cap rather than the clock.
+    """
+    from raven.agent import turn_clock
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 0.02, now + 100, now + 101)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+    seen = []
+
+    class Provider(_ScriptedProvider):
+        async def chat_with_retry(self, **kwargs):
+            nonlocal now
+            response = await super().chat_with_retry(**kwargs)
+            if len(self.calls) == 1:
+                try:
+                    await asyncio.Future()
+                finally:
+                    now = budget.wrap_up_at
+            return response
+
+    provider = Provider([_text("discarded"), _text("Ready.")])
+    loop = _loop(tmp_path, provider, [], max_iterations=1)
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await asyncio.wait_for(loop._process_message(_req("Write report.txt."), outcome_sink=seen), 3)
+
+    assert result is not None and "Ready." in str(result)
+    assert len(provider.calls) == 2
+    assert "nearing its deadline" in str(provider.calls[-1]["messages"])
+    assert seen[-1].stopped_by is None
+
+
+@pytest.mark.asyncio
+async def test_one_shot_deadline_keeps_tool_pairs_and_bounds_the_report(tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now - 1, now + 0.02, now + 0.04)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+
+    class Provider(_ScriptedProvider):
+        async def chat_with_retry(self, **kwargs):
+            response = await super().chat_with_retry(**kwargs)
+            if len(self.calls) == 2:
+                await asyncio.Future()
+            return response
+
+    provider = Provider([_tool_call("list_dir", {"path": "."}), _text("Should not be delivered")])
+    loop = _loop(tmp_path, provider, [])
+
+    async def block_tool(*args, **kwargs):
+        nonlocal now
+        try:
+            await asyncio.Future()
+        finally:
+            now = budget.work_until
+
+    monkeypatch.setattr(loop.tools, "execute", block_tool)
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await loop._process_message(_req("List the files."))
+
+    assert result is not None and "reached the time limit" in str(result).lower()
+    assert len(provider.calls) == 2
+    assert not provider.calls[1]["tools"]
+    tool_result = next(row for row in provider.calls[1]["messages"] if row["role"] == "tool")
+    assert tool_result["tool_call_id"] == "c1"
+    assert "deadline for this phase" in str(tool_result["content"])
+
+
+@pytest.mark.asyncio
+async def test_expired_one_shot_budget_does_not_make_another_model_request(tmp_path):
+    from raven.agent import turn_clock
+
+    now = time.monotonic()
+    provider = _ScriptedProvider([_text("Should not be delivered")])
+    loop = _loop(tmp_path, provider, [])
+    with turn_clock.one_shot_budget_scope(turn_clock.OneShotBudget(now - 3, now - 2, now - 1)):
+        result = await loop._process_message(_req("Write report.txt."))
+
+    assert result is not None and "reached the time limit" in str(result).lower()
+    assert provider.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_continuation_ends_on_the_partial_not_the_wall_clock(tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+    from raven.agent.loop.recovery import PARTIAL_STREAM_NOTE
+    from raven.cli._agent_result import AgentResult
+    from raven.providers.base import ChatDelta
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 0.3, now + 30, now + 31)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+
+    class Provider:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat_stream(self, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                yield ChatDelta(content="half an answer ")
+                raise RuntimeError("the stream died")
+            await asyncio.Future()
+
+        def get_default_model(self):
+            return "fake/model"
+
+    provider = Provider()
+    loop = _loop(tmp_path, provider, [])
+    seen = []
+
+    async def sink(_text):
+        return None
+
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await asyncio.wait_for(
+            loop._process_message(_req("Finish the answer."), on_token_delta=sink, outcome_sink=seen),
+            3,
+        )
+
+    assert provider.calls == 2
+    assert result is not None
+    assert "half an answer" in str(result)
+    assert PARTIAL_STREAM_NOTE in str(result)
+    assert seen[-1].status == "interrupted"
+    assert seen[-1].stopped_by is None
+    # ``from_outcome`` reads the spine's record; the loop's own carries the model as ``last_model``.
+    outcome = TurnOutcome(
+        usage=Usage(0, 0, 0),
+        explicit_reply=True,
+        status=seen[-1].status,
+        stopped_by=seen[-1].stopped_by,
+        failure=seen[-1].failure,
+        iterations=seen[-1].iterations,
+        model=seen[-1].last_model,
+    )
+    record = AgentResult.from_outcome(
+        outcome, refused=False, model="fake/model", usage=None, elapsed_ms=0, deadline_enabled=True
+    )
+    assert record.exit_code == 0
+    assert record.stopped_by is None
+
+
+@pytest.mark.asyncio
+async def test_a_continuation_cut_in_the_wrap_up_window_reports_the_deadline(tmp_path, monkeypatch):
+    """A continuation cut after the reminder lands on the deadline, not the partial path.
+
+    The pre-reminder cut ends the turn on what streamed with a null stopped_by (0).
+    Once the wrap-up reminder is in, a cut at ``work_until`` stops the turn on its
+    wall clock; the CLI result maps that pair to 124.
+    """
+    from raven.agent import turn_clock
+    from raven.agent.loop.recovery import PARTIAL_STREAM_NOTE
+    from raven.cli._agent_result import AgentResult
+    from raven.providers.base import ChatDelta
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 0.3, now + 0.4, now + 0.5)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+
+    class Provider:
+        def __init__(self):
+            self.calls = 0
+            self.call_messages: list = []
+
+        async def chat_stream(self, **kwargs):
+            nonlocal now
+            self.calls += 1
+            self.call_messages.append([dict(m) for m in kwargs.get("messages") or []])
+            if self.calls == 1:
+                yield ChatDelta(content="half an answer ")
+                now = budget.wrap_up_at
+                raise RuntimeError("the stream died")
+            await asyncio.Future()
+
+        def get_default_model(self):
+            return "fake/model"
+
+    provider = Provider()
+    loop = _loop(tmp_path, provider, [])
+    seen = []
+
+    async def sink(_text):
+        return None
+
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await asyncio.wait_for(
+            loop._process_message(_req("Finish the answer."), on_token_delta=sink, outcome_sink=seen),
+            3,
+        )
+
+    assert provider.calls == 2
+    assert result is not None and "half an answer" in str(result)
+    assert PARTIAL_STREAM_NOTE in str(result)
+    assert "nearing its deadline" in str(provider.call_messages[-1])
+    assert seen[-1].status == "interrupted"
+    assert seen[-1].stopped_by == "wall_clock"
+    # ``from_outcome`` reads the spine's record; the loop's own carries the model as ``last_model``.
+    outcome = TurnOutcome(
+        usage=Usage(0, 0, 0),
+        explicit_reply=True,
+        status=seen[-1].status,
+        stopped_by=seen[-1].stopped_by,
+        failure=seen[-1].failure,
+        iterations=seen[-1].iterations,
+        model=seen[-1].last_model,
+    )
+    record = AgentResult.from_outcome(
+        outcome, refused=False, model="fake/model", usage=None, elapsed_ms=0, deadline_enabled=True
+    )
+    assert record.exit_code == 124
+    assert record.stopped_by == "wall_clock"
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_watch_judgement_cannot_hold_the_turn_past_its_deadline(tmp_path, monkeypatch):
+    from raven.agent import turn_clock
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now + 0.5, now + 30, now + 31)
+    provider = _ScriptedProvider([_tool_call("list_dir", {"path": "."}), _text("Ready.")])
+    loop = _loop(tmp_path, provider, [])
+
+    async def stalled(*_args, **_kwargs):
+        await asyncio.Future()
+
+    monkeypatch.setattr(loop, "_note_watch_work", stalled)
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await asyncio.wait_for(loop._process_message(_req("Look around.")), 3)
+
+    assert result is not None and "Ready." in str(result)
+    assert len(provider.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_watch_judgement_released_at_the_work_deadline_still_checkpoints(tmp_path, monkeypatch):
+    """The note budget is the work window, not only the wrap-up moment.
+
+    A judgement that consumes the work window is cut at ``work_until``; the turn
+    then stops on its wall clock, still returns a static fallback, and keeps the
+    tool call/result pair it has to checkpoint.
+    """
+    from raven.agent import turn_clock
+
+    now = time.monotonic()
+    budget = turn_clock.OneShotBudget(now, now + 0.05, now + 30)
+    monkeypatch.setattr(turn_path, "monotonic", lambda: now)
+    provider = _ScriptedProvider([_tool_call("list_dir", {"path": "."}), _text("")])
+    loop = _loop(tmp_path, provider, [])
+    seen = []
+
+    async def stalled(*_args, **_kwargs):
+        nonlocal now
+        try:
+            await asyncio.Future()
+        finally:
+            now = budget.work_until
+
+    monkeypatch.setattr(loop, "_note_watch_work", stalled)
+    with turn_clock.one_shot_budget_scope(budget):
+        result = await asyncio.wait_for(loop._process_message(_req("Look around."), outcome_sink=seen), 3)
+
+    assert result is not None and "reached the time limit" in str(result).lower()
+    assert seen[-1].status == "interrupted"
+    assert seen[-1].stopped_by == "wall_clock"
+    assert not provider.calls[-1]["tools"], "the wrap-up never exposes tools"
+    rows = provider.calls[-1]["messages"]
+    assert any(row.get("tool_calls") for row in rows if row["role"] == "assistant")
+    assert [row["tool_call_id"] for row in rows if row["role"] == "tool"] == ["c1"]
 
 
 @pytest.mark.asyncio

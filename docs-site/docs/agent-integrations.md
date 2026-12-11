@@ -198,13 +198,13 @@ tokens excluding cached tokens, lists cache counts separately, and uses
 
 | Code | Meaning |
 | --- | --- |
-| `0` | The turn returned, including a partial answer after a turn budget expired. Use `status` and `stopped_by` to identify that case. |
+| `0` | The turn returned, including an interrupted turn that ended on an already-committed partial answer when the one-shot deadline did not cut it (a wrap-up-window cut is `124`), with or without a launcher budget. Use `status` and `stopped_by` to identify that case. |
 | `1` | The turn or agent process failed. See `error_category`. |
 | `2` / `3` | Invalid invocation / actions refused because approval was unavailable. |
 | `10` / `11` | Credentials rejected or missing / billing or quota failure. |
 | `12` | Provider connection, rate limit, or server failure. |
 | `13` / `14` / `15` | Model unavailable / context overflow / configuration failure. |
-| `124` / `130` | Launcher deadline expired / run cancelled. |
+| `124` / `130` | One-shot deadline reached (the agent stopped itself or the launcher killed it) / run cancelled. A child result already filed as `error` or `cancelled` keeps its own code instead of becoming `124`. A `124` whose `error_category` is `actions_refused` stopped on refused actions as well as on the clock, and a verifier may still grade it. |
 | `128 + N` | On POSIX, the launcher saw the agent process killed by signal `N` (for example, `137` after `SIGKILL`). A committed answer is still printed. |
 
 On Windows, the launcher reports console interruption (`0xC000013A`) as
@@ -216,7 +216,15 @@ external termination.
 
 A Raven-Code launcher used with an older Raven core can still serve ACP and
 run ordinary one-shot tasks. Requesting `--result-json` requires a core that
-supports one-shot result records.
+supports one-shot result records. On such a core a `--timeout` budget still
+stops the turn at the rendered wall clock and returns the turn's own result
+(normally `0`) when that rendered wall clock falls earlier than the remaining
+hard timeout; it does not need the launcher's hard kill to enforce the budget
+in that case. When it does not, the launcher's hard kill ends the child first.
+That kill remains the outer bound, and the only source of `124` when the child
+does not exit in time, because the new one-shot soft stop needs that core's
+deadline support. `--usage-dir` has no equivalent fallback and fails
+instead, since the file it names would otherwise stay empty.
 
 Run the launcher with `--keep-going` to hand gradeable outcomes to an external
 verifier. It returns 0 for known answerless turns, context overflow, and
@@ -226,6 +234,37 @@ nonzero code if another turn in the same run has a gradeable failure. A
 launcher deadline also returns a nonzero code. Use a fresh result path for
 each invocation. Argument-parser exits such as `--help` or an unknown option,
 output write failures, and abrupt termination can leave the result unwritten.
+
+When an external runner supplies a time budget, pass the remaining seconds as
+`--timeout` to Raven-Code. The launcher reserves part of that budget for the
+agent to finish and verify the deliverables with tools, then leaves time to
+write the final result. A run that reaches the one-shot deadline returns `124`:
+the agent stops itself inside the budget, or the launcher kills it at the hard
+boundary. If the agent had already filed an `error` or `cancelled` result, that
+result and its code are kept instead. Any other provisional result, a
+`completed` one included, is relabelled `interrupted` with `124`, because the
+turn finished and the run did not. A committed answer does not by itself exempt
+the run: a continuation the wrap-up window cut ends the turn on what streamed,
+and a deadline that stopped background, sub-agent or follow-up work after the
+turn completed relabels it; both land as `interrupted` with `124`. A timed run
+also reaps the detached commands a follow-up turn leaves before it exits,
+whether or not the deadline was reached; an untimed run still waits for them.
+That cleanup alone does not relabel a completed turn; only a deadline that
+stopped work still running does. A deadline stop that also refused unattended
+actions keeps `error_category: actions_refused`, which a verifier may still
+grade. A committed reply is still printed. An interrupted continuation that
+ends on an already-committed partial answer can still return `0` when it was
+cut before the wrap-up reminder was injected, or when the continuation itself
+failed; read `status` (and `answer_committed`; `stopped_by` is null on that
+path) to tell it apart. If the runner has its own hard deadline, leave it time
+to collect the result. Keep `--timeout 0` when the runner provides no budget.
+
+Pass `--usage-dir PATH` to stream token counters to `usage-YYYY-MM-DD.jsonl`
+and, on timed runs, phase timings to `one-shot-timing.jsonl`. The counters come
+from TokenWise usage tracking, which is on by default; a config that turns it
+off refuses the flag instead of leaving the file empty. Give each run its own
+directory. These files preserve records that reached disk before an abrupt
+exit, including when the final result has yet to be written.
 
 ## Connect external agents { #connect-external-agents }
 
