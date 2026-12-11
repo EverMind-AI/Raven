@@ -154,6 +154,43 @@ def test_a_read_only_history_window_file_is_replaced_on_the_next_save(tmp_path: 
     assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
 
 
+def test_removing_a_cache_file_retries_after_a_failed_unlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A failed unlink gets one more try after the mode is made writable.
+
+    The Windows read-only attribute is the real case; the first failure is
+    forced here so the retry branch is measured on every platform.
+    """
+    path = tmp_path / "history_window.sqlite"
+    path.write_bytes(b"x")
+    real_unlink = Path.unlink
+    calls = 0
+
+    def flaky_unlink(self: Path, missing_ok: bool = False) -> None:
+        nonlocal calls
+        if self == path:
+            calls += 1
+            if calls == 1:
+                raise PermissionError(13, "denied", str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    assert history_window._remove_cache_file(path) is True
+    assert calls == 2
+    assert not path.exists()
+
+
+def test_removing_a_cache_file_reports_a_file_it_cannot_remove(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Two failed unlinks leave the file for the caller to keep, not a false success."""
+    path = tmp_path / "history_window.sqlite"
+    path.write_bytes(b"x")
+
+    def stuck_unlink(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(13, "denied", str(self))
+
+    monkeypatch.setattr(Path, "unlink", stuck_unlink)
+    assert history_window._remove_cache_file(path) is False
+
+
 @pytest.mark.parametrize("payload", [None, 7])
 def test_a_window_row_whose_payload_is_not_json_text_is_a_cache_miss(tmp_path: Path, payload: object):
     """A NULL or non-text payload raises TypeError on decode: a miss, not a crash."""

@@ -172,22 +172,22 @@ def _write_rows(path: Path, session_key: str, revision: SessionRevision, message
 
 
 def _remove_cache_file(path: Path) -> bool:
-    """Remove a disposable cache file, clearing a Windows read-only attribute first.
+    """Remove a disposable cache file, clearing a read-only mode that blocks unlink.
 
     Windows refuses to unlink a file whose read-only attribute is set
     (WinError 5); an ACL grant does not change that, because the attribute is
-    checked separately from the file's permissions. That is exactly the
-    permanent state the recovery paths must clear, so drop the attribute and
-    try once more. A file another handle still holds open fails again, as it
-    should: that is a lock, not a permanently unwritable cache.
+    checked separately from the file's permissions. POSIX usually unlinks a
+    read-only file from a writable directory, so the chmod below only runs when
+    the first unlink failed for another reason; it is a harmless last attempt
+    before reporting the file as stuck. A file another handle still holds open
+    fails again, as it should: that is a lock, not a permanently unwritable
+    cache.
     """
     try:
         path.unlink(missing_ok=True)
         return True
     except OSError:
         pass
-    if os.name != "nt":
-        return False
     with suppress(OSError):
         os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
     try:
