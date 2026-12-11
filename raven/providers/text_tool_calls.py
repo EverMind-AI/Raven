@@ -20,7 +20,9 @@ report gate took it for a draft, and the turn spent its budget re-sampling it.
 This module turns such a reply back into the calls it meant. A block whose closing
 tag is missing ends where the ``<toolbox>`` wrapper closes, where the next block opens,
 or at the end of the reply: the same model, on another turn, left it out every time
-and the turn ended on the text. Its ``<arguments>`` must still be closed. Only names
+and the turn ended on the text. A terminated block may omit ``<arguments>`` entirely
+and call with ``{}``; one cut before the element is left as text, since the model may
+not have written arguments at all. Only names
 among the tools the step offered become calls, and the arguments must be a JSON
 object; a reply holding anything else is left as it came. Blocks are read only outside
 the model's thinking - a paired ``<think>`` block, or the text before an orphan closing
@@ -50,7 +52,7 @@ from raven.providers.reasoning import think_blocks
 from raven.providers.tool_names import normalized_tool_name
 
 _BLOCK_RE = re.compile(
-    r"<use_mcp_tool>(?P<body>.*?)(?:</use_mcp_tool>|(?=</toolbox>)|(?=<use_mcp_tool>)|\Z)", re.DOTALL
+    r"<use_mcp_tool>(?P<body>.*?)(?P<end></use_mcp_tool>|(?=</toolbox>)|(?=<use_mcp_tool>)|\Z)", re.DOTALL
 )
 _TOOL_RE = re.compile(r"<tool_name>\s*(?P<name>.*?)\s*</tool_name>", re.DOTALL)
 _ARGS_RE = re.compile(r"<arguments>(?P<args>.*?)</arguments>", re.DOTALL)
@@ -79,7 +81,7 @@ def _arguments(text: str) -> tuple[dict[str, Any], bool] | None:
     return (value, repaired) if isinstance(value, dict) else None
 
 
-def _call(body: str, offered: set[str]) -> ToolCallRequest | None:
+def _call(body: str, offered: set[str], *, terminated: bool) -> ToolCallRequest | None:
     name_hit = _TOOL_RE.search(body)
     if name_hit is None:
         return None
@@ -87,7 +89,9 @@ def _call(body: str, offered: set[str]) -> ToolCallRequest | None:
     if name not in offered:
         return None
     args_hit = _ARGS_RE.search(body)
-    if args_hit is None and "<arguments>" in body:
+    if args_hit is None and ("<arguments>" in body or not terminated):
+        # An unterminated block without <arguments> is a reply cut before the
+        # arguments element, not a call that takes none.
         return None
     parsed = _arguments(args_hit.group("args") if args_hit else "")
     if parsed is None:
@@ -134,7 +138,8 @@ def recover_text_tool_calls(response: LLMResponse, tools: Iterable[dict[str, Any
     calls: list[ToolCallRequest] = []
     for spoken, text in runs:
         for hit in _BLOCK_RE.finditer(text) if spoken else ():
-            call = _call(hit.group("body"), offered)
+            terminated = bool(hit.group("end")) or text[hit.end() :].startswith(("</toolbox>", "<use_mcp_tool>"))
+            call = _call(hit.group("body"), offered, terminated=terminated)
             if call is None:
                 return None
             calls.append(call)
