@@ -6,7 +6,7 @@ use rune::{Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text,
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, State};
-use crate::protocol::{Approval, Decision, SearchHit, Session};
+use crate::protocol::{Approval, Decision, ProviderModels, SearchHit, Session};
 
 const BASE: &str = "#1a1713";
 const RAIL: &str = "#15120f";
@@ -352,6 +352,13 @@ fn rail(state: &State) -> El {
         .child(search)
         .child(panels)
         .child(list)
+        .child(button(
+            "settings",
+            "Settings",
+            false,
+            true,
+            State::open_settings,
+        ))
         .child(
             row()
                 .h(25.0)
@@ -639,6 +646,9 @@ fn composer(state: &State) -> El {
 }
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
+    if state.settings_open {
+        return settings(state);
+    }
     let title = state.selected.as_ref().map_or("Sessions", Session::label);
     let mut header = row()
         .w_full()
@@ -671,4 +681,151 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
                 .child(transcript(state))
                 .child(composer(state)),
         )
+}
+
+fn model_row(state: &State, provider: &ProviderModels, model: &str) -> El {
+    let chosen = state
+        .models
+        .as_ref()
+        .is_some_and(|options| options.model == model && options.provider == provider.slug);
+    let enabled = !state.model_busy;
+    let slug = provider.slug.clone();
+    let name = model.to_owned();
+    let mut item = row()
+        .key(format!("model-{}-{model}", provider.slug))
+        .role("button")
+        .label(model)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .h(30.0)
+        .center_y()
+        .gap(8.0)
+        .px(8.0)
+        .w_full()
+        .radius(6.0)
+        .fill(if chosen {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(color(if chosen { GOLD } else { RULE })),
+        )
+        .child(
+            label(
+                model,
+                13.0,
+                if chosen { 600.0 } else { 450.0 },
+                if chosen { TEXT } else { MUTED },
+            )
+            .grow(1.0)
+            .truncate(),
+        );
+    if enabled {
+        item = item.on_press(move |s: &mut State| s.choose_model(&name, &slug));
+    }
+    item
+}
+
+fn settings(state: &State) -> El {
+    let mut panel = col()
+        .key("settings-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Settings", 24.0, 650.0, TEXT))
+            .child(button(
+                "settings-close",
+                "Close",
+                false,
+                true,
+                State::close_settings,
+            )),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let Some(options) = &state.models else {
+        return panel.child(label("Model", 15.0, 600.0, MUTED)).child(label(
+            if state.model_busy {
+                "Loading models..."
+            } else {
+                "No model catalogue available."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    panel = panel.child(label("Model", 15.0, 600.0, MUTED)).child(label(
+        format!("Current: {} ({})", options.model, options.provider),
+        14.0,
+        600.0,
+        TEXT,
+    ));
+    let mut list = col()
+        .key("settings-models")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(12.0);
+    for provider in &options.providers {
+        let mut card = col()
+            .w_full()
+            .padding(12.0)
+            .gap(4.0)
+            .radius(9.0)
+            .fill(color(PANEL))
+            .border_sides([1.0; 4], color(RULE))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(label(provider.name.as_str(), 14.0, 600.0, TEXT))
+                    .child(label(provider.slug.as_str(), 12.0, 450.0, MUTED))
+                    .child(label(
+                        if provider.authenticated {
+                            "connected"
+                        } else {
+                            "no key"
+                        },
+                        12.0,
+                        500.0,
+                        if provider.authenticated { GREEN } else { ERROR },
+                    )),
+            );
+        for model in &provider.models {
+            card = card.child(model_row(state, provider, model));
+        }
+        if provider.total_models as usize > provider.models.len() {
+            card = card.child(
+                label(
+                    format!(
+                        "{} of {} models shown",
+                        provider.models.len(),
+                        provider.total_models
+                    ),
+                    11.5,
+                    450.0,
+                    MUTED,
+                )
+                .px(8.0)
+                .py(3.0),
+            );
+        }
+        list = list.child(card);
+    }
+    panel.child(list)
 }

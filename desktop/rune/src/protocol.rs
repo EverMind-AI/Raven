@@ -65,6 +65,35 @@ pub struct SessionDelete {
     pub still_on_disk: bool,
 }
 
+#[derive(Clone, Deserialize)]
+pub struct ProviderModels {
+    pub slug: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub authenticated: bool,
+    #[serde(default)]
+    pub is_current: bool,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub total_models: u64,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ModelOptions {
+    pub model: String,
+    pub provider: String,
+    #[serde(default)]
+    pub providers: Vec<ProviderModels>,
+}
+
+#[derive(Deserialize)]
+pub struct ConfigSet {
+    #[serde(default)]
+    pub applied: bool,
+}
+
 #[derive(Default, Deserialize)]
 pub struct SessionInfo {
     #[serde(default)]
