@@ -319,6 +319,36 @@ class _TextCaller:
         return "fake/model"
 
 
+def test_compact_container_fence_shapes_keep_examples_literal():
+    cases = [
+        (
+            "blockquote then list marker fence",
+            '> - ```xml\n>   <use_mcp_tool>\n>   <tool_name>web_search</tool_name>\n>   <arguments>\n>   {"query": "x"}\n>   </arguments>\n>   </use_mcp_tool>\n>   ```\n',
+        ),
+        (
+            "list marker then blockquote fence",
+            '- > ```xml\n  > <use_mcp_tool>\n  > <tool_name>web_search</tool_name>\n  > <arguments>\n  > {"query": "x"}\n  > </arguments>\n  > </use_mcp_tool>\n  > ```\n',
+        ),
+        (
+            "nested list markers on one line",
+            '- - ```xml\n    <use_mcp_tool>\n    <tool_name>web_search</tool_name>\n    <arguments>\n    {"query": "x"}\n    </arguments>\n    </use_mcp_tool>\n    ```\n',
+        ),
+        (
+            "blockquote indent varies across fence lines",
+            '  > ```xml\n  > <use_mcp_tool>\n  > <tool_name>web_search</tool_name>\n  > <arguments>{"query": "x"}</arguments>\n  > </use_mcp_tool>\n> ```\n',
+        ),
+    ]
+
+    for _name, example in cases:
+        assert recover_text_tool_calls(_reply(example), _OFFERED) is None
+
+        mixed = example.rstrip("\n") + "\n\n" + _BLOCK
+        recovered = recover_text_tool_calls(_reply(mixed), _OFFERED)
+        assert recovered is not None
+        assert [call.name for call in recovered.tool_calls] == ["web_search"]
+        assert recovered.content.strip() == example.strip()
+
+
 def test_nested_container_fences_keep_example_calls_literal():
     cases = [
         (

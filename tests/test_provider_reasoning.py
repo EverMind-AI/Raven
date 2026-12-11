@@ -113,6 +113,16 @@ def test_fenced_think_tags_are_ignored_by_split_and_blocks():
     assert content == "\nafter container"
 
 
+def test_list_item_fenced_think_tags_are_ignored_by_split_and_blocks():
+    from raven.providers.reasoning import think_blocks
+
+    text = "Example:\n\n- ```xml\n  </think>\n  ```\nAnswer follows"
+    assert split_orphan_think(text) == (None, text)
+    spans, has_open = think_blocks("- ```xml\n  <think>example</think>\n  ```")
+    assert spans == []
+    assert has_open is False
+
+
 def test_reasoning_fence_helpers_cover_quote_prefix_variants():
     from raven.providers.reasoning import (
         _fence_marker,

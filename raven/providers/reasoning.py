@@ -40,54 +40,211 @@ _CLOSE_TAG_RE = re.compile(r"</(?:[a-z][\w.-]{0,15}:)?(?:think|thinking)>", re.I
 # off inside an inlined block arrives as the latter, and must not read as prose.
 THINK_TAG_RE = re.compile(r"<(?P<close>/)?(?:[a-z][\w.-]{0,15}:)?(?P<name>think|thinking|reasoning)>", re.IGNORECASE)
 _FENCE_MARKER_RE = re.compile(r"(?P<fence>`{3,}|~{3,})(?=(?P<info>[^\r\n]*))")
-_QUOTE_PREFIX_RE = re.compile(
-    r"(?:[ ]{0,3}>[ \t]?)+"
-    r"|[ ]{0,9}(?:[-+*]|\d{1,9}[.)])[ \t]+(?:(?:[ ]{0,3}>[ \t]?)+)?"
-)
+_QUOTE_MARKER_RE = re.compile(r"[ ]{0,3}>[ \t]?")
+_LIST_MARKER_RE = re.compile(r"[ ]{0,9}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)")
+
+
+def _parse_container_markers(line: str, *, require_fence: bool = False) -> list[tuple[str, str]]:
+    """Parse container markers at the start of *line*.
+
+    Returns entries of ``(kind, marker)`` in source order. Quote markers accept
+    0-3 leading spaces and an optional trailing space. List markers are
+    recognized where a list item can start. An opaque indent prefix is preserved
+    when a quote marker follows it (list continuation indent before a nested
+    blockquote).
+    """
+    pos = 0
+    markers: list[tuple[str, str]] = []
+    lead = re.match(r"[ ]+", line)
+    if lead:
+        after = lead.end()
+        if _QUOTE_MARKER_RE.match(line, after):
+            kind = "qindent" if after <= 3 else "indent"
+            markers.append((kind, line[:after]))
+            pos = after
+    while pos < len(line):
+        quote = _QUOTE_MARKER_RE.match(line, pos)
+        if quote:
+            markers.append(("quote", quote.group(0)))
+            pos = quote.end()
+            continue
+        list_marker = _LIST_MARKER_RE.match(line, pos)
+        if list_marker:
+            marker = list_marker.group(0)
+            rest = line[list_marker.end() :]
+            if not rest.lstrip(" ").startswith(("`", "~", ">", "-", "+", "*")) and not rest[:1].isdigit():
+                if not (rest == "" or rest.strip() == ""):
+                    break
+            markers.append(("list", marker))
+            pos = list_marker.end()
+            continue
+        break
+    if not markers:
+        return []
+    if require_fence:
+        rest = line[pos:]
+        if not rest.lstrip(" ").startswith(("`", "~")):
+            return []
+    if all(kind in ("indent", "qindent") for kind, _ in markers):
+        return []
+    return markers
+
+
+def _container_prefix(line: str) -> str:
+    """The literal container-marker prefix on *line* for a fence opener."""
+    markers = _parse_container_markers(line, require_fence=True)
+    if not markers:
+        return ""
+    return line[: sum(len(marker) for _, marker in markers)]
 
 
 def _quote_prefix(line: str) -> str:
-    match = _QUOTE_PREFIX_RE.match(line)
-    return match.group(0) if match else ""
+    return _container_prefix(line)
 
 
 def _line_has_quote_prefix(line: str, prefix: str) -> bool:
     if not prefix:
         return True
-    if line.startswith(prefix):
-        return True
-    stripped = prefix.rstrip(" \t")
-    if line == stripped:
-        return True
-    if (
-        stripped != prefix
-        and line.startswith(stripped)
-        and (len(line) == len(stripped) or line[len(stripped)] in " \t")
-    ):
-        return True
-    alt = prefix.replace("> ", ">", 1) if prefix.endswith(" ") else prefix
-    return alt != prefix and line.startswith(alt)
+    markers = _parse_container_markers(prefix)
+    if not markers:
+        if line.startswith(prefix):
+            return True
+        stripped = prefix.rstrip(" \t")
+        if line == stripped:
+            return True
+        if (
+            stripped != prefix
+            and line.startswith(stripped)
+            and (len(line) == len(stripped) or line[len(stripped)] in " \t")
+        ):
+            return True
+        alt = prefix.replace("> ", ">", 1) if prefix.endswith(" ") else prefix
+        return alt != prefix and line.startswith(alt)
+    pos = 0
+    for kind, marker in markers:
+        if kind == "quote":
+            m = _QUOTE_MARKER_RE.match(line, pos)
+            if m:
+                pos = m.end()
+                continue
+            found = False
+            for delta in range(0, 4):
+                if pos + delta > len(line):
+                    break
+                m2 = _QUOTE_MARKER_RE.match(line, pos + delta)
+                if m2 and line[pos : pos + delta].strip() == "":
+                    pos = m2.end()
+                    found = True
+                    break
+            if not found:
+                return False
+        elif kind in ("indent", "qindent"):
+            if kind == "qindent":
+                m2 = _QUOTE_MARKER_RE.match(line, pos)
+                if not m2:
+                    found = False
+                    for delta in range(0, 4):
+                        if pos + delta > len(line):
+                            break
+                        if _QUOTE_MARKER_RE.match(line, pos + delta) and line[pos : pos + delta].strip() == "":
+                            pos += delta
+                            found = True
+                            break
+                    if not found:
+                        return line[pos:].strip() == ""
+                continue
+            width = len(marker)
+            if len(line) - pos < width:
+                return line[pos:].strip() == ""
+            segment = line[pos : pos + width]
+            if any(ch != " " for ch in segment):
+                return False
+            pos += width
+        else:
+            list_marker = _LIST_MARKER_RE.match(line, pos)
+            if list_marker:
+                pos = list_marker.end()
+            else:
+                width = len(marker)
+                if len(line) - pos < width:
+                    return line[pos:].strip() == ""
+                segment = line[pos : pos + width]
+                if segment.strip() != "":
+                    return False
+                pos += width
+    return True
 
 
 def _strip_quote_prefix(line: str, prefix: str) -> str:
     if not prefix:
         return line
-    if line.startswith(prefix):
-        return line[len(prefix) :]
-    stripped = prefix.rstrip(" \t")
-    if line == stripped:
-        return ""
-    if (
-        stripped != prefix
-        and line.startswith(stripped)
-        and (len(line) == len(stripped) or line[len(stripped)] in " \t")
-    ):
-        rest = line[len(stripped) :]
-        return rest[1:] if rest.startswith((" ", "\t")) else rest
-    alt = prefix.replace("> ", ">", 1) if prefix.endswith(" ") else prefix
-    if alt != prefix and line.startswith(alt):
-        return line[len(alt) :]
-    return line
+    markers = _parse_container_markers(prefix)
+    if not markers:
+        if line.startswith(prefix):
+            return line[len(prefix) :]
+        stripped = prefix.rstrip(" \t")
+        if line == stripped:
+            return ""
+        if (
+            stripped != prefix
+            and line.startswith(stripped)
+            and (len(line) == len(stripped) or line[len(stripped)] in " \t")
+        ):
+            rest = line[len(stripped) :]
+            return rest[1:] if rest.startswith((" ", "\t")) else rest
+        alt = prefix.replace("> ", ">", 1) if prefix.endswith(" ") else prefix
+        if alt != prefix and line.startswith(alt):
+            return line[len(alt) :]
+        return line
+    pos = 0
+    for kind, marker in markers:
+        if kind == "quote":
+            m = _QUOTE_MARKER_RE.match(line, pos)
+            if m:
+                pos = m.end()
+                continue
+            found = False
+            for delta in range(0, 4):
+                if pos + delta > len(line):
+                    break
+                m2 = _QUOTE_MARKER_RE.match(line, pos + delta)
+                if m2 and line[pos : pos + delta].strip() == "":
+                    pos = m2.end()
+                    found = True
+                    break
+            if not found:
+                return line
+        elif kind in ("indent", "qindent"):
+            if kind == "qindent":
+                m2 = _QUOTE_MARKER_RE.match(line, pos)
+                if not m2:
+                    for delta in range(0, 4):
+                        if pos + delta > len(line):
+                            break
+                        if _QUOTE_MARKER_RE.match(line, pos + delta) and line[pos : pos + delta].strip() == "":
+                            pos += delta
+                            break
+                continue
+            width = len(marker)
+            if len(line) - pos < width:
+                return line[pos:].lstrip(" ") if line[pos:].strip() == "" else line
+            segment = line[pos : pos + width]
+            if any(ch != " " for ch in segment):
+                return line
+            pos += width
+        else:
+            list_marker = _LIST_MARKER_RE.match(line, pos)
+            if list_marker:
+                pos = list_marker.end()
+            else:
+                width = len(marker)
+                if len(line) - pos < width:
+                    return line[pos:].lstrip(" ") if line[pos:].strip() == "" else line
+                segment = line[pos : pos + width]
+                if segment.strip() != "":
+                    return line
+                pos += width
+    return line[pos:]
 
 
 def _fence_marker(line: str, *, quote_prefix: str = "") -> tuple[str, str] | None:
@@ -123,8 +280,28 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
 
         start, fence_len, fence_char, prefix = opened
         if prefix and not _line_has_quote_prefix(line, prefix):
+            closer = _has_matching_closer(lines, index + 1, fence_len=fence_len, fence_char=fence_char, prefix=prefix)
+            if closer >= 0:
+                # Malformed line dropped its container prefix but a matching
+                # closer still exists in this container; skip to that closer.
+                offset += sum(len(lines[i]) for i in range(index, closer))
+                index = closer
+                line = lines[index]
+                mark = _fence_marker(line, quote_prefix=prefix)
+                if mark is not None:
+                    marker, info = mark
+                    if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
+                        spans.append((start, offset + len(line)))
+                        opened = None
+                        offset += len(line)
+                        index += 1
+                        continue
+                offset += len(line)
+                index += 1
+                continue
             spans.append((start, offset))
             opened = None
+            # Reprocess this line as potential opener.
             continue
 
         mark = _fence_marker(line, quote_prefix=prefix)
@@ -139,6 +316,28 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
     if opened is not None:
         spans.append((opened[0], len(text)))
     return spans
+
+
+def _has_matching_closer(lines: list[str], start: int, *, fence_len: int, fence_char: str, prefix: str) -> int:
+    """Index of a matching fence closer after *start*, or -1.
+
+    For container-prefixed fences this tolerates malformed content lines that
+    dropped the prefix, but only when a later line still closes the fence in
+    the same container. An unprefixed blank line ends the container.
+    """
+    for i in range(start, len(lines)):
+        line = lines[i]
+        if prefix and not _line_has_quote_prefix(line, prefix):
+            if line.strip() == "":
+                return -1
+            continue
+        mark = _fence_marker(line, quote_prefix=prefix)
+        if mark is None:
+            continue
+        marker, info = mark
+        if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
+            return i
+    return -1
 
 
 def _span_containing(spans: list[tuple[int, int]], position: int) -> tuple[int, int] | None:
