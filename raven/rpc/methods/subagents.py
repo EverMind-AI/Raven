@@ -617,8 +617,8 @@ async def subagents_add(params: dict, *, agent_loop_factory: "AgentLoopFactory |
     existing = _read_agents()
     legacy_name = MIRASIM_LEGACY_NAMES.get(preset_name) if not name else None
     # The legacy-name refusal runs first: it answers with the fixed
-    # `already configured as '<legacy>'` wording and `data` that an existing test
-    # pins for a hand-written row under the preset's former name.
+    # `already configured as '<legacy>'` wording that existing tests pin for a
+    # hand-written row under the preset's former name.
     _refuse_mira_name_collision(existing, preset_name, legacy_name)
     if not name:
         _refuse_a_second_entry_there(existing, preset_name, machine or "")

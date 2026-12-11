@@ -924,7 +924,7 @@ async def test_add_defaults_name_and_description_to_the_preset(
 
 
 @pytest.mark.parametrize("preset", ["mirasim_claude", "Claude Code-Mira", "Claude Code-Mirasim"])
-async def test_add_accepts_both_mira_preset_names(config_path: Path, preset: str) -> None:
+async def test_add_accepts_every_mira_preset_name(config_path: Path, preset: str) -> None:
     assert await subagents_add({"preset": preset, "force": True}) == {"added": True, "name": "Claude Code-Mira"}
     entry = next(e for e in _stored(config_path) if e["name"] == "Claude Code-Mira")
     assert entry["preset"] == "mirasim_claude"
