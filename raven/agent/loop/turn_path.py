@@ -5084,8 +5084,8 @@ class TurnPathMixin:
         to reuse the tools and system message from the turn's cached prefix.
         ``window`` is the turn's own (``TurnLog.cut_to_turn``): with the whole
         conversation in it, the model took earlier turns' events for this one's.
-        Only a retry after a missing call can force the tool: a forced choice voids
-        Anthropic's cached messages, and the provider can relax it to auto on refusal.
+        A retry after a missing call can force the tool. After an argument refusal,
+        a retry replaces just the board tool's schema with one for the requested action.
         The dispatches come from what the turn added -- a spawn still in the history
         belongs to the turn that made it.
         ``delegated`` (the request's mark of the result that opened the turn) and
@@ -5097,10 +5097,11 @@ class TurnPathMixin:
         from raven.agent.task_board.dispatches import delegated_handle, turn_dispatches
         from raven.agent.task_board.runner import (
             RECALL_SUMMARY_REASONING_EFFORT,
+            PostTurnCallMode,
             run_post_turn,
             should_run,
         )
-        from raven.agent.task_board.tool import TOOL_NAME
+        from raven.agent.task_board.tool import TOOL_NAME, repair_tools
 
         board = self.task_board
         if board is None or outcome is None:
@@ -5125,16 +5126,19 @@ class TurnPathMixin:
         if not any((t.get("function") or {}).get("name") == TOOL_NAME for t in tools):
             return
 
-        async def call(rows: list[dict], force_tool: bool) -> LLMResponse:
+        async def call(rows: list[dict], mode: PostTurnCallMode) -> LLMResponse:
             with _llm_purpose("task_board"), usage_context.bind(key):
-                call_messages, call_tools, call_model = await self.strategies.before_llm_call(rows, tools, model)
+                request_tools = repair_tools(tools, mode) if mode in ("update", "carry") else tools
+                call_messages, call_tools, call_model = await self.strategies.before_llm_call(
+                    rows, request_tools, model
+                )
                 return await self.provider.chat_with_retry(
                     messages=merge_mid_turn(call_messages, replay=True),
                     tools=call_tools,
                     model=call_model,
                     fallback_models=fallback_models,
                     reasoning_effort=effort,
-                    tool_choice={"type": "function", "function": {"name": TOOL_NAME}} if force_tool else None,
+                    tool_choice={"type": "function", "function": {"name": TOOL_NAME}} if mode == "named" else None,
                 )
 
         async def summarize(rows: list[dict]) -> str:

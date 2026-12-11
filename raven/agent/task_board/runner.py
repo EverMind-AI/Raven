@@ -7,10 +7,11 @@ the model to sort onto the steps of the matters they ask about: a reply that als
 started work too often went on the board as running, its question left off.
 The first attempt uses automatic tool choice. If the reply contains neither a
 board call nor its written JSON arguments, the next attempt requests the tool
-by name; a further miss returns to automatic choice, as does a call that was
-made but refused, and a named attempt the provider would not take. The
-arguments are checked whole by :func:`apply_update`; a refusal goes back to the
-model with every fault it found, up to :data:`MAX_ATTEMPTS` times.
+by name. A refusal goes back with every fault and any unexpected field names,
+and its retry uses the schema for the requested action. A further miss after
+a named attempt, or a provider error on either kind of retry, returns to the
+original request. The arguments are checked whole by :func:`apply_update`, up
+to :data:`MAX_ATTEMPTS` times.
 When every attempt is refused, the last update the model sent is still written as
 far as the board can take it -- see :func:`salvage` -- and only a fault in every
 step, in a step that places work, or in where its work goes leaves no update to be had. Then the turn's dispatches
@@ -38,7 +39,7 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from loguru import logger
 
@@ -59,7 +60,7 @@ from raven.agent.task_board.dispatches import call_target
 from raven.agent.task_board.hybrid import RECALL_LIMIT, retrieve_completed
 from raven.agent.task_board.matters import candidates, matters_problems
 from raven.agent.task_board.service import TaskBoardService
-from raven.agent.task_board.tool import TOOL_NAME
+from raven.agent.task_board.tool import TOOL_NAME, PostTurnAction, repair_field_problems
 from raven.contracts.llm_provider import LLMResponse
 from raven.i18n import prompt
 
@@ -91,6 +92,9 @@ _CARRY_REFUSED = (
     " each of these fixed:"
 )
 _ACCEPTED = "The update was accepted and written to the board."
+
+PostTurnCallMode = Literal["auto", "named"] | PostTurnAction
+PostTurnCall = Callable[[list[dict], PostTurnCallMode], Awaitable[LLMResponse]]
 
 
 def should_run(status: str, dispatches: Sequence[Dispatch], *, silent: bool = False) -> bool:
@@ -578,12 +582,10 @@ def _assistant_row(response: LLMResponse, call: _Call) -> dict[str, Any]:
     return row
 
 
-def _refusal(exc: UpdateRejectedError) -> str:
-    return "\n".join([_REFUSED, *(f"{n}. {problem}" for n, problem in enumerate(exc.problems, 1))])
-
-
-def _carry_refusal(exc: UpdateRejectedError) -> str:
-    return "\n".join([_CARRY_REFUSED, *(f"{n}. {problem}" for n, problem in enumerate(exc.problems, 1))])
+def _refusal(exc: UpdateRejectedError, args: Mapping[str, Any], action: PostTurnAction) -> str:
+    heading = _REFUSED if action == "update" else _CARRY_REFUSED
+    problems = [*exc.problems, *repair_field_problems(args, action)]
+    return "\n".join([heading, *(f"{n}. {problem}" for n, problem in enumerate(problems, 1))])
 
 
 def _faults(exc: UpdateRejectedError) -> str:
@@ -602,6 +604,26 @@ def _read_as_call(session_key: str, attempt: int, *, what: str = "update") -> No
         attempt,
         MAX_ATTEMPTS,
     )
+
+
+async def _ask_model(
+    call: PostTurnCall, rows: list[dict], mode: PostTurnCallMode, session_key: str, *, what: str = "update"
+) -> LLMResponse | None:
+    try:
+        response = await call(rows, mode)
+    except Exception as exc:
+        detail: Exception | str | None = exc
+    else:
+        if response.finish_reason != "error":
+            return response
+        detail = response.content
+    if mode == "auto":
+        logger.warning("Task board {} for {} failed at the provider: {}", what, session_key, detail)
+    elif mode == "named":
+        logger.warning("Task board {} for {} could not ask for the tool by name: {}", what, session_key, detail)
+    else:
+        logger.warning("Task board {} for {} could not use the repair schema: {}", what, session_key, detail)
+    return None
 
 
 def _as_placed(service: TaskBoardService, session_key: str, board: Board, handles: Sequence[str]) -> list[str]:
@@ -627,7 +649,7 @@ async def _ask(
     board: Board,
     *,
     session_key: str,
-    call: Callable[[list[dict], bool], Awaitable[LLMResponse]],
+    call: PostTurnCall,
     window: list[dict],
     dispatches: list[Dispatch],
     turn_at: str,
@@ -661,29 +683,17 @@ async def _ask(
     known = {group.id for group in board.groups}
     rows = list(window) + [{"role": "user", "content": instruction}]
     last: dict[str, Any] | None = None
-    force_tool = False
+    mode: PostTurnCallMode = "auto"
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        try:
-            response = await call(rows, force_tool)
-        except Exception as exc:
-            if not force_tool:
-                logger.warning("Task board update for {} failed at the provider: {}", session_key, exc)
+        response = await _ask_model(call, rows, mode, session_key)
+        if response is None:
+            if mode == "auto":
                 return None
-            logger.warning("Task board update for {} could not ask for the tool by name: {}", session_key, exc)
-            force_tool = False
-            continue
-        if response.finish_reason == "error":
-            if not force_tool:
-                logger.warning("Task board update for {} failed at the provider: {}", session_key, response.content)
-                return None
-            logger.warning(
-                "Task board update for {} could not ask for the tool by name: {}", session_key, response.content
-            )
-            force_tool = False
+            mode = "auto"
             continue
         tool_call = _the_call(response, "update", f"written_update_{attempt}")
-        force_tool = tool_call is None and not force_tool
         if tool_call is None:
+            mode = "auto" if mode == "named" else "named"
             _refused(session_key, attempt, "no task_board call or JSON arguments")
             rows += [{"role": "assistant", "content": response.content or ""}, {"role": "user", "content": _PROSE}]
             continue
@@ -718,7 +728,8 @@ async def _ask(
             refused = UpdateRejectedError(faults)
             _refused(session_key, attempt, _faults(refused))
             last = args
-            result = _refusal(refused)
+            result = _refusal(refused, args, "update")
+        mode = "update"
         rows += [
             _assistant_row(response, tool_call),
             {"role": "tool", "tool_call_id": tool_call.id, "name": TOOL_NAME, "content": result},
@@ -738,7 +749,7 @@ async def _ask_carry(
     waiting: Sequence[tuple[TaskGroup, TaskGroup]],
     *,
     session_key: str,
-    call: Callable[[list[dict], bool], Awaitable[LLMResponse]],
+    call: PostTurnCall,
     exchange: list[dict],
     turn_at: str,
     now_ms: Callable[[], int],
@@ -751,29 +762,17 @@ async def _ask_carry(
     """
     eligible = [group.id for _before, group in waiting]
     rows = list(exchange) + [{"role": "user", "content": build_carry_instruction(waiting)}]
-    force_tool = False
+    mode: PostTurnCallMode = "auto"
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        try:
-            response = await call(rows, force_tool)
-        except Exception as exc:
-            if not force_tool:
-                logger.warning("Task board questions for {} failed at the provider: {}", session_key, exc)
+        response = await _ask_model(call, rows, mode, session_key, what="questions")
+        if response is None:
+            if mode == "auto":
                 return None
-            logger.warning("Task board questions for {} could not ask for the tool by name: {}", session_key, exc)
-            force_tool = False
-            continue
-        if response.finish_reason == "error":
-            if not force_tool:
-                logger.warning("Task board questions for {} failed at the provider: {}", session_key, response.content)
-                return None
-            logger.warning(
-                "Task board questions for {} could not ask for the tool by name: {}", session_key, response.content
-            )
-            force_tool = False
+            mode = "auto"
             continue
         tool_call = _the_call(response, "carry", f"written_carry_{attempt}")
-        force_tool = tool_call is None and not force_tool
         if tool_call is None:
+            mode = "auto" if mode == "named" else "named"
             _refused(session_key, attempt, "no task_board call or JSON arguments", what="questions")
             rows += [
                 {"role": "assistant", "content": response.content or ""},
@@ -791,9 +790,10 @@ async def _ask_carry(
                 apply_carry(board, args, eligible, turn_at=turn_at, now_ms=now_ms())
             except UpdateRejectedError as exc:
                 _refused(session_key, attempt, _faults(exc), what="questions")
-                result = _carry_refusal(exc)
+                result = _refusal(exc, args, "carry")
             else:
                 return args
+        mode = "carry"
         rows += [
             _assistant_row(response, tool_call),
             {"role": "tool", "tool_call_id": tool_call.id, "name": TOOL_NAME, "content": result},
@@ -883,7 +883,7 @@ async def _run_post_turn(
     service: TaskBoardService,
     *,
     session_key: str,
-    call: Callable[[list[dict], bool], Awaitable[LLMResponse]],
+    call: PostTurnCall,
     window: list[dict],
     dispatches: list[Dispatch],
     turn_at: str,

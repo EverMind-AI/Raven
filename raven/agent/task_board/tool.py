@@ -1,21 +1,21 @@
 """The ``task_board`` tool: how the host model reads its own Task Board back.
 
-One schema carries all three actions on purpose. The post-turn call sends the
-turn's own tools array, byte for byte, so a provider that caches by prefix reads
-the tools and the system message from cache; an update-only schema sent there
-alone would miss it from the first token. During a turn ``update`` and ``carry``
-are refused -- the board is kept by the post-turn call, which reads that call's
-arguments itself.
+The shared schema carries all three actions so the first post-turn attempt can
+reuse the cached tools and system message. A retry after a refusal can afford
+an action-specific schema. During a turn ``update`` and ``carry`` are refused --
+the board is kept by the post-turn call, which reads that call's arguments itself.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextvars import ContextVar
-from typing import Any
+from copy import deepcopy
+from typing import Any, Literal
 
 from raven.agent.subagent.dag_live import live_run_ids
 from raven.agent.subagent.task_rows import live_spawn_handles
-from raven.agent.task_board.board import TaskLink
+from raven.agent.task_board.board import STATUSES, Problem, TaskLink
 from raven.agent.task_board.lineage import task_status
 from raven.agent.task_board.recall import list_groups, rank, search, thread_text, turn_texts
 from raven.agent.task_board.service import TaskBoardService
@@ -23,6 +23,7 @@ from raven.contracts.tool import Tool
 
 TOOL_NAME = "task_board"
 REFUSED_UPDATE = "The board is updated for you after this turn ends; use action=recall to read it."
+PostTurnAction = Literal["update", "carry"]
 
 # The update's shape -- fields, statuses, handles -- is stated by the post-turn
 # instruction, paid once per turn, rather than nested here, where every model call
@@ -30,7 +31,9 @@ REFUSED_UPDATE = "The board is updated for you after this turn ends; use action=
 # typed: a provider that builds the call's JSON from the model's XML by this schema
 # (MiniMax) can tell a list or a boolean from text by nothing else, and sends an
 # undeclared list as {"item": ...}.
-_STRINGS: dict[str, Any] = {"type": "array", "items": {"type": "string"}}
+_STRING = {"type": "string"}
+_STRINGS: dict[str, Any] = {"type": "array", "items": _STRING}
+_MATTER_FIELDS: dict[str, Any] = {"group": _STRING, "moved": {"type": "boolean"}, "evidence": _STRING}
 PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -45,18 +48,89 @@ PARAMETERS: dict[str, Any] = {
         "groups": {"type": "array", "items": {"type": "object", "properties": {"questions": _STRINGS}}},
         "matters": {
             "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "group": {"type": "string"},
-                    "moved": {"type": "boolean"},
-                    "evidence": {"type": "string"},
-                },
-            },
+            "items": {"type": "object", "properties": _MATTER_FIELDS},
         },
     },
     "required": ["action"],
 }
+
+
+def _object(fields: dict[str, Any], *required: str) -> dict[str, Any]:
+    return {"type": "object", "properties": fields, "required": list(required), "additionalProperties": False}
+
+
+def _entries(fields: dict[str, Any], *required: str) -> dict[str, Any]:
+    return {"type": "array", "items": _object(fields, *required)}
+
+
+_UPDATE_FIELDS = {"group": _STRING, "title": _STRING, "summary": _STRING}
+_REPAIR_PARAMETERS: dict[PostTurnAction, dict[str, Any]] = {
+    "update": _object(
+        {
+            "action": {"type": "string", "enum": ["update"]},
+            "steps": _entries(
+                {
+                    **_UPDATE_FIELDS,
+                    "new_title": _STRING,
+                    "new_summary": _STRING,
+                    "status": {"type": "string", "enum": list(STATUSES)},
+                    "questions": _STRINGS,
+                    "tasks": _STRINGS,
+                },
+                "title",
+                "summary",
+                "status",
+            ),
+            "groups": _entries(
+                {**_UPDATE_FIELDS, "status": {"type": "string", "enum": [s for s in STATUSES if s != "needs_you"]}},
+                "group",
+            ),
+            "matters": _entries(_MATTER_FIELDS, "group", "moved"),
+        },
+        "action",
+        "steps",
+    ),
+    "carry": _object(
+        {
+            "action": {"type": "string", "enum": ["carry"]},
+            "groups": _entries({"group": _STRING, "questions": _STRINGS}, "group", "questions"),
+        },
+        "action",
+        "groups",
+    ),
+}
+
+
+def repair_tools(tools: list[dict[str, Any]], action: PostTurnAction) -> list[dict[str, Any]]:
+    return [
+        {**tool, "function": {**tool["function"], "parameters": deepcopy(_REPAIR_PARAMETERS[action])}}
+        if (tool.get("function") or {}).get("name") == TOOL_NAME
+        else tool
+        for tool in tools
+    ]
+
+
+def repair_field_problems(args: Mapping[str, Any], action: PostTurnAction) -> list[Problem]:
+    """Name the unexpected fields in a refused call so the model knows which ones to replace."""
+    fields = _REPAIR_PARAMETERS[action]["properties"]
+    problems = []
+
+    def check(values: Mapping[str, Any], allowed: Mapping[str, Any], where: str) -> None:
+        extra = [ascii(key[:48]) for key in values if key not in allowed]
+        if extra:
+            problems.append(
+                Problem(f"unexpected fields {', '.join(extra)}. Allowed fields are {', '.join(allowed)}.", where)
+            )
+
+    check(args, fields, "arguments")
+    for name, schema in fields.items():
+        entries = args.get(name)
+        if schema["type"] != "array" or not isinstance(entries, list):
+            continue
+        for index, entry in enumerate(entries):
+            if isinstance(entry, Mapping):
+                check(entry, schema["items"]["properties"], f"{name}[{index}]")
+    return problems
 
 
 class TaskBoardTool(Tool):
