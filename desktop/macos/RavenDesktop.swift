@@ -921,13 +921,19 @@ public func ravenRuneWebHostDetach(_ pointer: UnsafeMutableRawPointer) {
 @MainActor
 public func ravenRuneWebHostSelfTest() -> Int32 { runSelfTest() }
 #else
-if ProcessInfo.processInfo.environment["RAVEN_DESKTOP_SELFTEST"] == "1" {
-    exit(runSelfTest())
-}
+@main
+struct RavenDesktopMain {
+    @MainActor
+    static func main() {
+        if ProcessInfo.processInfo.environment["RAVEN_DESKTOP_SELFTEST"] == "1" {
+            exit(runSelfTest())
+        }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.setActivationPolicy(.regular)
-app.run()
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.run()
+    }
+}
 #endif
