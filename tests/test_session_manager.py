@@ -87,6 +87,35 @@ def test_history_window_follows_the_durable_session_revision(tmp_path: Path, rew
     assert other.load_history_window(session.key, current.revision, 1) is None
 
 
+def test_a_rewrite_save_discards_the_window_without_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The save-path discard runs on the event loop, so it must not wait on a lock.
+
+    The rewrite save passes ``timeout=0`` and the window store forwards it to
+    SQLite. Recording the value at the connection is what fails if either half
+    falls back to the 0.5 s default and stalls a turn over a cache lock.
+    """
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:rewrite_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+
+    timeouts: list[object] = []
+    connect = sqlite3.connect
+
+    def record(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(history_window.sqlite3, "connect", record)
+
+    session.clear()
+    session.add_message("user", "rewritten")
+    manager.save(session)
+
+    assert timeouts == [0], "the rewrite save must not wait on the cache lock"
+
+
 def test_an_unreadable_history_window_file_is_replaced_on_the_next_save(tmp_path: Path):
     """A file SQLite cannot open must not disable the window for good."""
     manager = SessionManager(tmp_path)
