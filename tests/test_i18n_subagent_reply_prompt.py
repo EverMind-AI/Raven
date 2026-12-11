@@ -1,11 +1,13 @@
-"""The assembled system prompt carries the Chinese reply style guidance.
+"""``identity_text`` carries the Chinese reply style guidance.
 
-The guidance has to survive composition, not only the helper that writes it:
-``_language_directive`` is one step, and a directive ``identity_text`` never
-interpolates reaches no model. The expected lines below are spelled out here
-rather than read back from ``zh_lexicon``: an expectation imported from the
-constant the renderer writes can only prove the constant is non-empty, and a
-swapped term or a dropped interpolation would stay green.
+This asserts the interpolation point inside ``identity_text``, one layer below
+``IdentitySegmentBuilder.build`` and ``ContextAssembler``: the guidance has to
+survive composition, not only the helper that writes it, and a directive
+``identity_text`` never interpolates reaches no model. What the builder then
+does with the rendered text is not asserted here. The expected lines below are
+spelled out here rather than read back from ``zh_lexicon``: an expectation
+imported from the constant the renderer writes can only prove the constant is
+non-empty, and a swapped term or a dropped interpolation would stay green.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ EXPECTED_GUIDANCE = (
 )
 
 
-def test_the_assembled_prompt_carries_the_chinese_terms_and_both_quote_levels(tmp_path: Path) -> None:
+def test_identity_text_carries_the_chinese_terms_and_both_quote_levels(tmp_path: Path) -> None:
     i18n.set_language("zh")
 
     prompt = render.identity_text(tmp_path)
@@ -31,7 +33,7 @@ def test_the_assembled_prompt_carries_the_chinese_terms_and_both_quote_levels(tm
         assert line in prompt
 
 
-def test_the_assembled_prompt_carries_no_chinese_style_guidance_in_english(tmp_path: Path) -> None:
+def test_identity_text_carries_no_chinese_style_guidance_in_english(tmp_path: Path) -> None:
     i18n.set_language("en")
 
     prompt = render.identity_text(tmp_path)

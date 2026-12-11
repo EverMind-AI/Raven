@@ -109,6 +109,7 @@ class TestTheReading:
         assert CHINESE in render._language_directive()
         assert zh_lexicon.REPLY_WRITING_GUIDANCE in render._language_directive()
         assert CHINESE in render.dispatch_language_line("t")
+        assert zh_lexicon.REPLY_WRITING_GUIDANCE in render.dispatch_language_line("t")
 
 
 # --- how the line is written ------------------------------------------------
