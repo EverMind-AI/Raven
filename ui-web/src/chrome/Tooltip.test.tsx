@@ -6,10 +6,10 @@
  * zeroes would clamp to the corner and prove nothing about the flip.
  */
 import { cleanup, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { _resetForTests as resetLayers } from '../state/portals'
-import { _resetForTests as resetTip, follow, hide, mount, watch } from '../state/tooltip'
+import { _resetForTests as resetTip, blur, focus, follow, hide, mount, watch } from '../state/tooltip'
 import { Tooltip } from './Tooltip'
 
 const pill = (): HTMLElement => document.querySelector('.tipp') as HTMLElement
@@ -46,14 +46,19 @@ function setup(): void {
   render(<Tooltip />)
   mount()
   document.addEventListener('pointerover', follow)
+  document.addEventListener('focusin', focus)
+  document.addEventListener('focusout', blur)
 }
 
 afterEach(() => {
   document.removeEventListener('pointerover', follow)
+  document.removeEventListener('focusin', focus)
+  document.removeEventListener('focusout', blur)
   cleanup()
   resetTip()
   resetLayers()
   document.body.innerHTML = ''
+  vi.unstubAllGlobals()
 })
 
 /* The store reads event.target, which happy-dom only sets while an event is
@@ -193,5 +198,262 @@ describe('the hover pill', () => {
     document.body.appendChild(bare)
     point(bare)
     expect(pill().dataset.on).toBe('false')
+  })
+
+  it('shows the label when a link takes focus and hides it when focus leaves', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().textContent).toBe('https://example.com/a')
+    expect(pill().dataset.on).toBe('true')
+    link.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    expect(pill().dataset.on).toBe('false')
+  })
+
+  it('lets go of a focused control the page removes', () => {
+    setup()
+    watch()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.on).toBe('true')
+    link.remove()
+    return new Promise<void>((done) => {
+      /* The observer answers in a microtask, after the removal is recorded. */
+      queueMicrotask(() => {
+        expect(pill().dataset.on).toBe('false')
+        done()
+      })
+    })
+  })
+
+  it('lets go of a pointed-at control the page removes', () => {
+    setup()
+    watch()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    expect(pill().dataset.on).toBe('true')
+    btn.remove()
+    return new Promise<void>((done) => {
+      /* The observer answers in a microtask, after the removal is recorded. */
+      queueMicrotask(() => {
+        expect(pill().dataset.on).toBe('false')
+        done()
+      })
+    })
+  })
+
+  it('leaves a pointed-at label up when focus lands on a control without one', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.on).toBe('true')
+  })
+
+  it('leaves a pointed-at label up when focus leaves some other control', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    expect(pill().dataset.on).toBe('true')
+    expect(pill().textContent).toBe('Expand workspace')
+  })
+
+  it('keeps a focus-raised label while the pointer crosses something without one', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    const bare = document.createElement('div')
+    document.body.appendChild(bare)
+    point(bare)
+    /* The pointer was never on this label, so leaving it says nothing about
+       the reader's focus -- and the label stays the focus claim's, which is
+       what lets it wrap for a reader who cannot hover. */
+    expect(pill().dataset.on).toBe('true')
+    expect(pill().textContent).toBe('https://example.com/a')
+    expect(pill().dataset.focus).toBe('true')
+  })
+
+  it('keeps a focus-raised label when the page scrolls under it', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    hide()
+    expect(pill().dataset.on).toBe('true')
+    /* Both claims gone: now the label goes down. */
+    link.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    expect(pill().dataset.on).toBe('false')
+  })
+
+  it('goes down when focus lands on a control outside the window', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/out'
+    link.textContent = 'Offscreen'
+    link.dataset.tip = 'https://example.com/out'
+    document.body.appendChild(link)
+    box(link, { top: 900, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.on).toBe('false')
+  })
+
+  it('keeps a visible pointer label when the focused control is off screen', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/out'
+    link.textContent = 'Offscreen'
+    link.dataset.tip = 'https://example.com/out'
+    document.body.appendChild(link)
+    box(link, { top: 900, left: 100 })
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.on).toBe('false')
+    point(btn)
+    /* The focus claim has nothing on screen to show, so the pointer's does. */
+    expect(pill().dataset.on).toBe('true')
+    expect(pill().textContent).toBe('Expand workspace')
+  })
+
+  it('treats a control clipped by an inner scroller as off screen', () => {
+    setup()
+    const pane = document.createElement('div')
+    pane.style.overflowY = 'auto'
+    box(pane, { top: 100, left: 0, height: 300, width: 500 })
+    document.body.appendChild(pane)
+    const link = document.createElement('a')
+    link.href = 'https://example.com/clipped'
+    link.textContent = 'Clipped'
+    link.dataset.tip = 'https://example.com/clipped'
+    pane.appendChild(link)
+    box(link, { top: 20, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    /* Inside the window, but above the scroller's own top edge. */
+    expect(pill().dataset.on).toBe('false')
+  })
+
+  it('coalesces the scroll re-placement into one frame', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    const queued: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
+      queued.push(cb)
+      return queued.length
+    })
+    hide()
+    hide()
+    hide()
+    expect(queued).toHaveLength(1)
+    queued[0]!(0)
+    expect(pill().dataset.on).toBe('true')
+  })
+
+  it('lowers the label when a scroll frame finds the focused control off screen', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/gone'
+    link.textContent = 'Gone'
+    link.dataset.tip = 'https://example.com/gone'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.on).toBe('true')
+    const queued: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
+      queued.push(cb)
+      return queued.length
+    })
+    hide()
+    expect(queued).toHaveLength(1)
+    box(link, { top: 900, left: 100 })
+    queued[0]!(0)
+    /* The scroll only queues the re-placement; the frame is where the
+       now off-screen control is noticed and the label goes down. */
+    expect(pill().dataset.on).toBe('false')
+  })
+
+  it('keeps a pointed-at label when focus leaves the control the pointer is on', () => {
+    setup()
+    const btn = control('Expand workspace', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    btn.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    btn.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    expect(pill().dataset.on).toBe('true')
+    expect(pill().textContent).toBe('Expand workspace')
+  })
+
+  it('lets a pointer-raised focus claim go when the pointer leaves it', () => {
+    setup()
+    const btn = control('Copy', { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    point(btn)
+    btn.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.on).toBe('true')
+    const bare = document.createElement('div')
+    document.body.appendChild(bare)
+    point(bare)
+    /* The click focused the control under the pointer; that claim belongs to
+       the pointer visit and does not outlive it. */
+    expect(pill().dataset.on).toBe('false')
+  })
+
+  it('marks a label raised by focus so one without hover can read all of it', () => {
+    setup()
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Details'
+    link.dataset.tip = 'https://example.com/a'
+    document.body.appendChild(link)
+    box(link, { top: 200, left: 100 })
+    box(pill(), { top: 0, left: 0, height: 24, width: 140 })
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(pill().dataset.focus).toBe('true')
+    /* A pointer on the same control is the pointer's pill: one line, with the
+       title beside it carrying the whole address. */
+    point(link)
+    expect(pill().dataset.focus).toBe('false')
   })
 })
