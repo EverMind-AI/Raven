@@ -100,6 +100,10 @@ def read(sessions: Any, session_key: str | None) -> str | None:
     if sessions is None or not session_key:
         return None
     try:
+        peek_meta = getattr(sessions, "peek_metadata", None)
+        if callable(peek_meta):
+            metadata = peek_meta(session_key)
+            return of(metadata) if metadata is not None else None
         # `peek`, not `get_or_create`, for the reason knowledge_scope.read
         # gives: a read must not cache a fresh empty session under a key the
         # manager has never seen.

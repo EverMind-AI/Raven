@@ -5,10 +5,12 @@ import hashlib
 import inspect
 import json
 import os
+import re
+import threading
 import uuid
 import weakref
 from collections import OrderedDict
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -880,6 +882,205 @@ def read_session_file(path: Path, key: str) -> Session | None:
         return None
 
 
+@dataclass
+class TailView:
+    """The last rows of a stored session, read without parsing the rest of the file."""
+
+    messages: list[dict[str, Any]]
+    metadata: dict[str, Any]
+    total: int  # decoded messages in the whole transcript (same coordinate space as read_session_file)
+    stamp: tuple[int, ...]  # _stat_stamp of the file the view was read at
+    key: str = ""  # the metadata record's own session key
+    oldest: int | None = None
+
+    @property
+    def oldest_index(self) -> int:
+        if self.oldest is not None:
+            return max(0, self.oldest)
+        return max(0, self.total - len(self.messages))
+
+    @property
+    def has_more(self) -> bool:
+        return self.oldest_index > 0
+
+
+def _stat_stamp(st: os.stat_result) -> tuple[int, ...]:
+    """What a cached read of a file is valid for: mtime and size plus the file's identity.
+
+    The identity (inode, device) makes a replacement that kept both mtime and size a miss.
+    """
+    return (st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev)
+
+
+def _path_stamp(path: Path) -> tuple[int, ...] | None:
+    try:
+        return _stat_stamp(path.stat())
+    except OSError:
+        return None
+
+
+def _read_last_metadata(path: Path) -> tuple[dict[str, Any], str, tuple[int, ...]] | None:
+    """Read only the newest metadata record from ``path`` by scanning backwards from EOF."""
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            size = st.st_size
+            stamp = _stat_stamp(st)
+            if size == 0:
+                return {}, "", stamp
+            chunk_size = 65536
+            pos = size
+            carry = b""
+            while pos > 0:
+                read_len = min(chunk_size, pos)
+                pos -= read_len
+                f.seek(pos)
+                buf = f.read(read_len) + carry
+                lines = _NEWLINE.split(buf)  # universal newlines, as the full reader
+                if pos > 0:
+                    carry = lines[0]
+                    lines = lines[1:]
+                else:
+                    carry = b""
+                for line_no, raw_line in zip(range(len(lines) - 1, -1, -1), reversed(lines)):
+                    try:
+                        text = _decode_line(raw_line, pos == 0 and line_no == 0)
+                    except UnicodeDecodeError:
+                        continue
+                    if not text or '"_type"' not in text:
+                        continue
+                    try:
+                        row = json.loads(text)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(row, dict) and row.get("_type") == "metadata":
+                        return row.get("metadata") or {}, str(row.get("key") or ""), stamp
+            return {}, "", stamp
+    except OSError:
+        return None
+
+
+_NEWLINE = re.compile(rb"\r\n|\r|\n")
+
+
+def _decode_line(line: bytes, first: bool) -> str:
+    """Decode and strip a JSONL line as the full reader does.
+
+    Decoding comes first, so ``str.strip`` drops Unicode whitespace (a no-break
+    space) exactly as the full reader does. A BOM is dropped only at byte 0.
+    """
+    return line.decode("utf-8-sig" if first else "utf-8").strip()
+
+
+def _count_prefix_messages(lines: list[bytes]) -> tuple[int, bool]:
+    """Count message rows before the tail by the full reader's rules, as ``(count, needs_exact_scan)``.
+
+    Every non-empty line is decoded and parsed, so the count matches
+    :func:`read_session_file` row for row. ``needs_exact_scan`` is set where the
+    full reader would not simply count the line: undecodable bytes, a non-object
+    record, or a ``tool_calls`` row (a dangling call gets a synthetic result row).
+    """
+    count = 0
+    for index, raw_line in enumerate(lines):
+        try:
+            text = _decode_line(raw_line, index == 0)
+        except UnicodeDecodeError:
+            return count, True
+        if not text:
+            continue
+        try:
+            row = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict) or "tool_calls" in row:
+            return count, True
+        if row.get("_type") in ("metadata", "turn_meta"):
+            continue
+        count += 1
+    return count, False
+
+
+def _tail_from_full_read(path: Path, key: str, limit: int, stamp: tuple[int, ...]) -> TailView | None:
+    """Exact fallback when prefix lines may be malformed or need dangling tool-call repair."""
+    full = read_session_file(path, key)
+    if full is None:
+        return None
+    total = len(full.messages)
+    msgs = list(full.messages[-limit:]) if limit > 0 else []
+    oldest = max(0, total - len(msgs))
+    return TailView(msgs, full.metadata or {}, total, stamp, key, oldest=oldest)
+
+
+def read_session_tail(path: Path, limit: int) -> TailView | None:
+    """The last ``limit`` messages of the transcript at ``path`` and its newest metadata.
+
+    Reads the file once and JSON-parses only lines from the end until ``limit`` rows and
+    the newest metadata record are found. When prefix lines are clean (no malformed JSON
+    or tool-call rows that might insert synthetic repairs), ``total`` and ``oldest_index``
+    match :func:`read_session_file` without parsing the prefix; otherwise falls back to
+    :func:`read_session_file` so tail and earlier-page coordinates always match.
+    """
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            data = f.read()
+    except OSError:
+        return None
+    stamp = _stat_stamp(st)
+    # One sequential read; only the tail is JSON-parsed. Splitting on a raw newline byte never
+    # cuts a multi-byte UTF-8 character; a CRLF leaves a carriage return that strip() drops.
+    lines = _NEWLINE.split(data)
+    rows: list[dict[str, Any]] = []
+    records: list[list[dict]] = []  # turn_meta records, newest first
+    metadata: dict[str, Any] | None = None
+    stored_key = ""
+    tail_start_idx = len(lines)
+    for idx in range(len(lines) - 1, -1, -1):
+        if len(rows) >= limit and metadata is not None:
+            break
+        try:
+            text = _decode_line(lines[idx], idx == 0)
+        except UnicodeDecodeError:
+            return _tail_from_full_read(path, "", limit, stamp)
+        if not text:
+            continue
+        try:
+            row = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            return _tail_from_full_read(path, "", limit, stamp)
+        kind = row.get("_type")
+        if kind == "turn_meta":
+            records.append(row.get("patches") or [])
+        elif kind == "metadata":
+            if metadata is None:
+                metadata = row.get("metadata") or {}
+                stored_key = str(row.get("key") or "")
+        elif len(rows) < limit:
+            rows.append(row)
+            tail_start_idx = idx
+    rows.reverse()
+    # Oldest record first, as the full reader applies them: a later patch to a row wins.
+    patches = [patch for record in reversed(records) for patch in record]
+    if patches:
+        positions = {str(r.get("_row_id")): i for i, r in enumerate(rows) if r.get("_row_id")}
+        for patch in patches:
+            i = positions.get(str(patch.get("row_id")))
+            keys = patch.get("keys")
+            if i is not None and isinstance(keys, dict):
+                rows[i].update({k: v for k, v in keys.items() if k in _TURN_META_KEYS})
+    for row in rows:
+        row.pop("_row_id", None)
+    repaired_tail = repair_dangling_tool_calls(rows, mark_synthetic=True)
+    prefix_count, needs_exact = _count_prefix_messages(lines[:tail_start_idx])
+    if needs_exact or len(repaired_tail) != len(rows):
+        # Never an approximate index: the exact read answers, or nothing does.
+        return _tail_from_full_read(path, stored_key, limit, stamp)
+    total = prefix_count + len(repaired_tail)
+    return TailView(repaired_tail, metadata or {}, total, stamp, stored_key, oldest=prefix_count)
+
+
 def _message_rows_moved(session: Session, last: dict[str, Any] | None, count: int) -> bool:
     """Whether the file's message rows are no longer the ones this copy last wrote.
 
@@ -978,6 +1179,150 @@ class SessionManager:
         self._delete_observers: tuple = ()
         self._scan_cache_lock = Lock()
         self._scan_cache: OrderedDict[Path, tuple[int, int, _ScanResult | None]] = OrderedDict()
+        # Warm resume tails of the most recent idle sessions, newest last. Each
+        # is valid only at the (mtime_ns, size) it was read at, so any write --
+        # ours or another process's -- makes it a miss. Running sessions are
+        # served from memory and never enter it (nor are they evicted from _cache).
+        self._tails: OrderedDict[str, tuple[int, TailView]] = OrderedDict()
+        self._metadata_cache: OrderedDict[str, tuple[tuple[int, ...], dict[str, Any]]] = OrderedDict()
+        self._tails_lock = threading.Lock()  # peek_tail runs on worker threads
+        # Bumped by every invalidation: a read that began before one must not fill a cache after it.
+        self._epoch = 0
+        self.warm_recent = 10
+        self.resume_tail = 50
+        self.is_running: Callable[[str], bool] = lambda key: False
+
+    def configure_resume_cache(self, warm_recent: int, resume_tail: int) -> None:
+        """Apply the ``sessions`` settings; a smaller ``warm_recent`` or changed tail evicts at once."""
+        with self._tails_lock:
+            if resume_tail != self.resume_tail:
+                self._tails.clear()
+            self.warm_recent, self.resume_tail = max(0, warm_recent), max(0, resume_tail)
+            self._trim_tails()
+
+    def _trim_tails(self) -> None:
+        while len(self._tails) > self.warm_recent:
+            self._tails.popitem(last=False)
+
+    def peek_metadata(self, key: str) -> dict[str, Any] | None:
+        """Newest stored metadata dict for ``key`` without parsing the transcript messages."""
+        live = self._live(key)
+        if live is not None:
+            return dict(live.metadata or {})
+        path = self.session_path(key)
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        stamp = _stat_stamp(st)
+        with self._tails_lock:
+            epoch = self._epoch
+            hit = self._tails.get(key)
+            if hit is not None and hit[1].stamp == stamp:
+                self._tails.move_to_end(key)
+                return dict(hit[1].metadata or {})
+            meta_hit = self._metadata_cache.get(key)
+            if meta_hit is not None and meta_hit[0] == stamp:
+                self._metadata_cache.move_to_end(key)
+                return dict(meta_hit[1])
+        loaded = _read_last_metadata(path)
+        if loaded is None:
+            return None
+        metadata, _stored_key, read_stamp = loaded
+        with self._tails_lock:
+            if epoch != self._epoch or _path_stamp(path) != read_stamp:
+                return dict(metadata)  # written or dropped while read: served, not kept
+            self._metadata_cache[key] = (read_stamp, dict(metadata))
+            self._metadata_cache.move_to_end(key)
+            while len(self._metadata_cache) > _SCAN_CACHE_LIMIT:
+                self._metadata_cache.popitem(last=False)
+        return dict(metadata)
+
+    def peek_tail(self, key: str, limit: int) -> TailView | None:
+        """The last ``limit`` rows of ``key`` plus its row count; None when it has no readable transcript.
+
+        A session in memory answers from memory (always current, so a running
+        turn's rows are never stale). Otherwise the warm tail is reused while the
+        file's stamp is unchanged, else the tail is read from disk and kept.
+        Blocking disk work: call from a worker thread.
+        """
+        live = self._live(key)
+        if live is not None:
+            # One snapshot: slice and count come from one copy, so an append on
+            # the loop thread cannot leave the page and its cursor disagreeing.
+            msgs = list(live.messages)
+            tail_msgs = msgs[-limit:] if limit > 0 else []
+            return TailView(
+                tail_msgs, dict(live.metadata or {}), len(msgs), (0, 0), oldest=max(0, len(msgs) - len(tail_msgs))
+            )
+        path = self.session_path(key)
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        stamp = _stat_stamp(st)
+        with self._tails_lock:
+            epoch = self._epoch
+            hit = self._tails.get(key)
+            if hit is not None and hit[1].stamp == stamp and hit[0] >= limit:
+                self._tails.move_to_end(key)
+            else:
+                hit = None
+        if hit is not None:
+            view = hit[1]
+            if len(view.messages) <= limit:
+                return view
+            sliced = view.messages[-limit:]
+            return TailView(sliced, view.metadata, view.total, stamp, view.key, oldest=max(0, view.total - len(sliced)))
+        view = read_session_tail(path, limit)
+        if view is not None:
+            self._keep_tail(key, limit, view, epoch)
+        return view
+
+    def _keep_tail(self, key: str, limit: int, view: TailView, epoch: int | None = None) -> None:
+        """Keep ``view`` warm, read for ``limit`` rows; never more than ``resume_tail`` rows.
+
+        Refused when an invalidation ran since ``epoch`` was taken, or when the
+        file is no longer the one the view was read from.
+        """
+        with self._tails_lock:
+            if epoch is not None and epoch != self._epoch:
+                return
+            if view.stamp != _path_stamp(self.session_path(key)):
+                return
+            cap = self.resume_tail
+            if self.warm_recent > 0 and cap > 0 and not self.is_running(key):
+                if len(view.messages) > cap:
+                    view = TailView(
+                        view.messages[-cap:],
+                        view.metadata,
+                        view.total,
+                        view.stamp,
+                        view.key,
+                        oldest=max(0, view.total - cap),
+                    )
+                limit = min(limit, cap)
+                self._tails[key] = (limit, view)
+                self._tails.move_to_end(key)
+                self._trim_tails()
+
+    def warm_recent_tails(self) -> int:
+        """Read the tails of the newest ``warm_recent`` transcripts into the warm cache; returns how many."""
+        with self._tails_lock:
+            warm, tail = self.warm_recent, self.resume_tail  # one snapshot for the whole job
+        if warm <= 0 or tail <= 0:
+            return 0
+        files = [p for p in self.sessions_dir.rglob("*.jsonl") if "subagents" not in p.parts]
+        files.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        done = 0
+        for path in files[:warm]:
+            with self._tails_lock:
+                epoch = self._epoch
+            view = read_session_tail(path, tail)
+            if view is not None and view.key:
+                self._keep_tail(view.key, tail, view, epoch)
+                done += 1
+        return done
 
     def set_delete_observers(self, observers: tuple) -> None:
         """Replace the whole deletion-observer tuple. A START-phase verb owned
@@ -1407,7 +1752,7 @@ class SessionManager:
             return
         for key in list(self._cache)[:-1]:
             cached = self._cache.get(key)
-            if cached is not None and _is_clean(cached):
+            if cached is not None and _is_clean(cached) and not self.is_running(key):
                 self._cache.pop(key, None)
                 if len(self._cache) <= _CACHE_LIMIT:
                     return
@@ -1417,6 +1762,13 @@ class SessionManager:
         return read_session_file(self.session_path(key), key)
 
     def append_metadata_patch(self, key: str, patch: dict[str, Any]) -> bool:
+        """Write through: the warm tail for this key is dropped whether or not the write succeeds."""
+        try:
+            return self.append_metadata_patch__inner(key, patch)
+        finally:
+            self._drop_tail(key)
+
+    def append_metadata_patch__inner(self, key: str, patch: dict[str, Any]) -> bool:
         """Fold ``patch`` into a session's metadata by appending one record.
 
         The last metadata record wins on load, so appending is enough -- and
@@ -1469,6 +1821,13 @@ class SessionManager:
         return True
 
     def save(self, session: Session) -> None:
+        """Write through: the warm tail for this key is dropped whether or not the write succeeds."""
+        try:
+            self.save__inner(session)
+        finally:
+            self._drop_tail(session.key)
+
+    def save__inner(self, session: Session) -> None:
         """Save a session to disk.
 
         Appends a fresh metadata record plus the not-yet-persisted messages
@@ -1717,10 +2076,20 @@ class SessionManager:
         # belongs in what it writes, and the record on disk has the say on it.
         return {**base, **(last.get("metadata") or {}), **changed}
 
+    def _drop_tail(self, key: str) -> None:
+        with self._tails_lock:
+            self._epoch += 1
+            self._tails.pop(key, None)
+            self._metadata_cache.pop(key, None)
+
     def invalidate(self, key: str) -> None:
         """Remove a session from the in-memory cache, and from the held map behind it."""
         self._cache.pop(key, None)
         self._held.pop(key, None)
+        with self._tails_lock:
+            self._epoch += 1
+            self._tails.pop(key, None)
+            self._metadata_cache.pop(key, None)
 
     def delete(self, key: str) -> bool:
         """Remove the session file and invalidate the cache and held-map entries.
