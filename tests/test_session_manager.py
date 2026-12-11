@@ -134,6 +134,63 @@ def test_an_unreadable_history_window_file_is_replaced_on_the_next_save(tmp_path
     assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
 
 
+@pytest.mark.skipif(_ROOT, reason="root can write a read-only file on POSIX")
+def test_a_read_only_history_window_file_is_replaced_on_the_next_save(tmp_path: Path):
+    """A cache the next write cannot open must be cleared, not disable the window."""
+    manager = SessionManager(tmp_path)
+    session = manager.get_or_create("tui:history_window")
+    session.add_message("user", "original")
+    manager.save(session)
+    manager.save_history_window(session, {"turn": "original"}, revision=session.revision, message_count=1)
+    path = manager.session_dir(session.key) / history_window.HISTORY_WINDOW_FILENAME
+
+    path.chmod(0o444)
+    try:
+        manager.save_history_window(session, {"turn": "rebuilt"}, revision=session.revision, message_count=1)
+    finally:
+        if path.exists():
+            path.chmod(0o644)
+
+    assert manager.load_history_window(session.key, session.revision, 1) == {"turn": "rebuilt"}
+
+
+def test_removing_a_cache_file_retries_after_a_failed_unlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A failed unlink gets one more try after the mode is made writable.
+
+    The Windows read-only attribute is the real case; the first failure is
+    forced here so the retry branch is measured on every platform.
+    """
+    path = tmp_path / "history_window.sqlite"
+    path.write_bytes(b"x")
+    real_unlink = Path.unlink
+    calls = 0
+
+    def flaky_unlink(self: Path, missing_ok: bool = False) -> None:
+        nonlocal calls
+        if self == path:
+            calls += 1
+            if calls == 1:
+                raise PermissionError(13, "denied", str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    assert history_window._remove_cache_file(path) is True
+    assert calls == 2
+    assert not path.exists()
+
+
+def test_removing_a_cache_file_reports_a_file_it_cannot_remove(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Two failed unlinks leave the file for the caller to keep, not a false success."""
+    path = tmp_path / "history_window.sqlite"
+    path.write_bytes(b"x")
+
+    def stuck_unlink(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(13, "denied", str(self))
+
+    monkeypatch.setattr(Path, "unlink", stuck_unlink)
+    assert history_window._remove_cache_file(path) is False
+
+
 @pytest.mark.parametrize("payload", [None, 7])
 def test_a_window_row_whose_payload_is_not_json_text_is_a_cache_miss(tmp_path: Path, payload: object):
     """A NULL or non-text payload raises TypeError on decode: a miss, not a crash."""
@@ -1800,7 +1857,7 @@ def test_delete_clears_an_incomplete_window_layout_and_removes_the_session(tmp_p
     assert not cache.exists()
 
 
-@pytest.mark.skipif(_ROOT or os.name == "nt", reason="only a POSIX non-root can make a file unwritable")
+@pytest.mark.skipif(_ROOT, reason="root can unlink a read-only file on POSIX")
 def test_delete_clears_a_read_only_window_file_and_removes_the_session(tmp_path: Path):
     """A cache no write can ever land in must not keep its session alive.
 
