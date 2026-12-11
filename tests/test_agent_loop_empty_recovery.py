@@ -3008,8 +3008,15 @@ async def test_a_rollback_keeps_a_cut_chain_the_model_already_acted_on(workspace
     assert out is not None and out[0] == "clean answer"
     assert len(calls) == 5
     resample = calls[4]["messages"]
-    kept = [m["content"] for m in resample if m.get("_recovery_synthetic")]
-    assert kept == ["OLD-DRAFT", NETWORK_CUT_CONTINUATION], "the acted-on chain's rows survive the rollback"
+    kept = [
+        (m.get("role"), m.get("content"))
+        for m in resample
+        if m.get("content") in ("OLD-DRAFT", NETWORK_CUT_CONTINUATION)
+    ]
+    assert kept == [
+        ("assistant", "OLD-DRAFT"),
+        ("user", NETWORK_CUT_CONTINUATION),
+    ], "the acted-on chain's rows survive the rollback"
     assert not any("SECOND-DRAFT" in str(m.get("content") or "") for m in resample)
     assert resample[-1]["content"] == "review the deliverables again", "the rollback's own injection survives"
 
