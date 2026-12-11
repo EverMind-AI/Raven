@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from raven.acp_client import client as client_mod
 from raven.acp_client import remote
 from raven.acp_client.client import AcpClient
 from raven.acp_client.protocol import AcpConnectionError, AcpRemoteError, AcpTimeoutError
@@ -65,6 +66,266 @@ async def pipe():
     client = AcpClient.over(endpoint, name="taken-over")
     yield endpoint, client
     await client.close()
+
+
+async def test_a_prompt_without_timeout_or_lease_waits_indefinitely_until_answered(pipe):
+    endpoint, client = pipe
+    waiting = asyncio.create_task(client.request("session/prompt", {"sessionId": "s1"}))
+    await asyncio.sleep(0.15)
+    assert not waiting.done()
+    endpoint.says({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}})
+    assert await waiting == {"stopReason": "end_turn"}
+    assert not client.prompting
+
+
+@pytest.mark.parametrize("response", ["result", "error", "connection_drop"])
+async def test_cancel_settlement_requires_an_agent_prompt_response(pipe, monkeypatch, response):
+    endpoint, client = pipe
+    monkeypatch.setattr(client_mod, "_CANCEL_SETTLE_S", 0.05)
+    write = endpoint.write
+
+    async def cancel(data: bytes) -> None:
+        await write(data)
+        frame = json.loads(data)
+        if frame["method"] != "session/cancel":
+            return
+        if response == "connection_drop":
+            await endpoint.end()
+        elif response == "error":
+            endpoint.says({"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "cancelled"}})
+        else:
+            endpoint.says({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "cancelled"}})
+
+    monkeypatch.setattr(endpoint, "write", cancel)
+    with pytest.raises(AcpTimeoutError):
+        await asyncio.wait_for(
+            client.request("session/prompt", {"sessionId": "s1"}, timeout=0.05, cancel_session="s1"),
+            timeout=1,
+        )
+    assert client.take_unsettled_cancel("s1") == (response == "connection_drop")
+    assert not client.busy
+
+
+async def test_a_stalled_cancel_write_fails_all_active_prompts_on_the_shared_stream(pipe, monkeypatch):
+    endpoint, client = pipe
+    monkeypatch.setattr(client_mod, "_CANCEL_SETTLE_S", 0.05)
+    write = endpoint.write
+
+    async def cancel(data: bytes) -> None:
+        await write(data)
+        if json.loads(data)["method"] == "session/cancel":
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(endpoint, "write", cancel)
+    results = await asyncio.wait_for(
+        asyncio.gather(
+            client.request("session/prompt", {"sessionId": "s1"}, timeout=0.05, cancel_session="s1"),
+            client.request("session/prompt", {"sessionId": "s2"}, cancel_session="s2"),
+            return_exceptions=True,
+        ),
+        timeout=1,
+    )
+
+    assert isinstance(results[0], AcpTimeoutError)
+    assert isinstance(results[1], AcpConnectionError)
+    assert client.take_unsettled_cancel("s1")
+    assert client.take_unsettled_cancel("s2")
+    assert not client.busy
+    assert not client.prompting
+    assert endpoint.returncode == 0
+
+
+async def test_unexpected_eof_marks_all_pending_prompts_unsettled(pipe):
+    endpoint, client = pipe
+    sent = asyncio.Event()
+    count = 0
+
+    def sending(request_id):
+        nonlocal count
+        count += 1
+        if count == 2:
+            sent.set()
+
+    prompts = [
+        asyncio.create_task(client.request("session/prompt", {"sessionId": session}, sent=sending))
+        for session in ("s1", "s2")
+    ]
+    try:
+        await asyncio.wait_for(sent.wait(), timeout=1)
+        await endpoint.end()
+        results = await asyncio.wait_for(asyncio.gather(*prompts, return_exceptions=True), timeout=1)
+        assert all(isinstance(result, AcpConnectionError) for result in results), results
+        assert client.take_unsettled_cancel("s1")
+        assert client.take_unsettled_cancel("s2")
+        assert not client.busy
+        assert not client.prompting
+    finally:
+        for prompt in prompts:
+            prompt.cancel()
+        await asyncio.gather(*prompts, return_exceptions=True)
+
+
+@pytest.mark.parametrize("cancel_session", [None, "s1"])
+async def test_a_request_drain_timeout_invalidates_the_shared_stream_and_preserves_active_turns(
+    pipe, monkeypatch, cancel_session
+):
+    endpoint, client = pipe
+    write = endpoint.write
+    queued = asyncio.Event()
+
+    async def drain(data: bytes) -> None:
+        await write(data)
+        if json.loads(data).get("params", {}).get("sessionId") == "s1":
+            queued.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(endpoint, "write", drain)
+    sibling = asyncio.create_task(client.request("session/prompt", {"sessionId": "s2"}))
+    try:
+        with pytest.raises(AcpTimeoutError, match="writing request"):
+            await asyncio.wait_for(
+                client.request("session/prompt", {"sessionId": "s1"}, timeout=0.05, cancel_session=cancel_session),
+                timeout=1,
+            )
+        assert queued.is_set(), "bytes were queued before drain stalled"
+        assert endpoint.returncode == 0
+        with pytest.raises(AcpConnectionError):
+            await asyncio.wait_for(sibling, timeout=1)
+        assert client.take_unsettled_cancel("s1")
+        assert client.take_unsettled_cancel("s2")
+        assert not client.busy
+        assert not client.prompting
+        with pytest.raises(AcpConnectionError):
+            await client.request("session/prompt", {"sessionId": "s3"})
+    finally:
+        sibling.cancel()
+        await asyncio.gather(sibling, return_exceptions=True)
+
+
+async def test_a_silent_prompt_with_explicit_idle_lease_expires(pipe):
+    _, client = pipe
+    with pytest.raises(AcpTimeoutError, match="idle lease"):
+        await asyncio.wait_for(
+            client.request("session/prompt", {"sessionId": "s1"}, idle_timeout=0.12, tool_timeout=0.4),
+            timeout=0.8,
+        )
+    assert not client.prompting
+
+
+async def test_only_the_prompted_sessions_activity_renews_its_idle_lease(pipe):
+    endpoint, client = pipe
+    waiting = asyncio.create_task(
+        client.request("session/prompt", {"sessionId": "s1"}, idle_timeout=0.12, tool_timeout=0.4)
+    )
+    for _ in range(5):
+        await asyncio.sleep(0.04)
+        endpoint.says({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1"}})
+    endpoint.says({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}})
+    assert await waiting == {"stopReason": "end_turn"}
+
+    waiting = asyncio.create_task(
+        client.request("session/prompt", {"sessionId": "s1"}, idle_timeout=0.12, tool_timeout=0.4)
+    )
+    try:
+        for _ in range(5):
+            await asyncio.sleep(0.04)
+            endpoint.says({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "other"}})
+        with pytest.raises(AcpTimeoutError, match="idle lease"):
+            await asyncio.wait_for(waiting, timeout=0.5)
+    finally:
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+
+
+async def test_a_terminal_tool_update_shortens_the_prompt_lease(pipe):
+    endpoint, client = pipe
+    waiting = asyncio.create_task(
+        client.request("session/prompt", {"sessionId": "s1"}, idle_timeout=0.12, tool_timeout=0.4)
+    )
+    try:
+        await asyncio.sleep(0.03)
+        endpoint.says(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": "s1", "update": {"sessionUpdate": "tool_call", "toolCallId": "t"}},
+            }
+        )
+        await asyncio.sleep(0.18)
+        assert not waiting.done(), "an unfinished tool gets the longer grace"
+        endpoint.says(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s1",
+                    "update": {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"},
+                },
+            }
+        )
+        with pytest.raises(AcpTimeoutError, match="idle lease"):
+            await asyncio.wait_for(waiting, timeout=0.25)
+    finally:
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+
+
+async def test_session_activity_does_not_extend_an_explicit_hard_timeout(pipe):
+    endpoint, client = pipe
+    waiting = asyncio.create_task(
+        client.request("session/prompt", {"sessionId": "s1"}, timeout=0.2, idle_timeout=0.12, tool_timeout=0.4)
+    )
+    for _ in range(6):
+        await asyncio.sleep(0.04)
+        endpoint.says({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1"}})
+    with pytest.raises(AcpTimeoutError, match="hard ceiling"):
+        await waiting
+
+
+async def test_explicit_timeout_alone_is_not_capped_by_any_default_idle_lease(pipe):
+    endpoint, client = pipe
+    waiting = asyncio.create_task(client.request("session/prompt", {"sessionId": "s1"}, timeout=0.3))
+    await asyncio.sleep(0.15)
+    assert not waiting.done()
+    endpoint.says({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}})
+    assert await waiting == {"stopReason": "end_turn"}
+
+
+async def test_stalled_writer_drain_is_bounded_on_request_and_cancel(pipe, monkeypatch):
+    endpoint, client = pipe
+    release_write = asyncio.Event()
+
+    async def stalled_write(_data: bytes) -> None:
+        await release_write.wait()
+
+    monkeypatch.setattr(endpoint, "write", stalled_write)
+    monkeypatch.setattr(client_mod, "_CANCEL_SETTLE_S", 0.08)
+    try:
+        with pytest.raises(AcpTimeoutError, match="while writing request"):
+            await asyncio.wait_for(
+                client.request("session/prompt", {"sessionId": "s1"}, timeout=0.08, cancel_session="s1"),
+                timeout=0.5,
+            )
+        assert client.take_unsettled_cancel("s1") is True
+    finally:
+        release_write.set()
+
+
+async def test_a_failed_frame_dispatch_does_not_lose_the_next_response(pipe, monkeypatch):
+    endpoint, client = pipe
+    dispatch = client._dispatch
+
+    async def broken(frame):
+        if frame.get("method") == "broken":
+            raise RuntimeError("invalid notification")
+        await dispatch(frame)
+
+    monkeypatch.setattr(client, "_dispatch", broken)
+    waiting = asyncio.create_task(client.request("ping", timeout=0.4))
+    await asyncio.sleep(0.01)
+    endpoint.says({"jsonrpc": "2.0", "method": "broken", "params": {}})
+    endpoint.says({"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+    assert await waiting == {"ok": True}
 
 
 async def test_an_answer_to_a_request_another_process_sent_is_awaited_here(pipe):

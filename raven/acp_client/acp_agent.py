@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from raven.acp_client import background_settle, protocol, remote, remote_runs
+from raven.acp_client import client as client_mod
 from raven.acp_client.acp_dialects import AcpDialect, ToolCall, agent_info, agent_version, dialect_for
 from raven.acp_client.ask_user import AskUserResponder, clarify_responder
 from raven.acp_client.background_settle import RAW_MESSAGE_METHOD, BackgroundSettle, wake_marker
@@ -2840,10 +2841,7 @@ class AcpAgentBackend:
                             await self._write_steps(span, collector, started)
                         raise
                     except Exception:
-                        if not resumed:
-                            # Nothing bound this session: a stateless agent never
-                            # does, and a first turn binds only once it answers.
-                            _forget_session(client, session_id)
+                        await self._release_failed_session(client, skey, handle, session_id, resumed=resumed)
                         # The prompt ended with no answer of its own -- its
                         # deadline passed, or the connection went under it. What
                         # the agent said and ran until then is on the collector
@@ -3032,6 +3030,17 @@ class AcpAgentBackend:
                     reply += notice
                 return reply
 
+    async def _release_failed_session(
+        self, client: Any, skey: str, handle: str, session_id: str, *, resumed: bool
+    ) -> None:
+        unsettled = client.take_unsettled_cancel(session_id)
+        if not self.is_stateful or not resumed:
+            _forget_session(client, session_id)
+        elif unsettled:
+            # A timed-out turn that outlived the cancel budget can still be running.
+            await self._registry.unbind(skey, self.name, handle)
+            _forget_session(client, session_id)
+
     async def _close_stopped_session(
         self,
         client: Any,
@@ -3151,7 +3160,9 @@ class AcpAgentBackend:
             # the prompt path.
             if settle.state in ("running", "requires_action") and not (on_machine and remote.leaving()):
                 try:
-                    await client.notify("session/cancel", {"sessionId": session_id})
+                    await client.notify(
+                        "session/cancel", {"sessionId": session_id}, timeout=client_mod._CANCEL_SETTLE_S
+                    )
                 except Exception:  # noqa: BLE001 - the cancel being raised is what matters
                     logger.debug("acp agent {!r}: session/cancel during the settle failed", self.name, exc_info=True)
             raise

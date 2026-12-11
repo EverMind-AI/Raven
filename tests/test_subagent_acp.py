@@ -7692,6 +7692,41 @@ async def test_a_turn_that_would_not_stop_drops_its_session_binding(tmp_path: Pa
     assert await registry.lookup("web:s1", "stub", "h1", kind="acp") is None
 
 
+async def test_a_timed_out_turn_that_would_not_stop_drops_its_session_binding(tmp_path: Path) -> None:
+    """Timeout cancellation that outlives the settle budget must also unbind the session."""
+    from raven.acp_client import client as client_mod
+    from raven.acp_client.protocol import AcpTimeoutError
+
+    cfg = stub_config("stub", mode="cancel_deaf")
+    registry = InstanceRegistry(path=tmp_path / "inst.json")
+    await registry.commit("web:s1", "stub", "h1", "stub-session-1", kind="acp")
+    backend = AcpAgentBackend(
+        name="stub",
+        command=cfg.command,
+        env=dict(cfg.env),
+        timeout=1,
+        snapshot=_snapshot("stub", cfg, can_resume=True, can_load=True),
+        registry=registry,
+    )
+
+    monkeyed = client_mod._CANCEL_SETTLE_S
+    client_mod._CANCEL_SETTLE_S = 0.2
+    try:
+        with pytest.raises(AcpTimeoutError):
+            await backend.run(
+                "hi",
+                task_id="t1",
+                workspace=tmp_path,
+                executor=None,
+                session_key="web:s1",
+                instance="h1",
+            )
+    finally:
+        client_mod._CANCEL_SETTLE_S = monkeyed
+
+    assert await registry.lookup("web:s1", "stub", "h1", kind="acp") is None
+
+
 # ---- what a tool call actually leaves in the transcript ---------------------
 #
 # Every frame quoted below was captured from a live adapter, because the shapes

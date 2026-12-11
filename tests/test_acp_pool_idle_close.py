@@ -381,3 +381,40 @@ async def test_a_failed_idle_check_does_not_end_the_next_one(monkeypatch: pytest
     pool._watch_idle()
     await asyncio.wait_for(pool._idle_tasks[asyncio.get_running_loop()], timeout=5)
     assert len(calls) >= 2 and client.closed
+
+
+async def test_an_idle_close_failure_does_not_leave_other_detached_clients_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _Client(idle=120)
+    second = _Client(idle=120)
+    pool = _pool_holding(first=_held(first, _LOADS), second=_held(second, _LOADS))
+    second_closed = asyncio.Event()
+    close_second = second.close
+
+    async def fail_after_second_closes() -> None:
+        await asyncio.wait_for(second_closed.wait(), timeout=1)
+        raise RuntimeError("close failed")
+
+    async def finish_second() -> None:
+        await close_second()
+        second_closed.set()
+
+    monkeypatch.setattr(first, "close", fail_after_second_closes)
+    monkeypatch.setattr(second, "close", finish_second)
+    with pytest.raises(RuntimeError, match="close failed"):
+        await pool.close_idle(60)
+    assert second.closed and not pool._connections
+
+
+async def test_an_agent_becoming_busy_during_the_resident_probe_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _Client(idle=120)
+    pool = _pool_holding(agent=_held(client, _RESIDENT))
+
+    async def become_busy(*args, **kwargs):
+        client.busy = True
+        return {"resident": False}
+
+    monkeypatch.setattr(client, "request", become_busy)
+    assert await pool.close_idle(60) == []
+    assert not client.closed

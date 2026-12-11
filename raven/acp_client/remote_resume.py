@@ -41,9 +41,9 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
     """The reply the turn in ``run`` owes, read off the machine; or why there is none.
 
     Raises :class:`UnreachableError` when the machine cannot be asked at all,
-    or when this computer stops under the pick-up, so the caller keeps the
-    record for a later start; every other outcome is a :class:`PickedUp`,
-    and the record is the caller's to remove.
+    this computer stops under the pick-up, or a timed-out cancel does not
+    settle, so the caller keeps the record for a later start; every other
+    outcome is a :class:`PickedUp`, and the record is the caller's to remove.
     """
     link = pool if pool is not None else remote_path.nodes()
     if link is None:
@@ -86,6 +86,7 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
     )
     client = connection.client
     collector = _TurnCollector(dialect=dialect_for(run.initialize), limit=backend.max_output_chars, track_files=False)
+    unsettled = False
     try:
         async with connection.session_lock(run.session_id):
             connection.router.reserve(run.session_id)
@@ -96,14 +97,21 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
                     method="session/prompt",
                     session=run.session_id,
                     timeout=_prompt_deadline(backend.timeout),
+                    cancel_session=run.session_id,
                 )
             except AcpConnectionError as exc:
+                unsettled = client.take_unsettled_cancel(run.session_id)
                 if remote.leaving():
                     # This computer is stopping under the pick-up: the agent
                     # stays with its machine, and the run is the next start's.
                     raise UnreachableError(
                         f"this computer stopped while the run of {run.agent!r} on machine {target.label} was being "
                         "picked up; it waits for the next start"
+                    ) from None
+                if unsettled:
+                    raise UnreachableError(
+                        f"the connection for the run of {run.agent!r} on machine {target.label} failed before its "
+                        "prompt settled; its recovery record waits for a later start"
                     ) from None
                 rc = attached.get("rc")
                 ended = f" (exit {rc})" if isinstance(rc, int) else ""
@@ -112,6 +120,12 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
                     f"the run of {run.agent!r} on machine {target.label} ended while this computer was away{ended}: {exc}",
                 )
             except AcpTimeoutError as exc:
+                unsettled = client.take_unsettled_cancel(run.session_id)
+                if unsettled:
+                    raise UnreachableError(
+                        f"the run of {run.agent!r} on machine {target.label} was waited out, but its cancel did not "
+                        "settle; the connection is closed and its recovery record waits for a later start"
+                    ) from None
                 return PickedUp("error", f"the run of {run.agent!r} on machine {target.label} was waited out: {exc}")
             finally:
                 connection.router.detach(run.session_id, collector)
@@ -133,9 +147,18 @@ async def pick_up(run: RemoteRun, backend: AcpAgentBackend, *, pool: Any = None)
         )
         return PickedUp("ok", reply, stop_reason)
     finally:
-        if not held:
-            # Another connection of the name is live: this one served the pick-up only.
-            await client.close()
+        try:
+            if client.take_unsettled_cancel(run.session_id) or unsettled:
+                if held:
+                    await get_pool().drop(run.agent, client=client)
+                else:
+                    await client.close()
+            elif not held:
+                # Another connection of the name is live: this one served the pick-up only.
+                await client.close()
+        except Exception as exc:
+            # Never replace the pick-up's own outcome (UnreachableError keeps the record).
+            logger.warning("pick-up of {!r}: closing its connection failed: {}", run.agent, exc)
 
 
 #: How far past the other process's last request id this one starts.

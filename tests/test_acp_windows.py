@@ -174,6 +174,17 @@ async def test_launch_cleanup_still_closes_the_transport_after_the_process_exits
     launcher.proc._transport.close.assert_called_once()
 
 
+async def test_launch_cleanup_errors_in_job_and_transport_do_not_mask_original_failure(launcher):
+    launcher.job.assign.side_effect = OSError("assign failed")
+    launcher.job.close.side_effect = RuntimeError("job close failed")
+    launcher.proc._transport.close.side_effect = RuntimeError("transport close failed")
+    with pytest.raises(OSError, match="assign failed"):
+        await windows.launch(launcher.argv)
+    launcher.job.close.assert_called_once()
+    launcher.proc.kill.assert_called_once()
+    launcher.proc._transport.close.assert_called_once()
+
+
 async def test_an_exited_launcher_does_not_prevent_ending_its_job(monkeypatch):
     proc = SimpleNamespace(pid=123, returncode=0)
     job = SimpleNamespace(close=Mock())
