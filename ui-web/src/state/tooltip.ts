@@ -39,6 +39,10 @@ const store = makeStore<Tip>({ host: null, text: null })
 let pointed: HTMLElement | null = null
 let focused: HTMLElement | null = null
 let byPointer = true
+/* Focus the pointer raised -- the control was already pointed at when focus
+   arrived -- belongs to that pointer visit; keyboard focus has no pointer to
+   leave, so it stays. */
+let focusFromPointer = false
 let frame = 0
 
 export const { get, set, subscribe } = store
@@ -57,12 +61,41 @@ function usable(el: HTMLElement | null): el is HTMLElement {
   return !!el && el.isConnected && !!el.dataset.tip
 }
 
+/* Whether the page shows any of a control: inside the window and inside every
+   ancestor that clips it. A link scrolled out of the transcript's `.scroll` is
+   still inside the window, and a pill pinned to the edge for a control nobody
+   can see is worse than no pill. */
+function onScreen(el: HTMLElement): boolean {
+  const r = el.getBoundingClientRect()
+  let top = Math.max(r.top, 0)
+  let bottom = Math.min(r.bottom, document.documentElement.clientHeight)
+  let left = Math.max(r.left, 0)
+  let right = Math.min(r.right, document.documentElement.clientWidth)
+  if (bottom <= top || right <= left) return false
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const style = getComputedStyle(node)
+    const clips = (value: string): boolean =>
+      value === 'auto' || value === 'scroll' || value === 'hidden' || value === 'clip'
+    if (!clips(style.overflowY) && !clips(style.overflowX)) continue
+    const a = node.getBoundingClientRect()
+    if (!a.width && !a.height) continue
+    if (clips(style.overflowY)) { top = Math.max(top, a.top); bottom = Math.min(bottom, a.bottom) }
+    if (clips(style.overflowX)) { left = Math.max(left, a.left); right = Math.min(right, a.right) }
+    if (bottom <= top || right <= left) return false
+  }
+  return true
+}
+
 /* The control the pill is about: whichever claim spoke last, falling back to
-   the other when it has nothing to show. */
+   the other when the first has scrolled out of sight. */
 function shown(): HTMLElement | null {
   if (!usable(focused)) focused = null
   if (!usable(pointed)) pointed = null
-  return byPointer ? pointed ?? focused : focused ?? pointed
+  const first = byPointer ? pointed ?? focused : focused ?? pointed
+  if (!first) return null
+  if (onScreen(first)) return first
+  const other = first === pointed ? focused : pointed
+  return other && onScreen(other) ? other : null
 }
 
 function place(): void {
@@ -73,9 +106,6 @@ function place(): void {
   const vw = document.documentElement.clientWidth
   const vh = document.documentElement.clientHeight
   const r = el.getBoundingClientRect()
-  /* A focused control can scroll out of the window; a pill pinned to the edge
-     for a control nobody can see is worse than no pill. */
-  if (r.bottom <= 0 || r.right <= 0 || r.top >= vh || r.left >= vw) { lower(); return }
   /* The store notifies synchronously (state/store.ts), and a scroll can call
      this many times; only a changed label is a write. */
   const state = get()
@@ -163,20 +193,25 @@ export function follow(event: Event): void {
   if (next === pointed && byPointer) return
   pointed = next
   byPointer = true
+  /* A focus the pointer raised leaves with the pointer: the control did not
+     ask to be read without one, and a claim left behind would hang the pill
+     over whatever the pointer moved to. */
+  if (focusFromPointer && next !== focused) { focused = null; focusFromPointer = false }
   place()
 }
 
 /* Focus reaches the same control through focusin/focusout, which bubble to the
    document the way pointerover does. Every focus counts, not only the
-   keyboard's: a control focused by a click keeps its label after the pointer
-   leaves, until focus moves. A control taking focus speaks for the pill;
-   landing where there is no label says nothing about the pointer's claim,
-   which stands. */
+   keyboard's: a click raises the same claim, and it lasts while the pointer
+   stays on the control. A control taking focus speaks for the pill; landing
+   where there is no label says nothing about the pointer's claim, which
+   stands. */
 export function focus(event: Event): void {
   const next = tipTarget(event.target)
   if (next === focused) return
   focused = next
   byPointer = false
+  focusFromPointer = !!next && pointed === next
   place()
 }
 
@@ -186,16 +221,21 @@ export function blur(event: Event): void {
   const target = event.target as Element | null
   if (!focused || !target || !focused.contains(target)) return
   focused = null
+  focusFromPointer = false
   place()
 }
 
 /* A control that rewrites its own label while the pill is about it -- the copy
    button's "copied" flash -- keeps the visible pill in step. The observer also
-   watches childList: a focused control removed from the page gets no bubbling
-   focusout at the document, so its claim has to be dropped here. */
+   watches childList: a control removed from the page gets no bubbling focusout
+   at the document, and a pointed-at one no pointerover, so a claim whose
+   control is gone has to be dropped here. */
 export function watch(): void {
   new MutationObserver((records) => {
-    if (focused && !focused.isConnected) { focused = null; place(); return }
+    let gone = false
+    if (focused && !focused.isConnected) { focused = null; focusFromPointer = false; gone = true }
+    if (pointed && !pointed.isConnected) { pointed = null; gone = true }
+    if (gone) { place(); return }
     if (records.some((record) => record.type === 'attributes') && (focused || pointed)) place()
   }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-tip'] })
 }
@@ -206,5 +246,6 @@ export function _resetForTests(): void {
   pointed = null
   focused = null
   byPointer = true
+  focusFromPointer = false
   store._resetForTests()
 }
