@@ -35,7 +35,7 @@ from loguru import logger
 from raven.security.trust import unwrap_untrusted
 from research_flow.support.process_appendix import _URL_RE as _CITED_URL_RE
 from research_flow.support.process_appendix import _clean as _clean_url
-from research_flow.support.report_markdown import names_sources
+from research_flow.support.report_markdown import names_sources, section_starts
 
 WRITE_TOOL = "write_file"
 _EDIT_TOOL = "edit_file"
@@ -188,8 +188,10 @@ def measure_report(text: str) -> dict[str, Any]:
     """
     counts: dict[str, Any] = {"prose_cjk": 0, "prose_words": 0, "table_cjk": 0, "table_words": 0}
     sections: list[list[Any]] = [["(opening)", 0, 0]]
-    for raw in text.splitlines():
-        if raw.startswith("## "):
+    lines = text.splitlines()
+    starts = set(section_starts(lines))
+    for index, raw in enumerate(lines):
+        if index in starts and raw.startswith("## "):
             sections.append([raw[3:].strip(), 0, 0])
         line = _BARE_URL_RE.sub("", _LINK_TARGET_RE.sub("]", raw))
         cjk = len(_CJK_RE.findall(line))
@@ -210,10 +212,33 @@ def measure_report(text: str) -> dict[str, Any]:
 # "\u4e0d\u5c11\u4e8e3000\u5b57" (at least), "3000\u5b57\u4ee5\u5185" (at most). One unit
 # of length is one CJK character or one other word, the way the count below reads a
 # mixed Chinese report. A length the parse cannot place gets no verdict.
-_NUMBER = r"(\d+(?:\.\d+)?)\s*([kK\u5343wW\u4e07])?"
-_UNIT = r"(?:\u5b57\u7b26|\u5b57|\u8bcd|characters?|chars?|words?)"
+_NUMBER = r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([kK\u5343wW\u4e07])?"
+_UNIT = r"(?:\u5b57\u7b26|\u5b57|\u8bcd|(?:characters?|chars?|words?)(?![a-zA-Z0-9_]|-[a-zA-Z0-9_]))"
 _RANGE_RE = re.compile(
-    _NUMBER + r"\s*(?:-|~|\uff5e|\u2013|\u2014|to|\u5230|\u81f3)\s*" + _NUMBER + r"\s*" + _UNIT, re.I
+    r"(?<![a-zA-Z0-9_.,-])"
+    + _NUMBER
+    + r"\s*(?:-|~|\uff5e|\u2013|\u2014|to|\u5230|\u81f3)\s*"
+    + _NUMBER
+    + r"\s*"
+    + _UNIT,
+    re.I,
+)
+# A "within" range can measure a distance ("within 10-20 words of the marker") rather than the
+# report. The verb that opens its clause decides; with no such verb, the words after it do.
+_CLAUSE_BREAK_RE = re.compile(r"[.!?;\u3002\uff01\uff1f\uff1b\n]|\b(?:and|then)\b", re.I)
+_CLAUSE_VERB_RE = re.compile(
+    r"\b(?:(?P<search>find|search|look|locate|quote|extract|match|scan|identify|retrieve|detect|flag|count)"
+    r"|write|summari[sz]e|keep|stay|deliver|produce|compose|draft|answer|respond|reply|limit|explain|describe)\b",
+    re.I,
+)
+_WITHIN_BEFORE_RE = re.compile(r"\bwithin\s*\Z", re.I)
+_PROXIMITY_RE = re.compile(
+    r"(?:,\s*|\s+)(?:"
+    r"of\s+(?:(?:the|a|an|this|that|these|those|each|every|any|one|it|them)\b|['\"`]|(?-i:[A-Z]{2})[A-Z0-9_]*\b)"
+    r"|(?:from|around|surrounding|near|after|before|apart|away)\b"
+    r"|(?:(?:on|in|to)\s+)?(?:either|each|both)\s+(?:sides?|directions?)\b"
+    r")",
+    re.I,
 )
 _AT_LEAST_RE = re.compile(
     r"(?:\u4e0d\u5c11\u4e8e|\u81f3\u5c11|\u4e0d\u4f4e\u4e8e|at least|no fewer than)\s*" + _NUMBER + r"\s*" + _UNIT, re.I
@@ -222,30 +247,121 @@ _AT_MOST_RE = re.compile(
     r"(?:\u4e0d\u8d85\u8fc7|\u4e0d\u591a\u4e8e|\u6700\u591a|at most|no more than|up to)\s*" + _NUMBER + r"\s*" + _UNIT,
     re.I,
 )
-_WITHIN_RE = re.compile(_NUMBER + r"\s*" + _UNIT + r"\s*(?:\u4ee5\u5185|\u4ee5\u4e0b|\u5185)", re.I)
+_WITHIN_RE = re.compile(
+    r"(?<![a-zA-Z0-9_.,-])" + _NUMBER + r"\s*" + _UNIT + r"\s*(?:\u4ee5\u5185|\u4ee5\u4e0b|\u5185)", re.I
+)
 _SCALE = {"k": 1000, "\u5343": 1000, "w": 10000, "\u4e07": 10000}
 #: The share of a bound that still meets it, as the report clause states it.
 LENGTH_TOLERANCE = 0.05
 
 
 def _amount(number: str, scale: str | None) -> int:
-    return round(float(number) * _SCALE.get((scale or "").lower(), 1))
+    return round(float(number.replace(",", "")) * _SCALE.get((scale or "").lower(), 1))
+
+
+def _range_bound(hit: re.Match[str]) -> tuple[int, int] | None:
+    high = _amount(hit.group(3), hit.group(4))
+    low = _amount(hit.group(1), hit.group(2))
+    # "5-7.5k": the scale written once, after the second number, covers both.
+    if hit.group(2) is None and hit.group(4) and _amount(hit.group(1), hit.group(4)) <= high:
+        low = _amount(hit.group(1), hit.group(4))
+    return (low, high) if 0 < low <= high else None
+
+
+# A length can govern one part of the report: a part named straight after it ("500 words per
+# section"), or one whose name leads into the number. Naming a part is not enough, and "on"
+# after the number introduces a subject ("800 words on sections 3 and 4 of the manual").
+_PART = r"(?:(?:sub)?sections?|paragraphs?|intro(?:duction)?|conclusion|appendix)\b"
+# A number tells one part from the rest, so it needs no determiner ("in section 2").
+_PART_NUMBER = r"(?:\d+(?:\.\d+)*|(?-i:[IVX]+)\b)"
+_NUMBERED_PART = r"(?:(?:sub)?sections?|paragraphs?)[ \t]+" + _PART_NUMBER
+_PART_BEFORE_RE = re.compile(
+    r"(?:\b(?:sub)?(?:section|paragraph)\s+" + _PART_NUMBER + r"(?:\s+(?:should|must)\s+be\b|\s*[:\uff1a])"
+    r"|\b" + _PART + r"(?:\s+(?:(?:should|must)\s+be|of|to|at|under|within|is)\b|\s*[:\uff1a])+"
+    r"|\b(?:each|every|per)\s+" + _PART + r"[^,]*)"
+    r"(?:\s*\b(?:about|around|roughly|approximately|between)\b)?\s*\Z",
+    re.I,
+)
+_PART_AFTER_RE = re.compile(
+    r"[ \t]*(?:"
+    r"(?:(?:for|per|of)[ \t]+)?(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?)?"
+    + _PART
+    + r"|in[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?"
+    + _PART
+    + r"|(?:intro(?:duction)?|conclusion|appendix)\b|"
+    + _NUMBERED_PART
+    + r")"
+    r")",
+    re.I,
+)
+# After a verb that hands out words, "to" or "on" names where they go ("Devote 200 words to the
+# conclusion"), so a part named there owns the number.
+_PART_TARGET_RE = re.compile(r"[ \t]*(?:to|on)[ \t]+(?:(?:the|a|an|each|every)[ \t]+(?:[\w-]+[ \t]+)?)?" + _PART, re.I)
+# "Cover costs in 100 words" may size one topic or the whole report ("Cover the tradeoffs in
+# 800-1000 words"): such a number counts only when the task states no other length.
+_TOPIC_BEFORE_RE = re.compile(
+    r"\b(?:include|cover|devote|dedicate|spend|allocate)\b[^,]*"
+    r"(?:\s*\b(?:about|around|roughly|approximately|between)\b)?\s*\Z",
+    re.I,
+)
+
+
+def _is_search_window(hit: re.Match[str]) -> bool:
+    before = hit.string[: hit.start()]
+    if not _WITHIN_BEFORE_RE.search(before[-16:]):
+        return False
+    clause = _CLAUSE_BREAK_RE.split(before)[-1]
+    verbs = list(_CLAUSE_VERB_RE.finditer(clause))
+    if verbs:
+        return verbs[-1].group("search") is not None
+    return _PROXIMITY_RE.match(hit.string, hit.end()) is not None
+
+
+def _clause_before(hit: re.Match[str]) -> str:
+    return _CLAUSE_BREAK_RE.split(hit.string[: hit.start()])[-1]
+
+
+def _is_local_scope(hit: re.Match[str]) -> bool:
+    if _PART_AFTER_RE.match(hit.string, hit.end()):
+        return True
+    if _is_topic_scope(hit) and _PART_TARGET_RE.match(hit.string, hit.end()):
+        return True
+    return _PART_BEFORE_RE.search(_clause_before(hit)) is not None
+
+
+def _is_topic_scope(hit: re.Match[str]) -> bool:
+    return _TOPIC_BEFORE_RE.search(_clause_before(hit)) is not None
 
 
 def length_bound(task: str) -> tuple[int | None, int | None] | None:
-    """The (floor, ceiling) of length the task sets, either side None when open; None when it sets none."""
-    if hit := _RANGE_RE.search(task or ""):
-        high = _amount(hit.group(3), hit.group(4))
-        low = _amount(hit.group(1), hit.group(2))
-        # "5-7.5k": the scale written once, after the second number, covers both.
-        if hit.group(2) is None and hit.group(4) and _amount(hit.group(1), hit.group(4)) <= high:
-            low = _amount(hit.group(1), hit.group(4))
-        return (low, high) if 0 < low <= high else None
-    if hit := _AT_LEAST_RE.search(task or ""):
-        return _amount(hit.group(1), hit.group(2)), None
-    if hit := _AT_MOST_RE.search(task or "") or _WITHIN_RE.search(task or ""):
-        return None, _amount(hit.group(1), hit.group(2))
-    return None
+    """The (floor, ceiling) of length the task sets for the whole report, either side None when open.
+
+    None when it sets none: a limit on one part of the report is not a limit on its body.
+    """
+    text = task or ""
+    return _stated_bound(text, topics=False) or _stated_bound(text, topics=True)
+
+
+def _stated_bound(text: str, *, topics: bool) -> tuple[int | None, int | None] | None:
+    def counts(hit: re.Match[str]) -> bool:
+        return not _is_local_scope(hit) and (topics or not _is_topic_scope(hit))
+
+    for hit in _RANGE_RE.finditer(text):
+        if _is_search_window(hit) or not counts(hit):
+            continue
+        if bound := _range_bound(hit):
+            return bound
+
+    def first(regex: re.Pattern[str]) -> int | None:
+        return next((_amount(h.group(1), h.group(2)) for h in regex.finditer(text) if counts(h)), None)
+
+    low = first(_AT_LEAST_RE)
+    high = first(_AT_MOST_RE)
+    if high is None:
+        high = first(_WITHIN_RE)
+    if low is not None and high is not None and low > high:
+        high = None
+    return None if low is None and high is None else (low, high)
 
 
 #: The heading of a section that shows the links were checked. The report clause leaves
@@ -269,10 +385,15 @@ def body_length(counts: Mapping[str, Any]) -> int:
 def length_verdict(total: int, bound: tuple[int | None, int | None]) -> str:
     """Where ``total`` stands against the task's bound, a twentieth either side counted as meeting it."""
     low, high = bound
-    asked = f"{low}-{high}" if low and high else f"at least {low}" if low else f"at most {high}"
-    if low and total < low * (1 - LENGTH_TOLERANCE):
+    if low is not None and high is not None:
+        asked = f"{low}-{high}"
+    elif low is not None:
+        asked = f"at least {low}"
+    else:
+        asked = f"at most {high}"
+    if low is not None and total < low * (1 - LENGTH_TOLERANCE):
         return f"{total} against the task's {asked}: {low - total} under its floor, so the body needs more"
-    if high and total > high * (1 + LENGTH_TOLERANCE):
+    if high is not None and total > high * (1 + LENGTH_TOLERANCE):
         return f"{total} against the task's {asked}: {total - high} over its ceiling, so trim that much"
     return (
         f"{total} against the task's {asked}: within it (a twentieth either side counts), so the "
@@ -369,7 +490,8 @@ def _report_target(paths: list[str], reply: str) -> str | None:
 
 
 def _headings(text: str) -> set[str]:
-    return {line[3:].strip() for line in text.splitlines() if line.startswith("## ")}
+    lines = text.splitlines()
+    return {lines[index][3:].strip() for index in section_starts(lines) if lines[index].startswith("## ")}
 
 
 def _drafts_reply(path: str, reply_headings: set[str]) -> bool:

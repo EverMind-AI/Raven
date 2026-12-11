@@ -11,15 +11,17 @@ Raw HTML is not a construct here. A tag in the report is text, and the page esca
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
+import unicodedata
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 
-_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)[^`]*$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}+|~{3,}+)[ \t]*+([^\s`]*+)[^`]*$")
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _RULE_RE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 _QUOTE_RE = re.compile(r"^ {0,3}>[ \t]?")
 _ITEM_RE = re.compile(r"^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+|$)")
 _DELIMITER_RE = re.compile(r"^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
+_MAX_BLOCK_DEPTH = 64
 _CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
 
 
@@ -129,7 +131,8 @@ def _at(lines: list[str], index: int) -> str | None:
 def _table_opens(line: str, following: str | None) -> bool:
     if "|" not in line or following is None or "|" not in following or not _DELIMITER_RE.match(following):
         return False
-    return len(_cells(following)) == len(_cells(line))
+    width = len(_cells(following))
+    return len(_cells(line, width)) == width
 
 
 def _interrupts(line: str, following: str | None) -> bool:
@@ -141,7 +144,10 @@ def _interrupts(line: str, following: str | None) -> bool:
     return _table_opens(line, following)
 
 
-def _blocks(lines: list[str]) -> list[Block]:
+def _blocks(lines: list[str], depth: int = 0) -> list[Block]:
+    # Keep the remaining markup as text before nesting can overflow the reader or renderer.
+    if depth == _MAX_BLOCK_DEPTH:
+        return [Block("paragraph", text="\n".join(lines))]
     out: list[Block] = []
     at = 0
     while at < len(lines):
@@ -157,11 +163,11 @@ def _blocks(lines: list[str]) -> list[Block]:
             out.append(Block("rule"))
             at += 1
         elif _QUOTE_RE.match(line):
-            at = _quote(lines, at, out)
+            at = _quote(lines, at, out, depth)
         elif _table_opens(line, _at(lines, at + 1)):
             at = _table(lines, at, out)
         elif _ITEM_RE.match(line):
-            at = _list(lines, at, out)
+            at = _list(lines, at, out, depth)
         else:
             at = _paragraph(lines, at, out)
     return out
@@ -178,22 +184,132 @@ def _code(lines: list[str], at: int, fence: re.Match[str], out: list[Block]) -> 
     return at + 1
 
 
-def _quote(lines: list[str], at: int, out: list[Block]) -> int:
+def _quote(lines: list[str], at: int, out: list[Block], depth: int) -> int:
     inner: list[str] = []
     while at < len(lines) and _QUOTE_RE.match(lines[at]):
         inner.append(_QUOTE_RE.sub("", lines[at], count=1))
         at += 1
-    out.append(Block("quote", children=tuple(_blocks(inner))))
+    out.append(Block("quote", children=tuple(_blocks(inner, depth + 1))))
     return at
 
 
-def _cells(line: str) -> tuple[str, ...]:
+def _unclosed_tick_width(text: str) -> int | None:
+    """Width of the first unclosed backtick run in ``text``, or None when all runs balance."""
+    runs = [len(run.group()) for run in _TICK_RUN_RE.finditer(text)]
+    index = 0
+    while index < len(runs):
+        width = runs[index]
+        try:
+            index = runs.index(width, index + 1) + 1
+        except ValueError:
+            return width
+    return None
+
+
+def _opens_a_word(text: str, run: re.Match[str]) -> bool:
+    """Whether the backtick run sits at a word start (start of cell or after space, none after it)."""
+    start, end = run.span()
+    return (start == 0 or text[start - 1].isspace()) and end < len(text) and not text[end].isspace()
+
+
+def _closes_a_word(text: str, run: re.Match[str]) -> bool:
+    """Whether the backtick run sits at a word end (non-space before it, end of cell or space after it)."""
+    start, end = run.span()
+    return start > 0 and not text[start - 1].isspace() and (end == len(text) or text[end].isspace())
+
+
+def _unclosed_tick_width_for_cell(text: str) -> int | None:
+    runs = list(_TICK_RUN_RE.finditer(text))
+    index = 0
+    while index < len(runs):
+        start = runs[index].start()
+        # Out here a backslash escapes the first tick of the run; inside a code span it is literal.
+        width = len(runs[index].group()) - (start - len(text[:start].rstrip("\\"))) % 2
+        if not width:
+            index += 1
+            continue
+        match = next((j for j in range(index + 1, len(runs)) if len(runs[j].group()) == width), None)
+        if match is None:
+            return None if _closes_a_word(text, runs[index]) else width
+        index = match + 1
+    return None
+
+
+def _in_word(char: str) -> bool:
+    # CJK is written without spaces, so a code span may sit right against it.
+    return char.isalnum() and unicodedata.east_asian_width(char) != "W"
+
+
+def _spans_stand_apart(cell: str) -> bool:
+    """Whether every code span holding a pipe in ``cell`` opens and closes outside a word."""
+    runs = list(_TICK_RUN_RE.finditer(cell))
+    index = 0
+    while index < len(runs):
+        start, end = runs[index].span()
+        width = end - start - (start - len(cell[:start].rstrip("\\"))) % 2
+        match = next((j for j in range(index + 1, len(runs)) if len(runs[j].group()) == width), None)
+        if not width or match is None:
+            index += 1
+            continue
+        close_start, close_end = runs[match].span()
+        if "|" in cell[end:close_start] and (
+            (start and _in_word(cell[start - 1])) or (close_end < len(cell) and _in_word(cell[close_end]))
+        ):
+            return False
+        index = match + 1
+    return True
+
+
+def _cells(line: str, width: int = 0) -> tuple[str, ...]:
     body = line.strip()
     if body.startswith("|"):
         body = body[1:]
     if body.endswith("|") and not body.endswith("\\|"):
         body = body[:-1]
-    return tuple(cell.strip().replace("\\|", "|") for cell in _CELL_SPLIT_RE.split(body))
+    parts = _CELL_SPLIT_RE.split(body)
+    if "`" not in body:
+        cells = parts
+    else:
+        cells = []
+        index = 0
+        # Each cell's parts again, unmerged where the merge may be two stray ticks.
+        unpaired: list[str] = []
+        while index < len(parts):
+            open_width = _unclosed_tick_width_for_cell(parts[index])
+            if open_width is None:
+                cells.append(parts[index])
+                unpaired.append(parts[index])
+                index += 1
+                continue
+            merged = index
+            for end in range(index + 1, len(parts)):
+                runs = [run for run in _TICK_RUN_RE.finditer(parts[end]) if len(run.group()) == open_width]
+                if not runs:
+                    continue
+                # A run set off from the word before it opens that cell's own code, closing nothing.
+                # An even count is balanced on its own, unless the first run ends a word or the
+                # second starts one: the first then closes the open span.
+                if _opens_a_word(parts[end], runs[0]) or (
+                    len(runs) % 2 == 0
+                    and not _closes_a_word(parts[end], runs[0])
+                    and not _opens_a_word(parts[end], runs[1])
+                ):
+                    break
+                merged = end
+                open_width = _unclosed_tick_width_for_cell("|".join(parts[index : end + 1]))
+                if open_width is None:
+                    break
+            cell = "|".join(parts[index : merged + 1])
+            cells.append(cell)
+            if open_width is None and _spans_stand_apart(cell):
+                unpaired.append(cell)
+            else:
+                unpaired.extend(parts[index : merged + 1])
+            index = merged + 1
+        # A stray tick in two adjacent cells can still pair across a pipe and leave the row short.
+        if len(cells) < width and len(parts) >= width:
+            cells = unpaired
+    return tuple(cell.strip().replace("\\|", "|") for cell in cells)
 
 
 def _align(cell: str) -> str:
@@ -202,13 +318,13 @@ def _align(cell: str) -> str:
 
 
 def _table(lines: list[str], at: int, out: list[Block]) -> int:
-    header = _cells(lines[at])
-    width = len(header)
     aligns = tuple(_align(cell) for cell in _cells(lines[at + 1]))
+    header = _cells(lines[at], len(aligns))
+    width = len(header)
     rows = [header]
     at += 2
-    while at < len(lines) and lines[at].strip() and "|" in lines[at]:
-        rows.append((_cells(lines[at]) + ("",) * width)[:width])
+    while at < len(lines) and lines[at].strip() and "|" in lines[at] and not _HEADING_RE.match(lines[at]):
+        rows.append((_cells(lines[at], width) + ("",) * width)[:width])
         at += 1
     out.append(Block("table", rows=tuple(rows), aligns=aligns))
     return at
@@ -227,7 +343,7 @@ def _next_text(lines: list[str], at: int) -> str | None:
     return lines[index] if index is not None else None
 
 
-def _list(lines: list[str], at: int, out: list[Block]) -> int:
+def _list(lines: list[str], at: int, out: list[Block], depth: int) -> int:
     first = lines[at].lstrip(" ")
     number = first[: len(first) - len(first.lstrip("0123456789"))]
     ordered = bool(number)
@@ -256,7 +372,7 @@ def _list(lines: list[str], at: int, out: list[Block]) -> int:
             else:
                 body.append(line.strip())
             at += 1
-        items.append(tuple(_blocks(body)))
+        items.append(tuple(_blocks(body, depth + 1)))
         # A blank line between two items of the same list keeps the list open.
         ahead = _next_text(lines, at)
         sibling = _ITEM_RE.match(ahead) if ahead is not None else None
@@ -306,8 +422,64 @@ class _Scan:
         self._closes: dict[int, int] | None = None
         self._paren_closes: dict[int, int] | None = None
         self._breaks: list[int] | None = None
+        self._code_starts: list[int] | None = None
+        self._code_ends: list[int] = []
+        self._tick_runs: dict[int, list[int]] | None = None
         #: Per mark, the position up to which no later opening of it can close.
         self.unclosed: dict[str, int] = {}
+
+    def closing_ticks(self, start: int, ticks: int) -> int:
+        """Where the next backtick run of exactly ``ticks`` begins at or after ``start``, or -1.
+
+        The runs are listed once, so an opener with no match does not read the rest of the text again.
+        """
+        if self._tick_runs is None:
+            self._tick_runs = {}
+            for run in _TICK_RUN_RE.finditer(self.text):
+                self._tick_runs.setdefault(len(run.group()), []).append(run.start())
+        starts = self._tick_runs.get(ticks, [])
+        index = bisect_left(starts, start)
+        return starts[index] if index < len(starts) else -1
+
+    def code_end(self, at: int) -> int | None:
+        """The end of a code span covering this position, if there is one."""
+        if self._code_starts is None:
+            self._code_starts = []
+            scan = 0
+            # Where each link's "](target)" starts and ends: a backtick in a target opens nothing.
+            targets: dict[int, int] = {}
+            # Where each open link label ends: a code span opened in a label closes inside it.
+            labels: list[int] = []
+            while scan < len(self.text):
+                while labels and scan >= labels[-1]:
+                    labels.pop()
+                char = self.text[scan]
+                if scan in targets:
+                    scan = targets[scan]
+                elif char == "\\":
+                    scan += 2
+                elif char == "[":
+                    if (link := _link(self, scan)) is not None:
+                        labels.append(scan + 1 + len(link[0]))
+                        targets[labels[-1]] = link[2]
+                    scan += 1
+                elif char == "<" and (angle := _ANGLE_URL_RE.match(self.text, scan)):
+                    scan = angle.end()
+                elif char == "`":
+                    width = _run(self.text, scan, "`")
+                    close = self.closing_ticks(scan + width, width)
+                    if close == -1 or (labels and close >= labels[-1]):
+                        scan += width
+                    else:
+                        self._code_starts.append(scan)
+                        scan = close + width
+                        self._code_ends.append(scan)
+                else:
+                    scan += 1
+        index = bisect_right(self._code_starts, at) - 1
+        if index >= 0 and at < self._code_ends[index]:
+            return self._code_ends[index]
+        return None
 
     def bracket_close(self, at: int) -> int:
         """Where the ``[`` at ``at`` closes, or -1."""
@@ -375,7 +547,7 @@ def parse_inline(text: str) -> tuple[Span, ...]:
             at += 2
         elif char == "`":
             ticks = _run(text, at, "`")
-            close = _closing_ticks(text, at + ticks, ticks)
+            close = state.closing_ticks(at + ticks, ticks)
             if close == -1:
                 plain.append(text[at : at + ticks])
                 at += ticks
@@ -404,21 +576,14 @@ def parse_inline(text: str) -> tuple[Span, ...]:
     return tuple(spans)
 
 
+_TICK_RUN_RE = re.compile("`+")
+
+
 def _run(text: str, at: int, char: str) -> int:
     end = at
     while end < len(text) and text[end] == char:
         end += 1
     return end - at
-
-
-def _closing_ticks(text: str, start: int, ticks: int) -> int:
-    at = start
-    while (found := text.find("`", at)) != -1:
-        run = _run(text, found, "`")
-        if run == ticks:
-            return found
-        at = found + run
-    return -1
 
 
 def _trim_url(url: str) -> str:
@@ -469,6 +634,9 @@ def _emphasis(state: _Scan, at: int) -> tuple[str, str, int] | None:
         end = state.break_after(start)
         scan = start
         while (found := text.find(char, scan, end)) != -1:
+            if (code_end := state.code_end(found)) is not None:
+                scan = code_end
+                continue
             run = _run(text, found, char)
             scan = found + run
             if found == start or text[found - 1].isspace() or text[found - 1] == "\\":
@@ -667,7 +835,7 @@ def span_text(spans: tuple[Span, ...]) -> str:
     return "".join(parts)
 
 
-def plain_units(blocks: tuple[Block, ...]) -> list[str]:
+def plain_units(blocks: tuple[Block, ...], cell_gap: str = " ") -> list[str]:
     """The report's text as a reader sees it: one unit per paragraph, heading, list item and table row."""
     units: list[str] = []
     for block in blocks:
@@ -676,12 +844,12 @@ def plain_units(blocks: tuple[Block, ...]) -> list[str]:
         elif block.kind == "code":
             units.append(block.text)
         elif block.kind == "quote":
-            units.extend(plain_units(block.children))
+            units.extend(plain_units(block.children, cell_gap))
         elif block.kind == "list":
             for item in block.items:
-                units.append(" ".join(plain_units(item)))
+                units.append(" ".join(plain_units(item, cell_gap)))
         elif block.kind == "table":
-            units.extend(" ".join(span_text(parse_inline(cell)) for cell in row) for row in block.rows)
+            units.extend(cell_gap.join(span_text(parse_inline(cell)) for cell in row) for row in block.rows)
     return [unit for unit in units if unit.strip()]
 
 

@@ -119,9 +119,40 @@ _NAME_CHARS = 80
 #: "1.5 s" are figures.
 _SUBHEAD_LEAD_RE = re.compile(
     r"\*\*(?P<name>(?:\uff08[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341]{1,3}\uff09"
-    r"|\([0-9]{1,2}\)|[0-9]{1,2}\.[0-9]{1,2}(?:\.|(?=[ \t]+(?:[A-Z]|[^\x00-\x7f]))))[^*\n]{1,78}?)\*\*"
-    r"[ \t]*(?:[:\uff1a][ \t]*)?(?P<rest>.*)\Z",
+    r"|\([0-9]{1,2}\)|[0-9]{1,2}\.[0-9]{1,2}(?:\."
+    r"|(?=[ \t]+(?:[A-Z]|[^\x00-\x7f]))"
+    r"|(?P<expanded>(?=[ \t]+[a-z]{2}|[\u3400-\u4dbf\u4e00-\u9fff]))))[^*\n]{1,78}?)\*\*"
+    r"[ \t]*(?:(?P<colon>[:\uff1a])[ \t]*)?(?P<rest>.*)\Z",
     re.DOTALL,
+)
+# A lowercase word after a decimal opens a quantity far more often than a name ("1.5 volts",
+# "1.5 points"), and units have no closed list: only these words make it a subsection's name.
+_SUBHEAD_WORDS = frozenset(
+    "abstract analysis applications approach architecture assessment background benchmarks comparison "
+    "conclusion conclusions context definitions design discussion evaluation findings goals history "
+    "implementation implications introduction limitations method methodology methods motivation objectives "
+    "outlook overview purpose recommendations results risks scope setup summary".split()
+)
+# Unit symbols that a capitalised or non-ASCII lead can open with. A and V accept a bare or compound
+# form, or a qualifier, because "A" is also the English article and "V Series" is a name.
+_DECIMAL_UNIT_RE = re.compile(
+    r"[0-9]{1,2}\.[0-9]{1,2}[ \t]+"
+    r"(?:[µμ][sm]|[MGT]?Hz|(?:[KMGT]i?)?B|M?W|L|°[CF]|[A-Za-z]+/[A-Za-z]+|[AV])"
+    r"(?=$|[ \t/·^²³])"
+)
+# The lowercase words that carry a unit on into a measurement ("1.5 V under load").
+_UNIT_QUALIFIERS = frozenset("across at during from in of on over per rms to under was".split())
+# "A" is also the article ("2.1 A to Z guide"), so fewer words may carry it on.
+_AMPERE_QUALIFIERS = frozenset("at over rms under".split())
+# A figure written against a CJK unit with no space, whatever follows the unit (a particle, a
+# currency). A name that opens with a unit character stays prose, the safer of the two readings.
+_DECIMAL_CJK_UNIT_RE = re.compile(
+    r"[0-9]{1,2}\.[0-9]{1,2}(?:\u500d"
+    r"|(?:\u5206\u949f|\u5c0f\u65f6|\u6beb\u79d2|\u5343\u7c73|\u516c\u91cc|\u5398\u7c73"
+    r"|\u6beb\u7c73|\u5343\u514b|\u516c\u65a4"
+    r"|[\u79d2\u7c73\u4e07\u4ebf\u514b\u5347\u5143\u4eba\u6b21\u4e2a\u5e74\u6708\u65e5\u5929\u5468\u5ea6\u5428\u74e6\u4f0f\u65a4\u4ea9\u78c5"
+    r"\u6761\u9879\u7bc7\u4ef6\u4efd\u5bb6\u540d\u4f4d\u53f0\u7ec4\u6279\u9875\u884c\u6bb5\u53e5\u79cd\u7c7b\u5957\u5f20\u672c\u6b3e\u8f6e\u573a\u7b14\u5355\u90e8])"
+    r")"
 )
 _SUBHEAD_END_RE = re.compile(r"[ \t]*[.:\u3002\uff1a]+\Z")
 #: A run of paragraphs that each open with a name is set as numbered points from this many on.
@@ -1142,6 +1173,32 @@ def _answer_lines(blocks: tuple[Block, ...]) -> tuple[Block, ...]:
     return tuple(out)
 
 
+def _is_figure(lead: str, alone: bool) -> bool:
+    """Whether a bold numbered lead is a measurement rather than a subsection's name.
+
+    A lead that opens with a unit is a figure when nothing but a qualifier of the measurement
+    follows, so "1.3 W Series" and "1.3 W series compatibility" stay names, and an all-capitals
+    pair such as "A/B" or "I/O" is not read as a compound unit.
+    """
+    figure = _SUBHEAD_END_RE.sub("", lead)
+    if _DECIMAL_CJK_UNIT_RE.match(figure):
+        return True
+    if _DECIMAL_UNIT_RE.match(figure) is None:
+        return False
+    words = figure.split()
+    if "/" in words[1] and words[1] == words[1].upper():
+        return False
+    qualifiers = _AMPERE_QUALIFIERS if words[1] == "A" else _UNIT_QUALIFIERS
+    # "1.2 V in Popular Culture" / "1.2 V in pop culture": alone on its line, a capitalised word
+    # after the qualifier, or "in" before a phrase, names a section. Before prose it is the
+    # measurement the sentence goes on about.
+    if alone and (
+        any(word[0].isupper() and len(word) > 3 for word in words[3:]) or words[2:3] == ["in"] and len(words) >= 5
+    ):
+        return False
+    return len(words) == 2 or words[2] in qualifiers
+
+
 def _subheaded(block: Block) -> list[Block]:
     """A paragraph that opens with a numbered subsection's name in bold, as that ``###`` heading and its text.
 
@@ -1151,8 +1208,26 @@ def _subheaded(block: Block) -> list[Block]:
     hit = _SUBHEAD_LEAD_RE.match(block.text) if block.kind == "paragraph" else None
     if hit is None:
         return [block]
-    name = _SUBHEAD_END_RE.sub("", hit.group("name").strip())
+    lead = hit.group("name").strip()
     rest = hit.group("rest").strip()
+    # A decimal with a unit is a figure, whatever the case of the unit: "1.5 ms", "1.5 V".
+    if _is_figure(lead, not hit.group("rest").split("\n", 1)[0].strip() or bool(hit.group("colon"))):
+        return [block]
+    # A lowercase or adjacent CJK name is a heading only on its own line: before prose, with or
+    # without a colon, a decimal is more often a quantity than a name.
+    if hit.group("expanded") is not None and hit.group("rest").split("\n", 1)[0].strip():
+        return [block]
+    name = _SUBHEAD_END_RE.sub("", lead)
+    if hit.group("expanded") is not None:
+        words = name.split()
+        if len(words) >= 2 and words[1].isascii():
+            if words[1] not in _SUBHEAD_WORDS or (
+                len(words) >= 3
+                and words[2]
+                in _UNIT_QUALIFIERS
+                | {"by", "for", "each", "total", "average", "avg", "median", "mean", "more", "less", "fewer"}
+            ):
+                return [block]
     return [Block("heading", name, level=3)] + ([Block("paragraph", rest)] if rest else [])
 
 
