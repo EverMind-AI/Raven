@@ -30,11 +30,16 @@ def test_a_thought_shorter_than_the_window_is_never_judged():
 
 
 class _Thinking:
-    """A provider whose stream thinks in ``pieces`` and then says ``answer``; it counts what it sent."""
+    """A provider whose stream thinks in ``pieces`` and then says ``answer``; it counts what it sent.
 
-    def __init__(self, pieces: list[str], answer: str = "") -> None:
+    ``inline`` puts the pieces in ``content`` -- the shape a model that thinks in
+    ``<think>`` tags writes -- instead of the structured reasoning field.
+    """
+
+    def __init__(self, pieces: list[str], answer: str = "", inline: bool = False) -> None:
         self.pieces = pieces
         self.answer = answer
+        self.inline = inline
         self.sent = 0
         self.closed = False
 
@@ -42,7 +47,10 @@ class _Thinking:
         try:
             for piece in self.pieces:
                 self.sent += 1
-                yield ChatDelta(content=None, reasoning_content=piece)
+                if self.inline:
+                    yield ChatDelta(content=piece)
+                else:
+                    yield ChatDelta(content=None, reasoning_content=piece)
             if self.answer:
                 yield ChatDelta(content=self.answer)
             yield ChatDelta(content=None, finish_reason="length")
@@ -75,4 +83,50 @@ async def test_an_ordinary_thought_runs_to_its_answer():
 
     assert response.finish_reason == "length"
     assert response.content == "the answer"
+    assert provider.sent == len(provider.pieces)
+
+
+@pytest.mark.asyncio
+async def test_an_inline_thinking_loop_is_stopped_before_the_ceiling():
+    """A model that thinks in ``<think>`` content gets the same stop as one that uses the field.
+
+    The opener sits in the first piece and the loop never closes it, the way a
+    reply to an output ceiling is cut; the pieces stream as ``content``, so
+    before the fix every piece read as the answer and the watch never judged.
+    """
+    provider = _Thinking(_pieces(f"<think>\n{_LOOP * 4}"), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2, "the stream was read past the loop"
+    assert provider.closed, "the upstream stream was left open"
+    assert recovery.looped(response)
+
+
+@pytest.mark.asyncio
+async def test_an_inline_loop_is_stopped_when_the_tags_split_across_pieces():
+    """The tag reader carries a tag a chunk boundary cuts in half.
+
+    ``_pieces`` cuts every 200 characters, so ``<think>`` and a later
+    ``</think>`` land whole pieces apart and the opener itself is split in
+    the middle of the first piece.
+    """
+    body = f"Sure. <think>{_LOOP * 4}</think>\nHere is the answer.\n"
+    provider = _Thinking(_pieces(body, size=97), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2, "the stream was read past the loop"
+
+
+@pytest.mark.asyncio
+async def test_an_inline_reply_with_no_think_tags_runs_unchecked():
+    """Content without a think tag is the answer, so the stop never fires on it."""
+    provider = _Thinking(_pieces(_PROSE), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
     assert provider.sent == len(provider.pieces)
