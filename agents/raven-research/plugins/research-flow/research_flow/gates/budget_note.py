@@ -30,6 +30,7 @@ from research_flow.support.evidence_round import EvidenceRound
 logger = logging.getLogger(__name__)
 
 _RESEARCH_TOOLS = frozenset({"web_search", "web_fetch"})
+_SEARCH_ONLY = frozenset({"web_search"})
 
 _CONVERGE_WARNING = (
     "[budget warning: most of the budget is spent - stop opening new leads, "
@@ -73,31 +74,43 @@ class BudgetNoteObserver(Gate):
     def name(self) -> str:
         return "BudgetNoteObserver"
 
-    def _closed(self, state: dict) -> bool:
-        # A reviewer's evidence round is a sanctioned search after a rejection, so it
-        # reopens research for as long as it lasts - unless the context is full.
+    def _withdrawn_tools(self, state: dict) -> frozenset[str]:
         if state.get("full"):
-            return True
-        return bool(state.get("closed")) and not (self._evidence_round is not None and self._evidence_round.active)
+            return _RESEARCH_TOOLS
+        if not state.get("closed"):
+            return frozenset()
+        if self._evidence_round is not None:
+            if self._evidence_round.active:
+                return frozenset()
+            if self._evidence_round.fetch_pending:
+                return _SEARCH_ONLY
+        return _RESEARCH_TOOLS
 
     async def before_iteration(self, ctx: GateCtx) -> HookDecision:
         state = ctx.metadata.get("budget_note") or {}
-        if ctx.tools is None or not self._closed(state):
+        withdrawn = self._withdrawn_tools(state)
+        if ctx.tools is None or not withdrawn:
             return HookDecision()
-        kept = [t for t in ctx.tools if (t.get("function") or {}).get("name") not in _RESEARCH_TOOLS]
+        if withdrawn == _SEARCH_ONLY:
+            state["evidence_fetch_iteration"] = True
+        kept = [t for t in ctx.tools if (t.get("function") or {}).get("name") not in withdrawn]
         return HookDecision(modified_tools=kept) if len(kept) != len(ctx.tools) else HookDecision()
 
     async def before_execute_tools(self, ctx: GateCtx) -> HookDecision:
         state = ctx.metadata.get("budget_note") or {}
-        if self._closed(state):
+        withdrawn = self._withdrawn_tools(state)
+        if withdrawn:
             calls = getattr(ctx.response, "tool_calls", None) or []
-            named = sum(1 for call in calls if getattr(call, "name", None) in _RESEARCH_TOOLS)
+            named = sum(1 for call in calls if getattr(call, "name", None) in withdrawn)
             if named:
                 # Withholding un-offers a tool, it does not unregister it: observation only.
                 state["called_when_closed"] = state.get("called_when_closed", 0) + named
         return HookDecision()
 
     async def after_iteration(self, ctx: GateCtx) -> HookDecision:
+        state = ctx.metadata.get("budget_note") or {}
+        if state.pop("evidence_fetch_iteration", False) and self._evidence_round is not None:
+            self._evidence_round.fetch_pending = False
         if not getattr(ctx.response, "has_tool_calls", False):
             return HookDecision()
         messages = ctx.messages or []
@@ -154,7 +167,7 @@ class BudgetNoteObserver(Gate):
             self._max_iterations and ctx.iteration and ctx.iteration / self._max_iterations >= self._warn_ratio
         )
         crossed_ctx = pct is not None and pct >= self._warn_ratio * 100
-        if (crossed_iter or crossed_ctx) and not state.get("warned"):
+        if (crossed_iter or crossed_ctx) and not state.get("warned") and not state.get("closed"):
             state["warned"] = True
             state["warned_at"] = ctx.iteration or 0
             note = f"{note}\n{_CONVERGE_WARNING}"

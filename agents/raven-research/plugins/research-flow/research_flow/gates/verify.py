@@ -241,16 +241,12 @@ _EVIDENCE_ROUND_PROMPT = (
 # last release as often. A marker the task itself uses is the subject's word - a
 # report on peer review or code review - not talk about this one, and a web address
 # is no sentence at all, so neither trips the check.
-_DRAFT_TALK_EN = (
-    "earlier draft",
-    "previous draft",
-    "original draft",
-    "first draft",
-    "draft above",
+_DRAFT_TALK_EN = tuple(
+    re.compile(rf"\b{marker}\b")
+    for marker in ("earlier draft", "previous draft", "original draft", "first draft", "draft above")
 )
-_REVIEW_TALK_EN = ("reviewer", "the review") + _DRAFT_TALK_EN
-_REVIEW_TALK_MARKERS = _REVIEW_TALK_EN + zh_lexicon.REVIEW_TALK_MARKERS
-_DRAFT_TALK_MARKERS = _DRAFT_TALK_EN + zh_lexicon.DRAFT_TALK_MARKERS
+_REVIEW_TALK_EN = (re.compile(r"\breviewers?\b"), re.compile(r"\bthe reviews?\b"))
+_REVIEW_TOPIC_RE = re.compile(r"\b(?:peer|code)[ -]review(?:s|ers?|ing)?\b")
 _REVIEW_TALK_MAX_LINES = 8
 _ADDRESS_RE = re.compile(r"(?:https?://|www\.)\S+")
 _REVIEW_TALK_PROMPT = (
@@ -266,12 +262,16 @@ _REVIEW_TALK_PROMPT = (
 def review_talk_lines(text: str, task: str = "", *, drafts_only: bool = False) -> list[str]:
     """The lines of an answer that speak about the review, or only an earlier draft, rather than to the reader."""
     asked = task.lower()
-    pool = _DRAFT_TALK_MARKERS if drafts_only else _REVIEW_TALK_MARKERS
+    english = _DRAFT_TALK_EN
+    if not drafts_only and not _REVIEW_TOPIC_RE.search(asked):
+        english += _REVIEW_TALK_EN
+    patterns = [pattern for pattern in english if not pattern.search(asked)]
+    pool = zh_lexicon.DRAFT_TALK_MARKERS if drafts_only else zh_lexicon.REVIEW_TALK_MARKERS
     markers = [marker for marker in pool if marker not in asked]
     hits = []
     for line in text.splitlines():
         low = _ADDRESS_RE.sub(" ", line.lower())
-        if any(marker in low for marker in markers):
+        if any(pattern.search(low) for pattern in patterns) or any(marker in low for marker in markers):
             hits.append(line.strip()[:240])
     return hits[:_REVIEW_TALK_MAX_LINES]
 
@@ -449,14 +449,15 @@ class DraftReviewerGate(Gate):
             {"revisions": 0, "reviews": 0, "fail_open": 0, "passes": 0, "rejects": 0},
         )
         written = bool((ctx.metadata.get("write_phase") or {}).get("asked"))
-        if (state["revisions"] or written) and not state.get("review_talk_bounces"):
-            talk = review_talk_lines(draft, task_for(ctx), drafts_only=not state["revisions"])
+        revision = state["revisions"]
+        if (revision or written) and state.get("review_talk_bounced_revision") != revision:
+            talk = review_talk_lines(draft, task_for(ctx), drafts_only=not revision)
             if talk:
-                state["review_talk_bounces"] = 1
+                state["review_talk_bounced_revision"] = revision
                 self._record(state, "review_talk", draft=draft, reviewed=False)
                 logger.warning(
                     "verify-gate: %s talks about the review or a draft in %d line(s); asking for a clean copy",
-                    "revision" if state["revisions"] else "written report",
+                    "revision" if revision else "written report",
                     len(talk),
                 )
                 passages = "\n".join(f"- {line}" for line in talk)

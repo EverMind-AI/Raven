@@ -468,13 +468,18 @@ def render_config(source: Path) -> Path:
         if key := vendor_key(config, vendor, host):
             render.put(flow_slice, slice_path, key)
     log(f"[run] web: search={search_vendor} fetch={fetch_vendor}")
-    # The digest's own provider, when the slice names one: its key from this product's
-    # setting, else from the provider of that name in this config or the host's, the way
-    # a vendor is configured once, centrally. Written into the rendered slice only.
+    # A borrowed key belongs to the endpoint in the same provider block.
     digest = flow_slice.get("digest") if isinstance(flow_slice.get("digest"), dict) else {}
     if (vendor := digest.get("provider")) and not digest.get("apiKey"):
-        slot = ("providers", vendor, "apiKey")
-        if key := env_value(DIGEST_KEY_ENV) or render.dig(config, slot) or render.dig(host, slot):
+        key = env_value(DIGEST_KEY_ENV)
+        if not key:
+            slot = ("providers", vendor)
+            for provider_config in (config, host):
+                if key := render.dig(provider_config, (*slot, "apiKey")):
+                    if not digest.get("apiBase") and (base := render.dig(provider_config, (*slot, "apiBase"))):
+                        render.put(flow_slice, ("digest", "apiBase"), base)
+                    break
+        if key:
             render.put(flow_slice, ("digest", "apiKey"), key)
             log(f"[run] digest: provider={vendor} model={digest.get('model')}")
         else:
