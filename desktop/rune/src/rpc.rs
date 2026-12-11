@@ -6,8 +6,8 @@ use tokio::sync::mpsc;
 
 use crate::app::{Action, Update};
 use crate::protocol::{
-    ApprovalList, ApprovalResult, Cancelled, Push, Sent, Session, SessionList, SessionOpen,
-    Subscription,
+    ApprovalList, ApprovalResult, Cancelled, Push, Sent, Session, SessionDelete, SessionList,
+    SessionOpen, SessionSearch, SessionTitle, Subscription,
 };
 
 #[derive(Debug)]
@@ -233,6 +233,66 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                 let view: SessionOpen = self.rpc.call("session.create", json!({})).await?;
                 let session = Session::new(view.session_id.clone(), "");
                 self.open(session, view, false).await?;
+            }
+            Action::Rename { session, title } => {
+                let reply: SessionTitle = self
+                    .rpc
+                    .call(
+                        "session.title",
+                        json!({"session_id": session, "title": title}),
+                    )
+                    .await?;
+                let title = reply.title.unwrap_or(title);
+                if let Some(current) = self.current.as_mut()
+                    && current.id == session
+                {
+                    current.title.clone_from(&title);
+                }
+                (self.notify)(Update::Renamed { session, title });
+            }
+            Action::Delete { session } => {
+                let reply: SessionDelete = self
+                    .rpc
+                    .call("session.delete", json!({"session_id": session}))
+                    .await?;
+                if !reply.still_on_disk {
+                    if self
+                        .current
+                        .as_ref()
+                        .is_some_and(|entry| entry.id == session)
+                    {
+                        if let Some(subscription) = self.subscription.take() {
+                            let _ = self
+                                .rpc
+                                .call::<Value>(
+                                    "turn.unsubscribe",
+                                    json!({"subscription_id": subscription}),
+                                )
+                                .await;
+                        }
+                        *self.current = None;
+                    }
+                    (self.notify)(Update::Deleted {
+                        session,
+                        still_on_disk: false,
+                    });
+                } else {
+                    (self.notify)(Update::Deleted {
+                        session,
+                        still_on_disk: true,
+                    });
+                }
+            }
+            Action::Search { query } => {
+                let reply: SessionSearch = self
+                    .rpc
+                    .call("session.search", json!({"query": query, "limit": 20}))
+                    .await?;
+                (self.notify)(Update::Searched {
+                    query,
+                    hits: reply.hits,
+                    truncated: reply.truncated,
+                });
             }
             Action::Send { session, text } if active == Some(session.as_str()) => {
                 let sent: Sent = self

@@ -40,6 +40,31 @@ pub struct SessionList {
     pub sessions: Vec<Session>,
 }
 
+#[derive(Clone, Deserialize)]
+pub struct SearchHit {
+    pub session_id: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+pub struct SessionSearch {
+    pub hits: Vec<SearchHit>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Deserialize)]
+pub struct SessionTitle {
+    pub title: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SessionDelete {
+    #[serde(default)]
+    pub still_on_disk: bool,
+}
+
 #[derive(Default, Deserialize)]
 pub struct SessionInfo {
     #[serde(default)]
