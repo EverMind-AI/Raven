@@ -808,12 +808,16 @@ def _holds_preset(row: Any, preset_key: str) -> bool:
     field names the preset, or its name resolves to it the way an add resolves a
     selector -- the display name the preset ships under, a former one
     (``Kiro CLI``), or the key itself, each read case- and space-insensitively
-    (``kiro``, ``KIRO``, `` Kiro ``). The roster, the add's duplicate guard
-    (local and on a machine) and the machines sheet read this predicate, so a row
-    cannot be offered while an add refuses it, or be marked differently by the
-    sheet.
+    (``kiro``, ``KIRO``, `` Kiro ``). A Mira preset's pre-rename name counts only
+    when the row records that preset or none at all: a row under that name that
+    names another preset is a different agent, which the add lets through. The
+    roster, the add's duplicate guard (local and on a machine) and the machines
+    sheet read this predicate, so a row cannot be offered while an add refuses
+    it, or be marked differently by the sheet.
     """
-    return _row_field(row, "preset") == preset_key or _preset_key(_row_field(row, "name")) == preset_key
+    preset = _row_field(row, "preset")
+    name = _row_field(row, "name")
+    return preset == preset_key or preset_key_for(name) == preset_key or holds_legacy_name(name, preset, preset_key)
 
 
 def _held_preset_keys(rows: list[Any]) -> set[Any]:
