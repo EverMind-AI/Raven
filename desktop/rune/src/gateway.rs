@@ -18,52 +18,14 @@ use tokio_tungstenite::tungstenite::{
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use url::Url;
 
+use crate::app::{Action, Update};
 use crate::protocol::{
-    Approval, ApprovalList, ApprovalResult, Cancelled, Decision, Push, Sent, Session, SessionList,
-    SessionOpen, StoredMessage, Subscription, TurnEvent,
+    ApprovalList, ApprovalResult, Cancelled, Push, Sent, Session, SessionList, SessionOpen,
+    Subscription,
 };
 
 const LAUNCH: &str = include_str!("../../macos/scripts/launch.sh");
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-
-pub enum Action {
-    Reconnect,
-    Refresh,
-    Open(Session),
-    New,
-    Send {
-        session: String,
-        text: String,
-    },
-    Stop {
-        session: String,
-        turn: String,
-    },
-    Respond {
-        session: String,
-        approval: String,
-        decision: Decision,
-    },
-}
-
-pub enum Update {
-    Connecting,
-    Connected,
-    Offline(String),
-    Sessions(Vec<Session>),
-    Opened {
-        session: Session,
-        messages: Vec<StoredMessage>,
-    },
-    Sent {
-        text: String,
-        turn: String,
-    },
-    Event(TurnEvent),
-    Approval(Approval),
-    ApprovalClosed(String),
-    Failed(String),
-}
 
 #[derive(Debug)]
 enum Failure {
