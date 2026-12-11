@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     /// The window is closed when the download ends rather than when it starts.
     private var previewDownloads: [ObjectIdentifier: WKWebView] = [:]
     private var splashWatchdog: DispatchWorkItem?
+    private var launcher = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/scripts/launch.sh")
 
     private let policy = NavigationPolicy(localHosts: ["127.0.0.1", "localhost", "::1"])
 
@@ -211,6 +212,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
 
+        let content = NSView(frame: rect)
+        content.autoresizingMask = [.width, .height]
+        installWebView(in: content)
+        window.contentView = content
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func installWebView(in content: NSView) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         let pagePrefs = WKWebpagePreferences()
@@ -220,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         config.applicationNameForUserAgent = "RavenShell/1.0"
         config.userContentController.add(ScriptBridge(app: self), name: "raven")
 
-        webView = WKWebView(frame: rect, configuration: config)
+        webView = WKWebView(frame: content.bounds, configuration: config)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -230,14 +239,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         // The splash is a native sibling of the web view rather than a page:
         // the page removes its own page-level splash in the shell, so this is
         // the only launch surface until the page posts {type:"ready"}.
-        let content = NSView(frame: rect)
-        content.autoresizingMask = [.width, .height]
-        webView.frame = content.bounds
         content.addSubview(webView)
-        window.contentView = content
-
-        window.makeKeyAndOrderFront(nil)
     }
+
+#if RAVEN_RUNE_EMBEDDED
+    func attach(to content: NSView, developerLauncher: URL) -> Bool {
+        guard let hostWindow = content.window else { return false }
+        window = hostWindow
+        if Bundle.main.bundleURL.pathExtension != "app" {
+            launcher = developerLauncher
+        }
+        installWebView(in: content)
+        buildMenu()
+        // Rune remains the window delegate and owns the window's event loop.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: hostWindow
+        )
+        reconnect()
+        return true
+    }
+
+    func detachEmbeddedHost() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
+        closePreviews()
+        hideSplash()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "raven")
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
+        webView.removeFromSuperview()
+    }
+#endif
 
     // MARK: - Bootstrap
 
@@ -278,8 +310,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         busy = true
         loadedPage = false
         showSplash("Starting Raven...")
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = AppDelegate.bootstrap()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, launcher = self.launcher] in
+            let result = AppDelegate.bootstrap(launcher: launcher)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
@@ -307,9 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return url
     }
 
-    private static func bootstrap() -> (url: URL?, error: String?) {
-        let launcher = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Resources/scripts/launch.sh")
+    private static func bootstrap(launcher: URL) -> (url: URL?, error: String?) {
         let task = Process()
         task.executableURL = launcher
         let out = Pipe()
@@ -407,7 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func showSplash(_ message: String) {
         splashWatchdog?.cancel()
         splashWatchdog = nil
-        guard splash == nil, let content = window.contentView else { return }
+        guard splash == nil, let content = webView.superview else { return }
         let view = NSVisualEffectView(frame: content.bounds)
         view.material = .windowBackground
         view.blendingMode = .behindWindow
@@ -733,10 +763,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func windowWillClose(_ notification: Notification) {
         guard let closed = notification.object as? NSWindow else { return }
         if closed === window {
-            for panel in previewWindows { panel.close() }
-            previewWindows.removeAll()
-            committedPreviews.removeAll()
-            previewDownloads.removeAll()
+            closePreviews()
             return
         }
         previewWindows.removeAll { $0 === closed }
@@ -744,6 +771,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             committedPreviews.remove(ObjectIdentifier(child))
             previewDownloads = previewDownloads.filter { $0.value !== child }
         }
+    }
+
+    private func closePreviews() {
+        for panel in previewWindows { panel.close() }
+        previewWindows.removeAll()
+        committedPreviews.removeAll()
+        previewDownloads.removeAll()
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
@@ -864,6 +898,29 @@ private func runSelfTest() -> Int32 {
     return 1
 }
 
+#if RAVEN_RUNE_EMBEDDED
+@_cdecl("raven_rune_web_host_attach")
+@MainActor
+public func ravenRuneWebHostAttach(_ parent: UnsafeMutableRawPointer,
+                                  _ launcherPath: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
+    let view = Unmanaged<NSView>.fromOpaque(parent).takeUnretainedValue()
+    let host = AppDelegate()
+    let launcher = URL(fileURLWithPath: String(cString: launcherPath))
+    guard host.attach(to: view, developerLauncher: launcher) else { return nil }
+    return Unmanaged.passRetained(host).toOpaque()
+}
+
+@_cdecl("raven_rune_web_host_detach")
+@MainActor
+public func ravenRuneWebHostDetach(_ pointer: UnsafeMutableRawPointer) {
+    let host = Unmanaged<AppDelegate>.fromOpaque(pointer).takeRetainedValue()
+    host.detachEmbeddedHost()
+}
+
+@_cdecl("raven_rune_web_host_selftest")
+@MainActor
+public func ravenRuneWebHostSelfTest() -> Int32 { runSelfTest() }
+#else
 if ProcessInfo.processInfo.environment["RAVEN_DESKTOP_SELFTEST"] == "1" {
     exit(runSelfTest())
 }
@@ -873,3 +930,4 @@ let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.run()
+#endif
