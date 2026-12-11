@@ -25,7 +25,7 @@ from code_flow.tools.read_state import Owner, ReadSessions, forget_session, owne
 from code_flow.tools.todo import STORES, TodoStore
 from raven.agent import turn_clock, workdir
 from raven.agent.hook.participant import ParticipantHook
-from raven.agent.loop import TURN_BUDGETS_KEY
+from raven.agent.loop import TURN_BUDGETS_KEY, tool_result_changed_files
 from raven.agent.tools import background_exec
 from raven.contracts.loop_hooks import AgentHook, AgentHookContext, HookDecision
 from raven.contracts.participant import AgentParticipant, Answer, Resample, StepView
@@ -96,9 +96,7 @@ def _tool_batch_changed_files(step: StepView) -> bool:
     for message in reversed(step.transcript):
         if message.get("role") == "assistant":
             break
-        if message.get("role") == "tool" and (
-            message.get("_diff") or message.get("_file_written") or message.get("_file_removed")
-        ):
+        if message.get("role") == "tool" and tool_result_changed_files(message):
             return True
     return False
 

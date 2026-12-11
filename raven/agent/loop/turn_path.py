@@ -29,7 +29,10 @@ from raven.agent.loop._shared import (
     _SKIP_USER_INBOUND_ORIGINS,
     _STALLED_STATIC_FALLBACK,
     _STALLED_SYNTHESIS_PROMPT,
+    _TOOL_DIFF_KEY,
     _TOOL_DURATION_MS_KEY,
+    _TOOL_FILE_REMOVED_KEY,
+    _TOOL_FILE_WRITTEN_KEY,
     _TOOL_METADATA_KEY,
     _TOOL_PREVIEW_MAX_CHARS,
     _WALL_CLOCK_STATIC_FALLBACK,
@@ -2949,14 +2952,14 @@ class TurnPathMixin:
                         # to `diff` on the stored entry. Without this the diff
                         # exists only on the live tool event, and a reloaded page
                         # can never number a change it no longer has.
-                        messages[-1]["_diff"] = tool_diff
+                        messages[-1][_TOOL_DIFF_KEY] = tool_diff
                     if tool_removed and messages:
                         # The same underscore-then-rename convention as the diff
                         # above, and line counts rather than bodies: a removed
                         # file's text is what the live event carries, while what
                         # a reloaded page needs is that the file went and how big
                         # the hole is.
-                        messages[-1]["_file_removed"] = [
+                        messages[-1][_TOOL_FILE_REMOVED_KEY] = [
                             {"path": removal.path, "del": len((removal.before or "").splitlines())}
                             for removal in tool_removed
                         ]
@@ -2964,7 +2967,7 @@ class TurnPathMixin:
                         # Same underscore-then-rename convention, and here the
                         # stored shape is the live one: what it carries is already
                         # a count and a size rather than a body.
-                        messages[-1]["_file_written"] = tool_written
+                        messages[-1][_TOOL_FILE_WRITTEN_KEY] = tool_written
                     if attach_blocks:
                         pending_images.extend(attach_blocks)
                         pending_sources.extend(sources)
@@ -5438,17 +5441,17 @@ class TurnPathMixin:
                 # Same rename again: a stored reader asks whether the message tool
                 # answered the turn, and only the live turn could tell.
                 entry["replied_via_tool"] = True
-            if tool_diff := entry.pop("_diff", None):
+            if tool_diff := entry.pop(_TOOL_DIFF_KEY, None):
                 # Renamed for storage: the private spelling kept it out of the
                 # live provider payload, the plain one is what session.resume
                 # maps onto the wire so a reloaded page can renumber the change.
                 entry["diff"] = tool_diff
-            if tool_removed := entry.pop("_file_removed", None):
+            if tool_removed := entry.pop(_TOOL_FILE_REMOVED_KEY, None):
                 # Renamed for storage for the same reason as the diff above: the
                 # plain name is what session.resume puts on the wire, so a
                 # reloaded page draws the deletion the live view drew.
                 entry["file_removed"] = tool_removed
-            if tool_written := entry.pop("_file_written", None):
+            if tool_written := entry.pop(_TOOL_FILE_WRITTEN_KEY, None):
                 # Renamed for storage for the reason the removals above are: what
                 # a command wrote has no other record, so without this a reloaded
                 # page shows a turn whose commands changed nothing.

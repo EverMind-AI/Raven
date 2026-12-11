@@ -150,6 +150,20 @@ _REASONING_MS_KEY = "_reasoning_ms"
 _TOOL_DURATION_MS_KEY = "_duration_ms"
 _TOOL_METADATA_KEY = "_metadata"
 
+# The in-flight spellings a tool result uses to say it changed a file;
+# ``_save_turn`` renames them. A consumer outside this package asks
+# ``tool_result_changed_files`` rather than reading the key names.
+_TOOL_DIFF_KEY = "_diff"
+_TOOL_FILE_REMOVED_KEY = "_file_removed"
+_TOOL_FILE_WRITTEN_KEY = "_file_written"
+
+
+def tool_result_changed_files(message: dict[str, Any]) -> bool:
+    """Whether a live tool result records a file change."""
+    return bool(
+        message.get(_TOOL_DIFF_KEY) or message.get(_TOOL_FILE_WRITTEN_KEY) or message.get(_TOOL_FILE_REMOVED_KEY)
+    )
+
 
 def _stamp_reasoning_ms(messages: list[dict[str, Any]], response: Any) -> None:
     """Put a model call's thinking span on the assistant entry it produced.
