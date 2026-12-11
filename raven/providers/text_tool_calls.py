@@ -197,39 +197,21 @@ def _fence_marker(line: str, *, quote_prefix: str = "") -> tuple[str, int, str] 
     return None
 
 
-def _is_structural_closer(line: str) -> bool:
-    """Whether *line* is a fence closer without considering container prefix.
-
-    Used only as a compatibility check for malformed quoted fences whose
-    content lines dropped the quote prefix but whose closing fence kept it.
-    """
-    stripped = line.lstrip(" ")
-    if len(stripped) - len(stripped.lstrip(" ")) > 0:
-        # no-op; lstrip already removed
-        pass
-    match = _FENCE_MARKER_RE.match(stripped)
-    if match is None:
-        return False
-    return not (match.group("info") or "").strip(" \t")
-
-
 def _has_matching_closer(lines: list[str], start: int, *, fence_len: int, fence_char: str, prefix: str) -> bool:
     """Whether a matching fence closer exists after *start*.
 
     For quote-prefixed fences this tolerates malformed content lines that
-    dropped the prefix, but only when a later line still closes the fence.
+    dropped the prefix, but only when a later line still closes the fence in
+    the same container. An unprefixed blank line ends a blockquote container.
     """
     for line in lines[start:]:
         if prefix and not _line_has_quote_prefix(line, prefix):
-            # Accept a malformed closer that kept the quote prefix.
-            mark = _fence_marker(line, quote_prefix=prefix)
-            if mark is not None:
-                marker, _, info = mark
-                if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
-                    return True
-            # Or accept a bare structural closer (legacy malformed form).
-            if _is_structural_closer(line):
-                return True
+            # An unprefixed blank line ends the blockquote container. An
+            # unprefixed non-blank line may be malformed fence content; keep
+            # scanning for a properly prefixed closer, but never accept an
+            # unprefixed line as the closer of a prefixed fence.
+            if line.strip() == "":
+                return False
             continue
         mark = _fence_marker(line, quote_prefix=prefix)
         if mark is None:

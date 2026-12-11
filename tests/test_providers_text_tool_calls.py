@@ -389,6 +389,26 @@ def test_an_incomplete_call_before_a_fenced_example_does_not_consume_the_fence()
     assert recovered.content.rstrip().endswith("```")
 
 
+def test_a_quote_fence_container_end_is_not_reopened_by_a_later_fence():
+    example = (
+        "> ```xml\n"
+        "> <use_mcp_tool>\n"
+        "> <tool_name>web_search</tool_name>\n"
+        '> <arguments>{"query": "example"}</arguments>\n'
+        "> </use_mcp_tool>\n"
+        "\n"
+    )
+
+    recovered = recover_text_tool_calls(
+        _reply(example + _BLOCK + "\nThe implementation:\n```python\nprint(1)\n```\n"),
+        _OFFERED,
+    )
+
+    assert recovered is not None
+    assert [call.name for call in recovered.tool_calls] == ["web_search"]
+    assert recovered.content == (example + "\nThe implementation:\n```python\nprint(1)\n```").strip()
+
+
 def test_provider_normalization_keeps_fenced_think_example_before_recovery():
     from raven.providers.streaming import _split_unparsed_thought
 
