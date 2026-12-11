@@ -2402,6 +2402,7 @@
         {
           "name": "name",
           "required": false,
+          "description": "The row's name; without one it defaults to the preset's shipped name, or <preset>@<machine>. An add under that default is refused when this computer, or the named machine, already holds the preset; give a name to add a second entry on purpose.",
           "schema": {
             "type": "string"
           }

@@ -337,6 +337,10 @@ THIRD_PARTY_SUBAGENT_PRESETS: dict[str, dict[str, Any]] = {
     **MIRASIM_PRESETS,
 }
 
+THIRD_PARTY_SUBAGENT_PRESET_ALIASES: dict[str, tuple[str, ...]] = {
+    "kiro": ("Kiro CLI",),
+}
+
 
 def _launchable(entry: dict[str, Any]) -> dict[str, Any]:
     """``entry`` with this install's interpreter written into a bundled shim's command.
@@ -377,6 +381,27 @@ def _normalized(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def third_party_subagent_presets() -> list[dict[str, Any]]:
     """Return all built-in third-party subagent presets as wire-shaped config dicts."""
     return _normalized(list(THIRD_PARTY_SUBAGENT_PRESETS.values()))
+
+
+def preset_key_for(asked: Any) -> Any:
+    """The key of the preset a caller named, by key, display name or a former name.
+
+    One resolution for every selector path -- the add, the duplicate guard, the
+    Test and cancel lookups, the roster and the background verification -- so a
+    selector that still spells a preset's former display name addresses the
+    preset it renamed from. A name no preset answers to is returned unchanged,
+    and the caller refuses it as unknown the way it already did.
+    """
+    if not isinstance(asked, str) or asked in THIRD_PARTY_SUBAGENT_PRESETS:
+        return asked
+    wanted = asked.strip().lower()
+    for key, preset in THIRD_PARTY_SUBAGENT_PRESETS.items():
+        if wanted in (key.lower(), str(preset.get("name") or "").lower()):
+            return key
+    for key, aliases in THIRD_PARTY_SUBAGENT_PRESET_ALIASES.items():
+        if any(wanted == alias.lower() for alias in aliases):
+            return key
+    return asked
 
 
 def third_party_subagent_preset(name: str) -> dict[str, Any]:
@@ -951,8 +976,10 @@ __all__ = [
     "VersionFloor",
     "install_hint_for",
     "lendable_keys",
+    "preset_key_for",
     "shim_requirement_for",
     "sign_in_hint_for",
+    "THIRD_PARTY_SUBAGENT_PRESET_ALIASES",
     "THIRD_PARTY_SUBAGENT_PRESETS",
     "session_mcp_for",
     "third_party_subagent_presets",

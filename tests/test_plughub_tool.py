@@ -184,6 +184,12 @@ async def test_find_names_an_agent_or_a_channel_that_is_not_a_plugin() -> None:
     assert "raven_config" not in await PluginTool().execute(action="find", query="asana")
 
 
+async def test_find_points_the_old_kiro_name_to_its_preset() -> None:
+    out = await PluginTool().execute(action="find", query="Kiro CLI")
+    assert "Kiro is an agent Raven can dispatch work to" in out
+    assert 'raven_config add subagents {"preset": "kiro"}' in out
+
+
 async def test_find_for_a_generation_tool_says_raven_has_its_own_and_hides_nothing() -> None:
     """Asked whether it could generate images, the agent searched the plugin catalog twice before looking
     at its own image tool. The pointer is added, never swapped in: a plugin may

@@ -157,6 +157,57 @@ async def test_a_preset_is_withheld_when_a_configured_row_holds_its_name(
     assert "OpenClaw" in {r["name"] for r in result["rows"]}
 
 
+async def test_a_preset_is_withheld_when_a_configured_row_holds_its_former_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row saved before the rename occupies the preset through its former name.
+
+    The add's duplicate guard resolves ``Kiro CLI`` to ``kiro``, so a default add
+    of the preset is refused; the roster has to withhold the same preset rather
+    than offer a Connect that add would reject.
+    """
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "subagents": {
+                    "agents": [
+                        {
+                            "name": "Kiro CLI",
+                            "kind": "acp",
+                            "command": "kiro-cli acp --agent-engine=v3",
+                            "enabled": True,
+                        },
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("raven.config.loader.get_config_path", lambda: path)
+    monkeypatch.setattr("raven.rpc.methods.subagents.get_config_path", lambda: path)
+
+    result = await subagents_list({"probe": False})
+    names = {row["name"] for row in result["rows"]}
+    assert "Kiro" not in names, "the preset must not be offered beside the row holding its former name"
+    assert "Kiro CLI" in names
+    # The rule withholds one preset, not the group.
+    assert "OpenClaw" in names
+
+    async def _never(cfg: object) -> object:
+        pytest.fail("the duplicate is refused before the agent is pinged")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _never)
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": "kiro"})
+    assert caught.value.data == {"field": "name", "existing": "Kiro CLI"}
+
+    # The machines sheet reads the same predicate: the row is this preset, so the
+    # form must not offer a Connect the add would refuse.
+    sheet = {p["preset"]: p for p in (await subagents_presets({}))["presets"]}
+    assert sheet["kiro"]["connected_here"] is True
+
+
 async def test_presets_lists_what_a_machine_can_start_whether_or_not_an_entry_holds_it_and_where_each_runs(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -228,6 +279,12 @@ async def test_presets_lists_what_a_machine_can_start_whether_or_not_an_entry_ho
     assert not any(key.startswith("mirasim_") for key in by_key)
     assert {p["kind"] for p in out["presets"]} <= {"acp", "cli"}
     assert all(p["description"] for p in out["presets"])
+
+    # The roster reads the same boundary from the other side: a preset a row
+    # holds only on a registered machine is still on offer here, because the
+    # local Connect the add allows must not be hidden by a row that runs there.
+    names = {row["name"] for row in (await subagents_list({"probe": False}))["rows"]}
+    assert "Codex" in names
 
 
 async def test_list_leaves_out_a_hidden_row(tmp_path: Path, monkeypatch) -> None:
@@ -4756,6 +4813,145 @@ async def test_add_takes_a_preset_by_the_name_it_is_shown_under(
         await subagents_add({"preset": "no-such-agent"})
 
 
+@pytest.mark.parametrize("preset", ["kiro", "Kiro", "Kiro CLI", "  kIrO ClI  "])
+async def test_add_kiro_accepts_its_old_preset_name(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch, preset: str
+) -> None:
+    async def _unmeasured(cfg: object) -> None:
+        return None
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _pings_ok)
+    # The gate records capabilities after the row answers; on a machine where
+    # `kiro-cli` resolves that is a real launch against the agent.
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", _unmeasured)
+    assert await subagents_add({"preset": preset}) == {"added": True, "name": "Kiro"}
+    assert next(e for e in _stored(config_path) if e["name"] == "Kiro")["preset"] == "kiro"
+
+
+@pytest.mark.parametrize("preset", ["kiro", "Kiro", "Kiro CLI"])
+async def test_add_kiro_refuses_a_row_saved_under_its_old_name(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch, preset: str
+) -> None:
+    """A row saved before the rename is this preset, so the default re-add lands
+    on its old display name instead of storing a second Kiro entry beside it."""
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    saved = third_party_subagent_preset("kiro")
+    saved["name"] = "Kiro CLI"
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    raw["subagents"]["agents"].append(saved)
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+    before = _stored(config_path)
+
+    async def _never(cfg: object) -> object:
+        pytest.fail("the duplicate is refused before the agent is pinged")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _never)
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": preset})
+
+    assert caught.value.data == {"field": "name", "existing": "Kiro CLI"}
+    assert "'Kiro CLI' (connected); use that entry" in str(caught.value)
+    assert _stored(config_path) == before
+    assert sum(1 for e in _stored(config_path) if e.get("preset") == "kiro") == 1
+
+    # A name of its own is a deliberate second entry, and the guard allows it.
+    async def _unmeasured(cfg: object) -> None:
+        return None
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _pings_ok)
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", _unmeasured)
+    assert await subagents_add({"preset": "kiro", "name": "Kiro (work)"}) == {"added": True, "name": "Kiro (work)"}
+
+
+async def test_add_kiro_refuses_a_custom_named_row_that_records_its_preset(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The `preset` field alone occupies the preset: a row saved under a name of
+    its own still blocks the default add, and the roster withholds the preset."""
+    from raven.agent.subagent.presets import third_party_subagent_preset
+
+    saved = third_party_subagent_preset("kiro")
+    saved["name"] = "My Kiro"
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    raw["subagents"]["agents"].append(saved)
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+    before = _stored(config_path)
+
+    async def _never(cfg: object) -> object:
+        pytest.fail("the duplicate is refused before the agent is pinged")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _never)
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": "kiro"})
+
+    assert caught.value.data == {"field": "name", "existing": "My Kiro"}
+    assert "'My Kiro' (connected); use that entry" in str(caught.value)
+    assert _stored(config_path) == before
+
+    names = {row["name"] for row in (await subagents_list({"probe": False}))["rows"]}
+    assert "Kiro" not in names, "the preset must not be offered beside the row that records it"
+    assert "My Kiro" in names
+
+
+async def test_test_and_refresh_reach_a_preset_by_its_old_display_name(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch, menu_reads
+) -> None:
+    """A client that still lists `Kiro CLI` reaches the preset under the name it
+    ships under, while a configured row of that name keeps its exact name."""
+    from raven.agent.subagent.presets import third_party_subagent_preset
+    from raven.agent.subagent.probe import TestResult
+
+    seen: list[str] = []
+
+    async def fake_run_test(cfg, *, source):
+        seen.append(cfg.name)
+        return TestResult(cfg.name, source, "acp", True, "connected", None, 5)
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.run_test", fake_run_test)
+    out = await subagents_test({"name": "Kiro CLI", "source": "preset"})
+    assert out["ok"] is True
+    assert seen == ["Kiro"]
+
+    async def fake_record(cfg):
+        seen.append(cfg.name)
+        return _menu_snapshot()
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.record_capabilities", fake_record)
+    out = await subagents_refresh_models({"name": "Kiro CLI", "source": "preset"})
+    assert out["ok"] is True
+    assert seen == ["Kiro", "Kiro"]
+
+    saved = third_party_subagent_preset("kiro")
+    saved["name"] = "Kiro CLI"
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    raw["subagents"]["agents"].append(saved)
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    out = await subagents_test({"name": "Kiro CLI", "source": "config"})
+    assert out["ok"] is True
+    assert seen[-1] == "Kiro CLI"
+
+
+async def test_cancel_reaches_a_preset_test_started_by_its_old_name(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = asyncio.Event()
+
+    async def slow_run_test(cfg, *, source):
+        started.set()
+        await asyncio.sleep(60)
+        raise AssertionError("should have been cancelled")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.run_test", slow_run_test)
+    task = asyncio.create_task(subagents_test({"name": "Kiro CLI", "source": "preset"}))
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    assert await subagents_test_cancel({"name": "Kiro CLI"}) == {"cancelled": True}
+    out = await asyncio.wait_for(task, timeout=5)
+    assert out["cancelled"] is True
+
+
 def _holding_keys(config_path: Path, monkeypatch: pytest.MonkeyPatch, **keys: str) -> None:
     """Raven's own provider keys in the fixture config, read the way lending reads them."""
     raw = json.loads(config_path.read_text(encoding="utf-8"))
@@ -4959,6 +5155,40 @@ async def test_add_on_a_machine_refuses_a_preset_the_machine_already_has_before_
     )
     out = await subagents_add({"preset": "claude_code", "machine": "ravenx"})
     assert out == {"added": True, "name": "claude_code@ravenx"}
+
+
+@pytest.mark.parametrize("saved_name", ["Kiro", "Kiro CLI"])
+async def test_add_on_a_machine_refuses_a_row_that_names_the_preset_only_in_its_name(
+    config_path: Path, registry: Path, monkeypatch: pytest.MonkeyPatch, saved_name: str
+) -> None:
+    """The machines sheet marks a row whose name resolves to the preset, so the
+    add on that machine has to refuse it too: a hand-written former name carries
+    no provenance field to compare."""
+    raw = json.loads(config_path.read_text(encoding="utf-8"))
+    raw["subagents"]["agents"].append(
+        {
+            "name": saved_name,
+            "kind": "acp",
+            "command": "kiro-cli acp --agent-engine=v3",
+            "machine": "ravenx2",
+            "enabled": True,
+        }
+    )
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+    before = _stored(config_path)
+
+    sheet = {p["preset"]: p for p in (await subagents_presets({}))["presets"]}
+    assert sheet["kiro"]["on_machines"] == ["ravenx2"]
+
+    async def _never(cfg: object) -> object:
+        pytest.fail("the duplicate is refused before the agent is pinged")
+
+    monkeypatch.setattr("raven.rpc.methods.subagents.ping_agent", _never)
+    with pytest.raises(ConfigValidationError) as caught:
+        await subagents_add({"preset": "kiro", "machine": "ravenx2"})
+
+    assert caught.value.data == {"field": "machine", "machine": "ravenx2", "existing": saved_name}
+    assert _stored(config_path) == before
 
 
 async def test_add_on_a_machine_names_the_switched_off_entry_of_the_preset_there(

@@ -42,6 +42,7 @@ from raven.agent.subagent.presets import (
     diagnose_hint_for,
     install_hint_for,
     model_switch_hint_for,
+    preset_key_for,
     runs_on_node,
     shim_requirement_for,
     sign_in_hint_for,
@@ -1602,11 +1603,15 @@ class _PresetRow:
         self.enabled = False
 
 
-def _unconfigured_acp_preset_rows(configured: set[str], *, path: str | None) -> list[Any]:
+def _unconfigured_acp_preset_rows(
+    configured: set[str], *, configured_here: set[str] | None = None, path: str | None
+) -> list[Any]:
     """Shipped acp presets this machine could actually answer for.
 
     Three filters, each for its own reason. A configured name is the registry
-    half's already. A non-acp preset has no handshake to record -- an openai
+    half's already -- resolved the way an add resolves a selector, so a row saved
+    under a preset's former display name counts as the preset it is and is not
+    handshaken a second time. A non-acp preset has no handshake to record -- an openai
     row's credential is settled by the free ``/models`` probe and a cli row is
     never handshaken at all. And a command that does not resolve -- or a shim
     whose agent does not (``SHIM_REQUIRED_EXECUTABLES``), or a Mirasim row with
@@ -1616,6 +1621,18 @@ def _unconfigured_acp_preset_rows(configured: set[str], *, path: str | None) -> 
     thing is the cost this filter exists to refuse. The shim half matters most
     where the command is Raven's own interpreter, which resolves on every machine.
 
+    ``configured`` carries every stored row's name, and a preset whose shipped
+    name one of them already occupies is withheld: two rows of one name are
+    unusable on any computer, the same rule the roster applies to every row.
+    ``configured_here`` covers only the rows that run on this computer (``machine``
+    empty) and is the set the preset keys are resolved from: each such row's name,
+    and the key its own ``preset`` field records, because a local row saved under
+    a name of its own still occupies its preset in the roster. A row on a
+    registered machine holds the preset there, so it is absent from this set --
+    its former display name must not talk this computer out of the handshake the
+    roster still offers. Absent, ``configured`` answers both, for a caller that
+    holds one set.
+
     ``path`` is the login shell's, captured once by the caller -- the same PATH
     ``_probe_acp`` resolves against. Reading this process's instead would answer
     a different question from the one the row on screen was answered with, and
@@ -1623,11 +1640,14 @@ def _unconfigured_acp_preset_rows(configured: set[str], *, path: str | None) -> 
     """
     from raven.config.schema import SubagentsConfig
 
+    key_source = configured if configured_here is None else configured_here
+    configured_keys = {preset_key_for(name) for name in key_source}
     wanted = [
         preset
         for preset in third_party_subagent_presets()
         if preset.get("kind") == "acp" and preset.get("name") not in configured
     ]
+    wanted = [preset for preset in wanted if preset.get("preset") not in configured_keys]
     here = []
     mirasim: tuple[str, str] | None = None
     for preset in wanted:
@@ -1690,15 +1710,41 @@ def schedule_snapshot_verification(manager: Any) -> asyncio.Task | None:
     # other half of the work, and whether any of them is on this machine cannot
     # be answered here -- that needs the login shell's PATH, and this is the
     # synchronous side.
+    # Every row's name still hides a preset of that exact name (two rows of one
+    # name are unusable anywhere), but only the rows that run here may hide a
+    # preset by key: a machine row holds its preset there, and this computer
+    # still offers it. A local row's recorded `preset` travels beside its name,
+    # so one saved under a name of its own suppresses the preset the roster also
+    # withholds, instead of handshaking it again under the shipped name.
+    configured_here: set[str] = set()
+    for row in live:
+        cfg = getattr(row, "config", None)
+        if str(getattr(cfg, "machine", "") or "").strip():
+            continue
+        configured_here.add(getattr(row, "name", ""))
+        preset = str(getattr(cfg, "preset", "") or "")
+        if preset:
+            configured_here.add(preset)
     task = asyncio.create_task(
-        _verify_missing_snapshots(manager, rows, configured={getattr(row, "name", "") for row in live})
+        _verify_missing_snapshots(
+            manager,
+            rows,
+            configured={getattr(row, "name", "") for row in live},
+            configured_here=configured_here,
+        )
     )
     _VERIFY_TASKS.add(task)
     task.add_done_callback(_VERIFY_TASKS.discard)
     return task
 
 
-async def _verify_missing_snapshots(manager: Any, rows: list[Any], *, configured: set[str] | None = None) -> None:
+async def _verify_missing_snapshots(
+    manager: Any,
+    rows: list[Any],
+    *,
+    configured: set[str] | None = None,
+    configured_here: set[str] | None = None,
+) -> None:
     """One verification per row whose snapshot is missing, stale or a failure, sequentially, never raising.
 
     Sequential, not concurrent: every acp verify spawns a child process, and a
@@ -1718,7 +1764,10 @@ async def _verify_missing_snapshots(manager: Any, rows: list[Any], *, configured
     path: str | None = None
     if configured is not None:
         path = await _captured_login_path()
-        rows = [*rows, *_unconfigured_acp_preset_rows(configured, path=path)]
+        rows = [
+            *rows,
+            *_unconfigured_acp_preset_rows(configured, configured_here=configured_here, path=path),
+        ]
     # Asked once, and only once a Mirasim preset is about to be handshaken: the
     # question launches the adapter, which waits for the host's agent list to settle.
     mirasim_has: frozenset[str] | None = None
