@@ -18,9 +18,11 @@ Design split (see docs/skill-hub-integration-design.md):
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import os
+import tempfile
 import uuid
 import zipfile
 from pathlib import Path
@@ -292,8 +294,8 @@ class SkillHubClient:
         slug = str(slug).replace("/", "_")
         version = str(meta.get("version") or "v0")
         dest = self._cache_dir / f"{slug}@{version}"
-        if not dest.exists():
-            self._safe_extract(await self.download(skill_id), dest)
+        if not self._is_usable_cache_dir(dest):
+            self._extract_into_cache(await self.download(skill_id), dest)
         root = self._bundle_root(dest)
         scripts = root / "scripts"
         return {
@@ -303,6 +305,34 @@ class SkillHubClient:
             "scripts_dir": str(scripts) if scripts.is_dir() else None,
             "skill_md": meta.get("skill_md", ""),
         }
+
+    @staticmethod
+    def _is_usable_cache_dir(dest: Path) -> bool:
+        # Listing directly, with no ``is_dir`` check first: a concurrent
+        # install can remove an empty ``dest`` between the two calls.
+        try:
+            return any(dest.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
+    def _extract_into_cache(self, zip_bytes: bytes, dest: Path) -> None:
+        """Extract aside and rename into place, so a failed extraction never
+        reaches ``dest``. An empty ``dest`` is not a cache hit and is replaced."""
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        # No "@" in the prefix: ``<slug>@<version>`` names are read as skills.
+        with tempfile.TemporaryDirectory(prefix=".staging-", dir=self._cache_dir) as tmp:
+            staging = Path(tmp) / "bundle"
+            self._safe_extract(zip_bytes, staging)
+            # ``rmdir`` only removes an empty directory, so it cannot delete a
+            # bundle that a concurrent install has just published.
+            with contextlib.suppress(OSError):
+                dest.rmdir()
+            try:
+                staging.rename(dest)
+            except OSError:
+                # A concurrent install of the same bundle got there first.
+                if not self._is_usable_cache_dir(dest):
+                    raise
 
     @staticmethod
     def _bundle_root(dest: Path) -> Path:

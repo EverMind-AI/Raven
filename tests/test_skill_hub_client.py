@@ -4,6 +4,7 @@ and lenient zip extraction (skip unsafe entries, hard-reject traversal)."""
 from __future__ import annotations
 
 import io
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -180,3 +181,205 @@ def test_an_invalid_override_disables_the_client_rather_than_falling_back(monkey
 
     assert resolve_hub_endpoint("https://hub.internal.test") is None
     assert resolve_hub_endpoint(None) is None
+
+
+@pytest.mark.parametrize(
+    ("bad_bundle", "error"),
+    [
+        (b"<html>gateway error</html>", zipfile.BadZipFile),
+        (_zip({"SKILL.md": "x", "../evil.sh": "x"}), SkillHubError),
+    ],
+    ids=["not-a-zip", "rejected-midway"],
+)
+async def test_failed_install_is_not_served_from_cache(
+    tmp_path: Path, bad_bundle: bytes, error: type[Exception]
+) -> None:
+    responses = [bad_bundle, _zip({"SKILL.md": "x", "scripts/run.sh": "x"})]
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=responses.pop(0)))
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=transport))
+    meta = {"slug": "foo", "version": "v1"}
+
+    with pytest.raises(error):
+        await client.install("foo", prefetched_meta=meta)
+    assert list(tmp_path.iterdir()) == []
+
+    info = await client.install("foo", prefetched_meta=meta)
+
+    assert info["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
+    assert [p.name for p in tmp_path.iterdir()] == ["foo@v1"]
+
+
+async def test_staging_dir_is_hidden_from_skill_registry_during_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    cache_dir = tmp_path / "skills" / "hub"
+    registry = SkillRegistry(tmp_path)
+    seen_during_extract: list[str] = []
+    routed_during_extract: list[str | None] = []
+
+    def _failing_extract(zip_bytes: bytes, dest: Path) -> None:
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "SKILL.md").write_text("---\nname: staging-skill\ndescription: x\n---\nbody\n")
+        seen_during_extract.extend(s.name for s in registry.list_all() if s.source == "hub")
+        routed_during_extract.append(registry.resolve_source_for_path(dest / "SKILL.md"))
+        raise SkillHubError("simulated failure after partial write")
+
+    monkeypatch.setattr(SkillHubClient, "_safe_extract", staticmethod(_failing_extract))
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"zip"))
+    client = SkillHubClient("https://hub.example", cache_dir=cache_dir, client=httpx.AsyncClient(transport=transport))
+
+    with pytest.raises(SkillHubError, match="simulated failure"):
+        await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert seen_during_extract == []
+    assert routed_during_extract == [None]
+    assert [s.name for s in registry.list_all() if s.source == "hub"] == []
+    assert list(cache_dir.iterdir()) == []
+
+
+async def test_install_recovers_legacy_empty_cache_dir(tmp_path: Path) -> None:
+    (tmp_path / "foo@v1").mkdir()
+    downloads = 0
+    bundle = _zip({"SKILL.md": "x", "scripts/run.sh": "x"})
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal downloads
+        downloads += 1
+        return httpx.Response(200, content=bundle)
+
+    client = SkillHubClient(
+        "https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    )
+    meta = {"slug": "foo", "version": "v1"}
+
+    info = await client.install("foo", prefetched_meta=meta)
+    assert downloads == 1
+    assert info["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
+
+    cached = await client.install("foo", prefetched_meta=meta)
+    assert downloads == 1
+    assert cached["scripts_dir"] == str(tmp_path / "foo@v1" / "scripts")
+
+
+async def test_extract_keeps_concurrent_winner_on_rename_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "foo@v1"
+    bundle = _zip({"SKILL.md": "x", "scripts/run.sh": "x"})
+    real_rename = Path.rename
+
+    def _racy_rename(self: Path, target: Path) -> Path:
+        if target == dest:
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "SKILL.md").write_text("winner")
+            raise FileExistsError("already published by concurrent install")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", _racy_rename)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._extract_into_cache(bundle, dest)
+    assert (dest / "SKILL.md").read_text() == "winner"
+
+
+async def test_extract_propagates_rename_error_when_no_winner_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "foo@v1"
+    bundle = _zip({"SKILL.md": "x"})
+    real_rename = Path.rename
+
+    def _failing_rename(self: Path, target: Path) -> Path:
+        if target == dest:
+            raise OSError("rename failed")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", _failing_rename)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    with pytest.raises(OSError, match="rename failed"):
+        client._extract_into_cache(bundle, dest)
+    assert not dest.exists()
+
+
+async def test_extract_cleanup_keeps_bundle_published_just_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "foo@v1"
+    dest.mkdir()
+    real_rmdir, real_rmtree = Path.rmdir, shutil.rmtree
+
+    def _publish_winner(target: object) -> None:
+        if Path(str(target)) == dest:
+            (dest / "SKILL.md").write_text("winner")
+
+    def _racy_rmdir(self: Path) -> None:
+        _publish_winner(self)
+        real_rmdir(self)
+
+    def _racy_rmtree(path, *args, **kwargs) -> None:
+        _publish_winner(path)
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rmdir", _racy_rmdir)
+    monkeypatch.setattr(shutil, "rmtree", _racy_rmtree)
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path)
+
+    client._extract_into_cache(_zip({"SKILL.md": "loser"}), dest)
+
+    assert (dest / "SKILL.md").read_text() == "winner"
+    assert [p.name for p in tmp_path.iterdir()] == ["foo@v1"]
+
+
+def test_staging_named_skill_outside_hub_cache_stays_visible(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    skill_md = tmp_path / "skills" / ".staging-notes" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text("---\nname: staging-notes\ndescription: x\n---\nbody\n")
+    registry = SkillRegistry(tmp_path)
+
+    assert "staging-notes" in [s.name for s in registry.list_all()]
+    assert registry.resolve_source_for_path(skill_md) == "workspace"
+
+
+@pytest.mark.asyncio
+async def test_install_treats_a_cache_dir_removed_during_the_probe_as_a_miss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "foo@v1"
+    dest.mkdir()
+    real_iterdir = Path.iterdir
+    removed: list[Path] = []
+
+    def _racy_iterdir(self: Path):
+        # Another installer drops the empty directory as it is being listed.
+        if self == dest and not removed:
+            removed.append(self)
+            self.rmdir()
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _racy_iterdir)
+    bundle = _zip({"SKILL.md": "body"})
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=bundle))
+    client = SkillHubClient("https://hub.example", cache_dir=tmp_path, client=httpx.AsyncClient(transport=transport))
+
+    await client.install("foo", prefetched_meta={"slug": "foo", "version": "v1"})
+
+    assert removed == [dest]
+    assert (dest / "SKILL.md").read_text() == "body"
+
+
+def test_workspace_below_a_staging_named_ancestor_keeps_its_skills(tmp_path: Path) -> None:
+    from raven.memory_engine.skill_local.registry import SkillRegistry
+
+    workspace = tmp_path / "hub" / ".staging-x" / "workspace"
+    skill_md = workspace / "skills" / "notes" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text("---\nname: notes\ndescription: x\n---\nbody\n")
+    registry = SkillRegistry(workspace)
+
+    assert "notes" in [s.name for s in registry.list_all()]
+    assert registry.resolve_source_for_path(skill_md) == "workspace"

@@ -54,6 +54,16 @@ from raven.utils.text import parse_frontmatter
 _DEFAULT_BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
 
 
+def _in_hub_staging(path: Path, hub_cache: Path) -> bool:
+    """Whether ``path`` is under ``<hub_cache>/.staging-*``, where
+    ``SkillHubClient`` extracts a bundle before publishing it."""
+    try:
+        rel = path.resolve(strict=False).relative_to(hub_cache.resolve(strict=False))
+    except (OSError, ValueError):
+        return False
+    return bool(rel.parts) and rel.parts[0].startswith(".staging-")
+
+
 def build_skill_meta(
     skill_dir: Path,
     source: str,
@@ -211,7 +221,8 @@ class SkillRegistry:
             corresponding layer-label default
 
         Returns ``None`` when the path lives outside every known layer
-        root, or directly at a layer root (the iterator skips those).
+        root, directly at a layer root, or inside a Hub staging directory
+        (the iterator skips those).
 
         Both ``path`` and the layer roots are passed through
         ``Path.resolve(strict=False)`` before comparison. This matters
@@ -241,8 +252,8 @@ class SkillRegistry:
             except ValueError:
                 continue
             parts = rel.parts
-            if not parts:
-                return None  # SKILL.md directly at root — iterator skips it
+            if not parts or _in_hub_staging(resolved_path.parent, self.workspace_skills / "hub"):
+                return None  # the iterator skips these
             return default if len(parts) == 1 else parts[0]
         return None
 
@@ -316,6 +327,7 @@ class SkillRegistry:
                 root,
                 default_source=layer_label,
                 max_depth=self._scan_max_depth,
+                hub_cache=self.workspace_skills / "hub",
             ):
                 if wanted_dirty is not None and source not in wanted_dirty:
                     continue
@@ -453,6 +465,7 @@ class SkillRegistry:
         root: Path,
         default_source: str = "workspace",
         max_depth: int = 5,
+        hub_cache: Path | None = None,
     ):
         """Yield ``(skill_dir, source)`` pairs by recursive ``SKILL.md`` glob.
 
@@ -478,6 +491,8 @@ class SkillRegistry:
             if len(parts) == 0:
                 continue
             if len(parts) > max_depth:
+                continue
+            if hub_cache is not None and _in_hub_staging(skill_md.parent, hub_cache):
                 continue
             parent = skill_md.parent
             is_sub = False
