@@ -481,6 +481,79 @@ def test_quote_prefix_edge_cases_keep_recovery_safe():
     assert recover_text_tool_calls(_reply(thought + _BLOCK), _OFFERED) is None
 
 
+def test_compact_container_fence_scanner_covers_continuation_and_fallback_branches():
+    from raven.providers.text_tool_calls import (
+        _container_prefix,
+        _fenced_spans,
+        _has_matching_closer,
+        _line_has_container_prefix,
+        _line_has_quote_prefix_literal,
+        _parse_container_markers,
+        _strip_container_prefix,
+        _strip_quote_prefix_literal,
+    )
+
+    # qindent opener (1-3 leading spaces before quote marker) and closer indent variation.
+    qindent = " > ```xml\n > <use_mcp_tool>\n > </use_mcp_tool>\n> ```\n"
+    assert _fenced_spans(qindent) == [(0, len(qindent))]
+
+    # Nested list marker fence line and indented continuation without repeated marker.
+    nested = "- - ```xml\n    <use_mcp_tool>\n    </use_mcp_tool>\n    ```\n"
+    assert _fenced_spans(nested) == [(0, len(nested))]
+
+    # Malformed line missing container prefix but a real closer exists later.
+    malformed = "> ```xml\nno-prefix content\n> ```\n"
+    assert _fenced_spans(malformed) == [(0, len(malformed))]
+    lines = malformed.splitlines(keepends=True)
+    assert _has_matching_closer(lines, 1, fence_len=3, fence_char="`", prefix="> ") == 2
+
+    # No matching closer after malformed missing-prefix content: container ends at blank line.
+    broken = "> ```xml\nno-prefix content\n\noutside\n"
+    spans = _fenced_spans(broken)
+    assert spans == [(0, len("> ```xml\n"))]
+    assert _has_matching_closer(broken.splitlines(keepends=True), 1, fence_len=3, fence_char="`", prefix="> ") == -1
+
+    # Literal prefix fallback helpers.
+    assert _line_has_quote_prefix_literal("plain", "plain") is True
+    assert _line_has_quote_prefix_literal(">", "> ") is True
+    assert _line_has_quote_prefix_literal(">\ttext", "> ") is True
+    assert _line_has_quote_prefix_literal(">text", "> ") is True
+    assert _line_has_quote_prefix_literal("x", "> ") is False
+    assert _strip_quote_prefix_literal("plain", "plain") == ""
+    assert _strip_quote_prefix_literal(">", "> ") == ""
+    assert _strip_quote_prefix_literal(">\ttext", "> ") == "text"
+    assert _strip_quote_prefix_literal(">text", "> ") == "text"
+    assert _strip_quote_prefix_literal("x", "> ") == "x"
+
+    # Container helper fallbacks / structural branches.
+    assert _parse_container_markers("   ", require_fence=False) == []
+    assert _parse_container_markers("- not a fence", require_fence=True) == []
+    assert _container_prefix("- not a fence") == ""
+    assert _line_has_container_prefix("plain", "") is True
+    assert _strip_container_prefix("plain", "") == "plain"
+
+    # qindent continuation where quote marker appears after consumed indent delta.
+    prefix = "  > "
+    assert _line_has_container_prefix(" > x", prefix) is True
+    assert _strip_container_prefix(" > x", prefix) == "x"
+    # qindent blank/missing marker fallback.
+    assert _line_has_container_prefix("   ", prefix) is True
+    assert _strip_container_prefix("   ", prefix) == ""
+    # list continuation by indentation width (no repeated marker).
+    list_prefix = "- "
+    assert _line_has_container_prefix("  continued", list_prefix) is True
+    assert _strip_container_prefix("  continued", list_prefix) == "continued"
+    # short/blank continuation line.
+    assert _line_has_container_prefix("  ", list_prefix) is True
+    assert _strip_container_prefix("  ", list_prefix) == ""
+    assert _line_has_container_prefix("x", list_prefix) is False
+    assert _strip_container_prefix("x", list_prefix) == "x"
+    # nested list continuation prefix used by blockquote-inside-list fences.
+    nested_prefix = "-   > "
+    assert _line_has_container_prefix("    > x", nested_prefix) is True
+    assert _strip_container_prefix("    > x", nested_prefix) == "x"
+
+
 def test_quote_prefix_helper_paths_cover_empty_and_tolerant_matches():
     from raven.providers.text_tool_calls import (
         _fence_marker,
