@@ -3479,7 +3479,7 @@ async def test_session_compress_sees_a_channel_turn_on_the_scheduler_lane(
         sessions=SessionManager(tmp_path),
         memory_consolidator=SimpleNamespace(maybe_consolidate_by_tokens=compress),
         context_engine=SimpleNamespace(owns_compaction=False),
-        default_binding=SimpleNamespace(ensure_context_window=window),
+        default_binding=SimpleNamespace(model="stub", ensure_context_window=window),
     )
 
     with pytest.raises(TurnInProgressError):
@@ -3529,7 +3529,7 @@ async def test_session_compress_refuses_a_channel_turn_that_starts_during_the_wa
         sessions=SessionManager(tmp_path),
         memory_consolidator=consolidator,
         context_engine=SimpleNamespace(owns_compaction=False),
-        default_binding=SimpleNamespace(ensure_context_window=prepare_window),
+        default_binding=SimpleNamespace(model="stub", ensure_context_window=prepare_window),
     )
     task = asyncio.create_task(
         session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
@@ -3578,7 +3578,7 @@ async def test_session_compress_rechecks_the_session_after_preparing_the_window(
     loop = SimpleNamespace(
         sessions=mgr,
         memory_consolidator=SimpleNamespace(maybe_consolidate_by_tokens=compress),
-        default_binding=SimpleNamespace(ensure_context_window=prepare_window),
+        default_binding=SimpleNamespace(model="stub", ensure_context_window=prepare_window),
     )
     task = asyncio.create_task(
         session_module.session_compress({"session_id": session_key}, agent_loop_factory=lambda: loop)
