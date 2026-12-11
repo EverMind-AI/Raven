@@ -208,6 +208,7 @@ class OpenAIApiBackend:
         content: list[str] = []
         reasoning: list[str] = []
         usage: Any = None
+        failure: str | None = None
         async with aiohttp.ClientSession(timeout=timeout, trust_env=not self.machine) as session:
             async with session.post(url, json=payload, headers=headers) as resp:
                 await self._raise_for_status(resp)
@@ -224,15 +225,22 @@ class OpenAIApiBackend:
                         continue
                     if not isinstance(frame, dict):
                         continue
-                    # Read before the delta guard below, which drops a frame
-                    # carrying no choices -- and OpenAI's own `include_usage`
-                    # frame is exactly that. Kept rather than reported here
-                    # because `note_usage` sums: a provider that repeats its
-                    # cumulative total on every frame would have the run's cost
-                    # multiplied by the frame count, so the last report wins and
-                    # is published once the stream ends.
+                    # Read before the two guards below. The error one ends the
+                    # stream on a frame that can carry the latest report, and
+                    # the delta one drops a frame carrying no choices -- which
+                    # OpenAI's own `include_usage` frame is. Kept rather than
+                    # reported here because `note_usage` sums: a provider that
+                    # repeats its cumulative total on every frame would have the
+                    # run's cost multiplied by the frame count, so the last
+                    # report wins and is published once the stream ends.
                     if frame.get("usage"):
                         usage = frame["usage"]
+                    # The status is already 200 once the stream is open, so a
+                    # failure after that can only arrive as a frame. Raised below,
+                    # once the tokens already reported have been recorded.
+                    if frame.get("error"):
+                        failure = jsonlib.dumps(frame["error"], ensure_ascii=False)[:2000]
+                        break
                     choices = frame.get("choices")
                     first = (choices or [{}])[0]
                     delta = first.get("delta") if isinstance(first, dict) else None
@@ -263,6 +271,8 @@ class OpenAIApiBackend:
             session_key=session_key,
             task_id=task_id,
         )
+        if failure is not None:
+            raise RuntimeError(f"OpenAI-API agent {self.name!r} stream error: {failure}")
         # Same fallback as the non-streamed path: some reasoning models put the
         # answer only in a reasoning field. It is collected but never streamed --
         # the wire's reasoning event carries no instance tag, so a direct chat's
