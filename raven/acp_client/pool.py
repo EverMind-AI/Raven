@@ -731,15 +731,18 @@ class AcpConnectionPool:
         self._locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
             weakref.WeakKeyDictionary()
         )
-        self._session_owners: dict[tuple[str, str], set[tuple[str, ...]]] = {}
+        self._session_owners: dict[tuple[str, str, str], set[tuple[str, ...]]] = {}
         """Every slot a raven session's id was opened on, kept after its connection goes.
 
         A forget can arrive after ``close_idle`` retired the connection, after
         ``drop`` removed the name, or after ``acquire`` replaced the dead
         connection with a new process in the same slot. None of those leave a
         connection that names the slot, and the record and cost baseline still
-        belong to it. The pair is what a reserved id resolves to; the set rather
-        than one slot is what catches the same id and raven session naming two
+        belong to it. The agent name scopes the key so one agent's id never
+        resolves to another agent's slot: two agents that share a parent and
+        number their sessions the same way would otherwise collide. The pair
+        within one name is what a reserved id resolves to; the set rather than
+        one slot is what catches the same id and raven session naming two
         workspaces, where clearing either would guess (see ``_owner_slot_of``)."""
         self._idle_tasks: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
         self._launching: dict[str, set[int]] = {}
@@ -774,21 +777,21 @@ class AcpConnectionPool:
         """Remember the slot ``session_id`` was opened on for ``session_key``."""
         _stamp_session_owner(identity, session_id, session_key)
         with self._registry_lock:
-            self._session_owners.setdefault((session_key, session_id), set()).add(identity)
+            self._session_owners.setdefault((identity[0], session_key, session_id), set()).add(identity)
 
-    def _forget_session_owner(self, session_id: str, session_key: str) -> None:
+    def _forget_session_owner(self, name: str, session_id: str, session_key: str) -> None:
         """Drop the slot remembered for a session whose instance was forgotten."""
         if not session_key:
             return
         with self._registry_lock:
-            self._session_owners.pop((session_key, session_id), None)
+            self._session_owners.pop((name, session_key, session_id), None)
 
     def _owner_slot_of(self, name: str, session_id: str, session_key: str) -> tuple[str, ...] | None:
         """The slot a forgotten session's id was opened on, when exactly one matches."""
         if not session_key:
             return None
         with self._registry_lock:
-            owners = self._session_owners.get((session_key, session_id))
+            owners = self._session_owners.get((name, session_key, session_id))
             count = len(owners) if owners is not None else 0
             identity = next(iter(owners)) if count == 1 and owners is not None else None
         if count > 1:
@@ -820,11 +823,14 @@ class AcpConnectionPool:
             if not _session_state_is_empty(identity):
                 return
             slots = self._loop_slots.get(token)
-            if slots is None:
-                return
-            slots.discard((name, bkey, ckey))
-            if not slots:
-                self._loop_slots.pop(token, None)
+            if slots is not None:
+                slots.discard((name, bkey, ckey))
+                if not slots:
+                    self._loop_slots.pop(token, None)
+            for key, owners in list(self._session_owners.items()):
+                owners.discard(identity)
+                if not owners:
+                    self._session_owners.pop(key, None)
 
     def _lock_for(self, name: str) -> asyncio.Lock:
         """The running loop's lock for ``name``.
@@ -1716,13 +1722,13 @@ class AcpConnectionPool:
         connection = self._holder_of(name, session_id, asyncio.get_running_loop(), session_key)
         if connection is None:
             self._release_retired_session(name, session_id, session_key)
-            self._forget_session_owner(session_id, session_key)
+            self._forget_session_owner(name, session_id, session_key)
             return False
         try:
             return await self._send_delete(connection, name, session_id, timeout)
         finally:
             _forget_one_session(connection, session_id)
-            self._forget_session_owner(session_id, session_key)
+            self._forget_session_owner(name, session_id, session_key)
 
     async def _send_delete(self, connection: _Connection, name: str, session_id: str, timeout: float) -> bool:
         """Deliver one ``session/delete`` to the connection that holds it."""
