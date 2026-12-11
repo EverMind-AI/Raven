@@ -508,8 +508,10 @@ def mcp_server_configs(live: LiveConfig) -> dict | None:
         raw = live.get(key)
         if isinstance(raw, dict):
             from raven.config.schema import MCPServerConfig
+            from raven.market.ledger import stamp_catalog_sources
 
             try:
+                raw = stamp_catalog_sources(raw)
                 return {str(name): MCPServerConfig.model_validate(cfg) for name, cfg in raw.items()}
             except Exception:  # noqa: BLE001 - a torn read is not worth a reconnect storm
                 return None
