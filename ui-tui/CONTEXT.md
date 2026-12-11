@@ -132,9 +132,34 @@ mid-turn, steers it (`subagents.instance.steer`: the words are merged into the r
 and read before its next step, and the run announces them itself as a user row marked
 `steer`; the fold draws that row as a steer episode -- one indented line inside the turn,
 placed after the paragraph it cut into -- rather than as a new turn; `no_turn` falls back
-to a send, `unsupported` hands the text back to the draft). Tab moves the keys
-between the composer and the pane, and Esc with a draft clears it before it goes back to
-the list. Any
+to a send, `unsupported` hands the text back to the draft while that draft still owns the
+composer -- an answer that arrives after the pane changed leaves the failure in the
+transcript that asked instead). A draft pins the instance it
+was typed on: if the run's dag node is reassigned mid-draft, the words still go to the
+original instance, and only the send lane (send or steer) is decided against that
+instance when the draft is submitted. The pane keeps describing the row the words were
+typed on, so a status sort that slides another row under a stationary cursor leaves the
+header and the transcript addressed there. A watched run whose registry row disappears before
+its turn ends is still read: while a read reports the turn running the pane keeps polling
+-- although it no longer reads as working -- until a read reports none; the settled read
+that follows replaces the transcript when the record carries the turn -- an empty record
+keeps what is on screen -- and one that cannot answer arms the same continuation
+rather than leaving its last snapshot, while one that never happened -- no session, or an
+entering read a transcript already on screen skipped -- arms nothing. A run of reads that
+cannot answer is bounded once the view no longer reads as working: after
+`DIRECT_FOLLOW_MAX_UNANSWERED_READS` consecutive failures the continuation makes one last
+settled read: one that still reports the turn running re-arms the follow, one that answers with
+no running turn settles the follow and stops -- the transcript is
+replaced when the record carries the turn -- and one that cannot answer keeps what is on screen
+and stops, so a record nothing can open never blanks the pane. The landing belongs to the
+settled read issued after a read that answers with no running turn -- the landing live read
+writes nothing itself -- so a settled read that cannot answer right after it is not taken for the end:
+the follow stays armed under the same limit (a separate count), and the settled read issued after
+the next read that reports no running turn replaces the transcript. While the follow is armed that settled read
+is the only one: the read the pane would issue on leaving the working state is skipped, so a
+landing is settled once. Tab
+moves the keys between the composer and the pane, and Esc with a draft clears it before it
+goes back to the list. Any
 other run (a stateless spawn, a graph node) polls its own per-step transcript
 (`subagent.context` for a spawn, `dag.node` for a graph node — the same message shape by
 design), read-only, and redraws it while the run works.

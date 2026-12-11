@@ -660,6 +660,10 @@ export function useMainApp(gw: GatewayClient, rpcClient?: ChatStreamRpcClient) {
   useEffect(() => bindInstanceRefresh(rpc, () => getUiState().sid), [rpc])
   useEffect(() => bindLiveAgentsRefresh(rpc, () => getUiState().sid), [rpc])
 
+  // The instance on screen is re-read while it works; see `useDirectStepPoll`
+  // for why that is a read rather than a stream.
+  const noteHistoryRead = useDirectStepPoll(rpc, sidRef, directChat.active, isViewWorking(directChat))
+
   // Entering an instance loads its past turns. The record directories are the
   // only memory of a direct chat that survives a restart -- they are absent
   // from the session transcript by design. Keyed on the view rather than on the
@@ -667,17 +671,24 @@ export function useMainApp(gw: GatewayClient, rpcClient?: ChatStreamRpcClient) {
   // Settled rather than entered when the instance is idle: a run that ended
   // while another view was on screen left its last live snapshot in the store,
   // and the entering read keeps what it finds. See `InstanceConversation`.
+  // Its answer goes to the poll: a run that outlived its registry row is still
+  // live, and only the continuation can land it.
   useEffect(() => {
     if (directChatRef.current !== null) {
       const read = isTargetWorking(getDirectChat(), directChatRef.current) ? 'enter' : 'settled'
+      let cancelled = false
 
-      void fetchDirectHistory(rpc, getUiState().sid, directChatRef.current, read)
+      void fetchDirectHistory(rpc, getUiState().sid, directChatRef.current, read).then(hasLive => {
+        if (!cancelled) {
+          noteHistoryRead(hasLive)
+        }
+      })
+
+      return () => {
+        cancelled = true
+      }
     }
-  }, [rpc, viewKey])
-
-  // The instance on screen is re-read while it works; see `useDirectStepPoll`
-  // for why that is a read rather than a stream.
-  useDirectStepPoll(rpc, sidRef, directChat.active, isViewWorking(directChat))
+  }, [noteHistoryRead, rpc, viewKey])
 
   const dagRuns = useTurnSelector(state => state.dagRuns)
   const pinnedDagRuns = useMemo(() => dagRunsFromHistory(historyItems), [historyItems])

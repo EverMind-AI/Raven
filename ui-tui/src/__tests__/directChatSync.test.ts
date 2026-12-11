@@ -108,6 +108,16 @@ describe('fetchDirectHistory', () => {
     expect(getDirectTranscript(key).map(m => m.text)).toEqual(['mine'])
   })
 
+  it('reports a read that never happened as no read, not as a failed one', async () => {
+    // The enter guard and a missing session both skip the call. Nothing was
+    // asked of the record, so a caller that took this for "could not answer"
+    // would follow a run it never saw as live.
+    setDirectTranscript(key, [{ role: 'user', text: 'mine' }])
+
+    await expect(fetchDirectHistory(answering([]), 's1', target)).resolves.toBeUndefined()
+    await expect(fetchDirectHistory(answering([]), null, target, 'settled')).resolves.toBeUndefined()
+  })
+
   it('replaces it anyway on a settled read, which is what that read is for', async () => {
     setDirectTranscript(key, [
       { role: 'user', text: 'ask' },
@@ -214,7 +224,10 @@ describe('fetchDirectHistory', () => {
     expect(rows[1]!.episodes!.flatMap(e => e.tools).map(t => t.summary)).toEqual(['cmd0', 'cmd1', 'cmd2'])
   })
 
-  it('ignores settled rows on a live read and live rows on a settled one', async () => {
+  it('keeps a running turn a settled read still reports', async () => {
+    // The instance can leave the registry before its run ends, so "the turn
+    // just ended" is the caller's belief, not a fact the record guarantees.
+    // Dropping the live half of the read blanked the pane being watched.
     setDirectTranscript(key, [{ role: 'user', text: 'ask' }])
     const mixed = [
       turn({ role: 'user', content: 'ask' }),
@@ -222,13 +235,36 @@ describe('fetchDirectHistory', () => {
       turn({ role: 'assistant', live: true, tool_calls: [call('c1', 'exec', { command: 'ls' })] })
     ]
 
-    await fetchDirectHistory(answering(mixed), 's1', target, 'live')
-    expect(getDirectTranscript(key).at(-1)!.episodes![0]!.tools[0]!.summary).toBe('ls')
+    const stillLive = await fetchDirectHistory(answering(mixed), 's1', target, 'settled')
 
-    await fetchDirectHistory(answering(mixed), 's1', target, 'settled')
+    expect(stillLive).toBe(true)
     const rows = getDirectTranscript(key)
-    expect(rows.at(-1)!.text).toBe('on record')
-    expect(rows.flatMap(m => m.episodes ?? []).flatMap(e => e.tools)).toEqual([])
+    expect(rows.some(m => m.text === 'on record')).toBe(true)
+    expect(rows.at(-1)!.kind).toBe('episodes')
+    expect(rows.at(-1)!.episodes![0]!.tools[0]!.summary).toBe('ls')
+  })
+
+  it('reports a read that carries no running turn', async () => {
+    const hasLive = await fetchDirectHistory(
+      answering([turn({ role: 'user', content: 'ask' }), turn({ role: 'assistant', content: 'done' })]),
+      's1',
+      target,
+      'settled'
+    )
+
+    expect(hasLive).toBe(false)
+  })
+
+  it('reports no running turn when a settled read finds no record to land', async () => {
+    // It looked and found nothing: an empty file is not a better account of the
+    // rows on screen, so they stay -- and a caller that took this for "could
+    // not answer" would go on polling a record with nothing in it.
+    setDirectTranscript(key, [{ role: 'user', text: 'ask' }])
+
+    const hasLive = await fetchDirectHistory(answering([]), 's1', target, 'settled')
+
+    expect(hasLive).toBe(false)
+    expect(getDirectTranscript(key).map(m => m.text)).toEqual(['ask'])
   })
 
   it('leaves the view alone when the read has no step to add', async () => {
@@ -246,7 +282,7 @@ describe('fetchDirectHistory', () => {
 
   it('keeps the transcript when the read throws', async () => {
     setDirectTranscript(key, [{ role: 'user', text: 'ask' }])
-    await fetchDirectHistory(
+    const result = await fetchDirectHistory(
       async () => {
         throw new Error('gateway went away')
       },
@@ -255,6 +291,7 @@ describe('fetchDirectHistory', () => {
       'live'
     )
 
+    expect(result).toBe(null)
     expect(getDirectTranscript(key).map(m => m.text)).toEqual(['ask'])
   })
 })
