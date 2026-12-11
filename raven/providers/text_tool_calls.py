@@ -160,11 +160,8 @@ def _strip_quote_prefix(line: str, prefix: str) -> str:
         and line.startswith(stripped)
         and (len(line) == len(stripped) or line[len(stripped)] in " \t")
     ):
-        return (
-            line[len(stripped) :].lstrip(" \t")
-            if line[len(stripped) : len(stripped) + 1] == "\t"
-            else line[len(stripped) + (1 if len(line) > len(stripped) and line[len(stripped)] == " " else 0) :]
-        )
+        rest = line[len(stripped) :]
+        return rest[1:] if rest.startswith((" ", "\t")) else rest
     alt = prefix.replace("> ", ">", 1) if prefix.endswith(" ") else prefix
     if alt != prefix and line.startswith(alt):
         return line[len(alt) :]
