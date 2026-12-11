@@ -174,6 +174,11 @@ DATE_PATTERN = r"(?P<m>\d{1,2})月(?P<d>\d{1,2})[日号]"
 """A month/day date written with the Chinese counters."""
 
 LANGUAGE_NAME = "Simplified Chinese (简体中文)"
+REPLY_WRITING_GUIDANCE = (
+    "In Simplified Chinese replies, translate `agent` as `智能体` and `subagent` as `子智能体`.\n"
+    "Use `“` and `”` for quotations in Simplified Chinese prose, replacing `「` and `」` respectively.\n"
+    "For nested quotations, use `‘` and `’`, replacing `『` and `』` respectively."
+)
 
 LEGACY_ATTENTION_HEADERS: dict[str, str] = {
     "## 用户指令": "## User overrides",

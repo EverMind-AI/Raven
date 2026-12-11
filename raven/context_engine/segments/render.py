@@ -95,7 +95,9 @@ def dispatch_language_line(task: str) -> str:
     sub-agent renders the host's own prompt and so already carries the line; an
     acp product brings its own prompt and never sees ours, which is how one
     conversation came to be in Chinese throughout with its sub-agent's
-    narration entirely in English.
+    narration entirely in English. The writing guidance rides along on the task
+    for that same backend: it never renders ``identity_text``, so the term and
+    quotation rules reach it here or nowhere.
 
     Appended, not prepended: the task's first line is what a reader sees on the
     card, and it should be the work.
@@ -111,16 +113,20 @@ def dispatch_language_line(task: str) -> str:
     return (
         f"{task}\n\n[raven] Write your answer in {name}. The conversation this "
         "task came from is in that language and your answer is read there, "
-        "whatever language this instruction or the task above happens to be in."
+        "whatever language this instruction or the task above happens to be in.\n"
+        f"{zh_lexicon.REPLY_WRITING_GUIDANCE}"
     )
 
 
 def _language_directive() -> str:
-    """The reply-language line for the system prompt."""
+    """Reply language and writing guidance for the system prompt."""
     name = reply_language()
     if not name:
         return ""
-    return f"\nAlways respond in {name}, unless the user explicitly writes in another language.\n"
+    return (
+        f"\nAlways respond in {name}, unless the user explicitly writes in another language.\n"
+        f"{zh_lexicon.REPLY_WRITING_GUIDANCE}\n"
+    )
 
 
 DISPATCH_TOOLS = ("spawn", "run_subagent_dag")
