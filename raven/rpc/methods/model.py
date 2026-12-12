@@ -623,11 +623,11 @@ def _build_provider_entry(
             warning = (
                 "Explicit API base required for " + ", ".join(missing) + "; select a compatible endpoint or protocol."
             )
-    overrides = {}
+    protocol_overrides = {}
     if section is not _UNLOADED:
         raw_overrides = getattr(section, "model_protocols", {}) or {}
         if isinstance(raw_overrides, dict):
-            overrides = {str(model): str(protocol) for model, protocol in raw_overrides.items()}
+            protocol_overrides = {str(model): str(protocol) for model, protocol in raw_overrides.items()}
     return {
         # Names and one-liners for the ids above, so the picker shows what a
         # model is rather than only what it is called on the wire. Omitted for
@@ -666,7 +666,7 @@ def _build_provider_entry(
         # one, and the offer includes a shortlist nobody added.
         "configured_models": _configured_models(slug, section=section),
         "protocols": protocols,
-        "protocol_overrides": overrides,
+        "protocol_overrides": protocol_overrides,
         "total_models": len(models),
         "gateway": bool(spec and spec.is_gateway),
         # Whether the image and video roles may run here; the save that refuses a

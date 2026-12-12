@@ -2440,6 +2440,42 @@ async def test_options_show_the_gateway_row_an_explicit_section_routes_through(
     assert entry["model_labels"][model]["context_window"] == 1_048_576
 
 
+async def test_options_withhold_a_window_an_override_may_rename_the_request(
+    fake_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The all-rows path judges a row's window with the configured overrides.
+
+    ``_entries_off_loop`` hoists ``agents.defaults.modelOverrides`` and hands
+    it to every row, so the row built there must reach the same verdict the
+    one-row display path does. A body-only entry keeps the documented window; a
+    rename offers none, because a settings surface writes the row's figure as an
+    explicit fixed window the runtime then trusts above every later read.
+    """
+    from raven.providers import rates
+
+    model = "minimax/MiniMax-M3.1-Flash"
+
+    def config(overrides: dict[str, object]) -> dict[str, object]:
+        return {
+            "agents": {"defaults": {"model": model, "provider": "minimax", "modelOverrides": overrides}},
+            "providers": {"minimax": {"apiKey": "test", "models": [model]}},
+        }
+
+    monkeypatch.setattr(rates, "relay_active", lambda: False)
+    monkeypatch.setattr(rates, "_try_litellm_context_window", lambda *args, **kwargs: None)
+
+    _write_config(fake_home, config({"MiniMax-M3.1-Flash": {"temperature": 0.2}}))
+    neutral = await model_options({})
+    assert _entry(neutral, "minimax")["model_labels"][model]["context_window"] == 1_000_000
+
+    _write_config(fake_home, config({"MiniMax-M3.1-Flash": {"model": "minimax/renamed"}}))
+    renamed = await model_options({})
+    labels = _entry(renamed, "minimax")["model_labels"]
+    assert model in labels
+    assert labels[model].get("context_window") is None, "a rename leaves no window to offer"
+
+
 async def test_options_config_reads_do_not_scale_with_the_row_count(
     fake_home: Path,
     monkeypatch: pytest.MonkeyPatch,
