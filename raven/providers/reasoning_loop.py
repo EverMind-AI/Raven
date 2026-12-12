@@ -165,7 +165,8 @@ async def stop_looping_thought(stream: AsyncGenerator[ChatDelta, None]) -> Async
     is the reasoning field's text, or, for a model that thinks in inline ``<think>``
     tags, the content the reader finds inside them; spoken content and tool-call
     deltas start the answer as before. A delta's own spoken content counts before
-    its structured reasoning can stop the call, so a delta carrying both keeps
+    its reasoning can stop the call -- the structured reasoning field and the
+    reader's inline thought runs alike -- so a delta carrying both keeps
     its answer.
     """
     watch = LoopWatch()
@@ -175,7 +176,12 @@ async def stop_looping_thought(stream: AsyncGenerator[ChatDelta, None]) -> Async
         async for delta in stream:
             answering = answering or bool(delta.tool_call_delta)
             if delta.content:
-                for in_thought, text in reader.feed(delta.content):
+                runs = reader.feed(delta.content)
+                # A delta's spoken runs count before its thought runs are judged,
+                # so an answer trailing the closer in the same delta is not lost
+                # when the thought before it crosses the window.
+                delta_has_spoken = any(not in_thought and text.strip() for in_thought, text in runs)
+                for in_thought, text in runs:
                     if not in_thought:
                         # Once spoken content starts the answer, later think tags do not reopen the watch.
                         if text.strip():
@@ -185,7 +191,7 @@ async def stop_looping_thought(stream: AsyncGenerator[ChatDelta, None]) -> Async
                         # not more thought and must not push the watch past the window.
                         tail = _CLOSING_TAG_TAIL_RE.search(text)
                         body = text[: tail.start()] if tail else text
-                        if body and watch.stop(body, answering=answering):
+                        if body and watch.stop(body, answering=answering or delta_has_spoken):
                             yield ChatDelta(content=None, finish_reason=REASONING_LOOP)
                             return
             piece = getattr(delta, "reasoning_content", None)

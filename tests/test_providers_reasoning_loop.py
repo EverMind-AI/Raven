@@ -153,6 +153,30 @@ async def test_an_inline_loop_is_stopped_when_a_mixed_case_opener_is_split_insid
 
 
 @pytest.mark.asyncio
+async def test_an_inline_loop_is_stopped_when_a_reasoning_opener_is_split_inside_its_name():
+    pieces = ["<Rea", "soning>\n", *_pieces(_LOOP * 4)]
+    provider = _Thinking(pieces, inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2
+    assert provider.closed
+
+
+@pytest.mark.asyncio
+async def test_an_inline_loop_is_stopped_when_a_thinking_opener_is_split_inside_its_name():
+    pieces = ["<Th", "inking>\n", *_pieces(_LOOP * 4)]
+    provider = _Thinking(pieces, inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == REASONING_LOOP
+    assert provider.sent < len(provider.pieces) // 2
+    assert provider.closed
+
+
+@pytest.mark.asyncio
 async def test_a_spoken_preamble_starts_the_answer_independent_of_chunk_boundaries():
     thought = f"<think>\n{_LOOP * 4}"
     bodies = ((f"Sure. {thought}",), ("Sure. ", "<think>\n", *_pieces(_LOOP * 4)))
@@ -388,6 +412,23 @@ def test_an_orphan_closer_stream_scope_is_limited():
 
 
 @pytest.mark.asyncio
+async def test_an_orphan_closer_starts_the_answer_and_disables_the_turns_inline_watch():
+    """At the stop level an orphan closer is a spoken run: it answers the turn.
+
+    A later unclosed inline block of the same turn is therefore not watched
+    (reclassifying earlier deltas would require buffering them).
+    """
+    body = f"</think><think>\n{_LOOP * 4}"
+    provider = _Thinking(_pieces(body), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.content == body
+    assert provider.sent == len(provider.pieces)
+
+
+@pytest.mark.asyncio
 async def test_an_inline_reply_with_no_think_tags_runs_unchecked():
     """Content without a think tag is the answer, so the stop never fires on it.
 
@@ -452,6 +493,51 @@ async def test_a_closer_and_answer_arriving_at_the_window_boundary_keep_the_answ
     assert response.finish_reason == "length"
     assert response.content == body
     assert provider.sent == len(provider.pieces)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_in_the_same_delta_as_the_window_crossing_closer_is_kept():
+    """The delta's spoken run counts before its thought run can stop the call.
+
+    The thought crosses the window inside this one delta, and the answer rides
+    the same delta behind the closer: dropping the delta would lose the answer
+    the docstring promises for a delta carrying both.
+    """
+    body = f"<think>{_LOOP[:LOOP_WINDOW_CHARS]}</think>Final answer."
+    provider = _Thinking([body], inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.content == body
+    assert provider.sent == len(provider.pieces)
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_case_or_namespaced_closer_at_the_window_boundary_does_not_count_its_bytes():
+    """A closer the tail regex only folds by case (or namespace) is still excluded.
+
+    Counting a boundary closer's bytes would cross the window on the closer
+    alone and stop the call before the answer delta is ever read.
+    """
+    body = f"<think>{_LOOP[:7_999]}</THINK>"
+    provider = _Thinking([body, "Final answer."], inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.content == body + "Final answer."
+    assert provider.sent == len(provider.pieces)
+
+    namespaced_body = f"<ns:think>{_LOOP[:7_999]}</Ns:THINK>"
+    namespaced = _Thinking([namespaced_body, "Final answer."], inline=True)
+
+    namespaced_response = await stream_llm_call(
+        namespaced, messages=[{"role": "user", "content": "x"}], tools=None, model="m"
+    )
+
+    assert namespaced_response.finish_reason == "length"
+    assert namespaced_response.content == namespaced_body + "Final answer."
 
 
 def test_a_kelvin_sign_namespace_opener_is_recognized_and_held_when_split():
