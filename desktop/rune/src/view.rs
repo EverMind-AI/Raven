@@ -7,7 +7,9 @@ use rune::{Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text,
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
-use crate::protocol::{Approval, Decision, ProviderModels, SearchHit, Session};
+use crate::protocol::{
+    Approval, Decision, ProviderModels, SearchHit, Session, UsageModel, UsageTotals,
+};
 
 const BASE: &str = "#1a1713";
 const RAIL: &str = "#15120f";
@@ -683,6 +685,7 @@ pub fn build(state: &State, _: &mut Cx<State>) -> El {
     if state.settings_open {
         return match state.settings_tab {
             SettingsTab::General => general_page(state),
+            SettingsTab::Usage => usage_page(state),
             SettingsTab::Model => settings(state),
             SettingsTab::Providers => providers_page(state),
         };
@@ -1076,6 +1079,13 @@ fn settings_header(state: &State) -> El {
                     State::show_general,
                 ))
                 .child(button(
+                    "settings-usage-tab",
+                    "Usage",
+                    tab == SettingsTab::Usage,
+                    true,
+                    State::show_usage,
+                ))
+                .child(button(
                     "settings-models-tab",
                     "Models",
                     tab == SettingsTab::Model,
@@ -1182,4 +1192,193 @@ fn general_page(state: &State) -> El {
         .child(language)
         .child(el().w_full().h(1.0).fill(color(RULE)))
         .child(theme)
+}
+
+fn money(value: Option<f64>) -> String {
+    format!("${:.2}", value.unwrap_or(0.0))
+}
+
+fn tokens(value: Option<u64>) -> String {
+    match value {
+        Some(number) if number >= 1_000_000 => format!("{:.1}M", number as f64 / 1_000_000.0),
+        Some(number) if number >= 1_000 => format!("{:.1}k", number as f64 / 1_000.0),
+        Some(number) => number.to_string(),
+        None => "-".into(),
+    }
+}
+
+fn cache_hit(total: &UsageTotals) -> String {
+    let cached = total.cache_read_tokens.unwrap_or(0);
+    let input = total.input_tokens.unwrap_or(0);
+    let all = input + cached;
+    if all == 0 {
+        "0.0%".into()
+    } else {
+        format!("{:.1}%", cached as f64 / all as f64 * 100.0)
+    }
+}
+
+fn usage_tile(name: &str, value: &str) -> El {
+    col()
+        .w(150.0)
+        .padding(10.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(label(value, 18.0, 650.0, TEXT))
+        .child(label(name, 11.5, 500.0, MUTED))
+}
+
+fn usage_header(priced: bool) -> El {
+    let mut header = row()
+        .w_full()
+        .gap(8.0)
+        .px(8.0)
+        .child(label("Model", 11.0, 600.0, MUTED).w(260.0))
+        .child(label("Calls", 11.0, 600.0, MUTED).w(70.0))
+        .child(label("Input", 11.0, 600.0, MUTED).w(90.0))
+        .child(label("Cached", 11.0, 600.0, MUTED).w(90.0))
+        .child(label("Output", 11.0, 600.0, MUTED).w(90.0));
+    if priced {
+        header = header.child(label("Cost", 11.0, 600.0, MUTED).w(80.0));
+    }
+    header
+}
+
+fn usage_row(model: &UsageModel, priced: bool) -> El {
+    let mut row = row()
+        .w_full()
+        .gap(8.0)
+        .px(8.0)
+        .child(
+            label(model.model.as_str(), 12.5, 500.0, TEXT)
+                .w(260.0)
+                .truncate(),
+        )
+        .child(label(model.calls.to_string(), 12.5, 450.0, MUTED).w(70.0))
+        .child(label(tokens(model.input_tokens), 12.5, 450.0, MUTED).w(90.0))
+        .child(label(tokens(model.cache_read_tokens), 12.5, 450.0, MUTED).w(90.0))
+        .child(label(tokens(model.output_tokens), 12.5, 450.0, MUTED).w(90.0));
+    if priced {
+        row = row.child(label(money(model.cost_usd), 12.5, 450.0, MUTED).w(80.0));
+    }
+    row
+}
+
+fn usage_page(state: &State) -> El {
+    let mut panel = col()
+        .key("settings-usage-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(settings_header(state));
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let ranges = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .child(label("Usage", 15.0, 600.0, MUTED))
+        .child(
+            row()
+                .gap(6.0)
+                .child(button(
+                    "usage-1",
+                    "Today",
+                    state.usage_days == 1,
+                    !state.usage_busy,
+                    |s| s.set_usage_days(1),
+                ))
+                .child(button(
+                    "usage-7",
+                    "7 days",
+                    state.usage_days == 7,
+                    !state.usage_busy,
+                    |s| s.set_usage_days(7),
+                ))
+                .child(button(
+                    "usage-30",
+                    "30 days",
+                    state.usage_days == 30,
+                    !state.usage_busy,
+                    |s| s.set_usage_days(30),
+                ))
+                .child(button(
+                    "usage-90",
+                    "90 days",
+                    state.usage_days == 90,
+                    !state.usage_busy,
+                    |s| s.set_usage_days(90),
+                )),
+        );
+    panel = panel.child(ranges);
+    let Some(usage) = &state.usage else {
+        return panel.child(label(
+            if state.usage_busy {
+                "Loading usage..."
+            } else {
+                "No usage loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let total = &usage.llm.total;
+    let priced = total.calls > total.cost_missing_calls;
+    let mut tiles = row()
+        .w_full()
+        .gap(10.0)
+        .child(usage_tile("Calls", &total.calls.to_string()));
+    if priced {
+        tiles = tiles.child(usage_tile("Cost", &money(total.cost_usd)));
+    }
+    tiles = tiles
+        .child(usage_tile("Output", &tokens(total.output_tokens)))
+        .child(usage_tile("Cache hit", &cache_hit(total)));
+    let mut content = col()
+        .key("usage-content")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .gap(12.0)
+        .child(label(
+            format!("{} to {}", usage.from, usage.to),
+            12.0,
+            450.0,
+            MUTED,
+        ))
+        .child(tiles);
+    if usage.llm.models.is_empty() {
+        content = content.child(label("No usage in this range.", 13.0, 500.0, MUTED));
+    } else {
+        content = content.child(label("By model", 13.0, 600.0, MUTED));
+        content = content.child(usage_header(priced));
+        for model in &usage.llm.models {
+            content = content.child(usage_row(model, priced));
+        }
+    }
+    if !usage.tools.counts.is_empty() {
+        content = content.child(label("By tool", 13.0, 600.0, MUTED));
+        for tool in usage.tools.counts.iter().take(20) {
+            content = content.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .px(8.0)
+                    .child(
+                        label(tool.name.as_str(), 12.5, 500.0, TEXT)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(label(tool.count.to_string(), 12.5, 500.0, MUTED)),
+            );
+        }
+    }
+    panel.child(content)
 }
