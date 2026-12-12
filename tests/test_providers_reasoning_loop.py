@@ -299,6 +299,41 @@ async def test_an_inline_loop_after_tool_call_delta_is_not_stopped():
 
 
 @pytest.mark.asyncio
+async def test_an_inline_loop_and_tool_call_in_the_same_delta_is_not_stopped():
+    class _OneDelta:
+        def __init__(self) -> None:
+            self.sent = 0
+            self.closed = False
+
+        async def chat_stream(self, **_kwargs: Any):
+            try:
+                self.sent += 1
+                yield ChatDelta(
+                    content=f"<think>\n{_LOOP * 4}",
+                    tool_call_delta={
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "function": {"name": "web_search", "arguments": '{"query":"x"}'},
+                            }
+                        ]
+                    },
+                )
+                yield ChatDelta(content=None, finish_reason="length")
+            finally:
+                self.closed = True
+
+    provider = _OneDelta()
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.tool_calls
+    assert provider.sent == 1
+    assert provider.closed
+
+
+@pytest.mark.asyncio
 async def test_whitespace_only_preface_before_inline_think_does_not_disable_watch():
     for preface in ("\n", " "):
         provider = _Thinking(_pieces(f"{preface}<think>\n{_LOOP * 4}"), inline=True)
