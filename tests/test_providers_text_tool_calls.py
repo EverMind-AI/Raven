@@ -217,6 +217,37 @@ def test_a_call_before_a_fenced_orphan_closing_think_is_recovered():
     assert recovered.content == example.strip()
 
 
+def test_a_think_block_behind_a_line_that_dropped_its_prefix_is_not_a_call():
+    """The fence scanners must agree where a prefixed fence loses a content line.
+
+    ``_fenced_spans`` closes the fence before a line that dropped its container
+    prefix when no prefixed closer follows; ``_thinking_spans`` kept it open
+    forever, so the paired think block after that line stayed fence-hidden for
+    the split and its tool call was read out of the spoken text and run.
+    """
+    reply = f"> ```\n> a\nplain\n<think>\n{_BLOCK}\n</think>"
+
+    from raven.providers.text_tool_calls import _fenced_spans, _thinking_spans
+
+    assert _fenced_spans(reply) == [(0, len("> ```\n> a\n"))]
+    assert _thinking_spans(reply) == [(len("> ```\n> a\nplain\n"), len(reply))]
+    assert recover_text_tool_calls(_reply(reply), _OFFERED) is None
+
+
+def test_a_fence_whose_content_dropped_its_prefix_closes_at_its_own_closer():
+    """A prefixed closer after malformed content keeps the fence open over it.
+
+    The think tags between the dropped-prefix line and the closer stay inside
+    the fence (no think span), like ``_fenced_spans`` already reads them.
+    """
+    reply = f"> ```\n> a\nplain\n<think>\n{_BLOCK}\n</think>\n> ```\nafter"
+
+    from raven.providers.text_tool_calls import _thinking_spans
+
+    assert _thinking_spans(reply) == []
+    assert recover_text_tool_calls(_reply(reply), _OFFERED) is None
+
+
 def test_a_fence_closes_only_on_the_character_it_opened_with():
     """Markdown closes a backtick fence with backticks and a tilde fence with tildes."""
     mixed = f"~~~\n{_BLOCK}\n```\n{_BLOCK}\n~~~\n"
@@ -826,13 +857,27 @@ def test_malformed_fence_scanning_is_bounded_across_distinct_prefixes(monkeypatc
 
     text = "".join(f"  {i}. ```xml\n  word word word word\n" for i in range(1, 129))
     assert len(text.splitlines()) == 256
-    checks = {"n": 0}
+    checks = {"n": 0, "reads": 0}
     real = module._line_has_quote_prefix
+    real_closer = module._has_matching_closer
 
     def counting(line, prefix):
         checks["n"] += 1
         return real(line, prefix)
 
+    def counting_closer(lines, start, **kwargs):
+        class Counted(list):
+            def __getitem__(self, index):
+                checks["reads"] += 1
+                return super().__getitem__(index)
+
+        return real_closer(Counted(lines), start, **kwargs)
+
     monkeypatch.setattr(module, "_line_has_quote_prefix", counting)
+    monkeypatch.setattr(module, "_has_matching_closer", counting_closer)
     module._fenced_spans(text)
     assert checks["n"] <= 4 * len(text.splitlines())
+    # The walk itself must not revisit the tail per distinct opener. A
+    # quadratic rescan reads the tail once per opener (O(n^2) total); a linear
+    # scan reads each line a bounded number of times across the whole document.
+    assert checks["reads"] <= 8 * len(text.splitlines())

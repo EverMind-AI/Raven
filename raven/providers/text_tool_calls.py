@@ -31,7 +31,10 @@ call, and the thinking is left in the reply for the loop's own strip. A fenced c
 block is an example of the form rather than the form itself, so a block inside one is
 read as words. Indented code is outside this model: without a fence marker,
 indentation does not make an example literal, and a tab-indented marker is not read
-as a fence at all. A fence and a think block each make their contents literal, so a tag of
+as a fence at all. The indent rule is container-relative only: at top level a marker
+indented four spaces is still a fence and can close one, and a container's
+continuation is matched by width in spaces -- tabs are never expanded to columns. A
+fence and a think block each make their contents literal, so a tag of
 the other kind inside one does not move the boundary. The server name is dropped: this
 loop's tools are not grouped by server. Like the reasoning split
 (``raven.providers.reasoning``) this needs the whole text, so it runs once the reply is
@@ -389,6 +392,18 @@ def _fence_marker(line: str, *, quote_prefix: str = "") -> tuple[str, int, str] 
     return None
 
 
+def _may_close(line: str) -> bool:
+    """Whether the line's tail could grow into a bare fence marker."""
+    content = line.rstrip()
+    char = content[-1:] if content else ""
+    if char not in ("`", "~"):
+        return False
+    length = 0
+    while length < len(content) and content[len(content) - 1 - length] == char and length < 3:
+        length += 1
+    return length >= 3
+
+
 def _has_matching_closer(
     lines: list[str],
     start: int,
@@ -399,6 +414,7 @@ def _has_matching_closer(
     memo: dict[tuple[int, str, str], tuple[int, int]] | None = None,
     own_prefixes: list[str | None] | None = None,
     tail_runs: list[tuple[str, int] | None] | None = None,
+    stops: list[int | None] | None = None,
 ) -> int:
     """Index of a matching fence closer after *start*, or -1.
 
@@ -411,17 +427,47 @@ def _has_matching_closer(
     caches each line's container prefix so a line whose container cannot hold
     *prefix* is skipped without re-parsing it. *tail_runs* caches each line's
     trailing run so a line whose tail cannot be the fence marker is skipped
-    without re-reading it.
+    without re-reading it. *stops* holds, per line, the next line the scan can
+    change course at -- a blank, or a line whose tail could be a fence marker:
+    a closer's stripped content is a suffix of its line ending in the bare
+    fence run, so every line between is skippable for any shape and prefix,
+    and the scan jumps instead of walking them again.
     """
     key = (fence_len, fence_char, prefix)
     if memo is not None and key in memo:
         covered_start, stop = memo[key]
         if covered_start <= start < stop:
             return -1
+    if stops is not None and stops[0] is None:
+        nxt = len(lines)
+        for idx in range(len(lines) - 1, -1, -1):
+            if lines[idx].strip() == "" or _may_close(lines[idx]):
+                nxt = idx
+            stops[idx] = nxt
+        stops[len(lines)] = len(lines)
+
+    def advance(pos: int) -> int:
+        if stops is None:
+            return pos + 1
+        next_pos = stops[pos + 1]
+        return next_pos if next_pos is not None else pos + 1
+
     stop = len(lines)
     result = -1
-    for i in range(start, len(lines)):
+    i: int = start
+    if stops is not None:
+        candidate = stops[start]
+        i = candidate if candidate is not None else start
+    while i < len(lines):
         line = lines[i]
+        if prefix and line.strip() == "":
+            # An unprefixed blank line ends the container; a prefixed one only
+            # continues it, and no blank line is ever a closer.
+            if not _line_has_quote_prefix(line, prefix):
+                stop = i
+                break
+            i = advance(i)
+            continue
         # Cheap necessary condition: a closer's stripped content ends in the
         # bare fence run, so a line whose trailing run is anything else can
         # never close this fence.
@@ -433,37 +479,36 @@ def _has_matching_closer(
                 run_len = 0
                 while run_len < len(content) and content[len(content) - 1 - run_len] == run_char:
                     run_len += 1
-                    if run_len >= fence_len:
-                        break
                 tr = (run_char, run_len)
                 tail_runs[i] = tr
             if tr[0] != fence_char or tr[1] < fence_len:
+                i = advance(i)
                 continue
-        if prefix and own_prefixes is not None and own_prefixes[i] is not None and line.strip() != "":
-            if not own_prefixes[i].startswith(prefix):
-                continue
+        if prefix and own_prefixes is not None and own_prefixes[i] is None:
+            own_prefixes[i] = _quote_prefix(line)
+        if prefix and own_prefixes is not None and not own_prefixes[i].startswith(prefix):
+            i = advance(i)
+            continue
         if prefix and not _line_has_quote_prefix(line, prefix):
-            if line.strip() == "":
-                stop = i
-                break
+            # A non-blank line that dropped its prefix can neither close the
+            # fence nor end the container.
+            i = advance(i)
             continue
         mark = _fence_marker(line, quote_prefix=prefix)
         if mark is None:
+            i = advance(i)
             continue
         marker, _, info = mark
         if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
             result = i
             break
+        i = advance(i)
     if result < 0 and memo is not None:
         prev = memo.get(key)
         if prev is None:
             memo[key] = (start, stop)
         else:
             memo[key] = (min(prev[0], start), max(prev[1], stop))
-    if own_prefixes is not None:
-        for i in range(start, len(lines)):
-            if own_prefixes[i] is None and lines[i].strip() != "":
-                own_prefixes[i] = _quote_prefix(lines[i])
     return result
 
 
@@ -482,6 +527,8 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
     index = 0
     memo: dict[tuple[int, str, str], tuple[int, int]] = {}
     own_prefixes: list[str | None] = [None] * len(lines)
+    tail_runs: list[tuple[str, int] | None] = [None] * len(lines)
+    stops: list[int | None] = [None] * (len(lines) + 1)
     while index < len(lines):
         line = lines[index]
         if opened is None:
@@ -519,6 +566,8 @@ def _fenced_spans(text: str) -> list[tuple[int, int]]:
                 prefix=prefix,
                 memo=memo,
                 own_prefixes=own_prefixes,
+                tail_runs=tail_runs,
+                stops=stops,
             )
             if closer >= 0:
                 # A malformed line dropped its container prefix but a matching
@@ -615,15 +664,26 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
     A fence and a think block both make their contents literal: think tags
     inside a fence do not split it, and fence markers inside thinking do not
     open one. The context that opens first therefore wins until it closes.
+    A content line that lost its container prefix is read exactly as
+    ``_fenced_spans`` reads it: the fence skips to a prefixed closer when one
+    follows, and ends before the line when none does.
     """
+    lines = content.splitlines(keepends=True)
     spans: list[tuple[int, int]] = []
     opened: tuple[str, int, str, int, str] | None = None  # kind,start,char_or_name,len_or_depth,quote_prefix
     seen_open = False
     orphan_seen = False
     offset = 0
-    for line in content.splitlines(keepends=True):
+    memo: dict[tuple[int, str, str], tuple[int, int]] = {}
+    own_prefixes: list[str | None] = [None] * len(lines)
+    tail_runs: list[tuple[str, int] | None] = [None] * len(lines)
+    stops: list[int | None] = [None] * (len(lines) + 1)
+    index = 0
+    while index < len(lines):
+        line = lines[index]
         line_start = offset
         line_end = offset + len(line)
+        reprocess = False
 
         if opened is not None and opened[0] == "fence":
             prefix = opened[4]
@@ -640,6 +700,39 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
                 # The container ends here: the fence closes before this line.
                 opened = None
                 # Reprocess this line below.
+                reprocess = True
+            elif prefix and not _line_has_quote_prefix(line, prefix):
+                closer = _has_matching_closer(
+                    lines,
+                    index + 1,
+                    fence_len=fence_len,
+                    fence_char=fence_char,
+                    prefix=prefix,
+                    memo=memo,
+                    own_prefixes=own_prefixes,
+                    tail_runs=tail_runs,
+                    stops=stops,
+                )
+                if closer >= 0:
+                    # Malformed line dropped its container prefix but a matching
+                    # closer still exists in this container; skip to that closer.
+                    offset += sum(len(lines[i]) for i in range(index, closer))
+                    index = closer
+                    line = lines[index]
+                    line_start = offset
+                    line_end = offset + len(line)
+                    mark = _fence_marker(line, quote_prefix=prefix)
+                    if mark is not None:
+                        marker, _, info = mark
+                        if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
+                            opened = None
+                    offset = line_end
+                    index += 1
+                    continue
+                # No closer follows: the fence ends before this line, the way
+                # ``_fenced_spans`` ends it, so the line is read for itself.
+                opened = None
+                reprocess = True
             else:
                 mark = _fence_marker(line, quote_prefix=prefix)
                 if mark is not None:
@@ -647,6 +740,7 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
                     if marker[0] == fence_char and len(marker) >= fence_len and not info.strip(" \t"):
                         opened = None
                 offset = line_end
+                index += 1
                 continue
 
         pos = 0
@@ -702,7 +796,9 @@ def _thinking_spans(content: str) -> list[tuple[int, int]]:
             opened = ("think", line_start + think_hit.start(), name, 1, "")
             pos = think_hit.end()
 
-        offset = line_end
+        if not reprocess:
+            offset = line_end
+            index += 1
 
     if opened is not None and opened[0] == "think":
         spans.append((opened[1], len(content)))
