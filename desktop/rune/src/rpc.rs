@@ -9,7 +9,7 @@ use crate::protocol::{
     ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
     CronList, CronRun, FsList, FsRead, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey,
     Push, Sent, Session, SessionDelete, SessionList, SessionOpen, SessionSearch, SessionTitle,
-    SettingsUsage, SkillList, Subscription, SystemVersion,
+    SettingsUsage, SkillList, Subscription, SystemVersion, TaskBoards,
 };
 
 #[derive(Debug)]
@@ -219,6 +219,15 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_cron(&mut self) -> Result<()> {
         let reply: CronList = self.rpc.call("cron.list", json!({})).await?;
         (self.notify)(Update::Cron(reply.jobs));
+        Ok(())
+    }
+
+    async fn load_boards(&mut self) -> Result<()> {
+        let reply: TaskBoards = self
+            .rpc
+            .call("tasks.boards", json!({"include_completed": true}))
+            .await?;
+        (self.notify)(Update::Boards(reply));
         Ok(())
     }
 
@@ -490,6 +499,27 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     content: reply.content,
                     truncated: reply.truncated,
                 });
+            }
+            Action::LoadBoards => self.load_boards().await?,
+            Action::SetGroupStatus {
+                session,
+                group,
+                completed,
+            } => {
+                let status = if completed { "completed" } else { "idle" };
+                let _: Value = self
+                    .rpc
+                    .call(
+                        "tasks.set_group_status",
+                        json!({"session_key": session, "group_id": group, "status": status}),
+                    )
+                    .await?;
+                (self.notify)(Update::BoardsStatus(if completed {
+                    "Task group completed.".into()
+                } else {
+                    "Task group reopened.".into()
+                }));
+                self.load_boards().await?;
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
