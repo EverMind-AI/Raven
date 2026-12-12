@@ -43,6 +43,14 @@ pub enum Action {
     DeleteCron {
         id: String,
     },
+    LoadArchive,
+    RestoreSession {
+        id: String,
+    },
+    DeleteArchived {
+        id: String,
+    },
+    LoadVersion,
     LoadModels,
     ChooseModel {
         model: String,
@@ -103,6 +111,13 @@ pub enum Update {
     Usage(SettingsUsage),
     Cron(Vec<CronJob>),
     CronStatus(String),
+    Archive(Vec<Session>),
+    ArchiveStatus(String),
+    Version {
+        raven: String,
+        server: String,
+        schema: String,
+    },
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -128,8 +143,10 @@ pub enum SettingsTab {
     General,
     Usage,
     Cron,
+    Archive,
     Model,
     Providers,
+    About,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -196,6 +213,12 @@ pub struct State {
     pub cron_selected: Option<String>,
     pub cron_confirm: bool,
     pub cron_status: Option<String>,
+    pub archive: Option<Vec<Session>>,
+    pub archive_busy: bool,
+    pub archive_confirm: Option<String>,
+    pub archive_status: Option<String>,
+    pub version: Option<(String, String, String)>,
+    pub version_busy: bool,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -246,6 +269,12 @@ impl Default for State {
             cron_selected: None,
             cron_confirm: false,
             cron_status: None,
+            archive: None,
+            archive_busy: false,
+            archive_confirm: None,
+            archive_status: None,
+            version: None,
+            version_busy: false,
             models: None,
             model_busy: false,
             provider: None,
@@ -515,6 +544,61 @@ impl State {
         self.cron_confirm = false;
     }
 
+    pub fn show_archive(&mut self) {
+        self.settings_tab = SettingsTab::Archive;
+        if self.archive.is_none() && !self.archive_busy {
+            self.load_archive();
+        }
+    }
+
+    fn load_archive(&mut self) {
+        if self.archive_busy {
+            return;
+        }
+        self.archive_busy = self.dispatch(Action::LoadArchive);
+    }
+
+    pub fn restore_session(&mut self, id: &str) {
+        if self.archive_busy {
+            return;
+        }
+        self.archive_status = Some("Restoring session...".into());
+        self.archive_busy = self.dispatch(Action::RestoreSession { id: id.to_owned() });
+    }
+
+    pub fn ask_delete_archive(&mut self, id: &str) {
+        self.archive_confirm = Some(id.to_owned());
+    }
+
+    pub fn confirm_delete_archive(&mut self) {
+        let Some(id) = self.archive_confirm.clone() else {
+            return;
+        };
+        if self.archive_busy {
+            return;
+        }
+        self.archive_status = Some("Deleting session...".into());
+        self.archive_busy = self.dispatch(Action::DeleteArchived { id });
+    }
+
+    pub fn cancel_delete_archive(&mut self) {
+        self.archive_confirm = None;
+    }
+
+    pub fn show_about(&mut self) {
+        self.settings_tab = SettingsTab::About;
+        if self.version.is_none() && !self.version_busy {
+            self.load_version();
+        }
+    }
+
+    fn load_version(&mut self) {
+        if self.version_busy {
+            return;
+        }
+        self.version_busy = self.dispatch(Action::LoadVersion);
+    }
+
     pub fn use_dark(&mut self) {
         self.theme = Theme::Dark;
     }
@@ -633,6 +717,8 @@ impl State {
                 self.general_busy = false;
                 self.usage_busy = false;
                 self.cron_busy = false;
+                self.archive_busy = false;
+                self.version_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -717,6 +803,23 @@ impl State {
             Update::CronStatus(message) => {
                 self.cron_status = Some(message);
                 self.cron_busy = false;
+            }
+            Update::Archive(sessions) => {
+                self.archive = Some(sessions);
+                self.archive_busy = false;
+                self.archive_confirm = None;
+            }
+            Update::ArchiveStatus(message) => {
+                self.archive_status = Some(message);
+                self.archive_busy = false;
+            }
+            Update::Version {
+                raven,
+                server,
+                schema,
+            } => {
+                self.version = Some((raven, server, schema));
+                self.version_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);
