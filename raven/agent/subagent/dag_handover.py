@@ -169,7 +169,11 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
             if user is not None:
                 turns.append(
                     HandoverTurn(
-                        agent, user, answer if answer is not None else _NO_ANSWER, steered=steered, tool_call_texts=tuple(tool_texts)
+                        agent,
+                        user,
+                        answer if answer is not None else _NO_ANSWER,
+                        steered=steered,
+                        tool_call_texts=tuple(tool_texts),
                     )
                 )
             user = _text_content(row.get("content")) or ""
@@ -189,7 +193,13 @@ def turns_from_rows(rows: Sequence[Mapping[str, Any]], *, agent: str) -> tuple[H
                 answer = content
     if user is not None:
         turns.append(
-            HandoverTurn(agent, user, answer if answer is not None else _NO_ANSWER, steered=steered, tool_call_texts=tuple(tool_texts))
+            HandoverTurn(
+                agent,
+                user,
+                answer if answer is not None else _NO_ANSWER,
+                steered=steered,
+                tool_call_texts=tuple(tool_texts),
+            )
         )
     return tuple(turns)
 
