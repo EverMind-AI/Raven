@@ -388,6 +388,13 @@ fn rail(state: &State) -> El {
         .child(search)
         .child(panels)
         .child(list)
+        .child(button(
+            "workspace",
+            "Workspace",
+            false,
+            true,
+            State::open_workspace,
+        ))
         .child(button("skills", "Skills", false, true, State::open_skills))
         .child(button(
             "settings",
@@ -684,6 +691,9 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.workspace_open {
+        return workspace_page(state);
+    }
     if state.skills_open {
         return skills_page(state);
     }
@@ -1928,6 +1938,196 @@ fn skills_page(state: &State) -> El {
     panel = panel.child(list);
     if let Some(status) = &state.skills_status {
         panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
+    }
+    panel
+}
+
+fn join_path(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn file_size(size: u64) -> String {
+    if size >= 1_048_576 {
+        format!("{:.1}M", size as f64 / 1_048_576.0)
+    } else if size >= 1_024 {
+        format!("{:.1}k", size as f64 / 1_024.0)
+    } else {
+        format!("{size} B")
+    }
+}
+
+fn workspace_page(state: &State) -> El {
+    let mut panel = col()
+        .key("workspace-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("Workspace", 24.0, 650.0, TEXT))
+            .child(button(
+                "workspace-close",
+                "Close",
+                false,
+                true,
+                State::close_workspace,
+            )),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    let path_label = if state.workspace_path.is_empty() {
+        "/".to_owned()
+    } else {
+        state.workspace_path.clone()
+    };
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(button(
+                "workspace-up",
+                "Up",
+                false,
+                !state.workspace_path.is_empty() && !state.workspace_busy,
+                State::up_dir,
+            ))
+            .child(
+                label(path_label.as_str(), 12.5, 500.0, MUTED)
+                    .grow(1.0)
+                    .truncate(),
+            ),
+    );
+    if let Some(root) = &state.workspace_root {
+        panel = panel.child(label(root.as_str(), 11.0, 450.0, MUTED).truncate());
+    }
+    let Some(entries) = &state.workspace_entries else {
+        return panel.child(label(
+            if state.workspace_busy {
+                "Loading files..."
+            } else {
+                "No files loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    let mut files = col()
+        .key("workspace-files")
+        .w(380.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(2.0);
+    if entries.is_empty() {
+        files = files.child(label("This folder is empty.", 12.0, 450.0, MUTED));
+    }
+    for entry in entries {
+        let child_path = join_path(&state.workspace_path, &entry.name);
+        let target = child_path.clone();
+        let is_dir = entry.dir;
+        let selected = state
+            .workspace_preview
+            .as_ref()
+            .is_some_and(|(path, _)| path == &child_path);
+        let mut item = row()
+            .key(format!("fs-{child_path}"))
+            .role("button")
+            .label(entry.name.as_str())
+            .focusable(true)
+            .h(32.0)
+            .center_y()
+            .gap(8.0)
+            .px(8.0)
+            .w_full()
+            .radius(6.0)
+            .fill(if selected {
+                color(WASH)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(color(WASH))
+            .child(
+                el().size(6.0, 6.0)
+                    .radius(3.0)
+                    .fill(color(if is_dir { GOLD } else { RULE })),
+            )
+            .child(
+                label(
+                    if is_dir {
+                        format!("{}/", entry.name)
+                    } else {
+                        entry.name.clone()
+                    },
+                    12.5,
+                    500.0,
+                    if is_dir { TEXT } else { MUTED },
+                )
+                .grow(1.0)
+                .truncate(),
+            )
+            .child(label(
+                if is_dir {
+                    String::new()
+                } else {
+                    file_size(entry.size)
+                },
+                11.0,
+                450.0,
+                MUTED,
+            ));
+        item = if is_dir {
+            item.on_press(move |s: &mut State| s.open_dir(target.clone()))
+        } else {
+            item.on_press(move |s: &mut State| s.read_file(target.clone()))
+        };
+        files = files.child(item);
+    }
+    let preview = match &state.workspace_preview {
+        Some((path, content)) => col()
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(6.0)
+            .child(label(path.as_str(), 12.5, 600.0, TEXT).truncate())
+            .child(
+                col()
+                    .key("workspace-preview")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    .child(label(content.as_str(), 12.0, 450.0, MUTED).wrap_anywhere()),
+            ),
+        None => col().w_full().grow(1.0).center().child(label(
+            "Select a file to preview",
+            13.0,
+            500.0,
+            MUTED,
+        )),
+    };
+    panel = panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(files)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(preview),
+    );
+    if let Some(status) = &state.workspace_status {
+        panel = panel.child(label(status.as_str(), 12.0, 450.0, MUTED));
     }
     panel
 }

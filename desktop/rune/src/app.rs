@@ -6,8 +6,8 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, CronJob, Decision, ModelOptions, SearchHit, Session, SettingsUsage, SkillInfo,
-    StoredMessage, TurnEvent,
+    Approval, CronJob, Decision, FsEntry, ModelOptions, SearchHit, Session, SettingsUsage,
+    SkillInfo, StoredMessage, TurnEvent,
 };
 
 pub enum Action {
@@ -55,6 +55,12 @@ pub enum Action {
     PinSkill {
         name: String,
         pinned: bool,
+    },
+    LoadWorkspace {
+        path: String,
+    },
+    ReadFile {
+        path: String,
     },
     LoadModels,
     ChooseModel {
@@ -125,6 +131,16 @@ pub enum Update {
     },
     Skills(Vec<SkillInfo>),
     SkillsStatus(String),
+    Workspace {
+        root: String,
+        path: String,
+        entries: Vec<FsEntry>,
+    },
+    WorkspaceFile {
+        path: String,
+        content: String,
+        truncated: bool,
+    },
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -230,6 +246,13 @@ pub struct State {
     pub skills: Option<Vec<SkillInfo>>,
     pub skills_busy: bool,
     pub skills_status: Option<String>,
+    pub workspace_open: bool,
+    pub workspace_root: Option<String>,
+    pub workspace_path: String,
+    pub workspace_entries: Option<Vec<FsEntry>>,
+    pub workspace_busy: bool,
+    pub workspace_preview: Option<(String, String)>,
+    pub workspace_status: Option<String>,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -290,6 +313,13 @@ impl Default for State {
             skills: None,
             skills_busy: false,
             skills_status: None,
+            workspace_open: false,
+            workspace_root: None,
+            workspace_path: String::new(),
+            workspace_entries: None,
+            workspace_busy: false,
+            workspace_preview: None,
+            workspace_status: None,
             models: None,
             model_busy: false,
             provider: None,
@@ -445,6 +475,7 @@ impl State {
     pub fn open_settings(&mut self) {
         self.settings_open = true;
         self.skills_open = false;
+        self.workspace_open = false;
         self.model_busy = true;
         self.general_busy = true;
         if !self.dispatch(Action::LoadGeneral) {
@@ -618,6 +649,7 @@ impl State {
     pub fn open_skills(&mut self) {
         self.skills_open = true;
         self.settings_open = false;
+        self.workspace_open = false;
         if self.skills.is_none() && !self.skills_busy {
             self.load_skills();
         }
@@ -648,6 +680,49 @@ impl State {
             name: name.to_owned(),
             pinned,
         });
+    }
+
+    pub fn open_workspace(&mut self) {
+        self.workspace_open = true;
+        self.settings_open = false;
+        self.skills_open = false;
+        if self.workspace_entries.is_none() && !self.workspace_busy {
+            self.load_workspace(String::new());
+        }
+    }
+
+    pub fn close_workspace(&mut self) {
+        self.workspace_open = false;
+        self.workspace_busy = false;
+    }
+
+    fn load_workspace(&mut self, path: String) {
+        if self.workspace_busy {
+            return;
+        }
+        self.workspace_busy = self.dispatch(Action::LoadWorkspace { path });
+    }
+
+    pub fn open_dir(&mut self, path: String) {
+        self.workspace_preview = None;
+        self.load_workspace(path);
+    }
+
+    pub fn up_dir(&mut self) {
+        let path = self.workspace_path.clone();
+        let parent = path
+            .rsplit_once('/')
+            .map(|(parent, _)| parent.to_owned())
+            .unwrap_or_default();
+        self.workspace_preview = None;
+        self.load_workspace(parent);
+    }
+
+    pub fn read_file(&mut self, path: String) {
+        if self.workspace_busy {
+            return;
+        }
+        self.workspace_busy = self.dispatch(Action::ReadFile { path });
     }
 
     pub fn use_dark(&mut self) {
@@ -771,6 +846,7 @@ impl State {
                 self.archive_busy = false;
                 self.version_busy = false;
                 self.skills_busy = false;
+                self.workspace_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -880,6 +956,29 @@ impl State {
             Update::SkillsStatus(message) => {
                 self.skills_status = Some(message);
                 self.skills_busy = false;
+            }
+            Update::Workspace {
+                root,
+                path,
+                entries,
+            } => {
+                self.workspace_root = Some(root);
+                self.workspace_path = path;
+                self.workspace_entries = Some(entries);
+                self.workspace_busy = false;
+            }
+            Update::WorkspaceFile {
+                path,
+                content,
+                truncated,
+            } => {
+                self.workspace_preview = Some((path, content));
+                self.workspace_status = if truncated {
+                    Some("Preview truncated.".into())
+                } else {
+                    None
+                };
+                self.workspace_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);
