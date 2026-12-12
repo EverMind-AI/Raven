@@ -268,6 +268,7 @@ def test_read_session_file_skips_repair_marker(tmp_path: Path) -> None:
     assert session is not None
     assert [row.get("role") for row in session.messages] == ["user", "user", "assistant"]
     assert [row.get("content") for row in session.messages] == ["first", "second", "done"]
+    assert json.dumps({"_type": "repair"}).encode() in path.read_bytes().splitlines()
 
 
 def test_read_session_file_survives_a_record_cut_inside_a_character(tmp_path: Path) -> None:
@@ -283,3 +284,73 @@ def test_read_session_file_survives_a_record_cut_inside_a_character(tmp_path: Pa
     session = read_session_file(path, "s")
     assert session is not None
     assert [row.get("content") for row in session.messages] == ["first", "second", "done"]
+
+
+def _cut_repair(tmp_path: Path, keep: int, *, json_tear: bool = False) -> Path:
+    """Leave the writer's recovery output cut, the way a second crash does."""
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first")
+    path = transcript_path(tmp_path, "coder", "h1")
+    torn = b'{"role": "assistant", "content": "cut' if json_tear else b'{"role": "assistant", "content": "n\xc3'
+    repair = b"\n" + json.dumps({"_type": "repair"}).encode() + b"\n"
+    path.write_bytes(path.read_bytes() + torn + repair[:keep])
+    return path
+
+
+@pytest.mark.parametrize(
+    ("keep", "json_tear"),
+    [(1, False), (12, False), (1, True), (12, True)],
+    ids=["separator", "partial-marker", "separator-json", "partial-marker-json"],
+)
+def test_an_interrupted_repair_is_finished_on_the_next_append(tmp_path: Path, keep: int, json_tear: bool) -> None:
+    from raven.memory_engine.consolidate.behaviors_extractor import _load_session_messages
+    from raven.session.manager import SessionManager, read_session_file
+    from raven.session.search import _parse_file
+
+    path = _cut_repair(tmp_path, keep, json_tear=json_tear)
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="done")
+
+    marker = json.dumps({"_type": "repair"}).encode()
+    lines = path.read_bytes().splitlines()
+    assert lines.count(marker) == 1
+    assert not any(line != marker and marker.startswith(line) and line for line in lines)
+    assert [row["content"] for row in message_rows(tmp_path, "coder", "h1")] == ["first", "second", "done"]
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("content") for row in session.messages] == ["first", "second", "done"]
+    assert _parse_file(path)
+    assert SessionManager._scan_file(path)[1] > 0
+    assert [row.get("content") for row in _load_session_messages(path) if row.get("content")] == [
+        "first",
+        "second",
+        "done",
+    ]
+
+
+def test_a_terminated_undecodable_line_before_the_tail_still_fails(tmp_path: Path) -> None:
+    from raven.session.manager import SessionManager, read_session_file
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first", answer="one")
+    path = transcript_path(tmp_path, "coder", "h1")
+    torn = b'{"role": "assistant", "content": "n\xc3'
+    path.write_bytes(path.read_bytes() + torn + b"\n" + b'{"role": "assistant", "content": "kept"}\n')
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="done")
+
+    assert read_session_file(path, "s") is None
+    with pytest.raises(UnicodeDecodeError):
+        SessionManager._scan_file(path)
+
+
+def test_a_whitespace_only_tail_is_closed_without_a_marker(tmp_path: Path) -> None:
+    from raven.session.manager import read_session_file
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", title="demo", prompt="first", answer="one")
+    path = transcript_path(tmp_path, "coder", "h1")
+    path.write_bytes(path.read_bytes() + b" \t")
+
+    append_turn(tmp_path, agent="coder", handle="h1", session_key="s", prompt="second", answer="two")
+
+    assert b'"_type": "repair"' not in path.read_bytes()
+    session = read_session_file(path, "s")
+    assert session is not None
+    assert [row.get("content") for row in session.messages] == ["first", "one", "second", "two"]

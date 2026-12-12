@@ -4095,9 +4095,10 @@ readable by stitching all three together in the right order, which nothing did. 
 the *same format as the session log* at `sessions/<group>/<chat_id>.jsonl` - a
 `_type: "metadata"` header, then untagged message rows, plus a
 `_type: "repair"` marker when an append terminates a trailing line that does
-not parse (a complete record that only lost its newline is closed without one;
-the handover gate treats the marker as damage and does not hand that log over
-as complete history) - so
+not parse (a complete record that only lost its newline, and a tail that is
+only whitespace, are closed without one; a repair cut short is finished on
+the next append; the handover gate treats the marker as damage and does not
+hand that log over as complete history) - so
 anything that reads a raven
 conversation reads this, and a Direct Chat draws a turn's thought and tool calls with the
 renderer it already has. The wire frames behind those turns are deliberately not copied

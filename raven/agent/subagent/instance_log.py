@@ -15,8 +15,11 @@ conversation's sub-agent history:
     ``sessions/<group>/<chat_id>.jsonl`` -- a ``_type: "metadata"`` header, then
     untagged message rows, plus a ``_type: "repair"`` marker when an append
     terminates a trailing line that does not parse. A complete record that only
-    lost its newline is closed without that marker. The handover gate treats
-    the marker as damage and does not hand the log over as complete history.
+    lost its newline, and a tail that is only whitespace, are closed without
+    that marker. A repair cut short -- the separator without its marker, or a
+    marker that does not finish -- is completed on the next append. The
+    handover gate treats the marker as damage and does not hand the log over
+    as complete history.
     Anything that can read a raven session can read a sub-agent instance's
     session.
 
@@ -53,6 +56,7 @@ from raven.utils.paths import safe_path_segment
 from raven.utils.portable_lock import file_lock
 
 _INSTANCES_DIRNAME = "instances"
+_REPAIR_RECORD = json.dumps({"_type": "repair"}).encode("utf-8")
 
 
 def instance_root(session_dir: Path, agent: str) -> Path:
@@ -129,8 +133,8 @@ def _append(path: Path, records: list[dict[str, Any]], *, header: dict[str, Any]
                 return
             # A crash can leave the last record unterminated. Close it before
             # the next turn. A tail that does not parse gets a repair marker;
-            # a complete record that only lost its newline does not, because
-            # the handover gate treats the marker as damage.
+            # a complete record that only lost its newline, or a whitespace-only
+            # tail, does not, because the handover gate treats the marker as damage.
             prefix = _trailing_repair(path) if has_content else ""
             with path.open("a", encoding="utf-8") as handle:
                 if prefix:
@@ -144,42 +148,103 @@ def _append(path: Path, records: list[dict[str, Any]], *, header: dict[str, Any]
         logger.warning("Subagent instance log {} could not be appended: {}", path, exc)
 
 
+def _newline_offsets(fh, size: int, limit: int) -> list[int]:
+    """Offsets of the last ``limit`` newlines, oldest first."""
+    found: list[int] = []
+    pos = size
+    while pos > 0 and len(found) < limit:
+        chunk_start = max(0, pos - 4096)
+        fh.seek(chunk_start)
+        chunk = fh.read(pos - chunk_start)
+        search_end = len(chunk)
+        while len(found) < limit:
+            newline = chunk.rfind(b"\n", 0, search_end)
+            if newline == -1:
+                break
+            found.append(chunk_start + newline)
+            search_end = newline
+        pos = chunk_start
+    found.reverse()
+    return found
+
+
+def _read_tail(fh, size: int) -> tuple[bytes | None, bytes, bool, bool]:
+    """``(previous, last, ends_with_newline, previous_is_first)``.
+
+    ``previous`` is ``None`` when ``last`` is the first line. Neither line
+    includes its terminating newline.
+    """
+    offsets = _newline_offsets(fh, size, 3)
+    ends = bool(offsets) and offsets[-1] == size - 1
+    if ends:
+        start = offsets[-2] + 1 if len(offsets) >= 2 else 0
+        last_end = offsets[-1]
+        prev_start = offsets[-3] + 1 if len(offsets) >= 3 else 0
+    else:
+        start = offsets[-1] + 1 if offsets else 0
+        last_end = size
+        prev_start = offsets[-2] + 1 if len(offsets) >= 2 else 0
+    fh.seek(start)
+    last = fh.read(last_end - start)
+    if start == 0:
+        return None, last, ends, False
+    fh.seek(prev_start)
+    previous = fh.read(start - 1 - prev_start)
+    return previous, last, ends, prev_start == 0
+
+
+def _record_parses(line: bytes, *, first: bool) -> bool:
+    try:
+        parse_transcript_record(line, first=first)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return True
+
+
 def _trailing_repair(path: Path) -> str:
-    """Text to write before the next records when the file does not end on a newline.
+    """Text to write before the next records when the tail is not a closed record.
 
     A complete record that only lost its newline is terminated and left
-    unmarked. A tail that does not parse is terminated and followed by a
-    repair marker, which is what lets a strict reader skip that line. When
-    the tail cannot be read, the newline is still written, without a marker
-    for a tear that was not seen. ``""`` when the file already ends on a
-    newline.
+    unmarked. A whitespace-only tail is closed the same way: it is not
+    damage. A tail that does not parse is terminated and followed by a
+    repair marker, which is what lets a strict reader skip that line. A
+    repair that was cut short is finished instead of started again: the
+    separator without its marker gets the marker, and a marker cut inside
+    its record is completed in place, so the torn line stays immediately
+    followed by one marker. When the tail cannot be read, the newline is
+    still written, without a marker for a tear that was not seen. ``""``
+    when the file already ends on a closed record.
     """
     try:
         with path.open("rb") as fh:
             size = fh.seek(0, os.SEEK_END)
             if not size:
                 return ""
-            fh.seek(-1, os.SEEK_END)
-            if fh.read(1) == b"\n":
-                return ""
-            start = 0
-            for end in range(size, 0, -4096):
-                offset = max(0, end - 4096)
-                fh.seek(offset)
-                newline = fh.read(end - offset).rfind(b"\n")
-                if newline != -1:
-                    start = offset + newline + 1
-                    break
-            fh.seek(start)
-            tail = fh.read()
-            first = start == 0
+            previous, last, ends, previous_first = _read_tail(fh, size)
     except OSError:
         return "\n"
-    try:
-        parse_transcript_record(tail, first=first)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return "\n" + json.dumps({"_type": "repair"}) + "\n"
-    return "\n"
+    if not last.strip():
+        return "" if ends else "\n"
+    if last == _REPAIR_RECORD:
+        return "" if ends else "\n"
+    # A partial marker sits on its own line only after the torn record. Completing
+    # it in place keeps that torn line's next non-empty record the marker. A torn
+    # record that merely shares the marker's first bytes is left for the branch
+    # below: its previous line still parses.
+    if (
+        not ends
+        and previous is not None
+        and 0 < len(last) < len(_REPAIR_RECORD)
+        and _REPAIR_RECORD.startswith(last)
+        and not _record_parses(previous, first=previous_first)
+    ):
+        return _REPAIR_RECORD[len(last) :].decode("ascii") + "\n"
+    if _record_parses(last, first=previous is None):
+        return "" if ends else "\n"
+    marker = _REPAIR_RECORD.decode("ascii")
+    if ends:
+        return marker + "\n"
+    return "\n" + marker + "\n"
 
 
 def build_turn(

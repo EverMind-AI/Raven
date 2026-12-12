@@ -326,12 +326,13 @@ async def _lacks_archived_answer(
     """
     wanted = canonical_agent_name(source_agent)
     attempts = [number for number, agent in enumerate(agents, start=1) if canonical_agent_name(agent) == wanted]
-    # An attempt owns every turn up to the next attempt's prompt: a steer row
-    # inside it takes the closing answer, so the dispatched prompt's own turn
-    # cannot say whether the attempt finished.
+    # The span runs to the next attempt's prompt so a steer inside this attempt
+    # is visible. Only the attempt's own ending counts: the last of those steers,
+    # or the dispatched prompt when none follows it.
     ends = (*indices[1:], len(turns))
     for attempt, index, end in zip(attempts, indices, ends, strict=True):
-        if any(turn.assistant != _NO_ANSWER for turn in turns[index:end]):
+        ending = _attempt_ending(turns, index, end)
+        if ending.assistant != _NO_ANSWER:
             continue
         try:
             archived = await store.read_text(store.attempt_output_path(node_id, attempt))
@@ -340,11 +341,27 @@ async def _lacks_archived_answer(
         if not archived:
             continue
         # The archived output is the attempt's last message, so a tool-call row
-        # carrying exactly that text is the attempt's own ending.
-        if any(text.strip() == archived.strip() for turn in turns[index:end] for text in turn.tool_call_texts):
+        # on that same ending, carrying exactly that text, is the attempt's own.
+        if any(text.strip() == archived.strip() for text in ending.tool_call_texts):
             continue
         return True
     return False
+
+
+def _attempt_ending(turns: Sequence[HandoverTurn], index: int, end: int) -> HandoverTurn:
+    """The turn that can hold this attempt's own closing evidence.
+
+    Steers belong to the attempt, and the closing answer sits on the last of
+    them. Narration flushed onto the dispatched prompt before that steer is
+    not the ending. A later user row that is not a steer is another
+    conversation on the same instance, and its reply is not this attempt's.
+    """
+    ending = turns[index]
+    for turn in turns[index + 1 : end]:
+        if not turn.steered:
+            break
+        ending = turn
+    return ending
 
 
 async def load_handover_turns(

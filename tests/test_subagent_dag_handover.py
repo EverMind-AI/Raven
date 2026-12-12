@@ -1255,6 +1255,148 @@ async def test_an_interrupted_steered_attempt_falls_back_to_the_archive_with_a_n
     assert [turn.user for turn in loaded.turns] == ["original"]
 
 
+async def _two_attempt_store(tmp_path: Path, first_archive: str = "Final draft"):
+    store = _local_store(tmp_path)
+    await store.write_text(store.prompt_path("node"), "original")
+    await store.write_text(store.attempt_prompt_path("node", 1), "original")
+    await store.write_text(store.attempt_prompt_path("node", 2), "Now: fix one")
+    await store.write_text(store.attempt_output_path("node", 1), first_archive)
+    await store.write_text(store.attempt_output_path("node", 2), "second archive")
+    await store.record_follow_up("node", "Now: fix one")
+    return store
+
+
+async def test_narration_before_a_steer_does_not_hide_a_missing_answer(tmp_path: Path):
+    store = await _two_attempt_store(tmp_path)
+    append_turn(
+        tmp_path,
+        agent="alpha",
+        handle="shared",
+        session_key="session",
+        prompt="original",
+        messages=turn_rows.rows([turn_rows.say("I am drafting it"), turn_rows.user("narrow the intro")]),
+    )
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second answer"
+    )
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.assistant for turn in loaded.turns] == ["Final draft", "second archive"]
+
+
+async def test_a_direct_chat_between_attempts_does_not_hide_a_missing_answer(tmp_path: Path):
+    store = await _two_attempt_store(tmp_path)
+    append_turn(tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original")
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="side question", answer="side answer"
+    )
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second answer"
+    )
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert len(loaded.notices) == 1
+    assert [turn.assistant for turn in loaded.turns] == ["Final draft", "second archive"]
+
+
+async def test_narration_before_a_finished_steer_still_counts_as_complete(tmp_path: Path):
+    store = await _two_attempt_store(tmp_path)
+    append_turn(
+        tmp_path,
+        agent="alpha",
+        handle="shared",
+        session_key="session",
+        prompt="original",
+        messages=turn_rows.rows([turn_rows.say("I am drafting it"), turn_rows.user("narrow the intro")]),
+    )
+    with transcript_path(tmp_path, "alpha", "shared").open("a", encoding="utf-8") as fh:
+        fh.write('{"role": "assistant", "content": "Final draft"}\n')
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second answer"
+    )
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert loaded.notices == ()
+    assert [turn.assistant for turn in loaded.turns] == ["I am drafting it", "Final draft", "second answer"]
+
+
+async def test_narration_with_no_later_steer_still_reads_as_the_answer(tmp_path: Path):
+    store = await _two_attempt_store(tmp_path)
+    append_turn(
+        tmp_path,
+        agent="alpha",
+        handle="shared",
+        session_key="session",
+        prompt="original",
+        messages=turn_rows.rows([turn_rows.say("I am drafting it"), turn_rows.message_break()]),
+    )
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second answer"
+    )
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert loaded.notices == ()
+    assert [turn.assistant for turn in loaded.turns] == ["I am drafting it", "second answer"]
+
+
+async def test_a_whitespace_tail_does_not_disqualify_a_complete_log(tmp_path: Path):
+    store = await _two_attempt_store(tmp_path, first_archive="first answer")
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="original", answer="first answer"
+    )
+    path = transcript_path(tmp_path, "alpha", "shared")
+    path.write_bytes(path.read_bytes() + b" \t")
+    append_turn(
+        tmp_path, agent="alpha", handle="shared", session_key="session", prompt="Now: fix one", answer="second answer"
+    )
+
+    loaded = await load_handover_turns(
+        store,
+        "node",
+        session_dir=tmp_path,
+        source_agent="alpha",
+        source_instance="shared",
+        attempt_agents=("alpha", "alpha"),
+    )
+
+    assert b'"_type": "repair"' not in path.read_bytes()
+    assert loaded.notices == ()
+    assert [turn.assistant for turn in loaded.turns] == ["first answer", "second answer"]
+
+
 async def test_a_malformed_follow_up_entry_raises_instead_of_shifting_later_messages(tmp_path: Path):
     store = _local_store(tmp_path)
     await store.write_text(store.prompt_path("node"), "original")
