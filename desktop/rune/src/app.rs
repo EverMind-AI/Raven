@@ -6,8 +6,8 @@ use rune::{TextEdit, Tx};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::protocol::{
-    Approval, CronJob, Decision, FsEntry, ModelOptions, SearchHit, Session, SettingsUsage,
-    SkillInfo, StoredMessage, TaskBoards, TurnEvent,
+    Approval, CronJob, DagRunRow, DagRunSnapshot, Decision, FsEntry, ModelOptions, SearchHit,
+    Session, SettingsUsage, SkillInfo, StoredMessage, TaskBoards, TurnEvent,
 };
 
 pub enum Action {
@@ -67,6 +67,13 @@ pub enum Action {
         session: String,
         group: String,
         completed: bool,
+    },
+    LoadDagRuns,
+    LoadDag {
+        run_id: String,
+    },
+    InterruptDag {
+        run_id: String,
     },
     LoadModels,
     ChooseModel {
@@ -149,6 +156,9 @@ pub enum Update {
     },
     Boards(TaskBoards),
     BoardsStatus(String),
+    DagRuns(Vec<DagRunRow>),
+    DagSnapshot(Box<DagRunSnapshot>),
+    DagStatus(String),
     Models(ModelOptions),
     ModelChosen {
         model: String,
@@ -266,6 +276,13 @@ pub struct State {
     pub boards_busy: bool,
     pub boards_status: Option<String>,
     pub tasks_filter: String,
+    pub dag_open: bool,
+    pub dag_runs: Option<Vec<DagRunRow>>,
+    pub dag_busy: bool,
+    pub dag_status: Option<String>,
+    pub dag_selected: Option<String>,
+    pub dag_snapshot: Option<DagRunSnapshot>,
+    pub dag_snapshot_busy: bool,
     pub models: Option<ModelOptions>,
     pub model_busy: bool,
     pub provider: Option<String>,
@@ -338,6 +355,13 @@ impl Default for State {
             boards_busy: false,
             boards_status: None,
             tasks_filter: "all".into(),
+            dag_open: false,
+            dag_runs: None,
+            dag_busy: false,
+            dag_status: None,
+            dag_selected: None,
+            dag_snapshot: None,
+            dag_snapshot_busy: false,
             models: None,
             model_busy: false,
             provider: None,
@@ -495,6 +519,7 @@ impl State {
         self.skills_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
+        self.dag_open = false;
         self.model_busy = true;
         self.general_busy = true;
         if !self.dispatch(Action::LoadGeneral) {
@@ -670,6 +695,7 @@ impl State {
         self.settings_open = false;
         self.workspace_open = false;
         self.tasks_open = false;
+        self.dag_open = false;
         if self.skills.is_none() && !self.skills_busy {
             self.load_skills();
         }
@@ -707,6 +733,7 @@ impl State {
         self.settings_open = false;
         self.skills_open = false;
         self.tasks_open = false;
+        self.dag_open = false;
         if self.workspace_entries.is_none() && !self.workspace_busy {
             self.load_workspace(String::new());
         }
@@ -751,6 +778,7 @@ impl State {
         self.settings_open = false;
         self.skills_open = false;
         self.workspace_open = false;
+        self.dag_open = false;
         if self.boards.is_none() && !self.boards_busy {
             self.load_boards();
         }
@@ -790,6 +818,57 @@ impl State {
             group: group.to_owned(),
             completed,
         });
+    }
+
+    pub fn open_dag(&mut self) {
+        self.dag_open = true;
+        self.settings_open = false;
+        self.skills_open = false;
+        self.workspace_open = false;
+        self.tasks_open = false;
+        if self.selected.is_none() {
+            self.dag_runs = Some(Vec::new());
+            self.dag_status = Some("Open a session to see its DAG runs.".into());
+            return;
+        }
+        if self.dag_runs.is_none() && !self.dag_busy {
+            self.load_dag_runs();
+        }
+    }
+
+    pub fn close_dag(&mut self) {
+        self.dag_open = false;
+        self.dag_busy = false;
+        self.dag_snapshot_busy = false;
+    }
+
+    fn load_dag_runs(&mut self) {
+        if self.dag_busy {
+            return;
+        }
+        self.dag_busy = self.dispatch(Action::LoadDagRuns);
+    }
+
+    pub fn select_dag(&mut self, run_id: &str) {
+        self.dag_selected = Some(run_id.to_owned());
+        self.dag_snapshot = None;
+        self.dag_snapshot_busy = true;
+        if !self.dispatch(Action::LoadDag {
+            run_id: run_id.to_owned(),
+        }) {
+            self.dag_snapshot_busy = false;
+        }
+    }
+
+    pub fn interrupt_dag(&mut self) {
+        let Some(run_id) = self.dag_selected.clone() else {
+            return;
+        };
+        if self.dag_busy {
+            return;
+        }
+        self.dag_status = Some("Interrupting run...".into());
+        self.dag_busy = self.dispatch(Action::InterruptDag { run_id });
     }
 
     pub fn use_dark(&mut self) {
@@ -915,6 +994,8 @@ impl State {
                 self.skills_busy = false;
                 self.workspace_busy = false;
                 self.boards_busy = false;
+                self.dag_busy = false;
+                self.dag_snapshot_busy = false;
                 self.error = Some(message);
             }
             Update::Sessions(sessions) => {
@@ -1055,6 +1136,19 @@ impl State {
             Update::BoardsStatus(message) => {
                 self.boards_status = Some(message);
                 self.boards_busy = false;
+            }
+            Update::DagRuns(runs) => {
+                self.dag_runs = Some(runs);
+                self.dag_busy = false;
+            }
+            Update::DagSnapshot(snapshot) => {
+                self.dag_snapshot = Some(*snapshot);
+                self.dag_snapshot_busy = false;
+                self.dag_busy = false;
+            }
+            Update::DagStatus(message) => {
+                self.dag_status = Some(message);
+                self.dag_busy = false;
             }
             Update::Models(options) => {
                 self.models = Some(options);

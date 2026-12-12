@@ -186,6 +186,68 @@ pub struct ToolUsage {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct DagRunRow {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub task_summary: Option<String>,
+    #[serde(default)]
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+pub struct DagRunList {
+    #[serde(default)]
+    pub tasks: Vec<DagRunRow>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct DagSnapshotNode {
+    pub node: String,
+    #[serde(default)]
+    pub subagent: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub node_summary: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct DagSummary {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub completed: u64,
+    #[serde(default)]
+    pub failed: u64,
+    #[serde(default)]
+    pub skipped: u64,
+    #[serde(default)]
+    pub cancelled: u64,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct DagRunSnapshot {
+    pub run_id: String,
+    #[serde(default)]
+    pub finalized: bool,
+    #[serde(default)]
+    pub task_summary: Option<String>,
+    #[serde(default)]
+    pub files: Vec<DagSnapshotNode>,
+    #[serde(default)]
+    pub summary: DagSummary,
+}
+
+#[derive(Deserialize)]
+pub struct DagGet {
+    pub run: DagRunSnapshot,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct TaskBoardCard {
     pub session_key: String,
     #[serde(default)]

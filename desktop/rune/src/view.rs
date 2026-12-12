@@ -8,8 +8,8 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{Action, Connection, Role, SettingsTab, State, Theme};
 use crate::protocol::{
-    Approval, CronJob, Decision, ProviderModels, SearchHit, Session, SkillInfo, TaskBoardCard,
-    UsageModel, UsageTotals,
+    Approval, CronJob, DagRunRow, DagSnapshotNode, Decision, ProviderModels, SearchHit, Session,
+    SkillInfo, TaskBoardCard, UsageModel, UsageTotals,
 };
 
 const BASE: &str = "#1a1713";
@@ -388,6 +388,7 @@ fn rail(state: &State) -> El {
         .child(search)
         .child(panels)
         .child(list)
+        .child(button("dag", "DAG", false, true, State::open_dag))
         .child(button("tasks", "Tasks", false, true, State::open_tasks))
         .child(button(
             "workspace",
@@ -692,6 +693,9 @@ fn composer(state: &State) -> El {
 
 pub fn build(state: &State, _: &mut Cx<State>) -> El {
     LIGHT.store(state.theme == Theme::Light, Ordering::Relaxed);
+    if state.dag_open {
+        return dag_page(state);
+    }
     if state.tasks_open {
         return tasks_page(state);
     }
@@ -2308,4 +2312,240 @@ fn tasks_page(state: &State) -> El {
         panel = panel.child(label(status.as_str(), 12.5, 500.0, MUTED));
     }
     panel
+}
+
+fn dag_node_row(node: &DagSnapshotNode) -> El {
+    let ink = match node.status.as_str() {
+        "completed" => GREEN,
+        "running" => GOLD,
+        "failed" | "cancelled" | "interrupted" | "exception" => ERROR,
+        _ => MUTED,
+    };
+    let mut panel = col()
+        .w_full()
+        .padding(9.0)
+        .gap(3.0)
+        .radius(7.0)
+        .fill(color(PANEL))
+        .border_sides([1.0; 4], color(RULE))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
+                .child(
+                    label(node.node.as_str(), 12.5, 600.0, TEXT)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(label(node.status.as_str(), 11.0, 600.0, ink)),
+        );
+    if !node.subagent.is_empty() {
+        panel = panel.child(label(node.subagent.as_str(), 11.0, 450.0, MUTED).truncate());
+    }
+    if let Some(summary) = &node.node_summary {
+        panel = panel.child(label(summary.as_str(), 11.5, 450.0, MUTED).wrap_anywhere());
+    }
+    if let Some(error) = &node.error {
+        panel = panel.child(label(error.as_str(), 11.5, 450.0, ERROR).wrap_anywhere());
+    }
+    panel
+}
+
+fn dag_run_row(state: &State, run: &DagRunRow) -> El {
+    let selected = state.dag_selected.as_deref() == Some(run.id.as_str());
+    let id = run.id.clone();
+    let ink = if run.status == "running" {
+        GOLD
+    } else if run.status == "completed" {
+        GREEN
+    } else if run.status == "failed" {
+        ERROR
+    } else {
+        RULE
+    };
+    let mut item = row()
+        .key(format!("dag-run-{}", run.id))
+        .role("button")
+        .label(run.id.as_str())
+        .focusable(true)
+        .h(44.0)
+        .center_y()
+        .gap(8.0)
+        .px(9.0)
+        .w_full()
+        .radius(7.0)
+        .fill(if selected {
+            color(WASH)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(color(WASH))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(color(ink)))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    label(
+                        run.task_summary.as_deref().unwrap_or(run.id.as_str()),
+                        12.5,
+                        500.0,
+                        if selected { TEXT } else { MUTED },
+                    )
+                    .truncate(),
+                )
+                .child(label(run.status.as_str(), 10.5, 450.0, MUTED)),
+        );
+    item = item.on_press(move |s: &mut State| s.select_dag(&id));
+    item
+}
+
+fn dag_page(state: &State) -> El {
+    let mut panel = col()
+        .key("dag-page")
+        .w_full()
+        .h_full()
+        .padding(28.0)
+        .gap(14.0)
+        .fill(color(BASE));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(label("DAG", 24.0, 650.0, TEXT))
+            .child(button("dag-close", "Close", false, true, State::close_dag)),
+    );
+    if let Some(error) = &state.error {
+        panel = panel.child(label(error, 13.0, 500.0, ERROR).wrap_anywhere());
+    }
+    if state.selected.is_none() {
+        return panel.child(label(
+            "Open a session to see its DAG runs.",
+            13.0,
+            500.0,
+            MUTED,
+        ));
+    }
+    let Some(runs) = &state.dag_runs else {
+        return panel.child(label(
+            if state.dag_busy {
+                "Loading DAG runs..."
+            } else {
+                "No DAG runs loaded."
+            },
+            14.0,
+            500.0,
+            MUTED,
+        ));
+    };
+    panel = panel.child(label(
+        format!("{} DAG runs", runs.len()),
+        12.0,
+        500.0,
+        MUTED,
+    ));
+    let mut list = col()
+        .key("dag-runs")
+        .w(340.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .gap(4.0);
+    if runs.is_empty() {
+        list = list.child(label("No DAG runs in this session.", 12.0, 450.0, MUTED));
+    }
+    for run in runs {
+        list = list.child(dag_run_row(state, run));
+    }
+    let detail = match &state.dag_snapshot {
+        Some(snapshot) => {
+            let summary = &snapshot.summary;
+            let mut detail = col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .child(
+                    label(
+                        snapshot
+                            .task_summary
+                            .as_deref()
+                            .unwrap_or(snapshot.run_id.as_str()),
+                        15.0,
+                        620.0,
+                        TEXT,
+                    )
+                    .wrap_anywhere(),
+                )
+                .child(label(
+                    format!(
+                        "{} nodes: {} completed / {} failed / {} skipped / {} cancelled",
+                        summary.total,
+                        summary.completed,
+                        summary.failed,
+                        summary.skipped,
+                        summary.cancelled
+                    ),
+                    11.5,
+                    450.0,
+                    MUTED,
+                ))
+                .child(label(
+                    if snapshot.finalized {
+                        "Finalized"
+                    } else {
+                        "Running"
+                    },
+                    12.0,
+                    500.0,
+                    if snapshot.finalized { MUTED } else { GOLD },
+                ));
+            if !snapshot.finalized {
+                detail = detail.child(button(
+                    "dag-interrupt",
+                    "Interrupt",
+                    false,
+                    !state.dag_busy,
+                    State::interrupt_dag,
+                ));
+            }
+            let mut nodes = col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .gap(5.0);
+            for node in &snapshot.files {
+                nodes = nodes.child(dag_node_row(node));
+            }
+            detail = detail.child(nodes);
+            if let Some(status) = &state.dag_status {
+                detail = detail.child(label(status.as_str(), 12.0, 450.0, MUTED));
+            }
+            detail
+        }
+        None => col().grow(1.0).center().child(label(
+            if state.dag_snapshot_busy {
+                "Loading run..."
+            } else {
+                "Select a DAG run"
+            },
+            13.0,
+            500.0,
+            MUTED,
+        )),
+    };
+    panel.child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(18.0)
+            .child(list)
+            .child(el().w(1.0).h_full().fill(color(RULE)))
+            .child(detail),
+    )
 }

@@ -7,9 +7,9 @@ use tokio::sync::mpsc;
 use crate::app::{Action, Update};
 use crate::protocol::{
     ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
-    CronList, CronRun, FsList, FsRead, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey,
-    Push, Sent, Session, SessionDelete, SessionList, SessionOpen, SessionSearch, SessionTitle,
-    SettingsUsage, SkillList, Subscription, SystemVersion, TaskBoards,
+    CronList, CronRun, DagGet, DagRunList, FsList, FsRead, ModelCheckKey, ModelDisconnect,
+    ModelOptions, ModelSaveKey, Push, Sent, Session, SessionDelete, SessionList, SessionOpen,
+    SessionSearch, SessionTitle, SettingsUsage, SkillList, Subscription, SystemVersion, TaskBoards,
 };
 
 #[derive(Debug)]
@@ -219,6 +219,35 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_cron(&mut self) -> Result<()> {
         let reply: CronList = self.rpc.call("cron.list", json!({})).await?;
         (self.notify)(Update::Cron(reply.jobs));
+        Ok(())
+    }
+
+    async fn load_dag_runs(&mut self) -> Result<()> {
+        let Some(session) = self.current.as_ref().map(|entry| entry.id.clone()) else {
+            (self.notify)(Update::DagRuns(Vec::new()));
+            return Ok(());
+        };
+        let reply: DagRunList = self
+            .rpc
+            .call("tasks.list", json!({"session_key": session, "kind": "dag"}))
+            .await?;
+        let runs = reply
+            .tasks
+            .into_iter()
+            .filter(|row| row.kind == "dag")
+            .collect();
+        (self.notify)(Update::DagRuns(runs));
+        Ok(())
+    }
+
+    async fn load_dag(&mut self, run_id: String) -> Result<()> {
+        let session = self.current.as_ref().map(|entry| entry.id.clone());
+        let mut params = json!({"run_id": run_id});
+        if let Some(id) = session {
+            params["session_key"] = json!(id);
+        }
+        let reply: DagGet = self.rpc.call("dag.get", params).await?;
+        (self.notify)(Update::DagSnapshot(Box::new(reply.run)));
         Ok(())
     }
 
@@ -520,6 +549,16 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     "Task group reopened.".into()
                 }));
                 self.load_boards().await?;
+            }
+            Action::LoadDagRuns => self.load_dag_runs().await?,
+            Action::LoadDag { run_id } => self.load_dag(run_id).await?,
+            Action::InterruptDag { run_id } => {
+                let _: Value = self
+                    .rpc
+                    .call("subagent.interrupt", json!({"subagent_id": run_id.clone()}))
+                    .await?;
+                (self.notify)(Update::DagStatus("Run interrupted.".into()));
+                self.load_dag(run_id).await?;
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
