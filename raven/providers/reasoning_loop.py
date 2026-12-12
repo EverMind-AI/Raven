@@ -78,7 +78,10 @@ class LoopWatch:
 _THINK_NAME = r"(?:think|thinking|reasoning)"
 _NAMESPACE = r"(?:[a-z][\w.-]{0,15}:)?"
 _OPENER_RE = re.compile(rf"<{_NAMESPACE}(?P<name>{_THINK_NAME})>", re.IGNORECASE)
-_HELD_BACK_RE = re.compile(r"</?(?:[a-zA-Z][\w.:-]*)?")
+# The same case folding as the tag grammar, so a cut mid-tag holds whatever a
+# complete tag would still accept (a Kelvin-sign namespace char folds in too).
+_HELD_BACK_RE = re.compile(r"</?(?:[a-z][\w.:-]*)?", re.IGNORECASE)
+_CLOSING_TAG_TAIL_RE = re.compile(rf"</{_NAMESPACE}{_THINK_NAME}>\Z", re.IGNORECASE)
 _HOLD_LIMIT = 40
 
 
@@ -161,7 +164,9 @@ async def stop_looping_thought(stream: AsyncGenerator[ChatDelta, None]) -> Async
     Ending here closes ``stream``, which lets the server stop generating. The thought
     is the reasoning field's text, or, for a model that thinks in inline ``<think>``
     tags, the content the reader finds inside them; spoken content and tool-call
-    deltas start the answer as before.
+    deltas start the answer as before. A delta's own spoken content counts before
+    its structured reasoning can stop the call, so a delta carrying both keeps
+    its answer.
     """
     watch = LoopWatch()
     reader = _InlineThink()
@@ -169,17 +174,22 @@ async def stop_looping_thought(stream: AsyncGenerator[ChatDelta, None]) -> Async
     async with aclosing(stream):
         async for delta in stream:
             answering = answering or bool(delta.tool_call_delta)
-            piece = getattr(delta, "reasoning_content", None)
-            if piece and watch.stop(piece, answering=answering):
-                yield ChatDelta(content=None, finish_reason=REASONING_LOOP)
-                return
             if delta.content:
                 for in_thought, text in reader.feed(delta.content):
                     if not in_thought:
                         # Once spoken content starts the answer, later think tags do not reopen the watch.
                         if text.strip():
                             answering = True
-                    elif watch.stop(text, answering=answering):
-                        yield ChatDelta(content=None, finish_reason=REASONING_LOOP)
-                        return
+                    else:
+                        # The closing tag hands the reply back to the answer; its bytes are
+                        # not more thought and must not push the watch past the window.
+                        tail = _CLOSING_TAG_TAIL_RE.search(text)
+                        body = text[: tail.start()] if tail else text
+                        if body and watch.stop(body, answering=answering):
+                            yield ChatDelta(content=None, finish_reason=REASONING_LOOP)
+                            return
+            piece = getattr(delta, "reasoning_content", None)
+            if piece and watch.stop(piece, answering=answering):
+                yield ChatDelta(content=None, finish_reason=REASONING_LOOP)
+                return
             yield delta

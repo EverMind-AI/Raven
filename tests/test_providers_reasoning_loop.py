@@ -142,7 +142,7 @@ async def test_an_inline_loop_is_stopped_when_its_opener_is_split_after_less_tha
 
 @pytest.mark.asyncio
 async def test_an_inline_loop_is_stopped_when_a_mixed_case_opener_is_split_inside_its_name():
-    pieces = ["<T", "HINK>\n", *_pieces(_LOOP * 4)]
+    pieces = ["<Th", "InK>\n", *_pieces(_LOOP * 4)]
     provider = _Thinking(pieces, inline=True)
 
     response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
@@ -179,6 +179,17 @@ async def test_a_short_closed_thought_does_not_hide_a_later_unclosed_loop():
 
     assert response.finish_reason == REASONING_LOOP
     assert provider.sent < len(provider.pieces) // 2
+
+    # Losing the first closer would keep the answer in-thought and stop early.
+    answered_body = f"<think>short</think>Answer. <think>\n{_LOOP * 4}"
+    answered = _Thinking(_pieces(answered_body), inline=True)
+    answered_response = await stream_llm_call(
+        answered, messages=[{"role": "user", "content": "x"}], tools=None, model="m"
+    )
+
+    assert answered_response.finish_reason == "length"
+    assert answered_response.content == answered_body
+    assert answered.sent == len(answered.pieces)
 
 
 @pytest.mark.asyncio
@@ -289,6 +300,16 @@ async def test_a_dotted_capital_i_closer_closes_the_thought_block():
     assert response.content == body
     assert provider.sent == len(provider.pieces)
 
+    # The dotted opener must open a watched block too: an unclosed loop of
+    # the same spelling has to stop, not read as the answer.
+    unclosed = _Thinking(_pieces(f"<TH{dotted}NK>\n{_LOOP * 4}"), inline=True)
+    unclosed_response = await stream_llm_call(
+        unclosed, messages=[{"role": "user", "content": "x"}], tools=None, model="m"
+    )
+
+    assert unclosed_response.finish_reason == REASONING_LOOP
+    assert unclosed.sent < len(unclosed.pieces) // 2
+
 
 @pytest.mark.asyncio
 async def test_an_inline_loop_with_namespaced_think_tags_is_stopped():
@@ -316,6 +337,15 @@ async def test_a_namespaced_closer_closes_the_thought_block():
     assert response.content == body
     assert provider.sent == len(provider.pieces)
 
+    # The namespaced opener must open a watched block too.
+    unclosed = _Thinking(_pieces(f"<ns:think>\n{_LOOP * 4}"), inline=True)
+    unclosed_response = await stream_llm_call(
+        unclosed, messages=[{"role": "user", "content": "x"}], tools=None, model="m"
+    )
+
+    assert unclosed_response.finish_reason == REASONING_LOOP
+    assert unclosed.sent < len(unclosed.pieces) // 2
+
 
 @pytest.mark.asyncio
 async def test_a_namespaced_opener_closes_on_a_different_namespace():
@@ -329,6 +359,16 @@ async def test_a_namespaced_opener_closes_on_a_different_namespace():
     assert response.finish_reason == "length"
     assert response.content == body
     assert provider.sent == len(provider.pieces)
+
+    # The namespaced opener must open a watched block regardless of which
+    # closer ends it.
+    unclosed = _Thinking(_pieces(f"<ns:think>\n{_LOOP * 4}"), inline=True)
+    unclosed_response = await stream_llm_call(
+        unclosed, messages=[{"role": "user", "content": "x"}], tools=None, model="m"
+    )
+
+    assert unclosed_response.finish_reason == REASONING_LOOP
+    assert unclosed.sent < len(unclosed.pieces) // 2
 
 
 def test_an_inline_reader_pairs_namespaced_tags_by_bare_name():
@@ -349,10 +389,84 @@ def test_an_orphan_closer_stream_scope_is_limited():
 
 @pytest.mark.asyncio
 async def test_an_inline_reply_with_no_think_tags_runs_unchecked():
-    """Content without a think tag is the answer, so the stop never fires on it."""
-    provider = _Thinking(_pieces(_PROSE), inline=True)
+    """Content without a think tag is the answer, so the stop never fires on it.
+
+    The body repeats the loop fixture's lines minus the tags: if spoken runs
+    ever reached the watch, this repetitive prose alone would stop the call.
+    """
+    provider = _Thinking(_pieces(_LOOP), inline=True)
 
     response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
 
     assert response.finish_reason == "length"
     assert provider.sent == len(provider.pieces)
+
+
+class _MixedDeltas:
+    """A provider whose deltas each carry structured reasoning and content together."""
+
+    def __init__(self, deltas: list[dict[str, str]]) -> None:
+        self.deltas = deltas
+        self.sent = 0
+        self.closed = False
+
+    async def chat_stream(self, **_kwargs: Any):
+        try:
+            for delta in self.deltas:
+                self.sent += 1
+                yield ChatDelta(content=delta.get("content"), reasoning_content=delta.get("reasoning"))
+            yield ChatDelta(content=None, finish_reason="length")
+        finally:
+            self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_a_delta_carrying_the_answer_beside_looping_reasoning_is_not_stopped():
+    provider = _MixedDeltas([{"reasoning": _LOOP, "content": "Final answer."}])
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.content == "Final answer."
+    assert provider.sent == len(provider.deltas)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_delta_crossing_the_loop_window_is_not_stopped():
+    provider = _MixedDeltas([{"reasoning": _LOOP[:7_999]}, {"reasoning": _LOOP[7_999:], "content": "Final answer."}])
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.content == "Final answer."
+    assert provider.sent == len(provider.deltas)
+
+
+@pytest.mark.asyncio
+async def test_a_closer_and_answer_arriving_at_the_window_boundary_keep_the_answer():
+    body = f"<think>{_LOOP[:7_999]}</think>Final answer."
+    provider = _Thinking(_pieces(body, size=len(body) - len("Final answer.")), inline=True)
+
+    response = await stream_llm_call(provider, messages=[{"role": "user", "content": "x"}], tools=None, model="m")
+
+    assert response.finish_reason == "length"
+    assert response.content == body
+    assert provider.sent == len(provider.pieces)
+
+
+def test_a_kelvin_sign_namespace_opener_is_recognized_and_held_when_split():
+    kelvin = chr(0x212A)
+    reader = _InlineThink()
+    assert reader.feed(f"<{kelvin}:think>loop") == [(True, "loop")]
+
+    split = _InlineThink()
+    assert split.feed(f"<{kelvin}") == []
+    assert split.feed(":think>loop") == [(True, "loop")]
+
+
+def test_a_kelvin_sign_namespace_closer_is_held_when_split():
+    kelvin = chr(0x212A)
+    reader = _InlineThink()
+    assert reader.feed(f"<{kelvin}:think>loop") == [(True, "loop")]
+    assert reader.feed(f"</{kelvin}") == []
+    assert reader.feed(":think>spoken") == [(True, f"</{kelvin}:think>"), (False, "spoken")]
