@@ -398,6 +398,7 @@ class TestUpgradingFromAGatewayHostedPage:
         from raven.cli.serve_commands import SERVE
         from raven.rpc.methods.system import system_upgrade
 
+        monkeypatch.delenv("RAVEN_SERVE_TOKEN", raising=False)
         bin_dir, spawned = _plan(tmp_path, monkeypatch)
         stopped: list[bool] = []
         SERVE.arm_hosted(18792, "tok", "cookie")
@@ -423,6 +424,7 @@ class TestUpgradingFromAGatewayHostedPage:
         assert spawned["extra_env"] == {
             "RAVEN_SERVE_PORT_STRICT": "1",
             "RAVEN_SERVE_TOKEN": "tok",
+            "RAVEN_SERVE_EPHEMERAL_KEY": "1",
             "RAVEN_SERVE_COOKIE": "cookie",
         }
 
@@ -925,6 +927,9 @@ async def test_upgrade_names_an_install_already_in_flight(monkeypatch: pytest.Mo
 
 async def test_upgrade_hands_off_then_stops_the_gateway(monkeypatch: pytest.MonkeyPatch, tmp_path):
     import asyncio
+
+    monkeypatch.setenv("RAVEN_SERVE_TOKEN", "tok")
+    monkeypatch.delenv("RAVEN_SERVE_EPHEMERAL_KEY", raising=False)
 
     from raven.cli.serve_commands import SERVE
     from raven.rpc.methods.system import system_upgrade

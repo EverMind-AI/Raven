@@ -746,8 +746,8 @@ def _read_serve_state() -> Optional[tuple[int, str, int, str]]:
     return port, token, pid, boot
 
 
-class _DevAttachRefusedError(RuntimeError):
-    """The dev gateway refused a sign-in link for a reason the operator can act on.
+class _AttachRefusedError(RuntimeError):
+    """The gateway refused a sign-in link for a reason the operator can act on.
 
     Deliberately not an ``OSError``: aiohttp rewrites those raised while a
     connection is being created into its own ``ClientOSError``, which the probe
@@ -756,15 +756,21 @@ class _DevAttachRefusedError(RuntimeError):
 
 
 async def _attach(
-    port: int, token: str, boot_id: str = "", *, _retry: bool = True, dev_instance: str | None = None
+    port: int,
+    token: str,
+    boot_id: str = "",
+    *,
+    _retry: bool = True,
+    dev_instance: str | None = None,
+    persistent: bool = False,
 ) -> Optional[str]:
-    """A one-time auth URL against the gateway on ``port``, or None if it is gone.
+    """A sign-in URL against the gateway on ``port``, or None if it is gone.
 
     Health first, and the answer has to name this service: a stale file can point
     at a port something else has since taken, and handing that stranger our token
-    is worse than starting a second gateway. The nonce is then minted by the
-    running process, so the browser lands authenticated without the token ever
-    reaching the page.
+    is worse than starting a second gateway. The running process issues a
+    separate browser credential. Only an explicit request for a persistent
+    link can return anything other than a one-time nonce.
 
     A recorded ``boot_id`` must match the answering process's own. That is the
     part a later process cannot inherit when it is handed a dead gateway's pid:
@@ -787,20 +793,20 @@ async def _attach(
     verified = False
 
     async def only_verified_connection(_session: Any, _context: Any, _params: Any) -> None:
-        if verified and dev_instance is not None:
+        if verified:
             # A deliberate refusal rather than a transport failure: the nonce has
             # to be minted over the connection whose health answer was verified,
             # and a connection this process had to open again carries no such
             # proof. Raised as the refusal the caller already reports, so it is
             # not folded into the generic "did not answer".
-            raise _DevAttachRefusedError(
-                "the gateway closed the verified connection before minting a sign-in link; "
-                "run `raven web-dev --print-url` again"
+            command = "web --print-persistent-url" if persistent else "web-dev --print-url"
+            raise _AttachRefusedError(
+                f"the gateway closed the verified connection before minting a sign-in link; run `raven {command}` again"
             )
 
     health_headers = {}
     expected = None
-    if dev_instance is not None:
+    if dev_instance is not None or persistent:
         from raven.rpc.transports.ws import dev_proof_key
 
         challenge = secrets.token_hex(16)
@@ -824,22 +830,55 @@ async def _attach(
             headers = {"X-Raven-Token": token}
             if dev_instance is not None:
                 headers["X-Raven-Dev-Instance"] = dev_instance
+            if persistent:
+                headers["X-Raven-Persistent"] = "1"
             async with session.post(f"{base}/auth/nonce", headers=headers, allow_redirects=False) as minted:
+                if persistent and minted.status == 409:
+                    raise PermissionError("start the gateway with a fixed RAVEN_SERVE_TOKEN to enable persistent links")
                 if minted.status != 200:
                     fresh = _read_serve_state()
                     if _retry and fresh is not None:
                         fresh_port, fresh_token, _fresh_pid, fresh_boot = fresh
                         if (fresh_port, fresh_token) != (port, token):
                             return await _attach(
-                                fresh_port, fresh_token, fresh_boot, _retry=False, dev_instance=dev_instance
+                                fresh_port,
+                                fresh_token,
+                                fresh_boot,
+                                _retry=False,
+                                dev_instance=dev_instance,
+                                persistent=persistent,
                             )
                     # A live gateway of ours that will not mint: the recorded
                     # token is not its token. Starting a second engine would
                     # leave two, so this is reported rather than worked around.
                     raise PermissionError(f"the gateway on port {port} refused the recorded token")
-                return f"{base}/auth#{(await minted.json())['nonce']}"
+                result = await minted.json()
+                if persistent:
+                    # Older gateways ignore the new header and return a nonce.
+                    login = result.get("login_token") if isinstance(result, dict) else None
+                    if not isinstance(login, str) or not login:
+                        raise PermissionError("the running gateway does not support persistent sign-in links")
+                    return f"{base}/auth#{login}"
+                return f"{base}/auth#{result['nonce']}"
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError):
         return None
+
+
+def _print_persistent_url() -> None:
+    """Ask the running gateway for a reusable link without starting a second engine."""
+    target = _read_serve_state()
+    if target is not None:
+        port, token, _pid, boot_id = target
+        try:
+            url = asyncio.run(_attach(port, token, boot_id, persistent=True))
+        except (_AttachRefusedError, PermissionError) as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(1) from None
+        if url is not None:
+            typer.echo(url)
+            return
+    typer.echo("error: no running Raven gateway answered for this home", err=True)
+    raise typer.Exit(1)
 
 
 def _attached_url() -> Optional[str]:
@@ -1817,7 +1856,7 @@ def _web_dev(*, print_url: bool = False) -> None:
             raise typer.Exit(1)
         try:
             attached = asyncio.run(_attach(port, token, boot_id, _retry=False, dev_instance=instance))
-        except (_DevAttachRefusedError, PermissionError) as exc:
+        except (_AttachRefusedError, PermissionError) as exc:
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(1) from None
         if attached is None:
@@ -2083,6 +2122,11 @@ def register(app: typer.Typer) -> None:
             "--print-url",
             help="Print the one-time sign-in URL on stdout and open nothing (for the native desktop app).",
         ),
+        print_persistent_url: bool = typer.Option(
+            False,
+            "--print-persistent-url",
+            help="Print a reusable sign-in link for a running gateway started with a fixed RAVEN_SERVE_TOKEN. Keep it private.",
+        ),
         supervise: bool = typer.Option(
             False,
             "--supervise",
@@ -2091,6 +2135,12 @@ def register(app: typer.Typer) -> None:
         ),
     ) -> None:
         """Open Raven in a browser, on a gateway that stays up after you close the terminal."""
+        if print_persistent_url:
+            if stop or foreground or supervise or print_url:
+                typer.echo("error: --print-persistent-url cannot be combined with another web mode", err=True)
+                raise typer.Exit(2)
+            _print_persistent_url()
+            return
         _web(port, foreground=foreground, stop=stop, supervise=supervise, print_url=print_url)
 
     @app.command("web-dev")
