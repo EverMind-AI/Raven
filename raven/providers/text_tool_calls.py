@@ -29,7 +29,9 @@ the model's thinking - a paired ``<think>`` block, a think the reply never close
 text before an orphan closing tag - since a thought can name the form without making a
 call, and the thinking is left in the reply for the loop's own strip. A fenced code
 block is an example of the form rather than the form itself, so a block inside one is
-read as words. A fence and a think block each make their contents literal, so a tag of
+read as words. Indented code is outside this model: without a fence marker,
+indentation does not make an example literal, and a tab-indented marker is not read
+as a fence at all. A fence and a think block each make their contents literal, so a tag of
 the other kind inside one does not move the boundary. The server name is dropped: this
 loop's tools are not grouped by server. Like the reasoning split
 (``raven.providers.reasoning``) this needs the whole text, so it runs once the reply is

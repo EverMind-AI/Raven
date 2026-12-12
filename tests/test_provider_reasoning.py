@@ -488,3 +488,9 @@ def test_reasoning_quote_prefix_helpers_cover_prefixed_fences():
     text = ">\n> ```xml\n> </think>\nnot quoted\n> ```\n"
     spans = _fenced_spans(text)
     assert spans and text[spans[0][0] : spans[0][1]].startswith("> ```xml")
+
+
+def test_a_fenced_think_example_before_an_orphan_closer_still_splits():
+    text = "Reply\n```xml\n<think>example</think>\n```\n</think>the answer"
+
+    assert split_orphan_think(text) == ("Reply\n```xml\n<think>example</think>\n```", "the answer")

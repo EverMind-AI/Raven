@@ -765,3 +765,39 @@ def test_malformed_fence_scanning_is_bounded_for_repeated_openers(monkeypatch):
     monkeypatch.setattr(module, "_line_has_quote_prefix", counting)
     module._fenced_spans(text)
     assert checks["n"] <= 4 * len(text.splitlines())
+
+
+def test_a_terminated_block_with_an_unclosed_arguments_element_yields_no_call():
+    body = (
+        "<use_mcp_tool>\n<server_name>search_and_scrape_webpage</server_name>\n"
+        '<tool_name>web_search</tool_name>\n<arguments>\n{"query": "x"}\n</use_mcp_tool>'
+    )
+    recovered = recover_text_tool_calls(_reply(f"Answer.\n{body}"), _OFFERED)
+
+    assert recovered is None
+
+
+def test_an_indented_unfenced_block_is_still_scanned_as_the_form():
+    # Indented code is not modeled: without a fence marker the indentation
+    # does not make an example literal, so the block reads as a call.
+    indented = "\n".join("    " + line for line in _BLOCK.splitlines())
+    recovered = recover_text_tool_calls(_reply(f"    a code line\n{indented}"), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search"]
+
+
+def test_a_tab_indented_fence_marker_is_not_a_fence():
+    # A tab is never stripped by the marker scan, so a tab-indented fence is
+    # no fence: the example leaks as calls and the real block follows.
+    example = "".join("\t" + line + "\n" for line in _BLOCK.splitlines())
+    recovered = recover_text_tool_calls(_reply(f"\t```xml\n{example}\t```\n{_BLOCK}"), _OFFERED)
+
+    assert recovered is not None
+    assert [c.name for c in recovered.tool_calls] == ["web_search", "web_search"]
+
+
+def test_an_unclosed_indented_fence_opener_still_owns_the_remainder():
+    recovered = recover_text_tool_calls(_reply("    ```xml\n    example\n\n" + _BLOCK), _OFFERED)
+
+    assert recovered is None
