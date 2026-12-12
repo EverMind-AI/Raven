@@ -9,7 +9,7 @@ use crate::protocol::{
     ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
     CronList, CronRun, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent,
     Session, SessionDelete, SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsUsage,
-    Subscription, SystemVersion,
+    SkillList, Subscription, SystemVersion,
 };
 
 #[derive(Debug)]
@@ -36,6 +36,13 @@ impl Failure {
                 code: -32008,
             } => {
                 "That provider has no usable key yet. Add one in Settings before switching models."
+                    .into()
+            }
+            Self::Rejected {
+                method: "skill.list" | "skill.pin" | "skill.unpin",
+                code: -32601,
+            } => {
+                "Skills are not available in this gateway. Enable the skills plugin and reopen this page."
                     .into()
             }
             Self::Rejected { method, code } => format!("The gateway refused {method} ({code})."),
@@ -205,6 +212,12 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
     async fn load_cron(&mut self) -> Result<()> {
         let reply: CronList = self.rpc.call("cron.list", json!({})).await?;
         (self.notify)(Update::Cron(reply.jobs));
+        Ok(())
+    }
+
+    async fn load_skills(&mut self) -> Result<()> {
+        let reply: SkillList = self.rpc.call("skill.list", json!({})).await?;
+        (self.notify)(Update::Skills(reply.skills));
         Ok(())
     }
 
@@ -430,6 +443,17 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     server: reply.server_version,
                     schema: reply.schema_version,
                 });
+            }
+            Action::LoadSkills => self.load_skills().await?,
+            Action::PinSkill { name, pinned } => {
+                let method = if pinned { "skill.pin" } else { "skill.unpin" };
+                let _: Value = self.rpc.call(method, json!({"skill_name": name})).await?;
+                (self.notify)(Update::SkillsStatus(if pinned {
+                    "Skill pinned.".into()
+                } else {
+                    "Skill unpinned.".into()
+                }));
+                self.load_skills().await?;
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
