@@ -281,10 +281,12 @@ def message_rows(session_dir: Path, agent: str, handle: str) -> list[dict[str, A
     ``_map_to_wire`` skips a malformed stored message: one bad line must not
     empty a conversation.
 
-    Unlike ``transcript_records``, this reader stays in text mode and is
-    deliberately not part of the shared crash-tolerance grammar: an
-    unterminated tail cut inside a multi-byte character raises
-    ``UnicodeDecodeError`` instead of being dropped.
+    The file is opened in binary and each line is decoded on its own. A line
+    that is not valid UTF-8, including a tail cut inside a multi-byte
+    character, is skipped, as is a line that is not valid JSON. Unlike
+    ``transcript_records``, this reader does not re-raise
+    ``UnicodeDecodeError`` when the next non-empty line is not a repair
+    marker.
     """
     rows: list[dict[str, Any]] = []
     try:
