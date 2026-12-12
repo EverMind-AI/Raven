@@ -62,7 +62,14 @@ from raven.acp_client.client import is_draining
 from raven.acp_client.elicitor import Elicitor
 from raven.acp_client.leftovers import process_identity
 from raven.acp_client.permissions import PERMISSION_METHOD
-from raven.acp_client.pool import get_pool, set_session_state_forget
+from raven.acp_client.pool import (
+    get_pool,
+    set_session_forget,
+    set_session_forget_slot,
+    set_session_owner_note,
+    set_session_state_empty,
+    set_session_state_forget,
+)
 from raven.acp_client.protocol import (
     REPORT_NOW_PROMPT_KEY,
     REPORTED_EARLY_KEY,
@@ -1089,17 +1096,28 @@ class _SessionState:
     instance can be moved to a model other than the row's, whose menu the row's
     effort was never checked against."""
 
+    session_key: str = ""
+    """The raven session that opened this id on the slot.
 
-_SESSION_STATE: dict[tuple[str, str, str], dict[str, _SessionState]] = {}
+    Stamped when the id is reserved on the connection. The pool keeps the
+    routing table, but it has no way back to a slot whose connection closed, and
+    this stamp is what tells a forget arriving after an idle close or a relaunch
+    that the record still belongs to the raven session it is forgetting. A new
+    process numbering an id again replaces the record, and the stamp with it."""
+
+
+_SESSION_STATE: dict[tuple[str, ...], dict[str, _SessionState]] = {}
 """Pooled connections' session records, by pool slot and then by session id.
 
-The slot is the agent's name, the parent binding and the loop that owns the
-connection (``AcpClient.session_identity``).
-Not the name alone: the pool holds one process per binding under a name, each
-numbering its own sessions, so two of them can both hold ``s1``, and a record
-shared between them let clearing one forget what was pushed to the other.
-Not the binding alone either: two loops hold two processes of the same agent
-and binding -- each loop's connection has pipes that loop can read -- so the
+The slot is the agent's name, the parent binding, the normalized launch cwd,
+and the loop that owns the connection (``AcpClient.session_identity``).
+Not the name alone: the pool holds one process per ``(binding, cwd, loop)``
+under a name, each numbering its own sessions, so two of them can both hold
+``s1``, and a record shared between them let clearing one forget what was
+pushed to the other.
+Not the binding alone either: two workspaces or two loops hold separate
+processes of the same agent and binding -- each workspace runs in its own
+launch cwd and each loop's connection has pipes that loop can read -- so the
 records of one are not the records of the other. Not the client either: the
 pool closes an idle agent that can reload its sessions
 and relaunches it into the same slot, where the instance's next turn reloads
@@ -1126,6 +1144,17 @@ def _records_of(client: Any) -> dict[str, _SessionState]:
     return sessions
 
 
+def _spend_slot(client: Any, session_id: str) -> tuple[tuple[str, ...] | None, str]:
+    """The spend baseline's key: the pool slot the connection holds, and the session id in it.
+
+    The slot is ``AcpClient.session_identity`` (agent, binding, cwd, loop). An
+    unpooled client has no pool identity, so every such client served by one
+    backend shares the ``None`` prefix: the session id still separates different
+    ids, but same-id unpooled sessions share a baseline.
+    """
+    return getattr(client, "session_identity", None), session_id
+
+
 def _session_state(client: Any, session_id: str) -> _SessionState:
     """The record for ``session_id`` on ``client``'s pool slot, created on first use."""
     sessions = _records_of(client)
@@ -1140,6 +1169,22 @@ def _fresh_session_state(client: Any, session_id: str) -> None:
     _records_of(client)[session_id] = _SessionState()
 
 
+def note_session_owner(identity: tuple[str, ...], session_id: str, session_key: str) -> None:
+    """Record which raven session opened ``session_id`` on ``identity``'s slot.
+
+    Registered with the pool, which stamps the id as it is reserved on a
+    connection. The stamp outlives the connection: a forget that arrives after
+    ``close_idle`` retired it or ``acquire`` replaced it resolves the slot from
+    the pool's ownership index and clears the record only while this stamp still
+    names the forgotten raven session.
+    """
+    sessions = _SESSION_STATE.setdefault(identity, {})
+    state = sessions.get(session_id)
+    if state is None:
+        state = sessions[session_id] = _SessionState()
+    state.session_key = session_key
+
+
 def _forget_session(client: Any, session_id: str | None) -> None:
     """Drop the record of a session no route can reach again.
 
@@ -1148,24 +1193,108 @@ def _forget_session(client: Any, session_id: str | None) -> None:
     A session an instance can still resume keeps its record: the clear on its
     next turn is what reads it.
     """
-    if session_id:
-        _records_of(client).pop(session_id, None)
+    if not session_id:
+        return
+    identity = getattr(client, "session_identity", None)
+    sessions = _SESSION_STATE.get(identity) if identity is not None else _UNPOOLED_STATE.get(client)
+    if sessions is None:
+        return
+    sessions.pop(session_id, None)
+    if not sessions:
+        if identity is None:
+            _UNPOOLED_STATE.pop(client, None)
+        else:
+            _SESSION_STATE.pop(identity, None)
 
 
-def forget_session_state(identity: tuple[str, str, str]) -> None:
+_LIVE_BACKENDS: weakref.WeakSet[Any] = weakref.WeakSet()
+"""Every backend this process still holds, so a session's cost baseline can be
+dropped from wherever it was recorded.
+
+The baselines live on the backend (``_session_spend``), and the pool -- which is
+what learns that an instance was forgotten -- holds no backend. Weak, because a
+backend nobody dispatches through any more takes its table with it; registering
+one must not be what keeps it alive.
+"""
+
+
+def _drop_spend_of_slot(backend: Any, identity: tuple[str, ...]) -> None:
+    """Drop every cost baseline ``backend`` holds for one pool slot."""
+    spend = backend._session_spend
+    for key in [key for key in spend if key[0] == identity]:
+        spend.pop(key, None)
+
+
+def forget_session_state(identity: tuple[str, ...]) -> None:
     """Drop what this host recorded for a pool slot no connection can resume.
 
     The pool calls this when the loop that owned the slot has gone: the
     process it owned is gone with it, and a later loop holds its own slot and
     its own session numbers. Kept separate from ``_forget_session`` because it
     drops the slot itself, not one session in it.
+
+    The cost baselines go with the records: they are keyed by the same slot, and
+    every backend this process still holds has one entry per session the slot
+    ever reported. A gone loop's baseline can never be read again -- the cost of
+    a turn is booked against the connection that took it -- so holding it only
+    grows the table for the life of the process.
     """
     _SESSION_STATE.pop(identity, None)
+    for backend in list(_LIVE_BACKENDS):
+        _drop_spend_of_slot(backend, identity)
+
+
+def forget_session_on(client: Any, session_id: str) -> None:
+    """Drop the records of one session whose instance was forgotten.
+
+    Registered with the pool, which reaches it through ``delete_session``: the
+    registry row is gone by then, so no route can resume the session and no turn
+    will read what was recorded for it. Both the mode/model record and the cost
+    baseline are keyed by the pool slot, so they are dropped for exactly this
+    session in exactly this slot -- another workspace's ``s1`` is untouched.
+    """
+    _forget_session(client, session_id)
+    identity = getattr(client, "session_identity", None)
+    if identity is None:
+        # An unpooled client's baseline is keyed by the session id under the
+        # shared ``None`` prefix every unpooled client this backend served uses:
+        # dropping it would move another caller's next turn onto the wrong baseline.
+        return
+    for backend in list(_LIVE_BACKENDS):
+        backend._session_spend.pop((identity, session_id), None)
+
+
+def forget_session_on_slot(identity: tuple[str, ...], session_id: str, session_key: str) -> None:
+    """Drop one session's records for a slot whose connection is gone.
+
+    Reached through ``delete_session`` when no live or retired connection names
+    the id: the pool resolved the slot from the ownership index it kept when the
+    id was reserved. The stamp guards an id a relaunched process has since given
+    to another raven session -- that record is not the forgotten session's to
+    drop, and the cost baseline under it is the new session's.
+    """
+    sessions = _SESSION_STATE.get(identity)
+    state = sessions.get(session_id) if sessions is not None else None
+    if state is None or state.session_key != session_key:
+        return
+    sessions.pop(session_id, None)
+    if not sessions:
+        _SESSION_STATE.pop(identity, None)
+    for backend in list(_LIVE_BACKENDS):
+        backend._session_spend.pop((identity, session_id), None)
+
+
+def _session_state_empty(identity: tuple[str, ...]) -> bool:
+    return not _SESSION_STATE.get(identity)
 
 
 # The pool may not import this module back (the import-cycle budget counts a
-# function-local import), so it takes this function instead.
+# function-local import), so it takes these functions instead.
 set_session_state_forget(forget_session_state)
+set_session_state_empty(_session_state_empty)
+set_session_forget(forget_session_on)
+set_session_owner_note(note_session_owner)
+set_session_forget_slot(forget_session_on_slot)
 
 
 def _fallback_scope(agent: str, session_key: str, handle: str) -> str:
@@ -1918,7 +2047,13 @@ class AcpAgentBackend:
         # Each session's cumulative cost as last reported, for the cost of its
         # next turn (`_turn_cost`). Only for sessions this process has seen, and
         # only on an agent that resumes them: no other session has a next turn.
-        self._session_spend: dict[str, float] = {}
+        # Keyed by pool slot as well as id: an agent numbers its sessions per
+        # process, so two workspaces' connections can both report ``s1`` and a
+        # baseline shared between them would book the wrong delta.
+        self._session_spend: dict[tuple[tuple[str, ...] | None, str], float] = {}
+        # So the pool can drop a baseline for a session it learns was forgotten,
+        # without the pool importing this module back.
+        _LIVE_BACKENDS.add(self)
         self._registry = registry or get_registry()
         # Which pool this backend's turns are served from. Almost always the
         # process-wide one, and held unresolved until it is used so that
@@ -1940,6 +2075,11 @@ class AcpAgentBackend:
         self._event_sink: Any = None
         self._caps_listener: Any = None
         self._unprompted_announce: Any = None
+
+    def _forget_session_and_spend(self, client: Any, session_id: str | None) -> None:
+        _forget_session(client, session_id)
+        if session_id:
+            self._session_spend.pop(_spend_slot(client, session_id), None)
 
     @property
     def _follows_parent(self) -> bool:
@@ -2513,12 +2653,14 @@ class AcpAgentBackend:
         handle = instance or task_id
         activity.note_delivered(False)
         # Two directories, deliberately not one. `launch_cwd` is where the server
-        # process starts and is part of the pool's launch key, so it has to stay
-        # constant across workspaces or every new one relaunches the server and
-        # drops the sessions the old one was serving -- which is why an entry may
-        # pin it. `session_cwd` is the working directory of the *turn*: the agent
-        # binds it as the session's `workdir` and its tools resolve paths against
-        # it, so it must be the caller's workspace whatever the entry pinned.
+        # process starts and is part of the pool slot: unpinned entries fall back
+        # to each workspace and keep independent pooled processes per workspace
+        # without evicting sibling turns, while an entry that pins `cwd` (or runs
+        # on a remote machine under `launched.root`) folds `launch_cwd` into
+        # `config_key` via `cwd_pinned=True` so editing it retires the old process.
+        # `session_cwd` is the working directory of the *turn*: the agent binds it
+        # as the session's `workdir` and its tools resolve paths against it, so it
+        # must be the caller's workspace whatever the entry pinned.
         # Conflating them sent a pinned entry's own folder to `session/new`, and
         # the agent then edited that tree instead of the caller's.
         # An agent on another machine has neither: its machine's Raven node
@@ -2529,9 +2671,11 @@ class AcpAgentBackend:
         if launched is not None:
             launch_cwd = launched.root
             session_cwd = launched.session_cwd
+            cwd_pinned = True
         else:
             launch_cwd = self.cwd or str(workspace)
             session_cwd = str(workspace)
+            cwd_pinned = bool(self.cwd)
         # Nothing is carried to the machine: the files that come with the
         # task are named to the agent by address, and it looks for them there.
         sent_text = task
@@ -2588,6 +2732,7 @@ class AcpAgentBackend:
                     name=self.name,
                     command=self.command,
                     cwd=launch_cwd,
+                    cwd_pinned=cwd_pinned,
                     env=dict(self.env),
                     binding=binding or None,
                     ready_timeout_s=budget,
@@ -2658,6 +2803,7 @@ class AcpAgentBackend:
                         handle=handle,
                         task_id=task_id,
                         session_cwd=session_cwd,
+                        launch_cwd=launch_cwd,
                     )
                     if launched is not None
                     else None
@@ -2694,7 +2840,7 @@ class AcpAgentBackend:
                 # `_Connection.session_lock` for why two prompts cannot share one
                 # session id.
                 async with connection.session_lock(session_id):
-                    connection.router.reserve(session_id)
+                    connection.router.reserve(session_id, skey)
                     await connection.router.take_over(session_id, collector)
                     # Once per connection, and here because this is where the pieces
                     # it needs are in hand. What it records is what the agent does
@@ -2818,12 +2964,12 @@ class AcpAgentBackend:
                             client, connection, session_id, prompt_out=prompt_out, tracker=tracker
                         )
                         if not self.is_stateful:
-                            _forget_session(client, session_id)
+                            self._forget_session_and_spend(client, session_id)
                         elif unsettled and not closed:
                             # A turn that outlived the cancel budget can still be
                             # running unless close confirmed it was released.
                             await self._registry.unbind(skey, self.name, handle)
-                            _forget_session(client, session_id)
+                            self._forget_session_and_spend(client, session_id)
                         elif not resumed:
                             # The regular commit is unreachable here. Keep the
                             # partial first exchange addressable after a settled
@@ -2843,7 +2989,7 @@ class AcpAgentBackend:
                         if not resumed:
                             # Nothing bound this session: a stateless agent never
                             # does, and a first turn binds only once it answers.
-                            _forget_session(client, session_id)
+                            self._forget_session_and_spend(client, session_id)
                         # The prompt ended with no answer of its own -- its
                         # deadline passed, or the connection went under it. What
                         # the agent said and ran until then is on the collector
@@ -3008,7 +3154,7 @@ class AcpAgentBackend:
                         await self._registry.commit(skey, self.name, handle, session_id, kind="acp")
                 finally:
                     if not bound:
-                        _forget_session(client, session_id)
+                        self._forget_session_and_spend(client, session_id)
                     await self._write_steps(span, collector, started)
 
                 reply = await self._finished(collector.reply, stop_reason=stop_reason, span=span, sink=on_delta)
@@ -3209,6 +3355,7 @@ class AcpAgentBackend:
         handle: str,
         task_id: str,
         session_cwd: str,
+        launch_cwd: str = "",
     ) -> remote_runs.Tracker | None:
         """The record of this turn on its machine, kept current until the prompt is out (``remote_runs.Tracker``)."""
         endpoint = client.endpoint
@@ -3231,6 +3378,7 @@ class AcpAgentBackend:
             config_key=connection.config_key,
             session_cwd=session_cwd,
             stateful=self.is_stateful,
+            launch_cwd=launch_cwd,
             received=int(getattr(endpoint, "received", 0) or 0),
             stderr_received=int(getattr(endpoint, "stderr_received", 0) or 0),
         )
@@ -3307,10 +3455,10 @@ class AcpAgentBackend:
         """
         if agent_info(initialize).get("name") == "raven":
             return
-        before = self._session_spend.get(session_id, None if resumed else 0.0)
+        before = self._session_spend.get(_spend_slot(client, session_id), None if resumed else 0.0)
         cost, spent = _turn_cost(collector.usage, before)
         if spent is not None and self.is_stateful:
-            self._session_spend[session_id] = spent
+            self._session_spend[_spend_slot(client, session_id)] = spent
         counts = _ledger_counts(collector.turn_counts(answered))
         if counts is None and cost is None:
             return
@@ -3503,7 +3651,7 @@ class AcpAgentBackend:
                         exc.message,
                     )
                     await self._registry.unbind(skey, self.name, handle)
-                    _forget_session(client, known)
+                    self._forget_session_and_spend(client, known)
                     lost = exc.message
                 except AcpError:
                     # A transport-level failure is not evidence the session was

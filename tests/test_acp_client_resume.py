@@ -203,6 +203,32 @@ async def test_a_second_adopted_connection_of_a_name_serves_its_pick_up_only():
         await close_pool()
 
 
+async def test_a_pick_up_may_take_a_slot_beyond_the_cap(monkeypatch) -> None:
+    """A process already running on a machine is picked up even at the cap.
+
+    Refusing would abandon a turn that process is holding while leaving the
+    process running, so an adopted connection counts against the cap only
+    after the fact; the next launch sees it and makes room.
+    """
+    from raven.acp_client.pool import AcpConnectionPool
+
+    monkeypatch.setattr(AcpConnectionPool, "_slot_cap", staticmethod(lambda: 1))
+    pool = AcpConnectionPool()
+    try:
+        first, first_held = await pool.adopt(
+            name="adopted-cap", endpoint=_Pipe(), initialize={}, launch="k", config="c", next_id=1, cwd="/w/a"
+        )
+        second, second_held = await pool.adopt(
+            name="adopted-cap", endpoint=_Pipe(), initialize={}, launch="k", config="c", next_id=1, cwd="/w/b"
+        )
+
+        assert first_held is True and second_held is True
+        assert pool.connections("adopted-cap") == [first, second]
+        assert len(pool.live("adopted-cap")) == 2, "the cap must not refuse a pick-up"
+    finally:
+        await pool.close_all()
+
+
 def test_a_run_is_tracked_only_over_a_channel_to_a_machine_and_a_record_that_cannot_be_written_is_named(
     tmp_path, monkeypatch
 ):

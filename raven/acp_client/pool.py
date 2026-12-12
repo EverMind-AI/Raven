@@ -33,9 +33,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import itertools
 import json
+import os
+import posixpath
 import threading
 import time
 import weakref
@@ -102,12 +105,88 @@ _RESIDENT_ASK_TIMEOUT_S = _PROBE_TIMEOUT_S
 SessionSink = Callable[[str, dict[str, Any]], Awaitable[None]]
 """Receives ``(method, params)`` for one session's notifications."""
 
+
+class AcpPoolFullError(RuntimeError):
+    """An agent is at its per-agent slot cap and no slot can be closed for a newcomer.
+
+    The pool never ends an in-flight turn and never drops resident work to make
+    room, so a launch that would exceed the cap fails instead. See
+    ``SubagentRuntimeConfig.max_slots_per_agent``.
+    """
+
+
 # The parameters of `acquire` that decide what process gets launched. Named here
 # rather than inlined so `test_the_launch_key_covers_every_launch_parameter` can
 # hold the two in step: a parameter added to `acquire` and not to the key would
 # be silently discarded for the life of the process, which is the exact bug this
 # key exists to prevent.
 LAUNCH_PARAMS = ("command", "cwd", "env", "binding", "machine")
+
+
+def _names_parent(path: str) -> bool:
+    """Whether ``path`` spells a ``..`` segment, read with either platform's separator.
+
+    A backslash is a legal filename character on POSIX, so treating one as a
+    separator here only ever over-opens a slot. That is the safe direction.
+    """
+    return ".." in path.replace("\\", "/").split("/")
+
+
+def _cwd_key(cwd: str | None, *, machine: str | None = None) -> str:
+    """Canonical slot key for ``cwd``.
+
+    Empty and whitespace-only values collapse to ``""``. Local paths resolve to
+    an absolute, separator- and case-normalized path (``os.path.normcase`` is an
+    identity on POSIX, so case variants stay apart on a case-insensitive macOS
+    volume) so ``"."``, ``str(Path.cwd())``, ``C:/repo`` and ``c:\\repo\\``
+    share a slot. On Windows, ``normcase`` lowercases: that is correct on the
+    usual case-insensitive volumes, but on a case-sensitive Windows volume two
+    distinct directories whose names differ only by case share a slot. That
+    narrow direction is a known limit. Remote POSIX paths collapse repeated
+    inner separators, ``.`` and trailing slashes while preserving case. A
+    leading ``//`` is kept on both sides, as ``posixpath.normpath`` and
+    ``os.path.abspath`` keep it, so ``//tmp/x`` and ``/tmp/x`` take two slots
+    even where they name one directory. A remote path is read as POSIX text,
+    so a Windows node's ``C:\\repo`` and ``C:/repo`` also take two slots. Both
+    over-open, which is the safe direction.
+
+    A path that spells ``..`` is kept as written, not collapsed lexically: with
+    ``/tmp/link`` a symlink to another directory, ``/tmp/link/../x`` and
+    ``/tmp/x`` can name different physical directories, and folding them
+    together would put two workspaces in one slot -- the dangerous direction
+    (two processes' turns would evict each other). A relative path is anchored
+    to the process cwd and left otherwise unnormalized, so the same directory
+    reached through two spellings takes two slots, which is only over-opening.
+
+    ``cwd`` must be text or a path whose ``os.fspath`` is text: a ``bytes``
+    path raises ``TypeError`` instead of becoming a key that matches no
+    ``str`` spelling of the same directory.
+
+    ``machine`` selects the remote rule only and is not part of the returned
+    key: a machine change is a launch-config change that retires the process,
+    not a separate slot.
+
+    The normalization is lexical, deliberately not ``os.path.realpath``: a
+    remote machine has no local path to resolve, and resolving only local
+    paths would make one logical workspace key differently on the two sides.
+    A symlink and its target still take two slots, which is the safe
+    direction.
+    """
+    if cwd is None:
+        return ""
+    raw = os.fspath(cwd)
+    if not isinstance(raw, str):
+        raise TypeError(f"cwd must be a str path, not {type(raw).__name__}")
+    if not raw.strip():
+        return ""
+    if machine:
+        if _names_parent(raw):
+            return raw.rstrip("/") or "/"
+        return posixpath.normpath(raw)
+    if _names_parent(raw):
+        anchored = raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw)
+        return os.path.normcase(anchored)
+    return os.path.normcase(os.path.abspath(raw))
 
 
 def launch_key(
@@ -121,11 +200,13 @@ def launch_key(
     """A digest of what a connection was launched from.
 
     Deliberately over the *effective* arguments rather than over the agent's
-    config: `cwd` falls back to the calling task's workspace, so two configs
-    that read identically can still need two processes. `ready_timeout_ms` is
-    absent for the opposite reason -- it is how long the caller waits for the
-    handshake, not something the process is launched with, so changing it must
-    not throw away a working connection.
+    config: unpinned `cwd` falls back to the calling task's workspace, so two
+    workspaces with identical agent config still need two processes (isolated
+    by pool slot rather than replacing one another; pinned config `cwd` is
+    folded into `config_key` so editing it retires the old process).
+    `ready_timeout_ms` is absent for the opposite reason -- it is how long the
+    caller waits for the handshake, not something the process is launched with,
+    so changing it must not throw away a working connection.
 
     `binding` is launch environment too, so it is in the key; the pool keeps it
     apart from `env` because the two are answered differently (see `acquire`).
@@ -133,7 +214,8 @@ def launch_key(
     back to this computer, is another process. Folded in only when set, so no
     key of a local agent changes.
     """
-    params: dict[str, Any] = {"command": command, "cwd": cwd, "env": env or {}, "binding": binding or {}}
+    norm_cwd = _cwd_key(cwd, machine=machine) or None
+    params: dict[str, Any] = {"command": command, "cwd": norm_cwd, "env": env or {}, "binding": binding or {}}
     if machine:
         params["machine"] = machine
     raw = json.dumps(params, sort_keys=True, default=str)
@@ -203,10 +285,41 @@ def _usable_by(connection: _Connection, loop: asyncio.AbstractEventLoop) -> bool
     return connection.loop is None or connection.loop is loop
 
 
-SessionStateForget = Callable[[tuple[str, str, str]], None]
+SessionStateForget = Callable[[tuple[str, ...]], None]
 """Drops what an agent recorded for a pool slot whose loop has gone."""
 
 _session_state_forget: SessionStateForget | None = None
+
+SessionForget = Callable[[Any, str], None]
+"""Drops what an agent recorded for one session in a pool slot.
+
+The record and the cost baseline both hang off the slot, and both are read by
+the session's next turn, so a session nobody can reach again -- its instance
+was forgotten -- has to give both back or the pool keeps growing one slot at a
+time. Registered from :mod:`raven.acp_client.acp_agent` for the same reason as
+the slot-wide forget below: the pool may not import it back.
+"""
+
+_session_forget: SessionForget | None = None
+SessionOwnerNote = Callable[[tuple[str, ...], str, str], None]
+"""Stamps a session id with the raven session that opened it on a pool slot."""
+
+_session_owner_note: SessionOwnerNote | None = None
+
+SessionForgetSlot = Callable[[tuple[str, ...], str, str], None]
+"""Drops one session's records for a pool slot whose connection is gone.
+
+Reached with the slot identity the ownership index kept, and with the raven
+session that opened the id: the module that owns the records drops them only
+while its stamp still names that session, because a relaunched process can
+number an id again for another one.
+"""
+
+_session_forget_slot: SessionForgetSlot | None = None
+SessionStateEmpty = Callable[[tuple[str, ...]], bool]
+"""Whether an agent has no session records left for a pool slot."""
+
+_session_state_empty: SessionStateEmpty | None = None
 
 
 def set_session_state_forget(forget: SessionStateForget) -> None:
@@ -222,7 +335,82 @@ def set_session_state_forget(forget: SessionStateForget) -> None:
     _session_state_forget = forget
 
 
-def _forget_identity(identity: tuple[str, str, str]) -> None:
+def set_session_state_empty(is_empty: SessionStateEmpty) -> None:
+    """Take the module's answer to whether a slot still has session records."""
+    global _session_state_empty
+    _session_state_empty = is_empty
+
+
+def set_session_forget(forget: SessionForget) -> None:
+    """Take the module's way to drop one session's records and cost baseline."""
+    global _session_forget
+    _session_forget = forget
+
+
+def set_session_owner_note(note: SessionOwnerNote) -> None:
+    """Take the module's way to stamp a session id with its raven session."""
+    global _session_owner_note
+    _session_owner_note = note
+
+
+def set_session_forget_slot(forget: SessionForgetSlot) -> None:
+    """Take the module's way to drop one session's records for a named slot."""
+    global _session_forget_slot
+    _session_forget_slot = forget
+
+
+def _forget_one_session(connection: _Connection, session_id: str) -> None:
+    """Release what the host recorded for one session of ``connection``'s slot.
+
+    Called when the instance holding the session is forgotten: the row is gone,
+    so nothing can resume it, and its record and cost baseline would otherwise
+    outlive every use of them. ``connection.client`` rather than the slot
+    identity because an unpooled client has no slot, and the module that owns
+    the records knows how to find them either way.
+    """
+    forget = _session_forget
+    if forget is None:
+        return
+    try:
+        forget(connection.client, session_id)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping must not fail a forget
+        logger.debug("acp agent {!r}: cannot forget session records: {}", connection.client.name, exc)
+
+
+def _stamp_session_owner(identity: tuple[str, ...], session_id: str, session_key: str) -> None:
+    """Stamp a reserved session id with its raven session on its pool slot."""
+    note = _session_owner_note
+    if note is None:
+        return
+    try:
+        note(identity, session_id, session_key)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping must not fail a reserve
+        logger.debug("acp agent {!r}: cannot record session owner: {}", identity[0], exc)
+
+
+def _forget_one_session_of_slot(identity: tuple[str, ...], session_id: str, session_key: str) -> None:
+    """Release one session's records on a slot whose connection is already gone."""
+    forget = _session_forget_slot
+    if forget is None:
+        return
+    try:
+        forget(identity, session_id, session_key)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping must not fail a forget
+        logger.debug("acp agent {!r}: cannot forget session records: {}", identity[0], exc)
+
+
+def _session_state_is_empty(identity: tuple[str, ...]) -> bool:
+    is_empty = _session_state_empty
+    if is_empty is None:
+        return True
+    try:
+        return is_empty(identity)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping must not fail a close
+        logger.debug("acp agent {!r}: cannot read session records: {}", identity[0], exc)
+        return False
+
+
+def _forget_identity(identity: tuple[str, ...]) -> None:
     """Drop what this host recorded for one pool slot."""
     forget = _session_state_forget
     if forget is None:
@@ -254,18 +442,23 @@ class _SessionRouter:
     keeps one task's tool calls out of another's transcript.
     """
 
-    def __init__(self, agent: str) -> None:
+    def __init__(self, agent: str, on_owner: Callable[[str, str], None] | None = None) -> None:
         self._agent = agent
+        self._on_owner = on_owner
         self._sinks: dict[str, SessionSink] = {}
         self._resident: SessionSink | None = None
         self._reserved: set[str] = set()
         self._pending: dict[str, list[tuple[str, dict[str, Any]]]] = {}
         # Every session ever reserved or attached here, kept for the life of the
-        # connection: with one connection per binding under a name, this is how
-        # a `session/delete` finds the process that holds the session.
+        # connection: one connection per name, binding and cwd, so this is how a
+        # `session/delete` finds the process that holds the session.
         self.seen: set[str] = set()
+        # Which raven session opened each id here. Session ids are numbered per
+        # agent process, so two pooled connections of one name can both hold
+        # ``s1``; this is what tells their deletes apart (see `_holder_of`).
+        self.owners: dict[str, str] = {}
 
-    def reserve(self, session_id: str) -> None:
+    def reserve(self, session_id: str, session_key: str = "") -> None:
         """Reserve a session before its turn sink is attached.
 
         ACP agents may emit an update immediately after ``session/new``,
@@ -274,6 +467,10 @@ class _SessionRouter:
         """
         self._reserved.add(session_id)
         self.seen.add(session_id)
+        if session_key:
+            self.owners[session_id] = session_key
+            if self._on_owner is not None:
+                self._on_owner(session_id, session_key)
 
     def set_resident(self, sink: SessionSink | None) -> None:
         """The sink for updates that belong to no run of raven's own.
@@ -437,6 +634,17 @@ def _on(connections: Any, loop: asyncio.AbstractEventLoop) -> bool:
     return any(connection.loop is None or connection.loop is loop for connection in connections)
 
 
+_LEASE_SEQ = itertools.count(1)
+"""Strictly increasing order of handouts, for the slot cap's LRU eviction.
+
+``leased_at`` cannot order two handouts that landed in the same clock tick --
+on Windows ``time.monotonic`` steps in 15.6 ms -- and a stable sort then falls
+back to creation order, making the slot that was just handed out the first
+victim. The counter is what the eviction order reads; ``leased_at`` stays for
+the idle-time math.
+"""
+
+
 class _Connection:
     """A client, the router whose lifetime is tied to it, and one lock per session."""
 
@@ -481,6 +689,8 @@ class _Connection:
         """When the pool last handed this connection out. A caller sends its
         request right after taking it, so the idle check leaves a connection
         alone for a full budget after a lease even if the agent has said nothing."""
+        self.lease_seq = next(_LEASE_SEQ)
+        """The lease's place in the handout order (see ``_LEASE_SEQ``)."""
 
     @property
     def alive(self) -> bool:
@@ -517,11 +727,11 @@ class _Connection:
 
 
 class AcpConnectionPool:
-    """Process-wide registry of live ACP connections, one per agent name, binding and loop."""
+    """Process-wide registry of live ACP connections, one per agent name, binding, cwd and loop."""
 
     def __init__(self) -> None:
-        self._connections: dict[str, dict[tuple[str, str], _Connection]] = {}
-        self._loop_slots: dict[str, set[tuple[str, str]]] = {}
+        self._connections: dict[str, dict[tuple[str, str, str], _Connection]] = {}
+        self._loop_slots: dict[str, set[tuple[str, str, str]]] = {}
         """The slots registered under each loop token, so their records can be
         forgotten when that loop is gone.
 
@@ -534,9 +744,33 @@ class AcpConnectionPool:
         self._locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
             weakref.WeakKeyDictionary()
         )
+        self._session_owners: dict[tuple[str, str, str], set[tuple[str, ...]]] = {}
+        """Every slot a raven session's id was opened on, kept after its connection goes.
+
+        A forget can arrive after ``close_idle`` retired the connection, after
+        ``drop`` removed the name, or after ``acquire`` replaced the dead
+        connection with a new process in the same slot. None of those leave a
+        connection that names the slot, and the record and cost baseline still
+        belong to it. The agent name scopes the key so one agent's id never
+        resolves to another agent's slot: two agents that share a parent and
+        number their sessions the same way would otherwise collide. The pair
+        within one name is what a reserved id resolves to; the set rather than
+        one slot is what catches the same id and raven session naming two
+        workspaces, where clearing either would guess (see ``_owner_slot_of``)."""
         self._idle_tasks: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
+        self._launching: dict[str, set[int]] = {}
+        """Ids of the launches in flight per agent name, counted with the live connections.
+
+        A launch takes one from just before it looks for room until it
+        registers its connection, so the slot cap holds across loops: the
+        per-agent lock only serialises launches on one loop, and two loops that
+        read the same live count would both start a process. The id orders the
+        reservations, so an earlier launch is counted once -- either still
+        reserved or already live -- and a later one is what refuses.
+        """
+        self._launch_seq = itertools.count(1)
         self._registry_lock = threading.Lock()
-        """Guards the three tables above, because more than one thread writes them.
+        """Guards the tables above, because more than one thread writes them.
 
         ``_lock_for`` is per loop: it keeps two launches on one loop from
         stacking, and it cannot serialise a change made by another loop's
@@ -551,6 +785,78 @@ class AcpConnectionPool:
         """Every connection held under ``name``, live or not."""
         with self._registry_lock:
             return list(self._connections.get(name, {}).values())
+
+    def _note_session_owner(self, identity: tuple[str, ...], session_id: str, session_key: str) -> None:
+        """Remember the slot ``session_id`` was opened on for ``session_key``."""
+        _stamp_session_owner(identity, session_id, session_key)
+        with self._registry_lock:
+            self._session_owners.setdefault((identity[0], session_key, session_id), set()).add(identity)
+
+    def _forget_session_owner(self, name: str, session_id: str, session_key: str) -> None:
+        """Drop the slot remembered for a session whose instance was forgotten."""
+        if not session_key:
+            return
+        with self._registry_lock:
+            self._session_owners.pop((name, session_key, session_id), None)
+
+    def _owner_slots_of(self, name: str, session_id: str, session_key: str) -> set[tuple[str, ...]]:
+        """Every slot the ownership index names for this id and raven session, possibly none.
+
+        Unlike ``_owner_slot_of`` this keeps the empty answer apart from the
+        ambiguous one: a caller that is about to act on one slot -- send a
+        delete, clear a record -- has to refuse when more than one slot names
+        the id, and fall back to the connections when none does.
+        """
+        if not session_key:
+            return set()
+        with self._registry_lock:
+            return set(self._session_owners.get((name, session_key, session_id), ()))
+
+    def _owner_slot_of(self, name: str, session_id: str, session_key: str) -> tuple[str, ...] | None:
+        """The slot a forgotten session's id was opened on, when exactly one matches."""
+        if not session_key:
+            return None
+        with self._registry_lock:
+            owners = self._session_owners.get((name, session_key, session_id))
+            count = len(owners) if owners is not None else 0
+            identity = next(iter(owners)) if count == 1 and owners is not None else None
+        if count > 1:
+            logger.warning(
+                "acp agent {!r}: session {!r} was opened on {} slots for {!r}; not guessing which slot's records "
+                "to clear",
+                name,
+                session_id,
+                count,
+                session_key,
+            )
+        return identity
+
+    def _prune_retired_slot(self, connection: _Connection) -> None:
+        """Forget a loop slot with no live connection and no session records left."""
+        identity = getattr(connection.client, "session_identity", None)
+        if not identity or len(identity) != 4:
+            return
+        self._prune_retired_identity(identity)
+
+    def _prune_retired_identity(self, identity: tuple[str, ...]) -> None:
+        """Drop a slot name once no live connection and no session records hold it."""
+        name, bkey, ckey, token = identity
+        with self._registry_lock:
+            held = self._connections.get(name)
+            registered = held.get((bkey, ckey, token)) if held is not None else None
+            if registered is not None and registered.alive:
+                return
+            if not _session_state_is_empty(identity):
+                return
+            slots = self._loop_slots.get(token)
+            if slots is not None:
+                slots.discard((name, bkey, ckey))
+                if not slots:
+                    self._loop_slots.pop(token, None)
+            for key, owners in list(self._session_owners.items()):
+                owners.discard(identity)
+                if not owners:
+                    self._session_owners.pop(key, None)
 
     def _lock_for(self, name: str) -> asyncio.Lock:
         """The running loop's lock for ``name``.
@@ -568,7 +874,7 @@ class AcpConnectionPool:
             return lock
 
     def live(self, name: str) -> "list[_Connection]":
-        """The live connections held for ``name`` (one per parent binding and loop). Never launches one.
+        """The live connections held for ``name`` (one per parent binding, cwd and loop). Never launches one.
 
         For a caller that has something to hand each connection's resident state
         -- a new generation re-pointing the unprompted recorders at its own
@@ -618,9 +924,18 @@ class AcpConnectionPool:
         if not tokens:
             return
         with self._registry_lock:
-            identities = [(name, bkey, token) for token in tokens for name, bkey in self._loop_slots.pop(token, ())]
+            identities = [
+                (name, bkey, ckey, token) for token in tokens for name, bkey, ckey in self._loop_slots.pop(token, ())
+            ]
         for identity in identities:
             _forget_identity(identity)
+        if identities:
+            gone = set(identities)
+            with self._registry_lock:
+                for key, owners in list(self._session_owners.items()):
+                    owners.difference_update(gone)
+                    if not owners:
+                        self._session_owners.pop(key, None)
 
     async def acquire(
         self,
@@ -628,6 +943,7 @@ class AcpConnectionPool:
         name: str,
         command: str,
         cwd: str | None = None,
+        cwd_pinned: bool = False,
         env: dict[str, str] | None = None,
         binding: dict[str, str] | None = None,
         on_request: Any = None,
@@ -635,7 +951,7 @@ class AcpConnectionPool:
         machine: str | None = None,
         launcher: Callable[[], Awaitable[Any]] | None = None,
     ) -> _Connection:
-        """The live connection for ``name`` under ``binding``, starting or restarting it if needed.
+        """The live connection for ``name`` under ``(binding, cwd, loop)``, starting or restarting it if needed.
 
         Serialised per agent so two concurrent first tasks cannot each launch a
         server. A connection whose process has exited is replaced rather than
@@ -644,19 +960,20 @@ class AcpConnectionPool:
 
         A connection launched from arguments this call does not share is
         replaced for the same reason. Keyed on the name alone, the `command`,
-        `cwd` and `env` handed in here were read once and then discarded, so an
-        operator who edited an agent's command -- and confirmed it with Test,
-        which launches its own un-pooled client and therefore handshakes the new
-        one -- kept dispatching to the process launched from the old config for
-        the life of the raven process.
+        pinned `cwd` and `env` handed in here were read once and then discarded,
+        so an operator who edited an agent's command -- and confirmed it with
+        Test, which launches its own un-pooled client and therefore handshakes
+        the new one -- kept dispatching to the process launched from the old
+        config for the life of the raven process.
 
-        ``binding`` is the one launch argument that does NOT replace: it is the
-        invoking session's model/provider/protocol, and two sessions on two
-        bindings dispatch to the same agent at once. Each binding holds its own
-        connection under the name, and a new binding leaves the others' turns
-        running. A change to the config half (`command`, `cwd`, `env`,
-        `machine`) still retires every connection of the name this loop holds,
-        as it always did.
+        ``binding`` and unpinned ``cwd`` do NOT replace sibling slots:
+        ``binding`` is the invoking session's model/provider/protocol and an
+        unpinned ``cwd`` falls back to the calling session's workspace, so two
+        concurrent sessions on two bindings or workspaces each hold their own
+        connection under the name without closing the other's in-flight turn.
+        A change to the shared config half (`command`, `env`, `machine`, plus
+        `cwd` when `cwd_pinned=True`) still retires every connection of the
+        name this loop holds, as it always did.
 
         The running loop is part of the slot too. A connection's pipes and its
         reader task belong to the loop that made them, so a connection made on
@@ -672,12 +989,17 @@ class AcpConnectionPool:
         still describe the process, so the key covers them as it covers a
         local one's; ``machine`` says where.
         """
-        config = launch_key(command=command, cwd=cwd, env=env, machine=machine)
+        config = launch_key(command=command, cwd=cwd if cwd_pinned else None, env=env, machine=machine)
         key = launch_key(command=command, cwd=cwd, env=env, binding=binding, machine=machine)
         bkey = _binding_key(binding)
+        ckey = _cwd_key(cwd, machine=machine)
         loop = asyncio.get_running_loop()
         token = _loop_token(loop)
-        slot = (bkey, token)
+        # `machine` stays out of the slot only because it is per-backend config:
+        # one name runs on one machine at a time, so a machine edit is a config
+        # edit that `config` retires. A per-dispatch `machine` would put two
+        # machines of one name in a single slot to evict each other.
+        slot = (bkey, ckey, token)
         launch_env = {**(env or {}), **binding} if binding else env
         # Before the lock: a loop that has gone leaves an agent running with
         # nobody on the other end, and this is where that is noticed.
@@ -694,6 +1016,7 @@ class AcpConnectionPool:
                 if existing.alive and existing.launch_key == key and _usable_by(existing, loop):
                     if await self._responsive(existing):
                         existing.leased_at = time.monotonic()
+                        existing.lease_seq = next(_LEASE_SEQ)
                         return existing
                     # Alive by its process and unchanged by its key, yet not answering:
                     # a wedged worker is replaced rather than hit again (see _responsive).
@@ -706,6 +1029,7 @@ class AcpConnectionPool:
                 with self._registry_lock:
                     if held.get(slot) is existing:
                         held.pop(slot, None)
+                self._prune_retired_slot(existing)
                 await existing.client.close()
             replacing: list[_Connection] = []
             with self._registry_lock:
@@ -718,96 +1042,229 @@ class AcpConnectionPool:
                     held.pop(other_slot, None)
                     replacing.append(other)
             for other in replacing:
+                self._prune_retired_slot(other)
                 reason = "connection is dead" if not other.alive else "launch config changed"
                 logger.info("acp agent {!r}: {}, relaunching", name, reason)
                 await other.client.close()
 
-            router = _SessionRouter(name)
-            elicitors = _SessionElicitors(name)
-            responders = _SessionResponders(name)
-            # Opened before launch so the handshake is the head of the file: the
-            # `initialize` exchange belongs to the connection, not to whichever
-            # call happened to be the one that started it.
-            journal = open_journal(name)
-            # Defaulted here rather than at the caller: answering a
-            # permission request is a property of raven-as-an-ACP-client,
-            # not of whichever backend happens to hold the turn, and every
-            # caller leaving it unset is how an unanswered request came to
-            # cancel turns.
-            answering = (
-                on_request if on_request is not None else request_dispatcher(name, router.dispatch, elicitors=elicitors)
-            )
-            # Wrapped rather than routed straight through: an
-            # `ask_user_request` is a question raven has to answer with a
-            # request of its own, and a sink returns nothing. See
-            # `ask_user.notification_dispatcher` -- everything still routes.
-            notifying = notification_dispatcher(name, router.dispatch, responders=responders)
-            if launcher is not None:
-                try:
-                    endpoint = await launcher()
-                except BaseException:
-                    if journal is not None:
-                        journal.close()
-                    raise
-                client = AcpClient.over(
-                    endpoint, name=name, on_request=answering, on_notification=notifying, journal=journal
-                )
-            else:
-                client = await AcpClient.launch(
-                    name=name,
-                    command=command,
-                    cwd=cwd,
-                    env=launch_env,
-                    on_request=answering,
-                    on_notification=notifying,
-                    journal=journal,
-                )
-            # The handshake belongs to establishing the connection, not to the
-            # first caller: ACP has no usable state before `initialize`, and an
-            # agent is entitled to reject anything sent ahead of it. Two of the
-            # three servers measured here tolerate a `session/new` without one
-            # and simply work; `codex-acp` answers `-32603 Internal error`, which
-            # is the correct reading of the protocol and the one to build against.
+            reservation = await self._make_room(name, loop)
+            released = False
             try:
-                initialize = await client.request(
-                    "initialize",
-                    protocol.initialize_params(),
-                    timeout=ready_timeout_s or _HANDSHAKE_TIMEOUT_S,
+                router = _SessionRouter(
+                    name, on_owner=functools.partial(self._note_session_owner, (name, bkey, ckey, token))
                 )
-            except BaseException:
-                # A connection that never handshook is unusable, and leaving the
-                # process running would leak it behind a failed acquire. Catching
-                # BaseException rather than Exception because cancellation is the
-                # likeliest way out of this await -- an adapter fetched by `npx`
-                # can sit here for a minute -- and a connection abandoned here is
-                # in nobody's bookkeeping: it never reached `_connections`, so
-                # shutdown cannot find it either.
-                await client.close()
-                raise
-            client.session_identity = (name, bkey, token)
-            # After the handshake, so a call's own range starts where its own
-            # work does and a reader can still find the handshake at [0, here).
-            connection = _Connection(
-                client,
-                router,
-                elicitors,
-                responders,
-                key,
-                initialize,
-                handshake_bytes=journal.offset if journal is not None else 0,
-                config=config,
-            )
+                elicitors = _SessionElicitors(name)
+                responders = _SessionResponders(name)
+                # Opened before launch so the handshake is the head of the file: the
+                # `initialize` exchange belongs to the connection, not to whichever
+                # call happened to be the one that started it.
+                journal = open_journal(name)
+                # Defaulted here rather than at the caller: answering a
+                # permission request is a property of raven-as-an-ACP-client,
+                # not of whichever backend happens to hold the turn, and every
+                # caller leaving it unset is how an unanswered request came to
+                # cancel turns.
+                answering = (
+                    on_request
+                    if on_request is not None
+                    else request_dispatcher(name, router.dispatch, elicitors=elicitors)
+                )
+                # Wrapped rather than routed straight through: an
+                # `ask_user_request` is a question raven has to answer with a
+                # request of its own, and a sink returns nothing. See
+                # `ask_user.notification_dispatcher` -- everything still routes.
+                notifying = notification_dispatcher(name, router.dispatch, responders=responders)
+                if launcher is not None:
+                    try:
+                        endpoint = await launcher()
+                    except BaseException:
+                        if journal is not None:
+                            journal.close()
+                        raise
+                    client = AcpClient.over(
+                        endpoint, name=name, on_request=answering, on_notification=notifying, journal=journal
+                    )
+                else:
+                    client = await AcpClient.launch(
+                        name=name,
+                        command=command,
+                        cwd=cwd,
+                        env=launch_env,
+                        on_request=answering,
+                        on_notification=notifying,
+                        journal=journal,
+                    )
+                # The handshake belongs to establishing the connection, not to the
+                # first caller: ACP has no usable state before `initialize`, and an
+                # agent is entitled to reject anything sent ahead of it. Two of the
+                # three servers measured here tolerate a `session/new` without one
+                # and simply work; `codex-acp` answers `-32603 Internal error`, which
+                # is the correct reading of the protocol and the one to build against.
+                try:
+                    initialize = await client.request(
+                        "initialize",
+                        protocol.initialize_params(),
+                        timeout=ready_timeout_s or _HANDSHAKE_TIMEOUT_S,
+                    )
+                except BaseException:
+                    # A connection that never handshook is unusable, and leaving the
+                    # process running would leak it behind a failed acquire. Catching
+                    # BaseException rather than Exception because cancellation is the
+                    # likeliest way out of this await -- an adapter fetched by `npx`
+                    # can sit here for a minute -- and a connection abandoned here is
+                    # in nobody's bookkeeping: it never reached `_connections`, so
+                    # shutdown cannot find it either.
+                    await client.close()
+                    raise
+                client.session_identity = (name, bkey, ckey, token)
+                # After the handshake, so a call's own range starts where its own
+                # work does and a reader can still find the handshake at [0, here).
+                connection = _Connection(
+                    client,
+                    router,
+                    elicitors,
+                    responders,
+                    key,
+                    initialize,
+                    handshake_bytes=journal.offset if journal is not None else 0,
+                    config=config,
+                )
+                with self._registry_lock:
+                    # The name's entry is read again, not reused: an idle check on
+                    # another loop may have emptied it while this launch handshook,
+                    # and writing into that dropped dict would leave the connection
+                    # outside the pool's bookkeeping.
+                    self._connections.setdefault(name, {})[slot] = connection
+                    # The loop's token is what can still name this slot after the
+                    # connection is gone; its session records are dropped then.
+                    self._loop_slots.setdefault(token, set()).add((name, bkey, ckey))
+                    # Same lock as the registration: a connection is never counted
+                    # both live and reserved, which would make the next launch
+                    # believe it has less room than it does.
+                    self._release_launch_locked(name, reservation)
+                released = True
+                self._watch_idle()
+                return connection
+            finally:
+                if not released:
+                    self._release_launch(name, reservation)
+
+    @staticmethod
+    def _slot_cap() -> int | None:
+        """``subagents.runtime.maxSlotsPerAgent`` as the host's config has it now; ``None`` when unbounded."""
+        from raven.config.live import default_live, subagent_runtime
+
+        cap = subagent_runtime(default_live()).max_slots_per_agent
+        return cap if cap is not None and cap > 0 else None
+
+    def _reserve_launch(self, name: str) -> int:
+        """Take a reservation for one launch under ``name``; its id orders it against the others."""
+        reservation = next(self._launch_seq)
+        with self._registry_lock:
+            self._launching.setdefault(name, set()).add(reservation)
+        return reservation
+
+    def _release_launch(self, name: str, reservation: int) -> None:
+        with self._registry_lock:
+            self._release_launch_locked(name, reservation)
+
+    def _release_launch_locked(self, name: str, reservation: int) -> None:
+        pending = self._launching.get(name)
+        if pending is None:
+            return
+        pending.discard(reservation)
+        if not pending:
+            self._launching.pop(name, None)
+
+    async def _make_room(self, name: str, loop: asyncio.AbstractEventLoop) -> int:
+        """Reserve a slot for a launch that is about to start, keeping the agent under its cap.
+
+        The cap is per agent name, over every loop: a long-lived host otherwise
+        grows one process for every workspace and binding it has ever served,
+        because a slot's records -- and an agent that cannot reload a session --
+        keep an idle connection around. Live connections on every loop and the
+        launches that reserved before this one are counted together, so two
+        loops starting at the same moment cannot both pass the cap: the first
+        reservation fits and the later one sees it, whether it has launched yet
+        or already registered. A launch counts only the reservations ahead of
+        it, so a later launch's refusal never makes this one wait.
+
+        Only the asking loop's connections are candidates -- a connection's
+        pipes belong to the loop that made them, so another loop's slot is that
+        loop's to close. The least recently used of them with no turn in flight
+        and no resident work is closed, even when its agent cannot reopen what
+        the session held: at the cap, the oldest workspace is the one to lose
+        its process. A worked-on turn is never ended for a newcomer, and a slot
+        that reports an armed wake or a running plugin service is not closed
+        either, so when no slot of this loop can be closed the launch fails with
+        :class:`AcpPoolFullError` instead of growing past the cap.
+
+        The caller holds the reservation until it calls
+        :meth:`_release_launch`, whether its launch registered a connection or
+        failed; the registration path releases it under the registry lock so a
+        connection is never counted both live and reserved.
+        """
+        reservation = self._reserve_launch(name)
+        try:
+            await self._evict_for_launch(name, loop, reservation)
+        except BaseException:
+            self._release_launch(name, reservation)
+            raise
+        return reservation
+
+    async def _evict_for_launch(self, name: str, loop: asyncio.AbstractEventLoop, reservation: int) -> None:
+        """Close this loop's least recently used idle slots until one more fits under the cap."""
+        cap = self._slot_cap()
+        with self._registry_lock:
+            current = self._connections.get(name)
+            live = [(slot, conn) for slot, conn in (current or {}).items() if conn.alive]
+            ahead = sum(1 for other in self._launching.get(name, ()) if other < reservation)
+        if cap is None:
+            return
+        overflow = len(live) + ahead + 1 - cap
+        if overflow <= 0:
+            return
+        candidates = sorted(
+            ((slot, conn) for slot, conn in live if _usable_by(conn, loop)),
+            key=lambda item: item[1].lease_seq,
+        )
+        closed = 0
+        for slot, connection in candidates:
+            if closed >= overflow:
+                break
+            if (
+                connection.holds_a_session()
+                or getattr(connection.client, "prompting", False)
+                or getattr(connection.client, "busy", True)
+                or await self._holds_resident_work(connection)
+            ):
+                continue
+            if (
+                connection.holds_a_session()
+                or getattr(connection.client, "prompting", False)
+                or getattr(connection.client, "busy", True)
+            ):
+                continue
             with self._registry_lock:
-                # The name's entry is read again, not reused: an idle check on
-                # another loop may have emptied it while this launch handshook,
-                # and writing into that dropped dict would leave the connection
-                # outside the pool's bookkeeping.
-                self._connections.setdefault(name, {})[slot] = connection
-                # The loop's token is what can still name this slot after the
-                # connection is gone; its session records are dropped then.
-                self._loop_slots.setdefault(token, set()).add((name, bkey))
-            self._watch_idle()
-            return connection
+                current = self._connections.get(name)
+                if current is None or current.get(slot) is not connection:
+                    continue
+                current.pop(slot, None)
+            closed += 1
+            self._prune_retired_slot(connection)
+            logger.info(
+                "acp agent {!r}: at its cap of {} pooled processes, closing its least recently used slot",
+                name,
+                cap,
+            )
+            await connection.client.close()
+        if closed < overflow:
+            raise AcpPoolFullError(
+                f"acp agent {name!r}: this launch would make {len(live) + ahead + 1} live or launching "
+                f"processes, past its cap of {cap}, and no slot of this loop is idle with no resident "
+                "work; refusing to start another rather than ending a turn or losing work nobody is "
+                "asking for (subagents.runtime.maxSlotsPerAgent)"
+            )
 
     async def adopt(
         self,
@@ -818,6 +1275,8 @@ class AcpConnectionPool:
         launch: str,
         config: str,
         next_id: int,
+        cwd: str | None = None,
+        machine: str | None = None,
     ) -> tuple[_Connection, bool]:
         """A connection over an agent a process before this one started on a machine and left running there.
 
@@ -828,9 +1287,23 @@ class AcpConnectionPool:
         dispatches, as a connection started here would be -- unless one of
         the name is already live, in which case this one serves the pick-up
         only and the second value says so.
+
+        Counted against the slot cap only after the fact: the process is
+        already running on the machine, so refusing the pick-up would leave
+        its turn unrecoverable and the process running anyway. An adopted
+        connection may therefore take the name past the cap. The next launch's
+        ``_make_room`` counts it like any other live slot and closes idle slots
+        in LRU order until the name is back under the cap. Because the adopted
+        slot is the newest, that launch can close several older idle slots
+        while retaining the adopted one.
         """
         async with self._lock_for(name):
-            router = _SessionRouter(name)
+            bkey = _binding_key(None)
+            ckey = _cwd_key(cwd, machine=machine)
+            token = _loop_token(asyncio.get_running_loop())
+            router = _SessionRouter(
+                name, on_owner=functools.partial(self._note_session_owner, (name, bkey, ckey, token))
+            )
             elicitors = _SessionElicitors(name)
             responders = _SessionResponders(name)
             journal = open_journal(name)
@@ -840,8 +1313,6 @@ class AcpConnectionPool:
                 endpoint, name=name, on_request=answering, on_notification=notifying, journal=journal
             )
             client.continue_ids_from(next_id)
-            loop = asyncio.get_running_loop()
-            token = _loop_token(loop)
             connection = _Connection(
                 client,
                 router,
@@ -852,18 +1323,17 @@ class AcpConnectionPool:
                 handshake_bytes=journal.offset if journal is not None else 0,
                 config=config,
             )
-            bkey = _binding_key(None)
-            slot = (bkey, token)
+            slot = (bkey, ckey, token)
             # The slot this connection fills, as a launched one records it: the
             # next dispatch of a machine's agent acquires with no binding, so it
             # lands on this same key, and the session records written here are
             # what that dispatch -- after an idle close -- has to read back.
-            client.session_identity = (name, bkey, token)
+            client.session_identity = (name, bkey, ckey, token)
             with self._registry_lock:
                 held = self._connections.setdefault(name, {})
                 # The pick-up run below writes the slot's records too, so the
                 # token has to name it even when this connection only serves it.
-                self._loop_slots.setdefault(token, set()).add((name, bkey))
+                self._loop_slots.setdefault(token, set()).add((name, bkey, ckey))
                 existing = held.get(slot)
                 if existing is not None and existing.alive:
                     return connection, False
@@ -882,6 +1352,8 @@ class AcpConnectionPool:
                     self._connections.pop(name, None)
         if not connections:
             return
+        for connection in connections:
+            self._prune_retired_slot(connection)
         # Started together, not one after another: a close handed to another
         # loop can use the whole timeout, and the connections behind it would
         # never be started at all. `close_all` bounds the wait around this.
@@ -1044,6 +1516,8 @@ class AcpConnectionPool:
                         continue
                     if connection.alive and await self._holds_resident_work(connection):
                         continue
+                    if connection.alive and (getattr(connection.client, "busy", True) or connection.holds_a_session()):
+                        continue
                     with self._registry_lock:
                         current = self._connections.get(name)
                         if current is None or current.get(slot) is not connection:
@@ -1051,6 +1525,7 @@ class AcpConnectionPool:
                             # slot while the resident-work answer was awaited.
                             continue
                         current.pop(slot, None)
+                    self._prune_retired_slot(connection)
                     closing_here.append(connection)
                 with self._registry_lock:
                     current = self._connections.get(name)
@@ -1134,23 +1609,120 @@ class AcpConnectionPool:
         with self._registry_lock:
             return [name for name, held in self._connections.items() if any(conn.alive for conn in held.values())]
 
-    def _holder_of(self, name: str, session_id: str, loop: asyncio.AbstractEventLoop) -> _Connection | None:
-        """The live connection of ``loop`` that has routed ``session_id``, else its only live one.
+    def _holder_of(
+        self, name: str, session_id: str, loop: asyncio.AbstractEventLoop, session_key: str = ""
+    ) -> _Connection | None:
+        """The live connection of ``loop`` that holds ``session_id``, else its only live one.
 
         A connection is answered on the loop that made it, so a connection of
         another loop is not a holder: sending its ``session/delete`` from here
         would wait on a future that loop's reader settles, and a router that
         records the session for a process this loop cannot read is not a
         route to that session either.
+
+        A session id alone does not identify a holder when the name has more
+        than one pooled connection: an agent numbers its sessions per process,
+        so two workspaces can both hold ``stub-session-1``. ``session_key`` is
+        the raven session that opened the id, and wins over the id alone. When
+        it names no live holder the delete is refused rather than sent to the
+        first match -- a delete is a cancel, and the wrong process is another
+        workspace's turn.
         """
         live = [conn for conn in self.connections(name) if conn.alive and (conn.loop is None or conn.loop is loop)]
-        for connection in live:
-            if session_id in connection.router.seen:
-                return connection
+        if session_key:
+            owned = [
+                connection
+                for connection in live
+                if getattr(connection.router, "owners", {}).get(session_id) == session_key
+            ]
+            if len(owned) == 1:
+                return owned[0]
+            logger.warning(
+                "acp agent {!r}: session {!r} is not held for {!r} by a live connection; not sending session/delete",
+                name,
+                session_id,
+                session_key,
+            )
+            return None
+        holders = [connection for connection in live if session_id in connection.router.seen]
+        if len(holders) == 1:
+            return holders[0]
+        if len(holders) > 1:
+            logger.warning(
+                "acp agent {!r}: {!r} was seen by {} live connections and none names its session; "
+                "not guessing where session/delete belongs",
+                name,
+                session_id,
+                len(holders),
+            )
+            return None
         return live[0] if len(live) == 1 else None
 
-    async def delete_session(self, name: str, session_id: str, *, timeout: float = _DELETE_TIMEOUT_S) -> bool:
-        """Best-effort ``session/delete`` on this agent's live connection.
+    def _retired_holder_of(self, name: str, session_id: str, session_key: str) -> _Connection | None:
+        """The dead connection whose slot recorded ``session_id`` for ``session_key``.
+
+        A dead connection cannot deliver the wire delete, but it still names the
+        slot whose record and cost baseline the session left. The raven session
+        is required for the same reason it routes a live delete: one id can name
+        a session in two workspaces, and only this one's row was forgotten.
+        """
+        if not session_key:
+            return None
+        candidates = [
+            connection
+            for connection in self.connections(name)
+            if not connection.alive and getattr(connection.router, "owners", {}).get(session_id) == session_key
+        ]
+        if len(candidates) == 1:
+            return candidates[0]
+        if len(candidates) > 1:
+            logger.warning(
+                "acp agent {!r}: session {!r} is held by {} dead connections for {!r}; not guessing which slot's "
+                "records to clear",
+                name,
+                session_id,
+                len(candidates),
+                session_key,
+            )
+        return None
+
+    def _release_retired_session(self, name: str, session_id: str, session_key: str) -> None:
+        """Drop what the host recorded for a session whose last holder has died.
+
+        The registry row is already gone, so nothing can resume the session and
+        no turn can read its record or cost baseline again. Leaving them behind
+        also keeps ``_session_state_is_empty`` false, which pins the dead slot's
+        name in ``_loop_slots`` -- ``close_idle`` could retire the connection but
+        never the slot.
+
+        The connection is the first place to look because it names its slot
+        directly. It may also be gone already -- retired by an idle close or
+        ``drop``, or replaced in place by a relaunch -- and then the ownership
+        index kept when the id was reserved is the only thing that still names
+        the slot.
+        """
+        connection = self._retired_holder_of(name, session_id, session_key)
+        if connection is not None:
+            _forget_one_session(connection, session_id)
+            self._prune_retired_slot(connection)
+            return
+        identity = self._owner_slot_of(name, session_id, session_key)
+        if identity is None:
+            return
+        _forget_one_session_of_slot(identity, session_id, session_key)
+        self._prune_retired_identity(identity)
+
+    async def delete_session(
+        self, name: str, session_id: str, *, session_key: str = "", timeout: float = _DELETE_TIMEOUT_S
+    ) -> bool:
+        """Best-effort ``session/delete`` on the connection that holds ``session_id``.
+
+        ``session_key`` is the raven session whose instance is being forgotten.
+        It routes the delete when the name has pooled connections that each
+        hold a session with this id -- an agent's ids restart per process, so
+        the id alone can name another workspace's session. Without it the
+        delete is sent only when a single live connection can be the holder;
+        an ambiguous id is skipped rather than sent to the wrong process.
 
         For instance forget: dropping the registry record must also release the
         session on the agent, or the agent keeps it -- and any work in it -- for
@@ -1161,10 +1733,60 @@ class AcpConnectionPool:
         instead. Never launches a process: a forget with no live server has no
         channel to deliver the delete on, and starting one just to delete a
         session would be worse than the leak.
+
+        The host's own record of the session goes either way. When a live
+        connection holds the id, it goes in the ``finally`` around a delete that
+        may fail. When the agent has already ended there is no wire send: a dead
+        registered connection names the slot, and after an idle close or a
+        relaunch the ownership index does, so the record and its cost baseline
+        are dropped before returning. Either way this is the only call that says
+        the session is unreachable: the registry row is already gone, so no turn
+        can resume it and no clear will ever read its record or its cost
+        baseline again. Left behind they keep the slot's bookkeeping non-empty,
+        which is what holds a closed slot in ``_loop_slots`` for the life of the
+        process.
+
+        The ownership index is consulted before either action: an id the same
+        raven session opened on two slots cannot be attributed to the forgotten
+        instance's one, and a live owner outside the indexed slots is a sibling
+        instance numbering its id alike, so neither the delete nor the record
+        clearing may go ahead on a guess.
         """
-        connection = self._holder_of(name, session_id, asyncio.get_running_loop())
-        if connection is None:
+        known = self._owner_slots_of(name, session_id, session_key)
+        if len(known) > 1:
+            logger.warning(
+                "acp agent {!r}: session {!r} was opened on {} slots for {!r}; not sending session/delete or "
+                "clearing any slot's records, because the forgotten instance cannot be told from its siblings",
+                name,
+                session_id,
+                len(known),
+                session_key,
+            )
             return False
+        connection = self._holder_of(name, session_id, asyncio.get_running_loop(), session_key)
+        if connection is not None and known:
+            holder = getattr(connection.client, "session_identity", None)
+            if holder is not None and holder not in known:
+                logger.warning(
+                    "acp agent {!r}: session {!r} is held live for {!r} by a slot the forgotten instance never "
+                    "opened it on; not sending session/delete",
+                    name,
+                    session_id,
+                    session_key,
+                )
+                connection = None
+        if connection is None:
+            self._release_retired_session(name, session_id, session_key)
+            self._forget_session_owner(name, session_id, session_key)
+            return False
+        try:
+            return await self._send_delete(connection, name, session_id, timeout)
+        finally:
+            _forget_one_session(connection, session_id)
+            self._forget_session_owner(name, session_id, session_key)
+
+    async def _send_delete(self, connection: _Connection, name: str, session_id: str, timeout: float) -> bool:
+        """Deliver one ``session/delete`` to the connection that holds it."""
         if not handshake_of(connection.initialize).can_delete:
             logger.debug(
                 "acp agent {!r}: not sending session/delete for {!r}: the agent does not advertise it",

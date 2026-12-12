@@ -75,16 +75,22 @@ completed; inspect the result, files, and tests or report artifacts.
 
 ### Sharing memory with the host { #sharing-memory-with-the-host }
 
-Each native agent runs as a Raven process of its own. Three settings under
+Each native agent runs as a Raven process of its own. Four settings under
 `subagents.runtime` in the host's `config.json` keep that from costing a whole
-Raven per agent. All three are on by default and are read live, so a change
-applies to the next launch.
+Raven per agent. All four are read live, so a change applies to the next
+launch.
 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `idleCloseS` | `600` | Closes an agent's process once it has been idle this many seconds: no request in flight either way and nothing said. An agent that still holds an armed reminder or a running plugin service is kept. Only an agent that can reopen its sessions (it declares `loadSession` or `sessionCapabilities.resume`) is closed, so the next turn resumes the session in a fresh process. `0` or `null` keeps agents until the host exits. |
+| `maxSlotsPerAgent` | `64` | Live pooled processes one agent may have, one per workspace, binding and loop. At the limit a new slot closes the asking loop's least recently used slots that have no turn in flight and no resident work, even when that agent cannot reopen the session it held, so the next turn of that workspace starts a fresh process. An adopted connection can exceed the limit; because it is the newest, the next launch can close several older idle slots while retaining it. A slot another loop holds is that loop's to close, so when only such slots could make room the launch fails instead of ending a turn. `0` or `null` removes the limit. |
 | `llmRelay` | `true` | The host makes a native agent's LiteLLM calls, so the agent never loads LiteLLM. The agent still builds each request, retries and records usage itself. An agent whose own `env` sets an LLM endpoint, a cloud credential, a proxy or a CA bundle makes its calls itself. |
 | `forkTemplate` | `true` | On Linux, native agents are forked from one process that has already loaded Raven, and share those pages instead of each loading its own copy. Other systems launch agents as before. |
+
+Workspace keys use the host's path-casing rules. On Windows, directories that
+differ only by case share a slot. That is correct on the usual case-insensitive
+volumes, but on a case-sensitive Windows volume two distinct directories can
+share one process slot. This narrow case is a known limit.
 
 The template loads ahead only the modules at least two native agents share --
 one agent's own modules are imported by that agent after the fork -- so it
