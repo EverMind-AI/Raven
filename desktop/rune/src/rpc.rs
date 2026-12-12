@@ -9,7 +9,7 @@ use crate::protocol::{
     ApprovalList, ApprovalResult, Cancelled, ConfigGet, ConfigSet, CronDeleted, CronEnabled,
     CronList, CronRun, ModelCheckKey, ModelDisconnect, ModelOptions, ModelSaveKey, Push, Sent,
     Session, SessionDelete, SessionList, SessionOpen, SessionSearch, SessionTitle, SettingsUsage,
-    Subscription,
+    Subscription, SystemVersion,
 };
 
 #[derive(Debug)]
@@ -208,6 +208,18 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
         Ok(())
     }
 
+    async fn load_archive(&mut self) -> Result<()> {
+        let reply: SessionList = self
+            .rpc
+            .call(
+                "session.list",
+                json!({"archived": true, "channels": ["tui", "cron"]}),
+            )
+            .await?;
+        (self.notify)(Update::Archive(reply.sessions));
+        Ok(())
+    }
+
     async fn load_models(&mut self) -> Result<()> {
         let current = self.current.as_ref().map(|session| session.id.clone());
         let params = match current {
@@ -386,6 +398,38 @@ impl<W: Wire, F: Fn(Update)> Client<'_, W, F> {
                     "The job was already gone.".into()
                 }));
                 self.load_cron().await?;
+            }
+            Action::LoadArchive => self.load_archive().await?,
+            Action::RestoreSession { id } => {
+                let _: Value = self
+                    .rpc
+                    .call(
+                        "session.archive",
+                        json!({"session_id": id, "archived": false}),
+                    )
+                    .await?;
+                (self.notify)(Update::ArchiveStatus("Session restored.".into()));
+                self.load_archive().await?;
+            }
+            Action::DeleteArchived { id } => {
+                let reply: SessionDelete = self
+                    .rpc
+                    .call("session.delete", json!({"session_id": id}))
+                    .await?;
+                (self.notify)(Update::ArchiveStatus(if reply.still_on_disk {
+                    "The session file survived the delete.".into()
+                } else {
+                    "Session deleted.".into()
+                }));
+                self.load_archive().await?;
+            }
+            Action::LoadVersion => {
+                let reply: SystemVersion = self.rpc.call("system.version", json!({})).await?;
+                (self.notify)(Update::Version {
+                    raven: reply.raven_version,
+                    server: reply.server_version,
+                    schema: reply.schema_version,
+                });
             }
             Action::LoadModels => self.load_models().await?,
             Action::ChooseModel { model, provider } => {
